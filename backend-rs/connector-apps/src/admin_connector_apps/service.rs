@@ -6,67 +6,24 @@
 //!
 //! Ports `ConnectorAppService.admin_response` over the already-ported
 //! `list_all_apps`/`_row_to_app` projection in `apps_installed::service`.
-use brz_mysql::Mysql;
 
-use crate::apps_installed::db::KindRow;
-use crate::apps_installed::service::{ConnectorApp, OAuthAdminFields, oauth_admin_fields};
+use crate::apps_installed::service::{
+    ConnectorApp, OAuthAdminFields, oauth_admin_fields, row_to_app,
+};
 
 use super::crypto::{self, CryptoError};
-use super::db;
+use super::db::CatalogRow;
 use super::models::{ConnectorAppAdminResponse, isoformat};
 
-/// Failure of one administrator projection. Both arms render the source's
-/// unhandled-exception 500, but stay distinct for logging.
-#[derive(Debug)]
-pub enum AdminError {
-    Mysql(brz_mysql::MysqlError),
-    ProviderHeaders(CryptoError),
-}
-
-impl From<brz_mysql::MysqlError> for AdminError {
-    fn from(error: brz_mysql::MysqlError) -> Self {
-        Self::Mysql(error)
-    }
-}
-
-impl From<CryptoError> for AdminError {
-    fn from(error: CryptoError) -> Self {
-        Self::ProviderHeaders(error)
-    }
-}
-
-impl std::fmt::Display for AdminError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Mysql(error) => {
-                write!(formatter, "connector app connection count failed: {error}")
-            }
-            Self::ProviderHeaders(_) => {
-                formatter.write_str("connector app provider headers are not decryptable")
-            }
-        }
-    }
-}
-
-/// `admin_response`: decrypt the stored provider headers (for the sorted name
-/// list and the configured flag), count the app's active connections, and
-/// build the full administrator view.
-pub async fn admin_response<M>(
-    mysql: &M,
-    row: &KindRow,
-    app: &ConnectorApp,
-) -> Result<ConnectorAppAdminResponse, AdminError>
-where
-    M: Mysql,
-{
+pub(super) fn admin_response(row: &CatalogRow) -> Result<ConnectorAppAdminResponse, CryptoError> {
+    let app = row_to_app(&row.app);
     let provider_header_names =
         crypto::provider_header_names(app.provider_headers_encrypted.as_deref())?;
-    let connection_count = db::count_connector_connections(mysql, &app.slug).await?;
     Ok(project(
-        app,
-        oauth_admin_fields(row),
+        &app,
+        oauth_admin_fields(&row.app),
         provider_header_names,
-        connection_count,
+        row.connection_count,
     ))
 }
 
@@ -84,6 +41,7 @@ fn project(
     ConnectorAppAdminResponse {
         id: app.id,
         slug: app.slug.clone(),
+        managed: crate::profiles::managed(app).then_some(true),
         name: app.name.clone(),
         description: app.description.clone(),
         icon_url: app.icon_url.clone(),
@@ -112,7 +70,6 @@ fn project(
 mod tests {
     use super::*;
     use crate::apps_installed::db::KindRow;
-    use crate::apps_installed::service::row_to_app;
     use brz_json::OpaqueJson;
 
     /// One `KindRow` holding a `{"spec": ...}` document, which is the exact

@@ -4,6 +4,7 @@ use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
+pub mod dispatch;
 pub mod manager_reply;
 pub mod progress;
 

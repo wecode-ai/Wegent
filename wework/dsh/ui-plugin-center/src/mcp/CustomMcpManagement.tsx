@@ -17,13 +17,7 @@ import { CustomMcpEditor } from './CustomMcpEditor'
 export function CustomMcpManagement({ onCloseShortcut }: { onCloseShortcut?: () => void }) {
   const [editor, setEditor] = useState<CustomMcpEdit | 'new' | null>(null)
   return (
-    <section
-      id="plugin-management-mcp-panel"
-      role="tabpanel"
-      aria-labelledby="plugin-management-mcp-tab"
-      data-testid="plugin-management-mcp-panel"
-      className="space-y-4"
-    >
+    <div className="space-y-4">
       {editor || onCloseShortcut ? (
         <CustomMcpEditor
           editing={editor && editor !== 'new' ? editor : undefined}
@@ -32,7 +26,7 @@ export function CustomMcpManagement({ onCloseShortcut }: { onCloseShortcut?: () 
       ) : (
         <CustomMcpListView onEdit={setEditor} />
       )}
-    </section>
+    </div>
   )
 }
 

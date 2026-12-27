@@ -871,9 +871,14 @@ async fn runtime_tasks_create_uses_goal_started_turn_without_explicit_turn_start
     let calls = read_json_lines(&log_path);
     let start_index = call_index(&calls, "thread/start");
     let goal_index = call_index(&calls, "thread/goal/set");
+    let settings_index = call_index(&calls, "thread/settings/update");
     assert!(
-        start_index < goal_index,
-        "expected goal to be set after thread creation; calls: {calls:?}"
+        start_index < settings_index && settings_index < goal_index,
+        "the Goal must have its tools selected before starting inference"
+    );
+    assert_eq!(
+        calls[settings_index]["params"]["disabledPluginIds"],
+        json!(["wework-web-search-builtin@wework-personal"])
     );
     assert!(
         calls.iter().all(|call| call["method"] != "turn/start"),
@@ -5653,7 +5658,7 @@ while IFS= read -r line; do
           ;;
       esac
       ;;
-    *'"method":"thread/inject_items"'*)
+    *'"method":"thread/inject_items"'*|*'"method":"thread/settings/update"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
       ;;
     *'"method":"thread/goal/set"'*)
@@ -5812,6 +5817,9 @@ while IFS= read -r line; do
       ;;
     *'"method":"thread/start"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-goal"}}}}}}'
+      ;;
+    *'"method":"thread/settings/update"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
       ;;
     *'"method":"thread/goal/set"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"goal":{{"threadId":"thread-goal","objective":"ship goal","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1780000000,"updatedAt":1780000000}}}}}}'

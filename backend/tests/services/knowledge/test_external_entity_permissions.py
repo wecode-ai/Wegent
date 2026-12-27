@@ -12,14 +12,11 @@ Covers:
 - Role merging across user and external entity bindings
 """
 
-from unittest.mock import patch
-
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.security import get_password_hash
-from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import MemberStatus, ResourceMember, ResourceRole
 from app.models.share_link import ResourceType
@@ -31,7 +28,6 @@ from app.services.external_entity_resolver import (
     get_entity_resolver,
     register_entity_resolver,
 )
-from app.services.group_member_helper import get_user_groups_with_roles
 from app.services.knowledge.knowledge_service import KnowledgeService
 from app.services.share import knowledge_share_service
 from tests.utils.mock_resolver import MockDepartmentResolver, cleanup_resolvers
@@ -279,7 +275,7 @@ def test_event_listener_handles_non_numeric_entity_id(test_db: Session) -> None:
 def test_multiple_external_entity_types_isolated(test_db: Session) -> None:
     """Different external entity types should not interfere with each other."""
     owner = _create_user(test_db, "multi-type-owner")
-    member = _create_user(test_db, "multi-type-member")
+    _create_user(test_db, "multi-type-member")
     namespace = _create_namespace(test_db, owner, "multi-type-space")
     _add_namespace_member(test_db, namespace, owner, "Owner", owner.id)
 
@@ -491,3 +487,47 @@ def test_batch_add_members_duplicate_handling(
     assert len(result.succeeded) == 1
     assert len(result.failed) == 1
     assert result.failed[0].error == "Duplicate entry in request"
+
+
+@pytest.mark.unit
+def test_batch_grants_keep_entity_types_distinct_and_reject_own_group(
+    test_db: Session,
+) -> None:
+    owner = _create_user(test_db, "mixed-owner")
+    user = _create_user(test_db, "mixed-member")
+    group = _create_namespace(test_db, owner, "mixed-group")
+    _add_namespace_member(test_db, group, owner, "Owner", owner.id)
+    kb_id = KnowledgeService.create_knowledge_base(
+        test_db, owner.id, KnowledgeBaseCreate(name="mixed-kb", namespace=group.name)
+    )
+    pending = ResourceMember.create(
+        resource_type=ResourceType.KNOWLEDGE_BASE.value,
+        resource_id=kb_id,
+        entity_id=str(user.id),
+        status=MemberStatus.PENDING.value,
+    )
+    test_db.add(pending)
+    test_db.commit()
+    register_entity_resolver("mock_department", MockDepartmentResolver)
+
+    result = knowledge_share_service.batch_add_members(
+        test_db,
+        kb_id,
+        owner.id,
+        [
+            (0, MemberRole.Reporter, "namespace", str(group.id), None),
+            (0, MemberRole.Reporter, "mock_department", str(user.id), None),
+            (user.id, MemberRole.Developer, None, None, None),
+        ],
+    )
+
+    direct, department = result.succeeded
+    assert direct.id == pending.id
+    assert direct.status == MemberStatus.APPROVED.value
+    assert direct.role == MemberRole.Developer.value
+    assert department.entity_type == "mock_department"
+    assert department.display_name == f"Dept-{user.id}"
+    assert department.role == MemberRole.Reporter.value
+    assert [failure.error for failure in result.failed] == [
+        "Cannot share a knowledge base to its own group"
+    ]

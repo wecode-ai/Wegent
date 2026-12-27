@@ -144,6 +144,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   extensionScope,
   browserStates,
   browserTransferSourceLabels = {},
+  onBrowserPanelRequest,
   onBrowserStateChange,
   onReloadSmartAppDevelopmentPreview,
   onAddSmartAppDevelopmentPlugin,
@@ -648,6 +649,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               state={browserState}
               suggestTabs={visible && activeView === tab ? suggestTabs : undefined}
               closeBrowserTab={onCloseTab}
+              onBrowserPanelRequest={onBrowserPanelRequest}
               onSelectTabIndex={selectTabIndex}
               transferFromLabel={browserTransferSourceLabels[tab]}
               codeCommentCount={codeCommentCount}

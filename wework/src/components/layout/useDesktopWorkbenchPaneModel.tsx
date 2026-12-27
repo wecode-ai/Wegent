@@ -1057,7 +1057,24 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
 
-  const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace } = panelActions
+  const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace, selectRightPanelTab } =
+    panelActions
+  const onBrowserPanelRequest = useCallback(
+    (tab: RightWorkspaceBrowserTab, visible: boolean, nativeLabel: string) => {
+      const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
+      if (rightPanelView === tab) {
+        if (rightPanelOpen !== visible) panelState.setRightPanelOpen(visible)
+      } else if (visible) {
+        navigateRightWorkspace(() => {
+          // A pending file edit can defer selection until after this guest closes.
+          if (panelState.getSnapshot().browserStates[tab]?.nativeLabel === nativeLabel) {
+            selectRightPanelTab(tab)
+          }
+        })
+      }
+    },
+    [navigateRightWorkspace, panelState, selectRightPanelTab]
+  )
   const closePanelTab = useCallback<typeof closeRightPanelTab>(
     (tab, closedNativeLabel) => {
       if (tab === 'work-item') setIssueSelection(null)
@@ -1271,6 +1288,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         (!conversationTool?.preferredModel || modelToolId !== selectedToolId))
     ),
     ...browserActions,
+    onBrowserPanelRequest,
     ...fileActions,
     retargetFileTab: panelState.retargetFileTab,
     workbenchVisible: props.workbenchVisible,

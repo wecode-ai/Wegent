@@ -54,6 +54,7 @@ import type { RuntimeComposerApp } from '@/types/runtime'
 import { base64 } from '@scure/base'
 import type { RuntimeDeviceCommandResponse } from '@/types/runtimeCommand'
 import {
+  isWorkspacePathWithin,
   normalizeAbsoluteWorkspacePath,
   normalizeWorkspaceFileChunk,
   normalizeWorkspaceTextFile,
@@ -495,7 +496,8 @@ export class RuntimeApi {
     offset: number,
     workspaceRoot?: string,
     taskId?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose: 'file' | 'visualization' = 'file'
   ): Promise<WorkspaceFileChunkResponse> {
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new Error('文件偏移量必须是非负整数')
@@ -507,6 +509,7 @@ export class RuntimeApi {
       taskId,
       {
         commandKey: 'workspace_read_file_chunk',
+        visualization: purpose === 'visualization',
         signal,
         path: parentPath,
         args: [fileName, String(offset)],
@@ -1150,7 +1153,8 @@ export class RuntimeApi {
             timeout_seconds: input.timeoutSeconds,
             max_output_bytes: input.maxOutputBytes ?? 4096,
           },
-          input.timeoutSeconds * 1000 + 10_000
+          input.timeoutSeconds * 1000 + 10_000,
+          input.signal
         )
       : await this.request<RuntimeDeviceCommandResponse>(
           `/devices/${encodeURIComponent(deviceId)}/commands`,
@@ -1178,6 +1182,7 @@ export class RuntimeApi {
     taskId: string | undefined,
     input: {
       commandKey: string
+      visualization?: boolean
       path: string
       args?: string[]
       timeoutSeconds: number
@@ -1185,16 +1190,33 @@ export class RuntimeApi {
       signal?: AbortSignal
     }
   ): Promise<RuntimeDeviceCommandResponse> {
-    if (!this.runtime?.isAppDevice?.(deviceId)) return this.executeDeviceCommand(deviceId, input)
+    const scoped = {
+      root,
+      path: input.path,
+      commandKey: input.commandKey,
+      ...(taskId ? { taskId } : {}),
+      ...(input.args ? { args: input.args } : {}),
+    }
+    if (input.visualization && taskId && this.local?.runtime.ownsDevice(deviceId)) {
+      return this.local.runtime.request<RuntimeDeviceCommandResponse>(
+        'runtime.workspace.read',
+        scoped,
+        input.timeoutSeconds * 1000 + 10_000,
+        input.signal
+      )
+    }
+    if (!this.runtime?.isAppDevice?.(deviceId)) {
+      // Only a task-aware executor can authorize a separate output directory.
+      if (
+        input.visualization &&
+        !isWorkspacePathWithin(input.path, normalizeAbsoluteWorkspacePath(root, '无效的任务目录'))
+      )
+        throw new Error('交互预览文件不在当前工作区内')
+      return this.executeDeviceCommand(deviceId, input)
+    }
     return this.runtime.request<RuntimeDeviceCommandResponse>(
       'runtime.workspace.read',
-      {
-        root,
-        path: input.path,
-        commandKey: input.commandKey,
-        ...(taskId ? { taskId } : {}),
-        ...(input.args ? { args: input.args } : {}),
-      },
+      scoped,
       deviceId,
       input.timeoutSeconds * 1000 + 10_000,
       { signal: input.signal, relayTimeoutSeconds: input.timeoutSeconds }

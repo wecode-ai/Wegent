@@ -120,6 +120,43 @@ export function createDesktopWorkbenchPaneChrome(
     toggleRightPanelExpanded,
     toggleBottomPanel,
   } = model
+  const panelChromeActions = (
+    <WorkspacePanelToggles
+      rightPanelOpen={rightPanelOpen}
+      showRightPanelExpand={rightPanelOpen && rightPanelSlideOpen}
+      rightPanelExpanded={rightPanelExpanded}
+      bottomPanelOpen={bottomPanelOpen}
+      onToggleRightPanel={toggleRightPanel}
+      onToggleRightPanelExpanded={toggleRightPanelExpanded}
+      onToggleBottomPanel={toggleBottomPanel}
+    />
+  )
+  if (presentation === 'focused' && !model.splitMode) {
+    const title = runtimeTaskSummary?.title || workbenchTitle || t('workbench.workspace_tab_task')
+    const showPanelControls = rightPanelOpen || bottomPanelOpen
+    return {
+      desktopMainHeaderContent:
+        workbenchTitle || showPanelControls ? (
+          <>
+            <div className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center">
+              <span className="truncate" title={title}>
+                {title}
+              </span>
+            </div>
+            {showPanelControls && (
+              <div className="electron-titlebar-interactive-region flex shrink-0 items-center gap-1">
+                {panelChromeActions}
+              </div>
+            )}
+          </>
+        ) : undefined,
+      showPageTopBar: false,
+      topBarLeftContent: undefined,
+      paneTaskTitle: undefined,
+      topRightActions: undefined,
+      paneHeaderActions: undefined,
+    }
+  }
   const mainHeaderEnvironmentAction = currentRuntimeTask ? (
     <EnvironmentInfoPopover
       key={environmentInfoDocked || environmentInfoPanelVisible ? 'docked' : 'floating'}
@@ -181,17 +218,6 @@ export function createDesktopWorkbenchPaneChrome(
       workspaceTarget={workspaceTarget}
       workspaceSessionApi={workspaceSessionApi}
       onBrowseFiles={canBrowseFiles ? selectFilesView : undefined}
-    />
-  )
-  const panelChromeActions = (
-    <WorkspacePanelToggles
-      rightPanelOpen={rightPanelOpen}
-      showRightPanelExpand={rightPanelOpen && rightPanelSlideOpen}
-      rightPanelExpanded={rightPanelExpanded}
-      bottomPanelOpen={bottomPanelOpen}
-      onToggleRightPanel={toggleRightPanel}
-      onToggleRightPanelExpanded={toggleRightPanelExpanded}
-      onToggleBottomPanel={toggleBottomPanel}
     />
   )
   const workspacePanelActions = !isDesktop ? (

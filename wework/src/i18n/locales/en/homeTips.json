@@ -20,12 +20,12 @@
     {
       "id": "mention",
       "module": "composer",
-      "text": "To pick up an earlier discussion, type @ and select a chat or a collaboration issue, then add your question."
+      "text": "Type @ and choose a chat or issue before asking a question. AI can refer back to the discussion without you copying it into the new chat."
     },
     {
       "id": "split",
       "module": "workbench",
-      "text": "To compare two proposals side by side, drag a second task from the sidebar to the left or right edge of the open chat."
+      "text": "Drag another task from the sidebar to either side of the open chat. Both chats stay visible so you can compare proposals side by side."
     },
     {
       "id": "myWork",
@@ -35,17 +35,17 @@
     {
       "id": "sideChat",
       "module": "workbench",
-      "text": "To explore a question separately, click + in the workspace to the right of your chat and choose Temporary chat."
+      "text": "Choose + → Temporary chat in the right workspace to ask a side question. The exchange stays there and keeps the main chat clear."
     },
     {
       "id": "plugin",
       "module": "plugins",
-      "text": "To find a tool that comes with Wework, set Source to Built-in Plugins in the marketplace and search by name."
+      "text": "Set Source to Built-in Plugins in the marketplace. The list and search results will show only plugins that come with Wework."
     },
     {
       "id": "skills",
       "module": "composer",
-      "text": "Type / to see available skills. Choose one and describe what it should work on and the result you want."
+      "text": "Type / in the input box, choose a skill and send your request. AI can follow the skill’s instructions without you repeating each step."
     },
     {
       "id": "center",
@@ -70,12 +70,12 @@
     {
       "id": "plan",
       "module": "composer",
-      "text": "To review an approach before starting work, type /plan, choose Plan mode and send your request."
+      "text": "Type /plan, choose Plan mode and send your request. AI can ask clarifying questions and outline the steps for you to review."
     },
     {
       "id": "browserTab",
       "module": "composer",
-      "text": "If you have several pages open in the built-in browser, type @ to select a tab and tell AI what to look for."
+      "text": "Type @ in the task input box and select a browser tab. Even if you switch tabs, the reference still points AI to the page you chose."
     },
     {
       "id": "groupReturn",
@@ -85,17 +85,17 @@
     {
       "id": "pencil",
       "module": "collab",
-      "text": "Once you have a project, click the pencil next to My work to record a new issue without opening the project board."
+      "text": "If you can create project issues, select Project work in the My work header to record an issue or create a task. In the compact header, look for the pencil icon."
     },
     {
       "id": "trial",
       "module": "plugins",
-      "text": "Open an installed plugin and pick an example under Try these tasks. It fills in a draft you can edit before sending."
+      "text": "Pick an example under Try these tasks on an installed plugin’s page. It opens as a draft that you can edit before sending."
     },
     {
       "id": "manual",
       "module": "chat",
-      "text": "For help finding a feature, ask AI a question like “Check the Wework manual. How do I open a terminal?”"
+      "text": "Ask AI “How do I open a terminal according to the Wework manual?” It can tell you where to click and when the option appears."
     },
     {
       "id": "lineBreak",
@@ -120,7 +120,7 @@
     {
       "id": "auth",
       "module": "plugins",
-      "text": "If an installed plugin can’t access an app, open the plugin’s details and check the app’s sign-in status under App authorization."
+      "text": "Sign in under App authorization on the plugin’s page. “Connected” confirms access to that app alone, so authorize other apps separately."
     },
     {
       "id": "reference",
@@ -165,22 +165,22 @@
     {
       "id": "template",
       "module": "collab",
-      "text": "To start a project with predefined roles, open Projects → Templates, review the roles and choose Use template."
+      "text": "Choose Projects → Browse workflows → View template to see each step’s owner, output and review criteria. You can reuse the roles in a project."
     },
     {
       "id": "calendarAsk",
       "module": "assistants",
-      "text": "To handle approvals for regular calendar tasks, enable Ask me before acting in Manage assistant → Connections → Calendar and save."
+      "text": "In Manage assistant → Connections → Calendar, enable Ask me before acting and save. Regular calendar tasks wait for your approval when needed."
     },
     {
       "id": "config",
       "module": "plugins",
-      "text": "To change an installed plugin’s defaults, open its details and choose Plugin configuration → Default configuration if available."
+      "text": "Save your defaults in the image plugin under Plugin configuration → Default configuration. Next time, just describe the image you want."
     },
     {
       "id": "file",
       "module": "composer",
-      "text": "To ask AI about a report or screenshot, choose + → Add photos and files beside the input box and attach it to your question."
+      "text": "Choose + → Add photos and files beside the input box. The file appears in your draft so you can check it before sending your question."
     },
     {
       "id": "bottom",
@@ -190,12 +190,12 @@
     {
       "id": "shareAssistant",
       "module": "assistants",
-      "text": "Select Allow recipient to copy under Sharing → Share an assistant or team so a colleague can keep a copy of your assistant."
+      "text": "Select Allow recipient to copy under Sharing → Share an assistant or team. Recipients keep any copies they make even if you revoke access later."
     },
     {
       "id": "saveTemplate",
       "module": "collab",
-      "text": "To reuse your team’s roles in a future project, go to Project settings → Configuration sharing → Save to my templates."
+      "text": "Choose Project settings → Configuration sharing → Save to my templates to reuse the roles in another project without publishing them."
     },
     {
       "id": "disable",
@@ -210,7 +210,7 @@
     {
       "id": "watchDoc",
       "module": "chat",
-      "text": "If the connected app supports document updates, send AI the link and ask it to summarize the changes when the document is updated."
+      "text": "If the app supports document alerts, send AI the link and ask for a summary of the next change. The summary will appear in the same chat."
     },
     {
       "id": "resize",
@@ -220,12 +220,12 @@
     {
       "id": "yaml",
       "module": "collab",
-      "text": "To share a project setup, go to Project settings → Configuration sharing → Export configuration (YAML). Check the file before sending it."
+      "text": "Choose Project settings → Configuration sharing → Export configuration (YAML). Review the file before others import it as a template."
     },
     {
       "id": "zip",
       "module": "plugins",
-      "text": "Have a plugin ZIP file? Open it via Create → Import plugin and check the source and contents in the preview before installing."
+      "text": "Choose Create → Import plugin and select a ZIP file. You can review the plugin’s name, version, features and source before installing it."
     },
     {
       "id": "childFromComment",
@@ -255,12 +255,12 @@
     {
       "id": "sketch",
       "module": "composer",
-      "text": "To annotate a sketch before sending it, click its thumbnail in your draft, choose Edit drawing and then Save drawing."
+      "text": "Click a sketch in your draft and choose Edit drawing. Click Save drawing to replace the attachment with the updated sketch."
     },
     {
       "id": "discuss",
       "module": "questions",
-      "text": "If you’re unsure how to answer, choose Talk it through on the question card. Discuss the options on the right before submitting."
+      "text": "Choose Talk it through on an AI question to explore the options on the right. You decide when to submit your answer."
     },
     {
       "id": "invite",
@@ -275,7 +275,7 @@
     {
       "id": "connectors",
       "module": "settings",
-      "text": "After signing in to Codex with ChatGPT, turn on Load online connectors in Integrations → Plugins. Each app still needs authorization."
+      "text": "With ChatGPT sign-in, turn on Load online connectors in Integrations → Plugins to see your account’s connectors. Authorize each app separately."
     },
     {
       "id": "exitPlan",
@@ -305,7 +305,7 @@
     {
       "id": "goal",
       "module": "composer",
-      "text": "For ongoing work, set a goal from the + menu. Tell AI what counts as done, such as “Fix sign-in and pass the related tests.”"
+      "text": "Choose + → Set a goal and send “Fix sign-in and pass the tests.” AI can work across multiple turns, and you can pause it from the goal bar."
     },
     {
       "id": "skillRefresh",
@@ -325,7 +325,7 @@
     {
       "id": "undo",
       "module": "chat",
-      "text": "To undo file changes from one reply, click Undo below it and check for conflicts with later edits."
+      "text": "Click Undo below a reply to revert only that turn’s file changes. If they conflict with later edits, Wework leaves those edits intact."
     },
     {
       "id": "send",
@@ -335,7 +335,7 @@
     {
       "id": "supervise",
       "module": "composer",
-      "text": "Turn on supervision in the + menu to check that Codex stays on track. For an early check, choose Environment → Review now."
+      "text": "In Codex, choose + → Set up supervision → Suggest. If work goes off track, you can review a correction above the input box before sending it."
     },
     {
       "id": "origin",
@@ -385,12 +385,12 @@
     {
       "id": "timeZone",
       "module": "assistants",
-      "text": "In Manage assistant → Connections → Calendar, edit a recurring event and click the gear beside Frequency to set its time zone."
+      "text": "In Manage assistant → Connections → Calendar, set the time zone with the gear by Frequency. Recurring events use that time zone."
     },
     {
       "id": "milestone",
       "module": "collab",
-      "text": "To track a release, open Milestones in the project, create a milestone with a due date and link the relevant issues."
+      "text": "In Milestones, create a milestone with a due date and link the issues for a release. Open it to see their status and assignees together."
     },
     {
       "id": "downloadPath",
@@ -420,12 +420,12 @@
     {
       "id": "queue",
       "module": "composer",
-      "text": "To give AI its next instruction without interrupting, type your message and choose Send after current response from the send menu."
+      "text": "While AI is replying, choose Send after current response from the send menu. Your message waits above the input box until the reply finishes."
     },
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "When you schedule a personal task, check which device you selected. Wework needs to be running there when the task is due."
+      "text": "Choose a device when scheduling a personal task. The task runs there at the scheduled time, so keep Wework running on that device."
     },
     {
       "id": "full",
@@ -445,7 +445,7 @@
     {
       "id": "standaloneIssue",
       "module": "collab",
-      "text": "For a one-off assignment, sign in to your cloud account, click New issue, keep No project selected and choose an assignee."
+      "text": "Sign in and choose Collaboration → New issue. Leave the project blank and assign it to yourself to track a private issue in My work."
     },
     {
       "id": "guide",
@@ -480,7 +480,7 @@
     {
       "id": "shareSelection",
       "module": "chat",
-      "text": "To hand off part of a discussion, select the text and choose Share with others. Check the highlighted excerpt before sharing it as an issue."
+      "text": "Select text and click Share with others to create an issue. It includes the excerpt you confirm and leaves out later messages."
     },
     {
       "id": "path",
@@ -505,7 +505,7 @@
     {
       "id": "pause",
       "module": "chat",
-      "text": "To pause an ongoing goal, click Pause goal near the input box. Stopping a single reply can leave the goal active."
+      "text": "Click Pause goal by the input box to prevent AI from starting another turn on its own. You can stop the current reply separately."
     },
     {
       "id": "content",
@@ -590,7 +590,7 @@
     {
       "id": "continuous",
       "module": "composer",
-      "text": "To guide AI as it works, enable Persistent mode in Settings → General → AI assistance. Choose a supported model and click ∞ by the slider."
+      "text": "Turn on Persistent mode in General → AI assistance and click ∞ by a supported model’s slider. Follow-ups guide the reply without queuing."
     },
     {
       "id": "tableView",
@@ -635,7 +635,7 @@
     {
       "id": "browserNote",
       "module": "browser",
-      "text": "Click Annotate page on the toolbar and select the element you want AI to change. Submit your note to add it to the task draft."
+      "text": "Click Annotate page, select an element and write a note. Submitting adds it to your task draft so you can review it before sending it to AI."
     },
     {
       "id": "privacy",
@@ -645,7 +645,7 @@
     {
       "id": "group",
       "module": "composer",
-      "text": "In a personal Codex chat, write your draft as a list. Choose Quick phrases → Send in order… to turn each item into a separate message."
+      "text": "In a personal chat, write a list and choose Quick phrases → Send in order… Once you confirm, each step waits for the previous one to succeed."
     },
     {
       "id": "pageFind",
@@ -670,7 +670,7 @@
     {
       "id": "phrase",
       "module": "composer",
-      "text": "To reuse a series of instructions, choose Save as quick phrase in the message group. You can load all the steps together next time."
+      "text": "Choose Save as quick phrase in a message group. Next time you select it, the whole group opens for review before you send it."
     },
     {
       "id": "diffLine",
@@ -745,7 +745,7 @@
     {
       "id": "cleanup",
       "module": "settings",
-      "text": "Before enabling automatic cleanup in Coding → Worktrees, check how many worktrees Automatic deletion limit will keep."
+      "text": "In Coding → Worktrees, Automatic deletion limit sets how many recent worktrees to keep. Cleanup only removes older ones from archived tasks."
     },
     {
       "id": "preset",
@@ -755,7 +755,7 @@
     {
       "id": "waitBuild",
       "module": "chat",
-      "text": "To follow a build, paste the link to a specific GitHub Actions run into the chat and ask AI to report the result when it finishes."
+      "text": "Send AI a GitHub Actions run link to track. Once you see “Waiting for events,” you can switch tasks until AI reports back in the original chat."
     },
     {
       "id": "comment",
@@ -780,17 +780,17 @@
     {
       "id": "bookmark",
       "module": "browser",
-      "text": "To group reference pages by project, choose More actions → Bookmark this page, enter the project name under Folder and save."
+      "text": "Choose More actions → Bookmark this page and enter the project name under Folder. Save related pages there to find them together."
     },
     {
       "id": "archive",
       "module": "collab",
-      "text": "Before archiving an issue from the top-right Actions menu, check which subtasks will be archived and which linked runs will stop."
+      "text": "Check the scope before confirming Archive in the issue’s Actions menu. Archiving includes subtasks and stops active AI runs on the issue."
     },
     {
       "id": "agentExample",
       "module": "collab",
-      "text": "Unsure what to ask an agent for? Open its details, choose Delegate once → Use example and edit the sample to describe what you need."
+      "text": "Choose Delegate once → Use example in the agent’s details. Its first quick phrase fills in the issue title for you to edit before submitting."
     },
     {
       "id": "retry",
@@ -810,7 +810,7 @@
     {
       "id": "connection",
       "module": "cloud",
-      "text": "Missing a device you used before? Open Connection settings at the top right and check that the cloud domain and account match."
+      "text": "Missing a device? Open Connection settings at the top right to check which cloud domain and account you’re using and how many devices are linked."
     },
     {
       "id": "contrast",
@@ -875,7 +875,7 @@
     {
       "id": "shot",
       "module": "browser",
-      "text": "To show AI a problem on the page, choose More actions → Copy viewport screenshot, then paste it into the chat."
+      "text": "Choose More actions → Copy viewport screenshot to copy what you see to the clipboard. Paste it in chat to review before sending."
     },
     {
       "id": "labels",
@@ -890,12 +890,12 @@
     {
       "id": "diffNote",
       "module": "review",
-      "text": "To ask AI to revise specific lines, select them in the comparison, write your request and click Add comment. Send it from the chat."
+      "text": "Select lines in a diff, write a note and click Add comment. Your draft includes the location so AI knows which lines to edit when you send it."
     },
     {
       "id": "read",
       "module": "sidebar",
-      "text": "To shorten the list, choose Task views → Collapse read conversations. Next time, click the icon to the left of the menu arrow."
+      "text": "In Task views, choose Collapse read conversations. Unread and running tasks stay visible, and Expand read conversations brings the rest back."
     },
     {
       "id": "downloads",
@@ -935,12 +935,12 @@
     {
       "id": "codex",
       "module": "settings",
-      "text": "To use your Codex subscription on a new computer, open Models → Codex subscription → Manage account and sign in through your browser."
+      "text": "Choose Models → Codex subscription → Manage account → Sign in. Complete sign-in in your browser to use your subscription on this device."
     },
     {
       "id": "urgent",
       "module": "sidebar",
-      "text": "To prioritize an urgent task, right-click it in the queue and choose Move to front. Tasks already running continue."
+      "text": "Right-click a queued task and choose Move to front. It gets the next free slot while tasks already running continue."
     },
     {
       "id": "nextModel",
@@ -950,7 +950,7 @@
     {
       "id": "models",
       "module": "settings",
-      "text": "If Models → Add model can’t retrieve the model list, choose Add model manually and enter the model ID from your provider."
+      "text": "In Models → Add model, choose Add model manually and enter the provider’s model ID. Once saved, it appears in the task’s model picker."
     },
     {
       "id": "pin",
@@ -1025,7 +1025,7 @@
     {
       "id": "taskImage",
       "module": "composer",
-      "text": "While local Codex is replying, paste a screenshot and choose Guide current response. The image can be your entire message."
+      "text": "As local Codex replies, paste a screenshot and choose Guide current response. Codex gets the image this turn, even without text."
     },
     {
       "id": "offline",
@@ -1035,12 +1035,12 @@
     {
       "id": "find",
       "module": "chat",
-      "text": "To find an earlier message in the current chat, press ⌘F on Mac or Ctrl+F on Windows or Linux and enter a keyword."
+      "text": "Focus the chat and press ⌘F on Mac or Ctrl+F on Windows or Linux. Type a keyword and press Enter to jump between matching messages."
     },
     {
       "id": "pdf",
       "module": "browser",
-      "text": "To save a PDF you’re viewing, type @ in the task input box, select the browser tab with the PDF and ask AI to save the file."
+      "text": "Type @ in chat, select the PDF tab and ask AI to save it. Look for the saved file in Downloads in the built-in browser."
     },
     {
       "id": "predict",
@@ -1060,17 +1060,17 @@
     {
       "id": "workspace",
       "module": "composer",
-      "text": "To work on existing code, choose the project above the input box in a new task. Check the device and folder before sending your request."
+      "text": "Choose a code project above the input box and check the device and folder. When you send the task, AI works on the code on that device."
     },
     {
       "id": "browserImage",
       "module": "browser",
-      "text": "To ask AI about a picture on a page, right-click it and choose Add Image to Draft. Add your question in the chat before sending."
+      "text": "Right-click a web image and choose Add Image to Draft. It appears as an attachment in your draft so you can send a question along with it."
     },
     {
       "id": "docs",
       "module": "browser",
-      "text": "With export access, select a tab using @ in the task input box. Ask AI to export Google Docs as DOCX or Slides as PPTX."
+      "text": "With export access, use @ in chat to select a Google Doc or Slides tab. Ask AI for DOCX or PPTX and find the file in browser Downloads."
     },
     {
       "id": "grid",
@@ -1100,7 +1100,7 @@
     {
       "id": "stage",
       "module": "review",
-      "text": "To prepare a partial commit, hover over a block of changes in Unstaged and click Stage to include just that block."
+      "text": "Hover over a change in Unstaged and click Stage. Only that block moves to Staged, so you can commit other edits in the same file later."
     },
     {
       "id": "hide",
@@ -1115,12 +1115,12 @@
     {
       "id": "sheets",
       "module": "browser",
-      "text": "Select a Google Sheets tab with @ in the task input box. Ask for XLSX for all sheets or CSV for the sheet in the URL (the first by default)."
+      "text": "Use @ in chat to select a Google Sheets tab. Ask AI for XLSX to get the whole file or CSV for the sheet in the URL (the first by default)."
     },
     {
       "id": "editLast",
       "module": "chat",
-      "text": "After local Claude Code finishes replying, hover over your last message and click the pencil below it to edit and resend it."
+      "text": "After local Claude Code replies, use the pencil to edit and resend your last message. A new reply replaces the old one and keeps earlier turns."
     },
     {
       "id": "files",
@@ -1130,12 +1130,12 @@
     {
       "id": "schedule",
       "module": "assistants",
-      "text": "For a one-off task, open Manage assistant → Connections → Calendar, choose Add event and set the frequency to One time."
+      "text": "In Manage assistant → Connections → Calendar, add an event and choose One time. The assistant runs it once and you can check the run history."
     },
     {
       "id": "model",
       "module": "composer",
-      "text": "If you see No models available, open the model picker by the input box and go to model settings to add a model or sign in."
+      "text": "If you see No models available, choose Open model settings to sign in or add a model. Your draft stays ready to send once you select a model."
     },
     {
       "id": "worktreeArchive",
@@ -1145,7 +1145,7 @@
     {
       "id": "historyRun",
       "module": "scheduled",
-      "text": "Select a personal schedule to see Run history. For an assistant’s schedule, check Manage assistant → Connections → Calendar instead."
+      "text": "Open a run in a personal task’s Run history to see its result. For an assistant’s schedule, go to Manage assistant → Connections → Calendar."
     },
     {
       "id": "board",
@@ -1180,7 +1180,7 @@
     {
       "id": "nameAssistant",
       "module": "assistants",
-      "text": "When several assistants can help, ask for one by name in chat. Try “Ask my Weekly Report assistant to summarize this week’s progress.”"
+      "text": "In My assistants, try “Ask my Weekly Report assistant for this week’s update.” Track progress and read the summary in the same chat."
     },
     {
       "id": "branch",
@@ -1195,12 +1195,12 @@
     {
       "id": "project",
       "module": "composer",
-      "text": "If the task isn’t linked to an issue yet, click the project name with a down arrow above the input box to choose a project to link."
+      "text": "If your task has no linked issue, click the project name above the input box. Search by project ID to tell projects with the same name apart."
     },
     {
       "id": "timer",
       "module": "chat",
-      "text": "To check progress later in the same chat, ask AI to “check again in 5 minutes” and keep the device running the task online."
+      "text": "Ask AI to check progress again in 5 minutes. Keep the device running the task online so AI can check and reply in the same chat."
     },
     {
       "id": "importBrowser",
@@ -1240,17 +1240,17 @@
     {
       "id": "customMcp",
       "module": "plugins",
-      "text": "To use your own tools with Codex on this device, choose Create → Add MCP server, save your trusted server’s details and start a new chat."
+      "text": "Add a trusted service under Create → Add MCP server. Saving enables it on this device so new Codex chats can use its tools."
     },
     {
       "id": "linkProjectIssue",
       "module": "collab",
-      "text": "Above the parent issue’s description, click Link existing sub-issue. Choose another project, look up the issue by title or ID and confirm."
+      "text": "Choose Link existing sub-issue in the parent issue and select an issue from another project. Both keep their original projects and permissions."
     },
     {
       "id": "codeWorkspaceAssistants",
       "module": "chat",
-      "text": "In a code project chat you started, ask “Which personal assistants are on this device, and which are enabled?”"
+      "text": "In a code project chat you started, ask “Which assistants are on this device?” AI can list your personal assistants and show which are enabled."
     },
     {
       "id": "groupProjectsByDevice",
@@ -1260,7 +1260,17 @@
     {
       "id": "issueTeamQuestion",
       "module": "collab",
-      "text": "When an agent on a cloud Issue mentions you and waits for an answer, select Reply under the question to continue the original task."
+      "text": "When an agent on a cloud issue mentions you with a question, click Reply under that question and send your answer. The original task resumes."
+    },
+    {
+      "id": "directWorkbenchSettings",
+      "module": "settings",
+      "text": "In a personal task, ask “Let three personal tasks run at once on this device.” The AI saves the setting and checks the result."
+    },
+    {
+      "id": "focusedTaskWindow",
+      "module": "sidebar",
+      "text": "Double-click a conversation in the sidebar to open a focused window. Click Full workspace in its title bar to show the sidebar and tabs."
     }
   ]
 }

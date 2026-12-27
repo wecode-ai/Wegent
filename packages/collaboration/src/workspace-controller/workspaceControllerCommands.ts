@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isIssueVersionConflict } from '../issue-detail/issueVersionConflict'
-import { indexedIssue, newestIssue, mergeIssueReadConfirmation } from './issueReadState'
+import { indexedIssue, isNewerIssue, newestIssue, mergeIssueReadConfirmation } from './issueReadState'
 import { resolveLoadedIssue } from './workspaceControllerState'
 import {
   isExternalGitProject,
@@ -786,12 +786,21 @@ export function createCollaborationWorkspaceControllerCommands(
     },
     replaceIssue: issue => {
       if (!ownerIsCurrent()) return
+      const selected = getSelectedIssue()
+      // Activity reads can repeat an already displayed revision while a push is loading.
+      const invalidates =
+        !selected ||
+        selected.id !== issue.id ||
+        selected.cloud_project_id !== issue.cloud_project_id ||
+        isNewerIssue(issue, selected)
       console.debug('[collaboration-workspace] received issue replacement', {
         issueId: issue.id,
         version: issue.version,
-        selectedIssueId: getSelectedIssue()?.id ?? null,
+        selectedIssueId: selected?.id ?? null,
+        selectedVersion: selected?.version,
+        invalidates,
       })
-      markProjectMutated(issue.cloud_project_id)
+      if (invalidates) markProjectMutated(issue.cloud_project_id)
       dispatch({ type: 'replace-issue', issue })
     },
     replaceComments: (issueId, comments) => {

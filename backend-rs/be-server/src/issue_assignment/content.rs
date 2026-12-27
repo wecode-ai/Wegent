@@ -102,41 +102,53 @@ pub(super) async fn edit(
         title: text_field(&body, "title")?,
         description: text_field(&body, "description")?,
     };
-    let mut access = run(
+    let access = run(
         &state.mysql,
         async |tx| edit_on(tx, id, actor, version, start, due, text, initial).await,
         FastApiError::internal,
     )
     .await?;
-    let item = repository::refresh_on(&mut &state.mysql, id)
-        .await
-        .map_err(assignment_write_error)?;
-    let user: UserRow = state
-        .mysql
-        .fetch_one(
-            format!(
-                "SELECT {} \nFROM users \nWHERE users.id = {}",
-                wegent_identity::user_reader::users_projection(),
-                actor.id
-            ),
-            (),
+    finish_edit(state, id, actor, access).await
+}
+
+// Keep post-commit refresh and notification state out of both edit futures.
+pub(super) fn finish_edit<'a>(
+    state: &'a Arc<AppState>,
+    id: &'a str,
+    actor: &'a UserRow,
+    mut access: ItemReadAccess,
+) -> impl Future<Output = Result<LoopItemResponse, FastApiError>> + 'a {
+    Box::pin(async move {
+        let item = repository::refresh_on(&mut &state.mysql, id)
+            .await
+            .map_err(assignment_write_error)?;
+        let user: UserRow = state
+            .mysql
+            .fetch_one(
+                format!(
+                    "SELECT {} \nFROM users \nWHERE users.id = {}",
+                    wegent_identity::user_reader::users_projection(),
+                    actor.id
+                ),
+                (),
+            )
+            .await
+            .map_err(assignment_write_error)?;
+        let recipients = change_recipients_for_item_on(
+            &mut &state.mysql,
+            id,
+            item.cloud_project_id.clone(),
+            item.version,
+            i64::from(item.created_by_user_id.unwrap_or_default()),
+            i64::from(user.id),
         )
         .await
         .map_err(assignment_write_error)?;
-    let recipients = change_recipients_for_item_on(
-        &mut &state.mysql,
-        id,
-        item.cloud_project_id.clone(),
-        item.version,
-        i64::from(item.created_by_user_id.unwrap_or_default()),
-        i64::from(user.id),
-    )
-    .await
-    .map_err(assignment_write_error)?;
-    queue_item_changes(state.redis.clone(), id, recipients, "user_update");
-    let project_id = parse_project_id(&item.cloud_project_id)?;
-    access.project=state.mysql.fetch_optional(format!("SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \nWHERE loop_items.id = '{project_id}' AND loop_items.resource_type IN ('project')"),()).await.map_err(assignment_write_error)?.ok_or_else(HttpError::cloud_project_not_found)?;
-    project_response(state, &item, &user, &access).await
+        queue_item_changes(state.redis.clone(), id, recipients, "user_update");
+        let project_id = parse_project_id(&item.cloud_project_id)?;
+        access.project = state.mysql.fetch_optional(format!("SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \nWHERE loop_items.id = '{project_id}' AND loop_items.resource_type IN ('project')"),()).await.map_err(assignment_write_error)?.ok_or_else(HttpError::cloud_project_not_found)?;
+        project_response(state, &item, &user, &access).await
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

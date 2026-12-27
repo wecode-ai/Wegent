@@ -48,6 +48,14 @@ impl RuntimeWorkRpcHandler {
                 if let Some(delta) = delta {
                     append_command_block_output(block, delta);
                 } else if let Some(updates) = update.1.as_object() {
+                    if updates["status"] == "pending"
+                        && matches!(
+                            block.get("status").and_then(Value::as_str),
+                            Some("done" | "error")
+                        )
+                    {
+                        return;
+                    }
                     block.extend(updates.clone());
                 }
             });

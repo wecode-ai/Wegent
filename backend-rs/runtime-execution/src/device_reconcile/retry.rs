@@ -44,7 +44,7 @@ pub(super) async fn insert_retry_attempt<T: MysqlTransaction>(
     intent: &Value,
     now: NaiveDateTime,
 ) -> MysqlResult<i64> {
-    let payload = retry_execution_payload(intent);
+    let payload = retry_execution_payload(intent)?;
     let args: Vec<Option<StatementArg>> = vec![
         previous.loop_item_id.clone().map(StatementArg::Str),
         previous.cloud_project_id.clone().map(StatementArg::Str),

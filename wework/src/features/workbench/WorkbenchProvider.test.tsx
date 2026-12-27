@@ -2036,7 +2036,11 @@ function RuntimePlanScopeProbe() {
   )
 }
 
-function RuntimeProjectMutationProbe() {
+function RuntimeProjectMutationProbe({
+  onRuntimeWorkRefreshed,
+}: {
+  onRuntimeWorkRefreshed?: () => void
+}) {
   const workbench = useWorkbench()
   return (
     <div>
@@ -2082,7 +2086,10 @@ function RuntimeProjectMutationProbe() {
       <button type="button" onClick={() => void workbench.removeProject(7).catch(() => undefined)}>
         remove runtime project
       </button>
-      <button type="button" onClick={() => void workbench.refreshWorkLists()}>
+      <button
+        type="button"
+        onClick={() => void workbench.refreshWorkLists({ onRuntimeWorkRefreshed })}
+      >
         refresh runtime projects
       </button>
     </div>
@@ -11273,21 +11280,26 @@ describe('WorkbenchProvider runtime tasks', () => {
       ],
       totalTasks: 0,
     })
+    const stale = deferred<RuntimeWorkListResponse>()
+    const published = vi.fn()
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi
         .fn()
         .mockResolvedValueOnce(multiRootRuntimeWork)
+        .mockReturnValueOnce(stale.promise)
         .mockResolvedValue(createRuntimeWork({ projects: [], totalTasks: 0 })),
     })
     const services = createWorkbenchServices({
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
     })
 
-    renderWorkbench(<RuntimeProjectMutationProbe />, services)
+    renderWorkbench(<RuntimeProjectMutationProbe onRuntimeWorkRefreshed={published} />, services)
 
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent('Product')
     )
+    await userEvent.click(screen.getByText('refresh runtime projects'))
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(2))
     await userEvent.click(screen.getByText('remove runtime project'))
 
     await waitFor(() => expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenCalledTimes(1))
@@ -11299,6 +11311,11 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
     )
+    // The removal invalidates this read. Only its replacement may report publication.
+    expect(published).not.toHaveBeenCalled()
+    await act(async () => stale.resolve(multiRootRuntimeWork))
+    await waitFor(() => expect(published).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
   })
 
   test('does not restore a removed workspace under different project and device identities', async () => {

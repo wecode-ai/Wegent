@@ -780,7 +780,21 @@ export function WeworkSharedProject({
             : undefined
       }
       onEscape={taskComposer?.issue.id === issue.id ? closeTaskConversation : closeDrawers}
-      onUpdated={updated => onChange(updated as unknown as CollaborationIssue)}
+      onUpdated={updated => {
+        if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+          console.info(
+            '[wework-board-refresh] ' +
+              JSON.stringify({
+                source: 'issue-replacement',
+                issueId: updated.id,
+                issueVersion: updated.version,
+                displayedVersion: issue.version,
+                timestampMs: Date.now(),
+              })
+          )
+        }
+        onChange(updated as unknown as CollaborationIssue)
+      }}
       onRead={updated => onRead(updated as unknown as CollaborationIssue)}
       onClose={closeDrawers}
     />

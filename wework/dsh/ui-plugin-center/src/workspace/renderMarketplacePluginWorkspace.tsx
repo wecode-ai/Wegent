@@ -38,7 +38,7 @@ import {
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
 import {
-  isLocalPersonalPlugin,
+  personalPluginRepairSource,
   syncPersonalPluginToCurrentAccount,
 } from './personalPluginCloudInstall'
 
@@ -159,10 +159,11 @@ export function renderMarketplacePluginWorkspace({
         ]) ??
         (installedDetail && isPackableCreatedPlugin(installedDetail) ? installedDetail : null))
       : null
-    const syncSource =
-      packableCreated && isLocalPersonalPlugin(packableCreated.raw)
-        ? packableCreated.raw
-        : selectedMarketplacePlugin.localPersonalSource
+    const syncSource = personalPluginRepairSource(
+      selectedMarketplacePlugin,
+      packableCreated?.raw,
+      installedDetail?.raw
+    )
     const isOwnedPersonalListing =
       selectedMarketplacePlugin.accessRole === 'owner' &&
       selectedMarketplacePlugin.visibility === 'personal'
@@ -285,7 +286,7 @@ export function renderMarketplacePluginWorkspace({
               : undefined
           }
           onSyncToAccount={
-            syncSource && isOwnedPersonalListing && syncPersonalPluginInBackground
+            syncSource && syncPersonalPluginInBackground
               ? () =>
                   void syncPersonalPluginToCurrentAccount({
                     source: syncSource,

@@ -90,7 +90,12 @@ function deferred() {
 
 // Only the model is simulated. UI, local IPC, both App installations, storage,
 // hybrid device inventory, authenticated task RPC, and live events are real.
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  homePath,
+  workspacePath,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+}) {
   let cloud
   let socket
   const mobileQuestions = createMobileRuntimeQuestions()
@@ -530,6 +535,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       assert.ok(JSON.stringify(decode(continued.result)).includes(COMPLETE))
 
       await mobileQuestions.verify({
+        workspaceRoot: join(homePath, '.wegent', 'workspace'),
         cloud,
         control,
         rpc,

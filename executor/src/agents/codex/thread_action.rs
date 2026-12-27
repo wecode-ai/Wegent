@@ -10,6 +10,29 @@ pub(crate) struct ModelActionRegistration {
     _control_context: Option<Arc<crate::task_runtime::mcp_http::ControlMcpExecution>>,
 }
 
+impl ModelActionRegistration {
+    /// A recovered native Goal needs inference, not the rejected action's MCP authority.
+    pub(crate) fn inference_only(&self) -> Option<Self> {
+        Some(Self {
+            _model_route: Some(self._model_route.clone()?),
+            _control_context: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_proxy_token(&self, other: &Self) -> bool {
+        self._model_route
+            .as_ref()
+            .zip(other._model_route.as_ref())
+            .is_some_and(|(left, right)| left.0 == right.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_inference_only(&self) -> bool {
+        self._model_route.is_some() && self._control_context.is_none()
+    }
+}
+
 struct ThreadActionActivity {
     client: CodexAppServerClient,
     thread_id: Option<String>,

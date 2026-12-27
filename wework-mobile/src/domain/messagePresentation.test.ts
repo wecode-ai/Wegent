@@ -206,8 +206,8 @@ describe('messagePresentation', () => {
       edit: 0,
       other: 0,
     })
-    expect(processingSegmentTitle(segments[0]!.rows)).toBe('调用 2 个工具')
-    expect(processingSegmentTitle(segments[2]!.rows)).toBe('编辑 2 个文件')
+    expect(processingSegmentTitle(processingActivityStats(segments[0]!.rows))).toBe('调用 2 个工具')
+    expect(processingSegmentTitle(processingActivityStats(segments[2]!.rows))).toBe('编辑 2 个文件')
   })
 
   it('keeps every supported special block in the same presentation pipeline', () => {

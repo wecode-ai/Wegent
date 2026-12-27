@@ -3,6 +3,7 @@ import React, { useEffect } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Linking } from 'react-native'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveVisualizationPath } from '../../../../packages/chat-core/src/inline-visualization'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import { isPreviewLinkAllowed, previewFileLink } from '../../../preview/protocol'
@@ -88,6 +89,45 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.update(tree({ ...target, taskId: 'another-task' })))
     expect(actions).not.toBe(initial)
     expect(actions.target?.taskId).toBe('another-task')
+  })
+
+  it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {
+    const part = { kind: 'visualization' as const, file: 'chart.html', title: 'Chart' }
+    const change = {
+      path: 'outputs/chart.html',
+      change_type: 'created' as const,
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    }
+    const source = {
+      version: 1 as const,
+      status: 'active' as const,
+      device_id: target.deviceId,
+      workspace_path: target.path,
+      artifact_id: 'turn-file-changes/turn-1',
+      file_count: 1,
+      additions: 1,
+      deletions: 0,
+      files: [change],
+    }
+    expect(
+      resolveVisualizationPath(part.file, {
+        ...source,
+        files: [change, { ...change, path: 'other/chart.html' }],
+      })
+    ).toBeNull()
+    const path = resolveVisualizationPath(part.file, source)!
+    expect(path).toBe('/repo/outputs/chart.html')
+    const pool = actions.visualizationResource
+    const resource = pool(path)
+    const location = { ...part, path, target, resource }
+    await act(() => actions.openVisualization(location))
+    expect(modal().props.location).toBe(location)
+    expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
+    await act(() => renderer.update(tree(target, 'account-b')))
+    expect(actions.visualizationResource).not.toBe(pool)
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
   })
 
   it('opens files over the mounted chat, supports stack back/close, and retains recent read position', async () => {

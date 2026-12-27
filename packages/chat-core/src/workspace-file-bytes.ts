@@ -40,14 +40,16 @@ export async function collectWorkspaceFileBytes(
       !Number.isSafeInteger(result.size) ||
       result.size < 0 ||
       result.size > MAX_WORKSPACE_FILE_BYTES ||
-      (bytes !== null && result.size !== bytes.byteLength) ||
-      (result.contentBase64.length === 0 && !result.eof)
+      (bytes !== null && result.size !== bytes.byteLength)
     ) {
       throw new Error(`Executor returned an invalid workspace ${kind} chunk`)
     }
 
-    bytes ??= new Uint8Array(result.size)
     const chunk = decodeBase64Chunk(result.contentBase64)
+    if (!result.eof && !chunk.byteLength) {
+      throw new Error(`Executor returned an empty workspace ${kind} chunk before EOF`)
+    }
+    bytes ??= new Uint8Array(result.size)
     if (offset + chunk.byteLength > bytes.byteLength) {
       throw new Error(`Executor returned an oversized workspace ${kind} chunk`)
     }

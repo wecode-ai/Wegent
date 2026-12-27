@@ -5,7 +5,7 @@ import {
   getWorkbenchDeviceIds,
   mergeDeviceLists,
   readDeletedDeviceIds,
-  readRegisteredDeviceIds,
+  readRegisteredDeviceNames,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists } from './runtimeWorkMerge'
 import type {
@@ -636,7 +636,7 @@ function buildKnownRemoteDeviceIds(devices: readonly DeviceInfo[]): Set<string> 
       addId(id)
     }
   }
-  for (const id of readRegisteredDeviceIds(devices)) {
+  for (const id of readRegisteredDeviceNames(devices).keys()) {
     addId(id)
   }
   return knownIds

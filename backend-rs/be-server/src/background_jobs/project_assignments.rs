@@ -516,7 +516,18 @@ pub(super) async fn assign(
         }else{None}}else{None};
         let queued = execution.as_ref().filter(|row| row.status == "queued").map(|row| row.id);
         if kind=="human" {
-            if notify&&created&&previous_user!=user && let Some(pending)=notifications::direct_human_on(tx,&state.mysql,project,&issue,user,owner,&name,&assignment_id).await?{notifications.push(pending);}
+            // A fresh explicit assignment can replace the default for the same user.
+            // Only the visible notification depends on a change of recipient.
+            if notify && created {
+                crate::stand_in_issue_events::enqueue_assignment_on(
+                    tx, user, &issue.cloud_project_id, &issue.id, &assignment_id,
+                ).await?;
+                if previous_user != user {
+                    notifications.push(notifications::direct_human_on(
+                        tx, project, &issue, user, owner, &name, &assignment_id,
+                    ).await?);
+                }
+            }
             tx.execute("UPDATE loop_items SET status='succeeded',completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(run.id.as_str(),)).await?;
         }else{
             let device_id=if let Some(execution)=execution{execution.device_id}else{

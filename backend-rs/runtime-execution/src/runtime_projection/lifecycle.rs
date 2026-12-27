@@ -4,7 +4,44 @@
 
 use brz_mysql::{MysqlResult, MysqlTransaction};
 
-use super::{ExecutionRow, RuntimeIdentity};
+use super::{ExecutionRow, Message, RuntimeIdentity, error_text, event_data, final_text};
+
+pub(super) async fn lifecycle_effects(
+    tx: &mut impl MysqlTransaction,
+    matched: Option<ExecutionRow>,
+    previous_version: Option<i64>,
+    identity: &RuntimeIdentity<'_>,
+    messages: Vec<Message>,
+) -> MysqlResult<Effects> {
+    let changed = previous_version.is_some()
+        && item_version(tx, matched.as_ref())
+            .await?
+            .zip(previous_version)
+            .is_some_and(|(current, previous)| current != previous);
+    let detail = if matched
+        .as_ref()
+        .is_none_or(ExecutionRow::authorization_revoked)
+    {
+        String::new()
+    } else {
+        final_text(identity.payload)
+            .or_else(|| {
+                identity
+                    .payload
+                    .get("error")
+                    .or_else(|| event_data(identity.payload)?.get("error"))
+                    .map(error_text)
+            })
+            .unwrap_or_default()
+    };
+    Ok(Effects {
+        matched,
+        changed,
+        detail,
+        messages,
+        settled_reply: None,
+    })
+}
 
 /// Reuse the normal stream lookup before writing the execution. A missing
 /// activity can start the Issue and needs the same lock order as revocation.

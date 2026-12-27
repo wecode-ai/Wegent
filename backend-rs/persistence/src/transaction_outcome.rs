@@ -99,7 +99,8 @@ where
     let result = mysql
         .with_transaction_options(options, async |transaction| {
             phase = "operation";
-            let result = operation(transaction).await;
+            // Keep the operation state out of the driver deadline and transaction futures.
+            let result = Box::pin(operation(transaction)).await;
             phase = if matches!(result, Ok(Completion::Commit(_))) {
                 "commit"
             } else {

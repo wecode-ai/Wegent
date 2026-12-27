@@ -103,7 +103,9 @@ pub(super) fn read_state(path: &PathBuf) -> AutomationState {
     }
     for (position, stored) in state.runs.iter_mut().enumerate() {
         let run = &stored.run;
-        state.calendar_index.insert_run(run);
+        state
+            .calendar_index
+            .insert_run(run, state.automations.get(&run.automation_id));
         state
             .run_positions
             .entry(run.id.clone())

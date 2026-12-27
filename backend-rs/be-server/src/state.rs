@@ -30,6 +30,9 @@ pub struct AppState {
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
+    /// Standalone feedback channels accept anonymous reports for the board owner.
+    /// Embedded servers keep their authenticated reporter contract by default.
+    pub public_feedback_channel: bool,
     pub(crate) issue_creation_notices: crate::cloud_projects::issue_creation::delivery::Queue,
     pub(crate) issue_automation_events: crate::background_jobs::project::incoming::NativeEvents,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.

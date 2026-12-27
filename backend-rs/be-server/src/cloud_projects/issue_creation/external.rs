@@ -178,9 +178,31 @@ pub(super) async fn create(
     http: &RequestHttp<'_>,
     tx: &mut Tx,
     project_id: i64,
+    actor: Arc<UserRow>,
+    input: &Input,
+) -> Result<(super::Created, Option<super::automation::Selection>), FastApiError> {
+    let draft = prepare(state, tx, project_id, &actor, input).await?;
+    let selected = draft.select(tx, project_id, input).await?;
+    let issue = draft.publish(state, http, input).await?;
+    let created = draft.record(state, tx, actor, input, issue).await?;
+    Ok((created, selected))
+}
+
+pub(super) struct Draft {
+    pub project: ProjectRow,
+    role: &'static str,
+    metadata: Option<Json<Value>>,
+    dispatch: bool,
+    tags: Vec<String>,
+}
+
+pub(super) async fn prepare(
+    state: &AppState,
+    tx: &mut Tx,
+    project_id: i64,
     actor: &UserRow,
     input: &Input,
-) -> Result<(Value, Notices), FastApiError> {
+) -> Result<Draft, FastApiError> {
     let row: MysqlRow = tx
         .fetch_optional(provider_access_statement(actor.id, project_id), ())
         .await
@@ -201,7 +223,7 @@ pub(super) async fn create(
     let role = role_for_priority(priority)
         .filter(|r| members::has_permission(r, "Developer"))
         .ok_or_else(|| FastApiError::forbidden("Insufficient permission"))?;
-    let key = project
+    project
         .project_key
         .as_deref()
         .filter(|key| !key.is_empty())
@@ -216,63 +238,119 @@ pub(super) async fn create(
         project.default_issue_security(),
         recipient.as_deref(),
     );
-    let body = with_parent(&input.description, input.parent_id.as_deref());
-    let created = external_provider::create_issue(
-        http,
-        &state.auth.jwt_key,
-        &project,
-        &input.title,
-        &body,
-        &tags,
-    )
-    .await?;
-    state.issue_page_cache.invalidate_project(&project.id);
-    let issue: PageIssue = serde_json::from_value(created).map_err(|_| FastApiError::internal())?;
-    if issue.number() <= 0 {
-        return Err(FastApiError::internal());
-    }
-    let item_id = format!("{key}-{}", issue.number());
-    let dispatch = recipient.as_ref().is_some_and(|r| !r.starts_with("user:"));
-    persist_index(tx, &project, &item_id, input, dispatch, &issue).await?;
-    let effects = if dispatch {
-        let assignment = InitialAssignment {
-            implicit_robot: false,
-            assignee_agent_id: input.assignee_agent_id.clone(),
-            assignee_team_id: input.assignee_team_id,
-            assignee_group_id: input.assignee_group_id.clone(),
-            runner_selection: input.runner_selection.clone(),
-            notify_assignee: input.notify_assignee,
-        };
-        Some(
-            initial_assignment(tx, state, &project.id, &item_id, actor.id, assignment)
-                .await
-                .map_err(HttpError::internal)??,
+    Ok(Draft {
+        project,
+        role,
+        metadata,
+        dispatch: recipient.is_some_and(|r| !r.starts_with("user:")),
+        tags,
+    })
+}
+
+impl Draft {
+    pub async fn select(
+        &self,
+        tx: &mut Tx,
+        project_id: i64,
+        input: &Input,
+    ) -> Result<Option<super::automation::Selection>, FastApiError> {
+        super::automation::select(
+            tx,
+            project_id,
+            &self.project.task_provider(),
+            input,
+            self.metadata
+                .as_ref()
+                .and_then(|m| m.0.get("workflow_definition")),
         )
-    } else {
-        None
-    };
-    let item = project_issue(state, tx, &project, role, actor, &issue).await?;
-    let statuses = metadata
-        .as_ref()
-        .and_then(|m| m.0.as_object())
-        .map(super::metadata_board_statuses)
-        .unwrap_or_default();
-    let bucket = statuses
-        .iter()
-        .find(|(id, _)| id == &item.status)
-        .map(|(_, name)| name.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(&item.status);
-    let notices = participation(tx, &project, &item, actor, input, bucket).await?;
-    let value = serde_json::to_value(item).map_err(|_| FastApiError::internal())?;
-    Ok((
-        value,
-        Notices {
+        .await
+        .map_err(HttpError::internal)?
+    }
+    pub async fn publish(
+        &self,
+        state: &AppState,
+        http: &RequestHttp<'_>,
+        input: &Input,
+    ) -> Result<PageIssue, FastApiError> {
+        let project = &self.project;
+        let body = with_parent(&input.description, input.parent_id.as_deref());
+        let created = external_provider::create_issue(
+            http,
+            &state.auth.jwt_key,
+            project,
+            &input.title,
+            &body,
+            &self.tags,
+        )
+        .await?;
+        state.issue_page_cache.invalidate_project(&project.id);
+        let issue: PageIssue =
+            serde_json::from_value(created).map_err(|_| FastApiError::internal())?;
+        if issue.number() <= 0 {
+            return Err(FastApiError::internal());
+        }
+        Ok(issue)
+    }
+
+    pub async fn record(
+        self,
+        state: &AppState,
+        tx: &mut Tx,
+        actor: Arc<UserRow>,
+        input: &Input,
+        issue: PageIssue,
+    ) -> Result<super::Created, FastApiError> {
+        let Self {
+            project,
+            role,
+            metadata,
+            dispatch,
+            ..
+        } = self;
+        let key = project
+            .project_key
+            .as_deref()
+            .ok_or_else(FastApiError::internal)?;
+        let item_id = format!("{key}-{}", issue.number());
+        persist_index(tx, &project, &item_id, input, dispatch, &issue).await?;
+        let effects = if dispatch {
+            let assignment = InitialAssignment {
+                implicit_robot: false,
+                assignee_agent_id: input.assignee_agent_id.clone(),
+                assignee_team_id: input.assignee_team_id,
+                assignee_group_id: input.assignee_group_id.clone(),
+                runner_selection: input.runner_selection.clone(),
+                notify_assignee: input.notify_assignee,
+            };
+            Some(
+                initial_assignment(tx, state, &project.id, &item_id, actor.id, assignment)
+                    .await
+                    .map_err(HttpError::internal)??,
+            )
+        } else {
+            None
+        };
+        let item = project_issue(state, tx, &project, role, &actor, &issue).await?;
+        let statuses = metadata
+            .as_ref()
+            .and_then(|m| m.0.as_object())
+            .map(super::metadata_board_statuses)
+            .unwrap_or_default();
+        let bucket = statuses
+            .iter()
+            .find(|(id, _)| id == &item.status)
+            .map(|(_, name)| name.as_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&item.status);
+        let notices = participation(tx, &project, &item, &actor, input, bucket).await?;
+        let value = serde_json::to_value(item).map_err(|_| FastApiError::internal())?;
+        let notices = Notices {
             project: project.id,
             effects,
             notices,
-        },
-    ))
+        };
+        Ok(super::Created::External(value, notices, actor))
+    }
 }
 
 pub(super) async fn persist_index(

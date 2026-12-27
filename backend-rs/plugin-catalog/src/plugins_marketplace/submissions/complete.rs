@@ -98,6 +98,13 @@ async fn complete_plugin_submission(
             }
             scanning = Some(current.id);
             let staging = current.scan_report_json.0.to_value();
+            // A different device may have published during upload. Only the
+            // access endpoint can replace an existing audience and revoke installs.
+            if plugin.status == "published"
+                && (staging["firstShare"] == true || staging.get("pendingAccess").is_some())
+            {
+                return Err(super::private_install::conflict());
+            }
             let private = staging["privateFirstInstall"] == true;
             if private {
                 if staging.get("pendingAccess").is_some() {
@@ -123,7 +130,7 @@ async fn complete_plugin_submission(
             }
             let report = report(&package, &row, &staging, &security);
             if let Some(pending) = report.get("pendingAccess") {
-                super::grants::apply(tx, plugin.id, uid, pending).await?;
+                super::grants::apply(tx, &state.entity_resolvers, plugin.id, uid, pending).await?;
             } else if private && plugin.allow_copy {
                 tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin.id,)).await.map_err(db_error)?;
             }

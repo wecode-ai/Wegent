@@ -3765,14 +3765,6 @@ impl RuntimeWorkRpcHandler {
                 .contains_key(local_task_id)
     }
 
-    pub(super) async fn remove_queued_turn(
-        &self,
-        local_task_id: &str,
-    ) -> Result<bool, AppIpcError> {
-        self.remove_queued_turn_for_command(local_task_id, None)
-            .await
-    }
-
     async fn persist_removed_queued_turns(
         &self,
         mut before_entries: HashMap<String, (i64, SpawnTurnRequest)>,
@@ -3836,17 +3828,13 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    fn settle_removed_queued_tasks(
+    fn settle_removed_queued_tasks<'a>(
         &self,
         local_task_id: &str,
-        affected_tasks: &[String],
-        still_queued_or_active: &HashSet<String>,
+        idle_tasks: impl IntoIterator<Item = &'a str>,
     ) {
         let mut emitted = false;
-        for task_id in affected_tasks {
-            if still_queued_or_active.contains(task_id) {
-                continue;
-            }
+        for task_id in idle_tasks {
             let mut changed = false;
             self.store.update_task_without_snapshot(task_id, |link| {
                 let before_state = crate::runtime_work::lifecycle::native_execution_state(link);
@@ -3964,7 +3952,13 @@ impl RuntimeWorkRpcHandler {
             }
             return Err(error);
         }
-        self.settle_removed_queued_tasks(local_task_id, &affected_tasks, &still_queued_or_active);
+        self.settle_removed_queued_tasks(
+            local_task_id,
+            affected_tasks
+                .iter()
+                .map(String::as_str)
+                .filter(|id| !still_queued_or_active.contains(*id)),
+        );
         drop(_operation);
         self.wake_message_sequence(local_task_id);
         let mut first_error = None;
@@ -3990,19 +3984,70 @@ impl RuntimeWorkRpcHandler {
         Ok(true)
     }
 
-    pub(super) async fn remove_queued_turn_for_command(
+    pub(super) async fn remove_queued_event_turn(
+        &self,
+        task: &str,
+        operation: &str,
+    ) -> Result<(), AppIpcError> {
+        let guard = self.turn_queue_operation.lock().await;
+        // An event owns only its original command, never a reused delivery.
+        // The journal retains the actual subtask even if admission changed its ID.
+        let subtask = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&command_journal::key(task, operation))
+            .filter(|command| command.state == command_journal::CommandState::Queued)
+            .map(|command| command.turn.request.subtask_id.clone());
+        let Some(subtask) = subtask else {
+            return Ok(());
+        };
+        let (before, after, seq, removed, still_busy) = {
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            let queue = &mut scheduler.queued_turns;
+            let entries = queue.entries_for_task_subtask(task, &subtask);
+            let Some(seq) = entries.iter().find_map(|(_, seq, turn)| {
+                (turn.platform_command.is_none()
+                    && turn.request.extra.get("runtime_command_id")?.as_str()? == operation)
+                    .then_some(*seq)
+            }) else {
+                return Ok(());
+            };
+            let removed = queue.remove_by_seq(seq).expect("indexed event turn");
+            let after = queue.entries_for_task_subtask(task, &subtask);
+            let busy = queue.contains_task(task) || scheduler.active_task_ids.contains_key(task);
+            (entries, after, seq, removed, busy)
+        };
+        let before = before
+            .into_iter()
+            .map(|(key, seq, turn)| (key, (seq, turn)))
+            .collect();
+        if let Err(error) = self.persist_removed_queued_turns(before, after).await {
+            self.turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .queued_turns
+                .insert_with_seq(seq, removed);
+            return Err(error);
+        }
+        self.settle_removed_queued_tasks(task, (!still_busy).then_some(task));
+        drop(guard);
+        self.wake_message_sequence(task);
+        Ok(())
+    }
+
+    pub(super) async fn remove_queued_turn(
         &self,
         local_task_id: &str,
-        command_id: Option<&str>,
     ) -> Result<bool, AppIpcError> {
         let _operation = self.turn_queue_operation.lock().await;
         // Cancellation and queue-to-preparation admission share this transaction.
         // A checking turn must not repark after cancellation found no queued turn.
-        if command_id.is_none() && self.cancel_preparing_turn(local_task_id) {
+        if self.cancel_preparing_turn(local_task_id) {
             self.request_active_turn_stop(local_task_id);
         }
         let removed = self
-            .remove_queued_command_locked(local_task_id, command_id, true)
+            .remove_queued_command_locked(local_task_id, None, true)
             .await?;
         drop(_operation);
         if removed.is_some() {

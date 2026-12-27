@@ -28,6 +28,7 @@ import { issueActivityRole } from './issueActivityRole'
 import {
   IssueActivityFeed,
   IssueActivityItems,
+  isManagerDiscussionAnchor,
   issueActivitySender,
   IssueActivityThread,
   IssueActivityTimelineRows,
@@ -731,19 +732,27 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             renderComment={(card, at) => {
               const rootId = card.root.messageId
               const role = issueActivityRole(card.root)
-              if (
+              const managerEvent =
                 issueTimeline &&
                 role === 'manager' &&
-                card.root.metadata.activity_type !== 'manager_status_comment' &&
+                !isManagerDiscussionAnchor(card.root.metadata) &&
                 typeof card.root.metadata.public_execution_reply !== 'string'
-              ) {
+              const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(card))
+              const replyAction =
+                issueTimeline && (!managerEvent || (onStartHumanTaskFromReply && humanDispatch))
+                  ? {
+                      label: cardReplyLabel(card, humanDispatch),
+                      active: replyTarget?.root.messageId === rootId,
+                      onClick: () => beginReply(card),
+                    }
+                  : undefined
+              if (managerEvent) {
                 const address = messageRuntimeAddress(card.root)
                 const binding = address
                   ? taskBindings.find(
                       item => item.device_id === address.deviceId && item.task_id === address.taskId
                     )
                   : undefined
-                const canReply = humanDispatchForCard(card) && onStartHumanTaskFromReply
                 return (
                   <div
                     key={rootId}
@@ -765,48 +774,25 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     </div>
                     <div data-testid={`cloud-task-activity-replies-${rootId}`}>
                       {card.replies.map(reply =>
-                        renderActivityMessage(reply, {
-                          reply: canReply
-                            ? {
-                                label: cardReplyLabel(card),
-                                active: replyTarget?.root.messageId === rootId,
-                                onClick: () => beginReply(card),
-                              }
-                            : undefined,
-                        })
+                        renderActivityMessage(reply, { reply: replyAction })
                       )}
                     </div>
-                    <IssueTimelineActions
-                      rootId={rootId}
-                      reply={
-                        canReply
-                          ? {
-                              label: cardReplyLabel(card),
-                              active: replyTarget?.root.messageId === rootId,
-                              onClick: () => beginReply(card),
-                            }
-                          : undefined
-                      }
-                    >
+                    <IssueTimelineActions rootId={rootId} reply={replyAction}>
                       {renderCommentChildAction(card.root)}
                       {renderDelete(card.root)}
                     </IssueTimelineActions>
                   </div>
                 )
               }
-              const executions = [card.root, ...card.replies].filter(
-                message => message.sender.type === 'agent'
-              )
+              const executions = issueTimeline
+                ? undefined
+                : [card.root, ...card.replies].filter(message => message.sender.type === 'agent')
               const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
               const visibleReplyCount = (card.displayReplies ?? card.replies).length
               const rootActionsNode = issueTimeline ? (
                 <IssueTimelineActions
                   rootId={rootId}
-                  reply={{
-                    label: cardReplyLabel(card),
-                    active: replyTarget?.root.messageId === rootId,
-                    onClick: () => beginReply(card),
-                  }}
+                  reply={replyAction}
                   copy={
                     rootCopyMarkdown
                       ? {
@@ -831,14 +817,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   renderMessage={(message, isRoot) =>
                     renderActivityMessage(message, {
                       isRoot,
-                      reply:
-                        !isRoot && issueTimeline
-                          ? {
-                              label: cardReplyLabel(card),
-                              active: replyTarget?.root.messageId === rootId,
-                              onClick: () => beginReply(card),
-                            }
-                          : undefined,
+                      reply: isRoot ? undefined : replyAction,
                     })
                   }
                   rootActions={rootActionsNode}
@@ -892,15 +871,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     </>
                   }
                   events={
-                    !issueTimeline && executions.length
+                    executions?.length
                       ? executions.map(message =>
                           renderActivityMessage(message, { eventOnly: true })
                         )
                       : null
                   }
-                  eventLabel={t('workbench.task_activity_execution_count', {
-                    count: executions.length,
-                  })}
+                  eventLabel={
+                    executions?.length
+                      ? t('workbench.task_activity_execution_count', { count: executions.length })
+                      : undefined
+                  }
                   eventTestId={`task-activity-events-toggle-${rootId}`}
                 />
               )

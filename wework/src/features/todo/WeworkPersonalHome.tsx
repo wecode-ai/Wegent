@@ -41,6 +41,7 @@ import {
   setPersonalHomeScrollTop,
   usePersonalHomeIssues,
   usePersonalIssueSources,
+  type PersonalHomeActions,
   type PersonalHomeIssueOrder,
   type PersonalHomePendingItemList,
 } from '@wegent/collaboration/platform'
@@ -90,6 +91,7 @@ export function WeworkPersonalHome({
   projects,
   sources,
   draftScope = sources,
+  actions,
   createIssue,
   renderIssueDetail,
   onOpenProjectIssue,
@@ -106,6 +108,7 @@ export function WeworkPersonalHome({
   projects: CollaborationProject[]
   sources: SharedWorkspaceApi[]
   draftScope?: unknown
+  actions: PersonalHomeActions
   createIssue: ReactNode
   createdIssue?: {
     key: string
@@ -137,9 +140,7 @@ export function WeworkPersonalHome({
             taskMode
               ? '[data-testid="personal-home-task-content"]'
               : '[data-testid="collaboration-home-issue-content"]'
-          ) ??
-          region?.querySelector<HTMLElement>('[data-testid="collaboration-first-issue-create"]') ??
-          null
+          ) ?? null
         )
       },
     }),
@@ -429,6 +430,7 @@ export function WeworkPersonalHome({
           composerOpen={composerOpen}
           onToggleComposer={() => setComposerOpen(open => !open)}
           focusComposer={focusComposer}
+          actions={actions}
           createIssue={createIssue}
           setAssignedOnly={setAssignedOnly}
           setShowCompleted={setShowCompleted}

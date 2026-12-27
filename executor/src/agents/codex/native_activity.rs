@@ -28,6 +28,36 @@ pub(super) fn model_identity(response: &Value) -> (Option<String>, Option<String
     )
 }
 
+impl CodexLaunchConfig {
+    pub(super) fn resolve_turn_model(
+        &mut self,
+        process: Option<&CodexAppServerProcess>,
+        thread_id: &str,
+        response_model: Option<(Option<String>, Option<String>)>,
+    ) -> (Option<String>, Option<String>) {
+        let identity = match (response_model, process) {
+            (Some(model), _) => model,
+            (None, Some(process)) => process
+                .notifications
+                .native_activity
+                .lock()
+                .expect("native model registry lock")
+                .model_identity(thread_id),
+            (None, None) => (None, None),
+        };
+        let model = reporting_model_identity(
+            identity,
+            self.thread_model.take(),
+            self.inference_model_provider.as_deref(),
+        );
+        self.thread_model = model.0.clone();
+        self.plugins.model_supports_hosted_tools = process
+            .zip(model.0.as_deref())
+            .is_some_and(|(process, model)| process.child.supports_hosted_tools(model));
+        model
+    }
+}
+
 pub(super) fn reporting_model_identity(
     mut identity: (Option<String>, Option<String>),
     turn_model: Option<String>,

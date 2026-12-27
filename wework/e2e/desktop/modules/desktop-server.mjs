@@ -1,3 +1,4 @@
+import { ASSESSMENT_INSTRUCTIONS } from '../../../dsh/coordination-runtime/instructions.js'
 import { serveBrowserFixture } from './desktop-tool-checks.mjs'
 import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
@@ -61,6 +62,7 @@ import {
   functionCall,
   json,
   latestModelInputText,
+  modelMessageText,
   isReplyPredictionRequest,
   isReplyPredictionVisionRequest,
   localModelSwitchCommand,
@@ -2593,6 +2595,14 @@ class DesktopE2EServer {
     }
 
     if (await this.writeNativeApprovalReview(response, body, protocol)) return
+
+    // Dedicated scenario handlers get first choice. Background intake must
+    // never consume the foreground task's prompt or advance its tool stage.
+    const latest = Array.isArray(body.input) ? body.input.at(-1) : null
+    if (latest?.role === 'user' && modelMessageText(latest) === ASSESSMENT_INSTRUCTIONS) {
+      this.writeLocalAssistantMessage(response, { protocol }, 'No action taken.')
+      return
+    }
 
     if (isReplyPredictionRequest(body)) {
       this.writeLocalAssistantMessage(response, { protocol }, JSON.stringify({ suggestion: null }))

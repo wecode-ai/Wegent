@@ -1,3 +1,4 @@
+import { recordComposerDiagnostic } from '@/components/chat/composer/composerDiagnostics'
 import { bindSearch, type TabSearchInput } from './browserTabSearchInput'
 import type { ComposerExternalMentionCandidate } from '@/components/chat/composer/composerTextareaTypes'
 import type { RightWorkspacePanelProps } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
@@ -144,6 +145,12 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
     const source = Symbol()
     const channel = createTabSearchSource(
       (batchSize, query) => {
+        if (import.meta.env.VITE_WEWORK_E2E === 'true' && list) {
+          recordComposerDiagnostic('browser-search', {
+            reason: inFlight ? 'waiting' : 'admitted',
+            valueLength: query.length,
+          })
+        }
         if (inFlight) return false
         if (result?.source === source && result.query === query) return true
         const ready = sync(index, batchSize)

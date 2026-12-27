@@ -1,0 +1,292 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1520 1090" width="1520" height="1090" role="img" aria-labelledby="title desc">
+  <title id="title">WeWork collaboration network</title>
+  <desc id="desc">Members use WeWork across computers and phones, with Codex, Claude Code or Antigravity as the underlying runtime. Members can handle an issue in an AI-native workbench or delegate to a personal assistant. Project agents work on the same issue. Assistants communicate directly and connect to DingTalk, email and GitHub.</desc>
+  <defs>
+    <style>
+      text {font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",Arial,sans-serif;text-anchor:middle;fill:#202d3f;paint-order:stroke;stroke:white;stroke-width:12;stroke-linejoin:round}
+      .title {font-size:34px;font-weight:700;text-anchor:start}
+      .scope {font-size:21px;font-weight:600;fill:#576778}
+      .nodes text {font-size:23px;font-weight:600}
+      .edges text {font-size:21px;fill:#46566a}
+      .lines {stroke-linecap:round;stroke-linejoin:round;stroke-width:3;fill:none}
+      .lines .person {stroke:#647892;marker-end:url(#memberArrow)}
+      .lines .assistant {stroke:#119d87;marker-end:url(#assistantArrow)}
+      .lines .related {stroke:#2874d6;stroke-width:4;marker-start:url(#linkArrow);marker-end:url(#linkArrow)}
+      .lines .agent {stroke:#8056ba;marker-end:url(#agentArrow)}
+      .lines .data {stroke:#7e8b9f;stroke-dasharray:8 9;marker-end:url(#dataArrow)}
+      .lines .assistant.bidirectional {marker-start:url(#assistantArrow)}
+      .lines .data.bidirectional {marker-start:url(#dataArrow)}
+      .edges .assistant {fill:#087763;stroke:white;stroke-width:13}
+      .edges .related {fill:#0b5bba;stroke:white;stroke-width:13;font-weight:600}
+      .edges .agent {fill:#7244ac;stroke-width:13}
+      .caption {font-size:21px;fill:#46566a}
+      .nodes .local,.edges .local {stroke:#f4f8fd}
+    </style>
+    <g id="humanIcon" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+      <circle cy="-7" r="6"/><path d="M-12 12C-12-2 12-2 12 12"/>
+    </g>
+    <g id="asstIcon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M0-13Q2-2 13 0Q2 2 0 13Q-2 2-13 0Q-2-2 0-13Z"/><path d="M10-15V-8M6.5-11.5H13.5"/>
+    </g>
+    <g id="agentIcon" stroke-linejoin="round" fill="none" stroke="currentColor" stroke-width="2.6">
+      <path d="M0-14 13-7V7L0 14-13 7V-7ZM-13-7 0 0 13-7M0 0V14"/>
+    </g>
+    <g id="issueIcon" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+      <circle r="13"/><circle r="4" stroke="none" fill="currentColor"/>
+    </g>
+    <g id="deskIcon" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M-14-12H14V12H-14ZM-14-5H14M-5-5V12"/>
+    </g>
+    <g id="appIcon" fill="none" stroke="currentColor" stroke-width="2.4">
+      <ellipse cy="-8" rx="12" ry="5"/><path d="M-12-8V8A12 5 0 0 0 12 8V-8M-12 0A12 5 0 0 0 12 0"/>
+    </g>
+    <g id="codeIcon" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m-8-7-7 7 7 7M8-7l7 7-7 7M4-13-4 13"/>
+    </g>
+    <g id="terminalIcon" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m-13-8 8 8-8 8M0 8H13"/>
+    </g>
+    <g id="desktopIcon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-15-11H15V8H-15ZM0 8V13M-7 13H7"/>
+    </g>
+    <g id="phoneIcon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+      <rect x="-9" y="-15" width="18" height="30" rx="3"/><path d="M-2 10H2"/>
+    </g>
+    <g id="serverIcon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-14-12H14V-2H-14ZM-14 2H14V12H-14ZM-9-7H-7M-9 7H-7"/>
+    </g>
+    <g id="chatIcon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-14-12H14V8H-2L-9 14V8H-14ZM-7-5H7M-7 1H3"/>
+    </g>
+    <g id="mailIcon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M-15-10H15V10H-15ZM-15-10 0 1 15-10"/>
+    </g>
+    <g id="bookIcon" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+      <path d="M0-9Q-5-13-14-11V10Q-6 8 0 12Q6 8 14 10V-11Q6-13 0-9V12"/>
+    </g>
+    <pattern id="dot" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.35" fill="#d7e2ef"/></pattern>
+    <g id="humanNode" stroke="#1e293b" stroke-width="3" fill="white" color="#1e293b">
+      <circle r="34"/>
+      <use xlink:href="#humanIcon" transform="scale(1.51)"/>
+    </g>
+    <g id="asstNode" stroke="#008775" stroke-width="3" fill="white" color="#008775">
+      <rect x="-29" y="-29" width="58" height="58" rx="14" transform="rotate(45)"/>
+      <use xlink:href="#asstIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="agentNode" stroke="#7945b3" stroke-width="3" fill="white" color="#7945b3">
+      <path d="M0-38 33-19V19L0 38-33 19V-19Z"/>
+      <use xlink:href="#agentIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="issueNode" stroke="#1468d1" stroke-width="3" fill="white" color="white">
+      <circle r="40" fill="#1468d1"/><circle r="47" stroke-width="2" stroke="#83b8fa" fill="none"/>
+      <use xlink:href="#issueIcon" transform="scale(1.69)"/>
+    </g>
+    <g id="deskNode" stroke="#263b54" stroke-width="3" fill="white" color="#263b54">
+      <rect x="-38" y="-30" width="76" height="60" rx="7"/>
+      <use xlink:href="#deskIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="appNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#appIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="bookNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#bookIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="codeNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#codeIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="chatNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#chatIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="mailNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#mailIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="serverNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#serverIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="terminalNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#terminalIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="desktopNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#desktopIcon" transform="scale(1.36)"/>
+    </g>
+    <g id="phoneNode" stroke="#465972" stroke-width="3" fill="white" color="#465972">
+      <rect x="-33" y="-31" width="66" height="62" rx="10"/>
+      <use xlink:href="#phoneIcon" transform="scale(1.36)"/>
+    </g>
+    <marker id="memberArrow" markerUnits="userSpaceOnUse" viewBox="0 0 16 16" markerWidth="17" markerHeight="17" refX="15" refY="8" orient="auto-start-reverse">
+      <path d="M1 1 15 8 1 15 4 8Z" fill="#647892"/>
+    </marker>
+    <marker id="assistantArrow" markerUnits="userSpaceOnUse" viewBox="0 0 16 16" markerWidth="17" markerHeight="17" refX="15" refY="8" orient="auto-start-reverse">
+      <path d="M1 1 15 8 1 15 4 8Z" fill="#119d87"/>
+    </marker>
+    <marker id="linkArrow" markerUnits="userSpaceOnUse" viewBox="0 0 16 16" markerWidth="17" markerHeight="17" refX="15" refY="8" orient="auto-start-reverse">
+      <path d="M1 1 15 8 1 15 4 8Z" fill="#2874d6"/>
+    </marker>
+    <marker id="agentArrow" markerUnits="userSpaceOnUse" viewBox="0 0 16 16" markerWidth="17" markerHeight="17" refX="15" refY="8" orient="auto-start-reverse">
+      <path d="M1 1 15 8 1 15 4 8Z" fill="#8056ba"/>
+    </marker>
+    <marker id="dataArrow" markerUnits="userSpaceOnUse" viewBox="0 0 16 16" markerWidth="17" markerHeight="17" refX="15" refY="8" orient="auto-start-reverse">
+      <path d="M1 1 15 8 1 15 4 8Z" fill="#7e8b9f"/>
+    </marker>
+  </defs>
+  <g class="background">
+    <path fill="white" d="M0 0H1520V1090H0Z"/>
+    <path fill="url(#dot)" d="M16 90H1504V1074H16Z"/>
+    <path d="M32 85H1488" stroke="#dce4ef" stroke-width="2"/>
+    <g fill="#f4f8fd" stroke="#a3b4c8" stroke-dasharray="7 7" stroke-width="2">
+      <rect x="32" y="323" width="247" height="724" rx="25"/>
+      <rect x="1251" y="137" width="247" height="910" rx="25"/>
+      <rect x="308" y="590" width="880" height="457" rx="25"/>
+    </g>
+    <use xlink:href="#humanNode" transform="translate(750 45) scale(.54)"/>
+    <use xlink:href="#asstNode" transform="translate(1005 45) scale(.54)"/>
+    <use xlink:href="#agentNode" transform="translate(1235 45) scale(.54)"/>
+  </g>
+  <g class="lines">
+    <path class="person" d="M722 158H484"/>
+    <path class="person" d="M798 158H1036"/>
+    <path class="person" d="M405 158H187"/>
+    <path class="person" d="M413 182L187 359"/>
+    <path class="person" d="M102 620Q102 549 126 478"/>
+    <path class="person" d="M177 415C258 500 261 798 183 884"/>
+    <path class="assistant" d="M443 243V346"/>
+    <path class="assistant" d="M760 243V346"/>
+    <path class="assistant" d="M1077 243V346"/>
+    <path class="assistant bidirectional" d="M488 392H715"/>
+    <path class="assistant bidirectional" d="M805 392H1032"/>
+    <path class="person" d="M422 190C282 343 282 569 397 638"/>
+    <path class="assistant" d="M477 421L717 626"/>
+    <path class="assistant" d="M760 480V606"/>
+    <path class="assistant" d="M1043 421L803 626"/>
+    <path class="assistant" d="M1077 480V606"/>
+    <path class="data bidirectional" d="M1118 368L1333 244"/>
+    <path class="data" d="M1338 436L1123 400"/>
+    <path class="data" d="M1336 630Q1238 499 1115 414"/>
+    <path class="person" d="M486 662H702"/>
+    <path class="related" d="M815 662H1022"/>
+    <path class="data bidirectional" d="M443 750V877"/>
+    <path class="agent" d="M760 757V871"/>
+    <path class="agent" d="M1077 874V761"/>
+    <path class="data" d="M723 916H483"/>
+    <path class="data" d="M1114 916H1333"/>
+  </g>
+  <g class="headings">
+    <text x="42" y="57" class="title">WeWork collaboration network</text>
+    <text x="143" y="335" class="scope">Devices</text>
+    <text x="1375" y="145" class="scope">External apps</text>
+    <text x="605" y="598" class="scope">Projects</text>
+    <text x="145" y="261" class="caption">Codex · Claude Code</text>
+    <text x="145" y="292" class="caption">Antigravity</text>
+    <text x="845" y="53" class="caption">Members</text>
+    <text x="1100" y="53" class="caption">Assistants</text>
+    <text x="1350" y="53" class="caption">Project agents</text>
+  </g>
+  <g class="edges">
+    <text x="599" y="166">Assign work</text>
+    <text x="918" y="166">Invite</text>
+    <text x="296" y="166">Start task</text>
+    <text x="108" y="563" class="local">Steer tasks</text>
+    <text x="221" y="779" class="local">Delegate</text>
+    <text x="599" y="400" class="assistant">Direct contact</text>
+    <text x="918" y="400" class="assistant">Direct contact</text>
+    <text x="334" y="550">Work directly</text>
+    <text x="597" y="535" class="assistant">Handle task</text>
+    <text x="919" y="535" class="assistant">Discuss</text>
+    <text x="1239" y="520">Reviews</text>
+    <text x="594" y="670" class="local">Edit &amp; review</text>
+    <text x="918" y="670" class="related local">Cross-project</text>
+    <text x="443" y="818" class="local">Read &amp; write</text>
+    <text x="760" y="823" class="agent local">Execute</text>
+    <text x="1077" y="823" class="agent local">Deliver</text>
+  </g>
+  <g class="nodes">
+    <g transform="translate(443 158)" id="member">
+      <use xlink:href="#humanNode"/>
+      <text y="71">Project member</text>
+    </g>
+    <g transform="translate(760 158)" id="lead">
+      <use xlink:href="#humanNode"/>
+      <text y="71">Group owner</text>
+    </g>
+    <g transform="translate(1077 158)" id="partner">
+      <use xlink:href="#humanNode"/>
+      <text y="71">Teammate</text>
+    </g>
+    <g transform="translate(443 392)" id="assistant">
+      <use xlink:href="#asstNode"/>
+      <text y="75">Member’s assistant</text>
+    </g>
+    <g transform="translate(760 392)" id="chief">
+      <use xlink:href="#asstNode"/>
+      <text y="75">Owner’s assistant</text>
+    </g>
+    <g transform="translate(1077 392)" id="peer">
+      <use xlink:href="#asstNode"/>
+      <text y="75">Teammate’s assistant</text>
+    </g>
+    <g transform="translate(145 158)" id="aiTools">
+      <use xlink:href="#terminalNode"/>
+      <text y="71">WeWork</text>
+    </g>
+    <g transform="translate(145 392)" id="computer">
+      <use xlink:href="#desktopNode"/>
+      <text class="local" y="71">Computer</text>
+    </g>
+    <g transform="translate(102 654)" id="phone">
+      <use xlink:href="#phoneNode"/>
+      <text class="local" y="71">Phone</text>
+    </g>
+    <g transform="translate(145 916)" id="remote">
+      <use xlink:href="#serverNode"/>
+      <text class="local" y="71">Remote device</text>
+    </g>
+    <g transform="translate(1375 220)" id="chat">
+      <use xlink:href="#chatNode"/>
+      <text class="local" y="71">DingTalk</text>
+    </g>
+    <g transform="translate(1375 442)" id="inbox">
+      <use xlink:href="#mailNode"/>
+      <text class="local" y="71">Email</text>
+    </g>
+    <g transform="translate(1375 664)" id="git">
+      <use xlink:href="#codeNode"/>
+      <text class="local" y="71">GitHub</text>
+    </g>
+    <g transform="translate(443 662)" id="workbench">
+      <use xlink:href="#deskNode"/>
+      <text class="local" y="71">AI-native workbench</text>
+    </g>
+    <g transform="translate(760 662)" id="issue">
+      <use xlink:href="#issueNode"/>
+      <text class="local" y="84">Shared issue</text>
+    </g>
+    <g transform="translate(1077 662)" id="linked">
+      <use xlink:href="#issueNode"/>
+      <text class="local" y="84">Linked sub-issue</text>
+    </g>
+    <g transform="translate(443 916)" id="external">
+      <use xlink:href="#appNode"/>
+      <text class="local" y="71">Business systems</text>
+    </g>
+    <g transform="translate(760 916)" id="leader">
+      <use xlink:href="#agentNode"/>
+      <text class="local" y="71">Project agent</text>
+    </g>
+    <g transform="translate(1077 916)" id="other">
+      <use xlink:href="#agentNode"/>
+      <text class="local" y="71">Partner agent</text>
+    </g>
+    <g transform="translate(1375 916)" id="kb">
+      <use xlink:href="#bookNode"/>
+      <text class="local" y="71">Knowledge base</text>
+    </g>
+  </g>
+</svg>

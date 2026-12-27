@@ -16,10 +16,12 @@ export function useCreatePermanentWorktree(
       deviceId,
       sourcePath,
       name,
+      beforeRegister,
     }: {
       deviceId: string
       sourcePath: string
       name: string
+      beforeRegister?: () => Promise<void>
     }) => {
       const scope = captureOwner?.()
       if (!runtimeWorkApi) {
@@ -42,6 +44,7 @@ export function useCreatePermanentWorktree(
       if (scope && !scope.isCurrent()) return
       const workspacePath = prepared.path ?? prepared.worktree.path
       try {
+        await beforeRegister?.()
         await openStandaloneWorkspace(deviceId, workspacePath, name)
       } catch (error) {
         await runtimeWorkApi

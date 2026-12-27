@@ -52,12 +52,19 @@ pub fn runtime_origin_context(intent: &Value) -> Value {
 
 /// `_serialize_execution_intent(runtime_selection=..., origin_context=...)`
 /// over the previous attempt's stored intent.
-pub fn retry_execution_payload(intent: &Value) -> String {
-    format!(
-        "{{\"schema_version\":2,\"runtime_selection\":{},\"origin_context\":{}}}",
-        runtime_selection(intent),
-        runtime_origin_context(intent)
-    )
+pub fn retry_execution_payload(intent: &Value) -> brz_mysql::MysqlResult<String> {
+    use wegent_project_coordination::project_execution::{dispatch, progress};
+    let mut origin = runtime_origin_context(intent);
+    if let Some(fields) = origin.as_object_mut() {
+        progress::reset_output(fields);
+    }
+    let mut retry = json!({"schema_version":2,"runtime_selection":runtime_selection(intent),"origin_context":origin});
+    if intent["runtime_selection"]["executor_kind"] == "collaboration_group_dispatch"
+        && intent["dispatch_request"]["kind"] == "collaboration_group"
+    {
+        retry["dispatch_request"] = json!({"kind":"collaboration_group"});
+    }
+    dispatch::encode(&retry)
 }
 
 /// `execution_runtime_task_id`: `str(origin.comment_continue_task_id or
@@ -80,7 +87,8 @@ mod tests {
         // V1 rows stored the selection dictionary directly at the top level.
         let payload = Some(r#"{"executor_kind":"local","device_id":"device-1"}"#);
         let parsed: Value =
-            serde_json::from_str(&retry_execution_payload(&execution_intent(payload))).unwrap();
+            serde_json::from_str(&retry_execution_payload(&execution_intent(payload)).unwrap())
+                .unwrap();
         assert_eq!(
             parsed,
             json!({
@@ -117,12 +125,24 @@ mod tests {
     }
 
     #[test]
+    fn retry_drops_both_sources_of_output_before_admission() {
+        let original = json!({"runtime_selection":{},"origin_context":{
+            "dispatch_role":"member","public_output_execution_id":665,
+            "runtime_output_execution_id":665,"comment_continue_task_id":"keep"}});
+        let retry = retry_execution_payload(&original).unwrap();
+        assert_eq!(
+            execution_intent(Some(&retry))["origin_context"],
+            json!({"dispatch_role":"member","comment_continue_task_id":"keep"})
+        );
+    }
+
+    #[test]
     fn retry_payload_preserves_the_intent_shape() {
         let payload = Some(
             r#"{"schema_version":2,"runtime_selection":{"executor_kind":"local"},"origin_context":{"comment_continue_task_id":"thread-1"}}"#,
         );
         assert_eq!(
-            retry_execution_payload(&execution_intent(payload)),
+            retry_execution_payload(&execution_intent(payload)).unwrap(),
             r#"{"schema_version":2,"runtime_selection":{"executor_kind":"local"},"origin_context":{"comment_continue_task_id":"thread-1"}}"#
         );
         assert_eq!(

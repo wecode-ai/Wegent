@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer } from 'react'
 import { createAsyncResource } from '../../../packages/chat-core/src/async-resource'
+import type { CodexInlineVisualization } from '../../../packages/chat-core/src/codex-directives'
 import { mimeTypeForFileName } from '../../../packages/chat-core/src/workspace-file-types'
 import { extractMarkdownImageOccurrences } from '../../../packages/collaboration/src/markdown/assistantMarkdownImages'
 import {
@@ -34,12 +35,23 @@ export type MarkdownSection = { content: string; images?: ImageRange[] }
 
 // Keep the native parser in charge of inline formatting. Isolate standalone
 // images so one completed download doesn't reparse the rest of the message.
-export function useMarkdownSections(chunks: string[], streaming: boolean, hasDefinitions: boolean) {
+export function useMarkdownSections(
+  chunks: (string | CodexInlineVisualization)[],
+  streaming: boolean,
+  hasDefinitions: boolean
+) {
   const acquire = useMobileFilePreview()?.acquireImage
   return useMemo(() => {
     const resources = new Map<string, ImageResource>()
-    const sections: MarkdownSection[] = []
+    const sections: (MarkdownSection | { visualization: CodexInlineVisualization; key: string })[] =
+      []
+    // Completing a stream splits standalone images into new rows before the preview.
+    let visualizationIndex = 0
     for (const content of chunks) {
+      if (typeof content !== 'string') {
+        sections.push({ visualization: content, key: 'visualization-' + visualizationIndex++ })
+        continue
+      }
       if (streaming || !content.includes('![')) {
         sections.push({ content })
         continue

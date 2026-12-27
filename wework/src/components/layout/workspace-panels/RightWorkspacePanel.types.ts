@@ -139,6 +139,7 @@ export interface RightWorkspacePanelProps {
   extensionScope: WeworkWorkspaceScope
   browserStates: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>>
   browserTransferSourceLabels?: Partial<Record<RightWorkspaceBrowserTab, string>>
+  onBrowserPanelRequest?(tab: RightWorkspaceBrowserTab, visible: boolean, nativeLabel: string): void
   onBrowserStateChange: (
     tab: RightWorkspaceBrowserTab,
     update: Partial<RightWorkspaceBrowserState>
@@ -199,6 +200,7 @@ export interface RightWorkspacePanelProps {
 export interface RightWorkspaceBrowserPanelSlotProps {
   suggestTabs?: import('./workspaceBrowserSessionTypes').WorkspaceBrowserPanelProps['suggestTabs']
   closeBrowserTab(tab: RightWorkspaceBrowserTab, closedNativeLabel: string): void
+  onBrowserPanelRequest?: RightWorkspacePanelProps['onBrowserPanelRequest']
   onSelectTabIndex?(index: number | 'last'): void
   tab: RightWorkspaceBrowserTab
   active: boolean

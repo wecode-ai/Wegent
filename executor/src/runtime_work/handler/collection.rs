@@ -80,6 +80,52 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(super) async fn archive_link_from_payload(
+        &self,
+        payload: &Value,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        let Some(expected) = payload.get("confirmedArchive") else {
+            return self.task_link_from_payload(payload, false).await;
+        };
+        let missing = || AppIpcError::new("not_found", "Confirmed archive task changed");
+        let id = runtime_task_id(payload).ok_or_else(missing)?;
+        self.require_device_task_address(&id, runtime_session_id_from_payload(payload).as_deref())?;
+        if let Some(link) = self.local_task_link(&id) {
+            return Ok(link);
+        }
+        // Catalog-only conversations use their native thread ID as the task ID.
+        // Never scan the entire retained task store for each archive request.
+        if expected["threadId"].as_str() != Some(&id) || !can_search_codex_catalog(payload, None) {
+            return Err(missing());
+        }
+        self.native_archive_link(&id).await
+    }
+
+    pub(super) async fn native_archive_link(
+        &self,
+        id: &str,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        let missing = || AppIpcError::new("not_found", "Confirmed native archive task changed");
+        if !is_codex_thread_id(id) {
+            return Err(missing());
+        }
+        let response = read_codex_thread_metadata(&self.codex_app_server, id)
+            .await
+            .map_err(|_| missing())?;
+        let thread = &response["thread"];
+        if thread["id"] != id
+            || string_field(thread, "cwd").is_none()
+            || thread["archived"] == true
+            || thread["path"].as_str().is_some_and(|path| {
+                path.split(['/', '\\'])
+                    .any(|part| part == "archived_sessions")
+            })
+        {
+            return Err(missing());
+        }
+        Ok(self.link_from_thread(thread, None))
+    }
+
     pub(super) async fn task_link_from_payload(
         &self,
         payload: &Value,

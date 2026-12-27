@@ -25,6 +25,8 @@ mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
 mod oauth;
+mod personal_credentials;
+mod profiles;
 
 tokio::task_local! {
     static REQUEST_ID: Option<String>;

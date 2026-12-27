@@ -13,12 +13,14 @@ import {
 import { canPreviewSource, canSearchPreview, canSwitchPreviewMode } from '../../../preview/protocol'
 import { formatFileSize, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
+import type { MobileVisualizationLocation } from '@/services/mobileVisualization'
 import type { MobileFileStore } from '@/services/mobileFileStore'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import type { WorkspaceGitSelection } from '@/types/workspaceGit'
 import { FileDirectoryBrowser } from './FileDirectoryBrowser'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
+import { MobileVisualizationPreview } from './MobileVisualizationPreview'
 import {
   FileAction,
   FileBrowserHeader,
@@ -30,6 +32,7 @@ import {
 } from './FileBrowserChrome'
 
 export type FileLocation =
+  | MobileVisualizationLocation
   | { kind: 'directory'; target: MobileWorkspaceFileTarget; tab?: 'files' | 'recent' }
   | { kind: 'changes'; target: MobileWorkspaceFileTarget; selection?: WorkspaceGitSelection }
   | { kind: 'file'; request: MobileFileRequest }
@@ -54,7 +57,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
   return (
     <Modal
       visible
-      presentationStyle="pageSheet"
+      presentationStyle={location.kind === 'visualization' ? 'fullScreen' : 'pageSheet'}
       animationType="slide"
       allowSwipeDismissal
       onRequestClose={Platform.OS === 'ios' ? props.onClose : props.onBack}
@@ -64,7 +67,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
           <SafeAreaView
             testID="file-browser-safe-area"
             edges={
-              Platform.OS === 'ios'
+              Platform.OS === 'ios' && location.kind !== 'visualization'
                 ? ['right', 'bottom', 'left']
                 : ['top', 'right', 'bottom', 'left']
             }
@@ -76,7 +79,17 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
               },
             ]}
           >
-            {location.kind !== 'file' ? (
+            {location.kind === 'visualization' ? (
+              <>
+                <FileBrowserHeader
+                  title={location.title}
+                  path={location.path}
+                  onClose={props.onClose}
+                  actions={[]}
+                />
+                <MobileVisualizationPreview location={location} />
+              </>
+            ) : location.kind !== 'file' ? (
               <FileDirectoryBrowser
                 key={`${location.target.deviceId}:${location.target.path}`}
                 api={props.api}

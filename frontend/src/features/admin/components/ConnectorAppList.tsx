@@ -5,15 +5,13 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Cable, Loader2, Pencil, Play, Plus, Power, PowerOff, Search } from 'lucide-react'
+import { Loader2, Pencil, Play, Plus, Power, PowerOff, Search } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
+import { useConnectorScope, useCurrentConnectorScope } from '@/features/settings/useConnectorScope'
 import type {
   AdminConnectorApp,
-  AdminConnectorAppCreate,
   ConnectorAuthType,
-  ConnectorHttpToolDefinition,
-  ConnectorToolLoadingMode,
   ConnectorTransport,
   ConnectorVisibility,
 } from '@/apis/admin'
@@ -58,149 +56,28 @@ import {
   connectorOAuthErrorMessage,
 } from '@/features/settings/connectorOAuth'
 import { matchesConnectorAppQuery } from '@/features/settings/connectorAppSearch'
-
-interface ConnectorForm {
-  slug: string
-  name: string
-  description: string
-  iconUrl: string
-  enabled: boolean
-  visibility: ConnectorVisibility
-  allowedRoles: string
-  authType: ConnectorAuthType
-  oauthScope: string
-  transport: ConnectorTransport
-  mcpUrl: string
-  toolLoadingMode: ConnectorToolLoadingMode
-  keywords: string
-  providerHeaders: string
-  clearProviderHeaders: boolean
-  toolAllowlist: string
-  httpTools: string
-}
-
-const EMPTY_FORM: ConnectorForm = {
-  slug: '',
-  name: '',
-  description: '',
-  iconUrl: '',
-  enabled: true,
-  visibility: 'all',
-  allowedRoles: '',
-  authType: 'oauth2',
-  oauthScope: '',
-  transport: 'streamable-http',
-  mcpUrl: '',
-  toolLoadingMode: 'lazy',
-  keywords: '',
-  providerHeaders: '',
-  clearProviderHeaders: false,
-  toolAllowlist: '',
-  httpTools: '',
-}
-
-function lines(value: string): string[] {
-  return value
-    .split(/[\n,]/)
-    .map(item => item.trim())
-    .filter(Boolean)
-}
-
-const CONNECTOR_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]*$/
-
-function normalizeConnectorSlug(value: string): string {
-  return value.trim().toLowerCase()
-}
-
-function defaultConnectorKeywords(name: string, slug: string): string {
-  const displayName = name.trim()
-  const slugWords = normalizeConnectorSlug(slug).replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
-  return [...new Set([displayName, slugWords].filter(Boolean))].join('\n')
-}
-
-function normalizeToolLoadingMode(value?: string): ConnectorToolLoadingMode {
-  return value === 'lazy' || value === 'skill' ? 'lazy' : 'static'
-}
-
-function toolResultText(content: unknown): string | undefined {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return undefined
-  const text = content
-    .map(item => {
-      if (!item || typeof item !== 'object') return null
-      const value = (item as { text?: unknown }).text
-      return typeof value === 'string' ? value : null
-    })
-    .filter(Boolean)
-    .join('\n')
-  return text || undefined
-}
-
-function formFromApp(app: AdminConnectorApp): ConnectorForm {
-  return {
-    slug: app.slug,
-    name: app.name,
-    description: app.description,
-    iconUrl: app.icon_url ?? '',
-    enabled: app.enabled,
-    visibility: app.visibility,
-    allowedRoles: app.allowed_roles.join('\n'),
-    authType: app.auth_type,
-    oauthScope: app.oauth_scope ?? '',
-    transport: app.transport,
-    mcpUrl: app.mcp_url,
-    toolLoadingMode: normalizeToolLoadingMode(app.tool_loading_mode),
-    keywords: (app.keywords ?? []).join('\n'),
-    providerHeaders: '',
-    clearProviderHeaders: false,
-    toolAllowlist: app.tool_allowlist.join('\n'),
-    httpTools: app.http_tools.length ? JSON.stringify(app.http_tools, null, 2) : '',
-  }
-}
-
-function parseHeaders(value: string): Record<string, string> | undefined {
-  if (!value.trim()) return undefined
-  const parsed: unknown = JSON.parse(value)
-  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
-    throw new Error('provider_headers_invalid')
-  }
-  if (Object.values(parsed).some(item => typeof item !== 'string')) {
-    throw new Error('provider_headers_invalid')
-  }
-  return parsed as Record<string, string>
-}
-
-function parseHttpTools(value: string): ConnectorHttpToolDefinition[] {
-  if (!value.trim()) return []
-  const parsed: unknown = JSON.parse(value)
-  if (!Array.isArray(parsed) || parsed.some(item => !item || typeof item !== 'object')) {
-    throw new Error('http_tools_invalid')
-  }
-  return parsed as ConnectorHttpToolDefinition[]
-}
-
-function payloadFromForm(form: ConnectorForm): AdminConnectorAppCreate {
-  return {
-    slug: normalizeConnectorSlug(form.slug),
-    name: form.name.trim(),
-    description: form.description.trim(),
-    icon_url: form.iconUrl.trim() || null,
-    enabled: form.enabled,
-    visibility: form.visibility,
-    allowed_roles: lines(form.allowedRoles),
-    auth_type: form.authType,
-    oauth_scope: form.authType === 'oauth2' ? form.oauthScope.trim() || null : null,
-    transport: form.transport,
-    mcp_url: form.mcpUrl.trim(),
-    tool_loading_mode: normalizeToolLoadingMode(form.toolLoadingMode),
-    keywords: lines(form.keywords),
-    provider_headers: parseHeaders(form.providerHeaders) ?? {},
-    tool_allowlist: lines(form.toolAllowlist),
-    http_tools: parseHttpTools(form.httpTools),
-  }
-}
+import {
+  type ConnectorForm,
+  EMPTY_FORM,
+  lines,
+  CONNECTOR_SLUG_PATTERN,
+  normalizeConnectorSlug,
+  defaultConnectorKeywords,
+  toolTestResult,
+  formFromApp,
+  parseHeaders,
+  parseHttpTools,
+  payloadFromForm,
+} from './connectorAppConfig'
+import { ConnectorProfiles } from './ConnectorProfiles'
 
 export default function ConnectorAppList() {
+  const { key, scope } = useConnectorScope()
+  return <ConnectorAppCatalog key={key} scope={scope} />
+}
+
+function ConnectorAppCatalog({ scope }: { scope: unknown }) {
+  const isCurrent = useCurrentConnectorScope(scope)
   const { t } = useTranslation('admin')
   const { toast } = useToast()
   const [apps, setApps] = useState<AdminConnectorApp[]>([])
@@ -223,14 +100,19 @@ export default function ConnectorAppList() {
   const visibleApps = apps.filter(app => matchesConnectorAppQuery(app, searchQuery))
 
   const loadApps = useCallback(async () => {
+    if (!isCurrent()) return
     setLoading(true)
     try {
-      const adminApps = await adminApis.getConnectorApps()
-      setApps(adminApps)
+      const adminApps = await adminApis.getConnectorApps(true)
+      if (!isCurrent()) return
+      const editable = adminApps.filter(app => !app.managed)
+      setApps(editable)
+      if (!editable.some(app => app.enabled && app.auth_type === 'oauth2')) return
       try {
         // The user projection only drives the authorize button; a failure there
         // must not hide the catalog or reset every status to "unauthorized".
         const userApps = await adminApis.getUserConnectorApps()
+        if (!isCurrent()) return
         setConnectionStatusBySlug(
           Object.fromEntries(userApps.map(app => [app.slug, app.connection.status]))
         )
@@ -241,15 +123,16 @@ export default function ConnectorAppList() {
         // claiming every app is unauthorized.
       }
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('connector_apps.errors.load_failed'),
         description: (error as Error).message,
       })
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
-  }, [t, toast])
+  }, [isCurrent, t, toast])
 
   useEffect(() => {
     void loadApps()
@@ -274,6 +157,7 @@ export default function ConnectorAppList() {
   }
 
   const save = async () => {
+    if (!isCurrent()) return
     let httpToolsMissing = false
     try {
       httpToolsMissing = form.transport === 'http' && parseHttpTools(form.httpTools).length === 0
@@ -310,10 +194,12 @@ export default function ConnectorAppList() {
       } else {
         await adminApis.createConnectorApp(payload)
       }
+      if (!isCurrent()) return
       toast({ title: t('connector_apps.success.saved') })
       setDialogOpen(false)
       await loadApps()
     } catch (error) {
+      if (!isCurrent()) return
       const invalidHeaders = (error as Error).message === 'provider_headers_invalid'
       const invalidHttpTools = (error as Error).message === 'http_tools_invalid'
       toast({
@@ -328,28 +214,30 @@ export default function ConnectorAppList() {
         description: invalidHeaders || invalidHttpTools ? undefined : (error as Error).message,
       })
     } finally {
-      setSaving(false)
+      if (isCurrent()) setSaving(false)
     }
   }
 
   const deleteConnectorApp = async () => {
     const app = deleteTarget
-    if (!app) return
+    if (!app || !isCurrent()) return
     setDeletingAppId(app.id)
     try {
       await adminApis.deleteConnectorApp(app.id)
+      if (!isCurrent()) return
       toast({ title: t('connector_apps.success.app_deleted') })
       setDeleteTarget(null)
       setDeleteStep(null)
       await loadApps()
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('connector_apps.errors.delete_failed'),
         description: (error as Error).message,
       })
     } finally {
-      setDeletingAppId(null)
+      if (isCurrent()) setDeletingAppId(null)
     }
   }
 
@@ -365,9 +253,11 @@ export default function ConnectorAppList() {
   }
 
   const toggleAppEnabled = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setTogglingAppId(app.id)
     try {
       await adminApis.updateConnectorApp(app.id, { enabled: !app.enabled })
+      if (!isCurrent()) return
       toast({
         title: t(
           app.enabled ? 'connector_apps.success.disabled' : 'connector_apps.success.enabled'
@@ -375,6 +265,7 @@ export default function ConnectorAppList() {
       })
       await loadApps()
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t(
@@ -385,35 +276,41 @@ export default function ConnectorAppList() {
         description: (error as Error).message,
       })
     } finally {
-      setTogglingAppId(null)
+      if (isCurrent()) setTogglingAppId(null)
     }
   }
 
   const authorizeConnector = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setAuthorizingAppId(app.id)
     try {
-      await authorizeConnectorApp(app.slug)
+      await authorizeConnectorApp(app.slug, { isCurrent })
+      if (!isCurrent()) return
       toast({ title: t('connector_apps.success.authorized') })
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('connector_apps.errors.authorization_failed'),
         description: connectorOAuthErrorMessage(t, error),
       })
     } finally {
-      setAuthorizingAppId(null)
+      if (isCurrent()) setAuthorizingAppId(null)
     }
   }
 
   const discoverTools = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setDiscoveringId(app.id)
     try {
       const response = await adminApis.discoverConnectorAppTools(app.id)
+      if (!isCurrent()) return
       toast({
         title: t('connector_apps.success.discovered', { count: response.tools.length }),
         description: response.tools.map(tool => tool.raw_tool_name).join(', ') || undefined,
       })
     } catch (error) {
+      if (!isCurrent()) return
       const authRequired = error instanceof ApiError && error.status === 401
       toast({
         variant: 'destructive',
@@ -423,16 +320,18 @@ export default function ConnectorAppList() {
         description: (error as Error).message,
       })
     } finally {
-      setDiscoveringId(null)
+      if (isCurrent()) setDiscoveringId(null)
     }
   }
 
   const testTool = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setTestingId(app.id)
     let toolName = app.tool_allowlist[0] || app.http_tools[0]?.name
     try {
       if (!toolName) {
         const discovered = await adminApis.discoverConnectorAppTools(app.id)
+        if (!isCurrent()) return
         // Prefer a tool without required arguments so an empty test call can succeed
         const candidate =
           discovered.tools.find(tool => {
@@ -446,26 +345,17 @@ export default function ConnectorAppList() {
         return
       }
       const response = await adminApis.testConnectorAppTool(app.id, toolName)
-      const resultText = toolResultText(response.content)
-      // Some MCP servers report failures inside the payload instead of isError
-      const payloadFailed = (() => {
-        if (!resultText) return false
-        try {
-          const parsed = JSON.parse(resultText) as { status?: unknown }
-          return parsed?.status === 'error'
-        } catch {
-          return false
-        }
-      })()
-      const failed = response.is_error || payloadFailed
+      if (!isCurrent()) return
+      const { description, failed } = toolTestResult(response)
       toast({
         variant: failed ? 'destructive' : undefined,
         title: failed
           ? t('connector_apps.errors.test_returned_error', { name: toolName })
           : t('connector_apps.success.tested'),
-        description: resultText,
+        description,
       })
     } catch (error) {
+      if (!isCurrent()) return
       const authRequired = error instanceof ApiError && error.status === 401
       toast({
         variant: 'destructive',
@@ -475,7 +365,7 @@ export default function ConnectorAppList() {
         description: (error as Error).message,
       })
     } finally {
-      setTestingId(null)
+      if (isCurrent()) setTestingId(null)
     }
   }
 
@@ -492,16 +382,12 @@ export default function ConnectorAppList() {
         </Button>
       </div>
 
+      <ConnectorProfiles isCurrent={isCurrent} showEmpty={!loading && apps.length === 0} />
       {loading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="h-6 w-6 animate-spin text-text-muted" />
         </div>
-      ) : apps.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border py-16 text-center">
-          <Cable className="mx-auto mb-3 h-10 w-10 text-text-muted" />
-          <p className="text-sm text-text-muted">{t('connector_apps.empty')}</p>
-        </div>
-      ) : (
+      ) : apps.length === 0 ? null : (
         <div className="space-y-3">
           <div className="relative max-w-md">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />

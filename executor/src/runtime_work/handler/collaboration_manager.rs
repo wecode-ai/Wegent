@@ -333,9 +333,10 @@ pub(super) fn fresh_cloud_manager_payload(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Collaboration manager context is unavailable".to_owned())?;
+    let results = serde_json::to_string(outcomes)
+        .map_err(|error| format!("Cannot encode collaboration results: {error}"))?;
     let prompt = format!(
-        "{manager_context}\n\n<collaboration_round_results>\n上一轮任务已经全部结束。若成员取消或失败，请核对原因和已有交付并在当前 Issue 说明阻塞，不得将取消视为验收通过，也不得自动重启人工停止的任务。请结合以下结果自主安排未完成的工作。若中途确需他人决策，用 add_board_item_comment 在新讨论中以 mentions 指定用户并设置 wait_for_reply=true，推进独立工作后等待该用户回复，再从阻塞步骤接续。不要为中途提问转入 in_review。到达最终验收或完成条件时，请显式调用 update_issue_status。不要直接执行成员工作。\n\n{}\n</collaboration_round_results>",
-        serde_json::to_string_pretty(outcomes).unwrap_or_else(|_| "[]".to_owned()),
+        "{manager_context}\n\n<collaboration_round_results>\n上一轮任务已经全部结束。若成员取消或失败，请核对原因和已有交付并在当前 Issue 说明阻塞，不得将取消视为验收通过，也不得自动重启人工停止的任务。请结合以下结果自主安排未完成的工作。若中途确需他人决策，用 add_board_item_comment 在新讨论中以 mentions 指定用户并设置 wait_for_reply=true，推进独立工作后等待该用户回复，再从阻塞步骤接续。不要为中途提问转入 in_review。到达最终验收或完成条件时，请显式调用 update_issue_status。不要直接执行成员工作。\n\n{results}\n</collaboration_round_results>",
     );
     let mut request = runtime_event_request_from_link(source_link);
     request.task_id = task_id.clone();

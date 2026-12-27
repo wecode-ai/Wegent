@@ -154,14 +154,20 @@ pub(super) async fn evidence(
         return Ok(HashMap::new());
     }
     let sql = format!(
-        "SELECT e.id, JSON_OBJECT('result',e.execution_payload->>'$.assignment_result','error',e.error_message,
+        "SELECT e.id, JSON_OBJECT('result',COALESCE(r.metadata->>'$.result',e.execution_payload->>'$.assignment_result'),'error',e.error_message,
         'dispatch',e.execution_payload->>'$.origin_context.dispatch_id',
         'round',e.execution_payload->>'$.origin_context.coordination_round_id',
         'assignment',e.execution_payload->>'$.origin_context.assignment_id')
-         FROM loop_item_executions e WHERE e.cloud_project_id=? AND e.loop_item_id=? AND e.id IN ({})",
+         FROM loop_item_executions e
+         LEFT JOIN loop_items r ON r.id=CONCAT('execution-result-',e.id)
+            AND r.resource_type='execution_result' AND r.cloud_project_id=?
+            AND r.loop_item_id=?
+         WHERE e.cloud_project_id=? AND e.loop_item_id=? AND e.id IN ({})",
         ids.join(",")
     );
-    let rows: Vec<(i64, Json<Value>)> = mysql.fetch_all(sql, (project, issue)).await?;
+    let rows: Vec<(i64, Json<Value>)> = mysql
+        .fetch_all(sql, (project, issue, project, issue))
+        .await?;
     Ok(rows
         .into_iter()
         .map(|(id, Json(data))| (id, data))

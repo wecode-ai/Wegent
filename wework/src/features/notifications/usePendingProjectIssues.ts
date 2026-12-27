@@ -11,7 +11,7 @@ import {
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { ISSUE_ASSIGNMENTS_CHANGED } from '@/features/todo/issueAssignmentEvents'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
-import { useNotificationTaskSource } from './NotificationTaskSourceContext'
+import type { TaskSource } from './NotificationTaskSourceContext'
 import {
   createPendingProjectIssuesStore,
   type PendingProjectIssue,
@@ -64,9 +64,9 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
   interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
-  questionIssues: ProjectIssueKeys
+  questionIssues: ProjectIssueKeys,
+  source: TaskSource | null
 ) {
-  const source = useNotificationTaskSource()
   const local = source?.services?.projectSpaceApis?.local
   const cloud = source?.services?.projectSpaceApis?.cloud
   const userId = source?.userId
@@ -94,8 +94,9 @@ export function usePendingProjectIssues(
   const runningIssues = source?.runningProjectIssues ?? EMPTY_ISSUE_KEYS
   const { isDismissed, history } = interactions
   const candidates = useMemo(() => {
-    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
     const rows: PendingProjectIssueWithAge[] = []
+    if (!snapshot.items.length) return rows
+    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
     for (const row of snapshot.items) {
       if (
         !issueAwaitsUser(row.item, row.userId) ||

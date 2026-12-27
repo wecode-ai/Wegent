@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, rename, rm } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { readRawRequestBody } from '../modules/response-protocol.mjs'
@@ -897,10 +897,10 @@ export function createDesktopScenario({
 
       const gitDir = join(workspacePath, '.git')
       const hiddenGitDir = join(workspacePath, '.git.e2e-hidden')
-      let gitHidden = false
+      await rename(gitDir, hiddenGitDir)
       try {
-        await rename(gitDir, hiddenGitDir)
-        gitHidden = true
+        // A missing marker lets Git discover the enclosing checkout and create a real worktree there.
+        await writeFile(gitDir, 'gitdir: .git.e2e-missing\n', { flag: 'wx' })
         await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
           timeoutMs: uiTimeoutMs,
         })
@@ -927,10 +927,8 @@ export function createDesktopScenario({
         )
         assert.notEqual(restoredRetryImage.src, initialRetryImage.src)
       } finally {
-        if (gitHidden) {
-          await rename(hiddenGitDir, gitDir)
-          gitHidden = false
-        }
+        await rm(gitDir, { force: true })
+        await rename(hiddenGitDir, gitDir)
       }
 
       // Retry sending directly from the restored composer without re-attaching or re-typing.

@@ -1564,6 +1564,32 @@ async function verifyScopedBrowserTab(
   const initial = await run('browser_tabs')
   const foreground = initial.tabs.find(tab => tab.active)
   assert.ok(foreground?.documentId, 'Expected a foreground document before opening a temporary tab')
+
+  // Opening the same URL must reveal the retained page even when no navigation is needed.
+  const shell = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+  await run('browser_hide_panel', { tabId: foreground.tabId })
+  await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
+  await waitForValue(
+    () => run('browser_tab', { tabId: foreground.tabId }),
+    tab => tab.visible === false,
+    'The retained browser guest did not become hidden',
+    timeoutMs
+  )
+  await run('browser_open', { url: fixtureUrl })
+  await control.command('waitFor', `${shell}[aria-hidden="false"][data-panel-settled="true"]`, {
+    timeoutMs,
+  })
+  const reopened = await waitForValue(
+    () => run('browser_tabs'),
+    state => state.tabs.some(tab => tab.active && tab.visible),
+    'Opening the retained page did not reveal the browser',
+    timeoutMs
+  )
+  assert.equal(reopened.tabs.length, initial.tabs.length)
+  const shown = reopened.tabs.find(tab => tab.active)
+  assert.equal(shown.tabId, foreground.tabId)
+  assert.equal(shown.documentId, foreground.documentId)
+
   const second = await run('browser_new_tab', {
     url: fixtureUrl + '?captions',
     background: true,

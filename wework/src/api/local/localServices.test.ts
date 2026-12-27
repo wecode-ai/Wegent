@@ -5949,6 +5949,56 @@ describe('createLocalAppServices', () => {
     })
   })
 
+  test('supervisor configuration cannot follow a device change during model preparation', async () => {
+    let device = 'device-1'
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createRuntimeWorkApiFromIpc(request, async () => device, {
+      prepareLocalModelCatalog: async () => {
+        device = 'device-2'
+      },
+    })
+    await expect(
+      api.setRuntimeSupervisor(
+        {
+          address: { deviceId: 'device-1', taskId: 'task-1' },
+          mode: 'suggest',
+          intervalSeconds: 60,
+          modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' },
+        },
+        async () => {}
+      )
+    ).rejects.toThrow('Supervisor device changed')
+    expect(request.mock.calls.some(([method]) => method === 'runtime.tasks.supervisor.set')).toBe(
+      false
+    )
+  })
+
+  test('rechecks project ownership after model preparation even on the same executor', async () => {
+    let current = 'initial'
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-1', {
+      prepareLocalModelCatalog: async () => {
+        current = 'changed'
+      },
+    })
+    await expect(
+      api.setRuntimeSupervisor(
+        {
+          address: { deviceId: 'device-1', taskId: 'task-1' },
+          mode: 'suggest',
+          intervalSeconds: 60,
+          modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' },
+        },
+        async () => {
+          if (current !== 'initial') throw new Error('Project changed')
+        }
+      )
+    ).rejects.toThrow('Project changed')
+    expect(request.mock.calls.some(([method]) => method === 'runtime.tasks.supervisor.set')).toBe(
+      false
+    )
+  })
+
   test('normalizes local task supervisor requests before IPC', async () => {
     const request = vi.fn().mockResolvedValue({
       accepted: true,
@@ -6768,6 +6818,7 @@ describe('runtime project response identities', () => {
     const result = await services.runtimeWorkApi!.listRuntimeWork()
     expect(result.projects).toHaveLength(2)
     expect(result.projects[0].project.id).not.toBe(result.projects[1].project.id)
+    expect(result.projects[0].deviceWorkspaces[0].deviceName).toBeNull()
     expect(result.projects.map(item => item.project.stateDeviceId)).toEqual([
       'local-device',
       'local-device',
@@ -6808,6 +6859,7 @@ describe('runtime project response identities', () => {
     expect(result.projects[0].project.stateDeviceId).toBe('viewer')
     expect(result.projects[0].deviceWorkspaces[0]).toMatchObject({
       deviceId: 'remote-device',
+      deviceName: null,
       remoteHostId: 'remote-device',
       available: false,
     })

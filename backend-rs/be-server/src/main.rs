@@ -29,7 +29,9 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
         return wegent_backend_rs::migrations::database_command(&command).await;
     }
     let config = HybridConfig::from_env()?;
-    let state = Arc::new(build_prepared_app_state().await?);
+    let mut state = build_prepared_app_state().await?;
+    state.public_feedback_channel = true;
+    let state = Arc::new(state);
     use wegent_backend_rs::dingtalk_chatbot_runtime::{DefaultStaffMapper, serve_with_dingtalk};
     let application = Application::build(Arc::clone(&state))
         .await?

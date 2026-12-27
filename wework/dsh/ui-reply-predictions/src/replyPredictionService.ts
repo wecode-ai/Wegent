@@ -26,34 +26,43 @@ export interface ReplyPredictionResult {
 
 export function runtimeReplyPredictionSource(
   address: RuntimeTaskAddress | null | undefined,
-  lifecycle: RuntimeTaskLifecycleSnapshot | null | undefined
+  lifecycle: RuntimeTaskLifecycleSnapshot | null | undefined,
+  previous?: ReplyPredictionSource | null
 ): ReplyPredictionSource | null {
   if (!address) return null
-  const resolvedAddress = {
-    ...address,
-    workspacePath: address.workspacePath || lifecycle?.task?.workspacePath,
-    workspaceKind: address.workspaceKind ?? lifecycle?.task?.workspaceKind,
-  }
+  const workspacePath = address.workspacePath || lifecycle?.task?.workspacePath
+  const workspaceKind = address.workspaceKind ?? lifecycle?.task?.workspaceKind
   const latestTurnId = lifecycle?.turn.latestId
-  const workspaceBacked = resolvedAddress.workspaceKind !== 'chat' && !address.projectSession
-  if (
-    !address?.deviceId ||
-    !address.taskId ||
-    !latestTurnId ||
-    (workspaceBacked && !resolvedAddress.workspacePath)
-  )
+  const workspaceBacked = workspaceKind !== 'chat' && !address.projectSession
+  if (!address.deviceId || !address.taskId || !latestTurnId || (workspaceBacked && !workspacePath))
     return null
+  const busy = Boolean(lifecycle.derived.isBusy || lifecycle.interactionStatus)
+  // A turn start and response.created can publish successive snapshots. Busy
+  // scopes invalidate candidates and only need model options once they settle.
+  const modelSelection = busy ? undefined : lifecycle.task?.modelSelection
+  if (
+    previous &&
+    previous.latestTurnId === latestTurnId &&
+    previous.busy === busy &&
+    previous.modelSelection === modelSelection &&
+    previous.address.deviceId === address.deviceId &&
+    previous.address.taskId === address.taskId &&
+    previous.address.projectSession === address.projectSession &&
+    previous.address.workspaceKind === workspaceKind &&
+    previous.address.workspacePath === workspacePath
+  )
+    return previous
   return {
     scope: JSON.stringify([
       address.deviceId,
       address.taskId,
-      workspaceBacked ? resolvedAddress.workspacePath : null,
+      workspaceBacked ? workspacePath : null,
     ]),
     revision: latestTurnId,
     latestTurnId,
-    busy: Boolean(lifecycle?.derived.isBusy || lifecycle?.interactionStatus),
-    address: resolvedAddress,
-    modelSelection: lifecycle?.task?.modelSelection,
+    busy,
+    address: { ...address, workspacePath, workspaceKind },
+    modelSelection,
   }
 }
 
