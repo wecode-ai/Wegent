@@ -71,7 +71,6 @@ export function runtimeTaskForkModelOptions(
     },
   }
 }
-export const MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS = 'pl-2'
 export const CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR = [
   'a',
   'button',

@@ -234,6 +234,35 @@ export async function verifyEmptyConversationFind(control, composerSelector, res
   assert.equal(await control.command('getValue', composerSelector), draft)
 }
 
+async function assertCollapsedConversationToolbar(control) {
+  const header = '[data-testid="workbench-main-header"]:not([inert] *, [aria-hidden="true"] *)'
+  const buttons = [
+    'expand-sidebar-button',
+    'conversation-project-button',
+    'toggle-bottom-workspace-panel-button',
+    'toggle-right-workspace-panel-button',
+  ]
+  const selectors = [header]
+  for (const id of buttons) {
+    const button = `${header} [data-testid="${id}"]`
+    selectors.push(button, `${button} svg`)
+  }
+  const boxes = JSON.parse(await control.command('getElementMetrics', selectors.join(', ')))
+  assert.equal(boxes.length, selectors.length, 'Expected a single collapsed project toolbar')
+  const [bar, expand, expandIcon, folder, folderIcon, bottom, bottomIcon, right, rightIcon] = boxes
+  for (const target of [expand, folder, bottom, right]) {
+    assert.equal(target.width, 28, 'Toolbar buttons must be 28px wide')
+    assert.equal(target.height, 28, 'Toolbar buttons must be 28px tall')
+  }
+  assert.equal(expandIcon.left - bar.left, 12, 'Inset the expand icon by 12px')
+  assert.equal(folder.left - expand.right, 4, 'Separate navigation and project targets by 4px')
+  assert.equal(folderIcon.left - expandIcon.right, 16, 'Keep 16px between the two leading icons')
+  assert.equal(folderIcon.left - bar.left, 44, 'Align the folder on the second icon column')
+  assert.equal(right.left - bottom.right, 4, 'Separate panel toggles by 4px')
+  assert.equal(rightIcon.left - bottomIcon.right, 16, 'Keep 16px between peer icons')
+  assert.equal(bar.right - rightIcon.right, 12, 'Inset the last panel icon by 12px')
+}
+
 export async function verifyConversationShortcuts(control, composerSelector, searchQuery) {
   const originalDraft = await control.command('getValue', composerSelector)
   await control.command('fill', composerSelector, { value: DRAFT })
@@ -244,8 +273,10 @@ export async function verifyConversationShortcuts(control, composerSelector, sea
   const restoredSidebar = collapsed ? 'expand-sidebar-button' : 'collapse-sidebar-button'
   await control.command('nativePress', composerSelector, { key: `${PRIMARY}+B` })
   await control.command('waitFor', `[data-testid="${toggledSidebar}"]`)
+  if (!collapsed) await assertCollapsedConversationToolbar(control)
   await control.command('nativePress', composerSelector, { key: `${PRIMARY}+B` })
   await control.command('waitFor', `[data-testid="${restoredSidebar}"]`)
+  if (collapsed) await assertCollapsedConversationToolbar(control)
 
   await control.command('nativePress', composerSelector, { key: 'Control+Shift+M' })
   await control.command('waitFor', '[data-testid="model-selector-menu"]')

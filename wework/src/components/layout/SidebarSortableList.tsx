@@ -19,7 +19,6 @@ interface SidebarSortableListProps<T> {
   getExternalDragData?(item: T): WorkbenchSidebarPaneDragData
   renderItem(item: T): ReactNode
   onMove(item: T, beforeItem: T | null): Promise<void>
-  className?: string
   testId: string
   handleTestIdPrefix?: string
   accessibleLabel: string
@@ -50,7 +49,6 @@ export function SidebarSortableList<T>({
   getExternalDragData,
   renderItem,
   onMove,
-  className,
   testId,
   handleTestIdPrefix = testId,
   accessibleLabel,
@@ -97,7 +95,6 @@ export function SidebarSortableList<T>({
       autoScroll={!getExternalDragData}
       aria-label={accessibleLabel}
       data-testid={testId}
-      className={className}
       canStartPointer={(event, key) => {
         if (!event.isPrimary || event.button !== 0 || !isSidebarDragActivatorTarget(event.target))
           return false
