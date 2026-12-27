@@ -58,12 +58,14 @@ export interface MobileRuntimeState {
   beforeCursor: string | null
   loadingMoreMessagesBefore: boolean
   refreshing: boolean
+  refreshingConversation: boolean
   sending: boolean
   running: boolean
   stopping: boolean
   error: string | null
   connectionError: string | null
   refresh: () => Promise<void>
+  refreshConversation: () => Promise<void>
   loadMoreMessagesBefore: () => Promise<void>
   openConversation: (item: ConversationItem) => Promise<void>
   startNewConversation: (workspace?: RuntimeDeviceWorkspace) => void

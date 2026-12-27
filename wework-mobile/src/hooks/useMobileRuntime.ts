@@ -23,7 +23,6 @@ import {
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
 import {
   allWorkspaces,
-  flattenConversations,
   indexConversations,
   mergeRuntimeWorkForDevices,
   projectConversationStatus,
@@ -141,6 +140,8 @@ export function useMobileRuntime(
   const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
   const stopRequestsRef = useRef(new Set<string>())
 
+  const tasksRef = useRef(tasks)
+  tasksRef.current = tasks
   const transcriptRetry = useRef<(address: RuntimeTaskAddress) => Promise<unknown>>(async () => {})
   const reportTranscriptFailure = useCallback(
     (
@@ -150,10 +151,7 @@ export function useMobileRuntime(
       retry?: () => Promise<unknown>
     ) => {
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
-      const title =
-        flattenConversations(workRef.current).find(
-          item => runtimeTaskKey(item.address) === runtimeTaskKey(address)
-        )?.title ?? '历史消息'
+      const title = tasksRef.current.get(runtimeTaskKey(address))?.title ?? '历史消息'
       reportFailure({
         id: `transcript${page ? '-older' : ''}:${runtimeTaskKey(address)}`,
         label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${page ? ' · 更早消息' : ''}`,
@@ -164,7 +162,6 @@ export function useMobileRuntime(
     },
     [local, reportFailure]
   )
-
   const currentTaskRunning = currentAddress
     ? projectedRuntimeTaskRunning(currentTask, taskRunningByKey.get(runtimeTaskKey(currentAddress)))
     : false
@@ -219,6 +216,8 @@ export function useMobileRuntime(
     dispatchToAddress,
     readMessages,
     reloadTranscript,
+    refreshConversation,
+    refreshingConversation,
     loadMoreMessagesBefore,
     retainDevices: retainTranscriptDevices,
   } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript)
@@ -323,9 +322,9 @@ export function useMobileRuntime(
           })
         },
         () =>
-          void reloadTranscript(address, stream.isAppDevice(address.deviceId)).catch(
-            readFailureRecorded
-          ),
+          void reloadTranscript(address, {
+            afterPending: stream.isAppDevice(address.deviceId),
+          }).catch(readFailureRecorded),
         { waitForConnection }
       )
       if (!sameRuntimeAddress(currentAddressRef.current, address)) {
@@ -968,6 +967,8 @@ export function useMobileRuntime(
     error,
     connectionError,
     refresh,
+    refreshConversation,
+    refreshingConversation,
     loadMoreMessagesBefore,
     openConversation,
     startNewConversation,

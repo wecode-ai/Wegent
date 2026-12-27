@@ -118,6 +118,13 @@ export function describeMobileError(
   copyMessage = false
 ): MobileErrorPresentation {
   const raw = errorText(cause).trim()
+  if (/^(?:remote_control_disabled\b|Remote control is disabled for this app device$)/i.test(raw)) {
+    return {
+      title: contextTitle ?? '电脑拒绝了远程访问',
+      message: '请在任务所在电脑的 Wework 设置中确认已开启“允许远程访问本机任务”，然后重试。',
+      details: redactErrorDetails(raw),
+    }
+  }
   const parsed = parseChatError(raw)
   const [title, guidance] = parsed.gitFailure
     ? ['无法访问 Git 仓库', '请检查仓库地址和 Git 账号权限。']

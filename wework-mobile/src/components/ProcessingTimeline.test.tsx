@@ -168,6 +168,13 @@ describe('ProcessingTimeline file preview entry points', () => {
 
   it('opens generated workspace images using their own device and workspace', async () => {
     const openAttachment = vi.fn()
+    const release = vi.fn()
+    const invalidate = vi.fn()
+    const acquireImage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Remote control is disabled for this app device'))
+      .mockResolvedValueOnce({ document: { uri: 'file:///old.webp' }, release, invalidate })
+      .mockResolvedValueOnce({ document: { uri: 'file:///image.webp' }, release, invalidate })
     await render(
       [
         tool({
@@ -186,9 +193,20 @@ describe('ProcessingTimeline file preview entry points', () => {
           },
         }),
       ],
-      { target: null, openAttachment }
+      { target: null, openAttachment, acquireImage }
     )
+    const retry = () => button('generated-image-error-read-retry').props.onPress()
+    expect(acquireImage).toHaveBeenCalledOnce()
+    await act(retry)
+    const image = () => renderer.root.findByProps({ testID: 'generated-image' })
+    expect(image().props.source.uri).toBe('file:///old.webp')
+    await act(() => image().props.onError({ nativeEvent: { error: 'decode failed' } }))
+    await act(retry)
+    expect(invalidate).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    expect(image().props.source.uri).toBe('file:///image.webp')
     await act(() => button('generated-image-preview-read').props.onPress())
+    expect(openAttachment).toHaveBeenCalledWith(acquireImage.mock.calls[0]![0])
     expect(openAttachment).toHaveBeenCalledWith(
       expect.objectContaining({
         mime_type: 'image/webp',

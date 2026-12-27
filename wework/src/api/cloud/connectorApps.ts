@@ -24,6 +24,8 @@ export interface WegentConnectorConnection {
 }
 
 export interface WegentConnectorApp {
+  credential_fields?: { key: string; label: string; secret: boolean }[]
+  credential_revision?: string
   oauth_resource_sha256?: string
   id: number
   slug: string
@@ -33,6 +35,15 @@ export interface WegentConnectorApp {
   auth_type: 'none' | 'bearer' | 'oauth2'
   tool_loading_mode: 'static' | 'lazy'
   connection: WegentConnectorConnection
+}
+
+export function hasPersonalCredentials(app: WegentConnectorApp): app is WegentConnectorApp & {
+  credential_revision: string
+  credential_fields: NonNullable<WegentConnectorApp['credential_fields']>
+} {
+  return (
+    app.auth_type === 'bearer' && Boolean(app.credential_fields?.length && app.credential_revision)
+  )
 }
 
 export interface WegentInstalledConnectorTool {
@@ -114,21 +125,33 @@ export function connectorAuthorizationErrorMessage(
 
 export const CONNECTOR_AUTHORIZATION_CHANGED_EVENT = 'wegent:connector-authorization-changed'
 
+// Announce only callable slugs, after the current executor has accepted a publication.
+export const CONNECTOR_TOOLS_READY_EVENT = 'wegent:connector-tools-ready'
+
+export interface ConnectorToolsReady {
+  scope?: string
+  has: (slug: string) => boolean
+}
+
 export interface ConnectorAuthorizationChange {
   slug?: string
   sync?: Promise<boolean>
 }
 
 export function notifyConnectorAuthorizationChanged(slug?: string) {
+  // A read started before the mutation cannot acknowledge it.
+  if (slug) scopedReads.delete(slug)
+  else scopedReads.clear()
   const detail: ConnectorAuthorizationChange = { slug }
   window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, { detail }))
   return detail.sync
 }
 
-function client(apiBaseUrl: string, token: string) {
+function client(apiBaseUrl: string, token: string, sensitive = false) {
   return createHttpClient({
     baseUrl: apiBaseUrl,
     getToken: () => token,
+    sensitive,
     redirectOnUnauthorized: false,
   })
 }
@@ -158,16 +181,38 @@ export function registerPersonalMcp(
   )
 }
 
+// Settings and the runtime bridge react to the same change. Share only an
+// in-flight read of the same account and app. Caller-owned aborts stay private.
+const scopedReads = new Map<
+  string,
+  {
+    apiBaseUrl: string
+    token: string
+    request: Promise<WegentConnectorApp[]>
+  }
+>()
+
 export function listWegentConnectorApps(
   apiBaseUrl: string,
   token: string,
   signal?: AbortSignal,
   slug?: string
 ): Promise<WegentConnectorApp[]> {
-  return client(apiBaseUrl, token).get<WegentConnectorApp[]>('/connector-apps', {
-    signal,
-    headers: slug ? { 'X-Connector-App': slug } : undefined,
+  const read = () =>
+    client(apiBaseUrl, token).get<WegentConnectorApp[]>('/connector-apps', {
+      signal,
+      headers: slug ? { 'X-Connector-App': slug } : undefined,
+    })
+  if (!slug || signal) return read()
+  const pending = scopedReads.get(slug)
+  if (pending?.apiBaseUrl === apiBaseUrl && pending.token === token) return pending.request
+  // Match the local publication queue budget without blocking unrelated reads.
+  if (!pending && scopedReads.size >= 32) return read()
+  const request = read().finally(() => {
+    if (scopedReads.get(slug)?.request === request) scopedReads.delete(slug)
   })
+  scopedReads.set(slug, { apiBaseUrl, token, request })
+  return request
 }
 
 /** Discover only the selected application's tools. Never expose the runtime
@@ -259,6 +304,24 @@ export function pollConnectorOAuthSession(
   )
 }
 
+export function saveWegentConnectorCredentials(
+  apiBaseUrl: string,
+  token: string,
+  slug: string,
+  revision: string,
+  fields: Record<string, string>
+) {
+  return client(apiBaseUrl, token, true).requestJson<WegentConnectorConnection>(
+    `/connector-apps/${encodeURIComponent(slug)}/credentials`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ fields, revision }),
+      cache: 'no-store',
+      redirect: 'error',
+    }
+  )
+}
+
 export function disconnectWegentConnector(
   apiBaseUrl: string,
   token: string,
@@ -291,11 +354,12 @@ export async function waitForConnectorToolCatalog(
   apiBaseUrl: string,
   token: string,
   slug: string,
-  options: { timeoutMs?: number; intervalMs?: number } = {}
+  options: { timeoutMs?: number; intervalMs?: number; isCurrent?: () => boolean } = {}
 ): Promise<boolean> {
   const deadline = Date.now() + (options.timeoutMs ?? 20_000)
   const intervalMs = options.intervalMs ?? 500
   for (;;) {
+    if (options.isCurrent?.() === false) return false
     try {
       const catalog = await listWegentInstalledConnectorApps(apiBaseUrl, token, {
         slug,

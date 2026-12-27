@@ -3,6 +3,17 @@ import { parseChatError } from '../../../packages/chat-core/src/chat-error'
 import { describeMobileError, redactErrorDetails } from './errorPresentation'
 
 describe('mobile error copy follows PC classification', () => {
+  it.each(['Remote control is disabled for this app device', 'remote_control_disabled: denied'])(
+    'keeps remote access guidance local to the failed preview for %s',
+    raw => {
+      expect(describeMobileError(new Error(raw), '无法加载生成图片')).toEqual({
+        title: '无法加载生成图片',
+        message: expect.stringContaining('允许远程访问本机任务'),
+        details: raw,
+      })
+    }
+  )
+
   it('presents the reported model proxy failure without dumping transport details', () => {
     const raw =
       'unexpected status 502 Bad Gateway: {"detail":"Local model proxy request failed: error sending request for url (https://preview.example/api/runtime-work/llm-responses-proxy/responses)"}, url: http://127.0.0.1:60429/v1/codex-router/responses'

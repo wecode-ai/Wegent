@@ -73,7 +73,11 @@ The device strip shows online devices by default and scrolls horizontally on its
 
 Projects with the same name remain separate for each device and workspace. Gray text beside a project comes from its actual workspace label or directory name. Tap the project name to expand its conversations, or the compose icon on the right to start a conversation in that workspace.
 
+<a id="mobile-conversation-refresh"></a>
+
 ## Start or continue a conversation
+
+Scroll toward the top of an existing conversation to load older messages. Once at the top, pull down and release to refresh the latest messages in that conversation. You can keep reading while it refreshes.
 
 Tap **Ask Wework (向 Wework 提问)** at the bottom of the home screen to open a new conversation. Once the page transition finishes and the composer is available, it receives focus and opens the keyboard so you can type immediately. Choose a device and project above the composer. After selecting a workspace, you can use the existing workspace or create a Git worktree. Starting a conversation requires an online device in the current scope that supports task creation.
 

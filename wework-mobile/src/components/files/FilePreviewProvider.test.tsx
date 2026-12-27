@@ -11,9 +11,15 @@ import { FilePreviewProvider } from './FilePreviewProvider'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './FilePreviewContext'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const store = vi.hoisted(() => ({ dispose: vi.fn(), invalidate: vi.fn(), retain: vi.fn() }))
+const store = vi.hoisted(() => ({
+  acquire: vi.fn(),
+  dispose: vi.fn(),
+  invalidate: vi.fn(),
+  retain: vi.fn(),
+}))
 vi.mock('@/services/mobileFileStore', () => ({
   MobileFileStore: class {
+    acquire = store.acquire
     dispose = store.dispose
     invalidate = store.invalidate
     retain = store.retain
@@ -47,7 +53,10 @@ describe('FilePreviewProvider', () => {
   let actions: MobileFilePreviewActions
   const mounted = vi.fn()
   const unmounted = vi.fn()
-  let api: { listWorkspaceDirectory: ReturnType<typeof vi.fn> }
+  let api: {
+    listWorkspaceDirectory: ReturnType<typeof vi.fn>
+    resolveFileDeviceId: ReturnType<typeof vi.fn>
+  }
   function Chat() {
     actions = useMobileFilePreview()!
     useEffect(() => {
@@ -73,7 +82,10 @@ describe('FilePreviewProvider', () => {
   const modal = () => renderer.root.findByType('FileBrowserModal' as never)
   beforeEach(async () => {
     vi.clearAllMocks()
-    api = { listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }) }
+    api = {
+      listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }),
+      resolveFileDeviceId: vi.fn(),
+    }
     await act(() => {
       renderer = create(tree())
     })
@@ -89,6 +101,39 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.update(tree({ ...target, taskId: 'another-task' })))
     expect(actions).not.toBe(initial)
     expect(actions.target?.taskId).toBe('another-task')
+  })
+
+  it('shares the scoped image request between the inline preview and full screen without listing files', async () => {
+    const attachment = {
+      id: 1,
+      filename: 'generated.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: {
+        device_id: 'electron-a',
+        workspace_path: '/repo',
+        path: 'outputs/generated-images/icon.png',
+      },
+    }
+    api.resolveFileDeviceId.mockReturnValue(target.deviceId)
+    store.acquire.mockResolvedValueOnce({
+      document: { mimeType: 'image/png', size: 3 },
+      release: vi.fn(),
+    })
+    const lease = await actions.acquireImage(attachment, new AbortController().signal)
+    expect(api.resolveFileDeviceId).toHaveBeenCalledWith('electron-a', target.deviceId)
+    const scoped = { kind: 'workspace', target, path: '/repo/outputs/generated-images/icon.png' }
+    expect(store.acquire).toHaveBeenCalledExactlyOnceWith(
+      scoped,
+      expect.objectContaining({ complete: true })
+    )
+    await act(() => actions.openAttachment(attachment))
+    expect(modal().props.location.request).toEqual(scoped)
+    expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
+    lease.release()
   })
 
   it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {

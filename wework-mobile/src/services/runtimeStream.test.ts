@@ -7,6 +7,7 @@ import * as transcriptBinding from '../../modules/wework-transcript'
 import { createPredictionCache, createReplyPredictions } from './replyPredictions'
 import { RuntimeStream } from './runtimeStream'
 import { RuntimeApi } from './runtimeApi'
+import { workspaceAttachmentRequest } from '@/domain/mobileFiles'
 import { TRANSCRIPT_ACK_TIMEOUT_MS } from './mobileTranscriptTransfer'
 import { loadMobileWorkspaceChanges } from './mobileWorkspaceGit'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
@@ -618,6 +619,88 @@ describe('RuntimeStream', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('reads a generated image by its App execution target and task, never by generic remote control', async () => {
+    const devices: DeviceInfo[] = [1, 2].map(id => ({
+      id,
+      name: 'Computer',
+      device_type: 'app',
+      bind_shell: 'claudecode',
+      status: 'online',
+      device_id: `record-${id}`,
+      app_device_id: `electron-${id}`,
+      execution_target_id: `app-record-${id}`,
+      runtime_instance_id: `installation-${id}`,
+    }))
+    const stream = await createStream(config, () => devices)
+    const api = new RuntimeApi(config, undefined, undefined, stream)
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const target = { deviceId: 'app-record-1', taskId: 'task', path: '/worktree' }
+    const ref = {
+      device_id: 'electron-1',
+      workspace_path: '/worktree',
+      path: 'outputs/generated-images/icon.png',
+    }
+    const resolve = (id: string) =>
+      workspaceAttachmentRequest(ref, api.resolveFileDeviceId(id, target.deviceId), target)
+    const image = resolve(ref.device_id)
+    expect(image).toMatchObject({ kind: 'workspace', target })
+    expect(resolve('electron-2')).toEqual({
+      kind: 'workspace',
+      target: { deviceId: 'app-record-2', path: '/worktree' },
+      path: '/worktree/outputs/generated-images/icon.png',
+    })
+    if (image.kind !== 'workspace') throw new Error('Missing generated image')
+    const read = () =>
+      api.readWorkspaceFileChunk(
+        image.target.deviceId,
+        image.path,
+        0,
+        image.target.path,
+        image.target.taskId
+      )
+    emit.mockImplementationOnce((_name, _payload, ack) =>
+      ack({
+        ok: true,
+        result: {
+          success: true,
+          stdout: {
+            name: 'icon.png',
+            path: image.path,
+            size: 3,
+            offset: 0,
+            eof: true,
+            content_base64: 'YWJj',
+          },
+        },
+      })
+    )
+    await expect(read()).resolves.toMatchObject({ contentBase64: 'YWJj' })
+    expect(emit.mock.calls[0]![1]).toMatchObject({
+      method: 'runtime.workspace.read',
+      device_id: 'app-record-1',
+      params: {
+        root: '/worktree',
+        path: '/worktree/outputs/generated-images',
+        taskId: 'task',
+        commandKey: 'workspace_read_file_chunk',
+        args: ['icon.png', '0'],
+      },
+    })
+    emit.mockImplementationOnce((_name, _payload, ack) =>
+      ack({
+        ok: false,
+        error: {
+          code: 'remote_control_disabled',
+          message: 'Remote control is disabled for this app device',
+        },
+      })
+    )
+    await expect(read()).rejects.toMatchObject({ code: 'remote_control_disabled' })
+    expect(emit).toHaveBeenCalledTimes(2)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('loads transcripts through the Wework runtime request protocol', async () => {
     emit.mockImplementation((name, payload, acknowledge) => {
       expect(name).toBe('runtime:request')
@@ -1087,6 +1170,10 @@ describe('RuntimeStream', () => {
       const listener = vi.fn()
       const lifecycle = vi.fn()
       const stream = await createStream(config, () => devices)
+      expect(stream.resolveFileDeviceId('app-record-200', 'app-record-201')).toBe('app-record-200')
+      expect(stream.resolveFileDeviceId('same-installation', 'app-record-201')).toBe(
+        'app-record-201'
+      )
       await stream.subscribe({ deviceId: 'app-record-201', taskId: 'task' }, listener, vi.fn())
       stream.subscribeLifecycle(lifecycle, vi.fn())
       const names = ['response.created', 'response.output_text.delta', 'response.completed']
@@ -1173,6 +1260,9 @@ describe('RuntimeStream', () => {
     const listener = vi.fn()
     const lifecycle = vi.fn()
     const stream = await createStream(config, () => devices)
+    expect(() => stream.resolveFileDeviceId('shared-alias', 'app-record-1')).toThrow(
+      'ambiguous-executor-identity'
+    )
     await stream.subscribe({ deviceId: 'app-record-1', taskId: 'task' }, listener, vi.fn())
     stream.subscribeLifecycle(lifecycle, vi.fn())
     handlers.get('runtime:event')?.({

@@ -15,7 +15,7 @@ not available. Closing the preview preserves the original conversation and unsen
 | Conversation top-right **More → Files (更多 → 文件)**                      | Browse the conversation or selected project's directory; disabled when no accessible workspace is available                                                                 |
 | File links in replies and file paths in tool details                       | Open the file; links with line numbers open source at that location                                                                                                         |
 | Attachments already added to the composer or included in messages          | Tap the filename or thumbnail; the separate remove button removes only a draft attachment                                                                                   |
-| Generated images in tool output                                            | Tap an image to open its full preview                                                                                                                                       |
+| Generated images in tool output                                            | Images appear in the reply. Tap an image to view it full screen. If a read fails, tap **Retry (重试)** to reload that image.                                                |
 | **N files (N 个文件)** or **Edited N files (编辑 N 个文件)** below a reply | Expand and tap a path to inspect changes; when a historical diff is available, **More file actions → Open current file (打开当前文件)** opens the device's current contents |
 
 Tap and scroll through interactive prototypes and charts directly in the reply. Tap the expand icon

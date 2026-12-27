@@ -22,7 +22,9 @@ import {
   mobileAttachmentRequest,
   mobileFileKey,
   resolveMobileFileLink,
+  workspaceAttachmentRequest,
 } from '@/domain/mobileFiles'
+import type { Attachment } from '@/types/runtime'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { MobileFileStore } from '@/services/mobileFileStore'
 import { loadMobileWorkspaceChanges } from '@/services/mobileWorkspaceGit'
@@ -64,7 +66,10 @@ export function FilePreviewProvider({
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
   const enqueue = useMemo(createMarkdownReadQueue, [])
-  const loadImage = useMemo(() => createMarkdownImageLoader(store, enqueue), [store, enqueue])
+  const loadImage = useMemo(
+    () => createMarkdownImageLoader(store, enqueue),
+    [store, enqueue, backendSession]
+  )
   const [locations, setLocations] = useState<FileLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
@@ -172,17 +177,43 @@ export function FilePreviewProvider({
     },
     [api, apiBaseUrl, backendSession, showError]
   )
+  const attachmentRequest = useCallback(
+    (attachment: Attachment): MobileFileRequest => {
+      const ref = attachment.workspace_file
+      if (!ref) return { kind: 'attachment', attachment }
+      if (isPhoneLocalDeviceId(ref.device_id) && !isPhoneLocalDeviceId(target?.deviceId))
+        throw new Error('当前会话不能访问手机本地文件')
+      const route = api.resolveFileDeviceId(ref.device_id, target?.deviceId)
+      return workspaceAttachmentRequest(ref, route, target)
+    },
+    [api, target]
+  )
   const actions = useMemo<MobileFilePreviewActions>(
     () => ({
       target,
       openFile,
+      isCurrentFileDevice: device => {
+        if (!target) return false
+        try {
+          return api.resolveFileDeviceId(device, target.deviceId) === target.deviceId
+        } catch {
+          // Ambiguous references must not hide a Markdown image on the selected device.
+          return false
+        }
+      },
       visualizationResource,
       openVisualization: location => {
         Keyboard.dismiss()
         opening.current += 1
         setLocations([location])
       },
-      acquireImage: (href, signal) => loadImage(href, target, apiBaseUrl, signal),
+      acquireImage: (source, signal) =>
+        loadImage(
+          typeof source === 'string' ? source : attachmentRequest(source),
+          target,
+          apiBaseUrl,
+          signal
+        ),
       loadChanges: (selection, signal) => {
         if (!target) return Promise.reject(new Error('当前会话尚无可访问的文件目录'))
         return loadMobileWorkspaceChanges(api, target, selection, signal)
@@ -221,7 +252,13 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
-      openAttachment: attachment => openFile({ kind: 'attachment', attachment }),
+      openAttachment: attachment => {
+        try {
+          openFile(attachmentRequest(attachment))
+        } catch (cause) {
+          showError(cause)
+        }
+      },
       openChanges: (summary, path) =>
         openFile({ kind: 'diff', summary, path, taskId: target?.taskId }),
     }),
@@ -229,6 +266,7 @@ export function FilePreviewProvider({
       api,
       apiBaseUrl,
       loadImage,
+      attachmentRequest,
       visualizationResource,
       target,
       openFile,

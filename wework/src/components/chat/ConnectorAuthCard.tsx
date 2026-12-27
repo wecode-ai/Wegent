@@ -1,8 +1,15 @@
 import {
   authorizeWegentConnector,
+  hasPersonalCredentials,
+  listWegentConnectorApps,
+  notifyConnectorAuthorizationChanged,
+  saveWegentConnectorCredentials,
+  type WegentConnectorApp,
   connectorAuthorizationErrorMessage,
   waitForConnectorToolCatalog,
 } from '@/api/cloud/connectorApps'
+import { ApiError } from '@/api/http'
+import { ConnectorCredentialDialog } from '@/components/plugins/ConnectorCredentialDialog'
 import { githubVerificationUrl, isGithubCliTarget } from '@/api/local/githubCli'
 import { gitlabVerificationUrl, isGitlabCliTarget } from '@/api/local/gitlabCli'
 import type {
@@ -46,8 +53,8 @@ interface CloudConnectorAuthCardProps {
 /**
  * Authorization card for an administrator-published Wegent connector app.
  *
- * These apps are authorized through the Wegent cloud OAuth flow instead of the
- * executor's local plugin login, so they get their own card.
+ * Resolve the authorization method against the signed-in user's catalog.
+ * The model can name an application but cannot supply a credential form.
  */
 export function CloudConnectorAuthCard({
   configurationName,
@@ -60,9 +67,11 @@ export function CloudConnectorAuthCard({
   const { t } = useTranslation('common')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [personal, setPersonal] = useState<WegentConnectorApp>()
   const [identity, setIdentity] = useState({ apiBaseUrl, token, slug })
   if (identity.apiBaseUrl !== apiBaseUrl || identity.token !== token || identity.slug !== slug) {
     setIdentity({ apiBaseUrl, token, slug })
+    setPersonal(undefined)
     setBusy(false)
     setError(null)
   }
@@ -77,7 +86,7 @@ export function CloudConnectorAuthCard({
     }
   }, [apiBaseUrl, token, slug])
 
-  const authorize = async () => {
+  const authorize = async (fields?: Record<string, string>): Promise<string | undefined> => {
     if (!apiBaseUrl || !token) {
       setError(t('workbench.plugins_connector_cloud_required'))
       return
@@ -88,44 +97,66 @@ export function CloudConnectorAuthCard({
     setError(null)
     try {
       let sync: Promise<boolean> | undefined
-      const connection = await authorizeWegentConnector(
-        apiBaseUrl,
-        token,
-        slug,
-        openConnectorAuthorizationWindow,
-        {
-          isCurrent: isCurrentAttempt,
-          onSync: pending => {
-            sync = pending
-          },
+      if (fields && personal && hasPersonalCredentials(personal)) {
+        try {
+          await saveWegentConnectorCredentials(
+            apiBaseUrl,
+            token,
+            slug,
+            personal.credential_revision,
+            fields
+          )
+        } catch (cause) {
+          if (!isCurrentAttempt()) return
+          if (cause instanceof ApiError && [404, 409].includes(cause.status)) {
+            setError(t('workbench.connector_credentials_changed'))
+            return
+          }
+          return t('workbench.connector_credentials_save_error')
         }
-      )
-      if (!isCurrentAttempt()) return
-      if (connection.status !== 'connected') {
-        setError(t('workbench.plugins_connector_auth_failed', { name: slug }))
-        return
-      }
-      // Resume only once the cloud catalog lists this app's tools *and* the
-      // local executor has applied them: the continuation runs on the local
-      // runtime, so a cloud-only confirmation would still start it without the
-      // connector. A timeout keeps the card retryable instead of resuming.
-      const catalogReady = await waitForConnectorToolCatalog(apiBaseUrl, token, slug)
-      if (!isCurrentAttempt()) return
-      if (!catalogReady) {
-        setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
-        return
-      }
-      if (isLocalFirstAppRuntime()) {
-        const synced = await waitForLocalConnectorSync({
-          sync,
-          slug,
-          isCurrent: isCurrentAttempt,
-        })
+        sync = notifyConnectorAuthorizationChanged(slug)
         if (!isCurrentAttempt()) return
-        if (!synced) {
-          setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
+        setPersonal(undefined)
+      } else {
+        const apps = await listWegentConnectorApps(apiBaseUrl, token, undefined, slug)
+        if (!isCurrentAttempt()) return
+        const app = apps.find(item => item.slug === slug)
+        if (app && hasPersonalCredentials(app)) {
+          setPersonal(app)
           return
         }
+        if (app?.auth_type !== 'oauth2') {
+          setError(t('workbench.connector_credentials_changed'))
+          return
+        }
+        const connection = await authorizeWegentConnector(
+          apiBaseUrl,
+          token,
+          slug,
+          openConnectorAuthorizationWindow,
+          {
+            isCurrent: isCurrentAttempt,
+            onSync: pending => {
+              sync = pending
+            },
+          }
+        )
+        if (!isCurrentAttempt()) return
+        if (connection.status !== 'connected') {
+          setError(t('workbench.plugins_connector_auth_failed', { name: slug }))
+          return
+        }
+      }
+      // The local receipt already verifies the server's callable directory.
+      const ready = isLocalFirstAppRuntime()
+        ? await waitForLocalConnectorSync({ sync, slug, isCurrent: isCurrentAttempt })
+        : await waitForConnectorToolCatalog(apiBaseUrl, token, slug, {
+            isCurrent: isCurrentAttempt,
+          })
+      if (!isCurrentAttempt()) return
+      if (!ready) {
+        setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
+        return
       }
       onSuccess()
     } catch (cause) {
@@ -144,6 +175,14 @@ export function CloudConnectorAuthCard({
       className="mb-3 max-w-md rounded-2xl border bg-background p-4 shadow-sm"
       data-testid="cloud-connector-auth-card"
     >
+      {personal && (
+        <ConnectorCredentialDialog
+          app={personal}
+          pending={busy}
+          onSave={authorize}
+          onClose={() => setPersonal(current => (current === personal ? undefined : current))}
+        />
+      )}
       <div className="mb-3">
         <h3 className="text-sm font-semibold">
           {t('workbench.plugins_connector_auth_title', { name: configurationName ?? slug })}
@@ -166,7 +205,7 @@ export function CloudConnectorAuthCard({
           ) : (
             <ExternalLink className="mr-2 h-4 w-4" />
           )}
-          {busy ? t('common.loading') : t('workbench.plugins_connector_auth_action')}
+          {busy ? t('common.loading') : t('workbench.connector_connect_app')}
         </Button>
         {error ? (
           <p

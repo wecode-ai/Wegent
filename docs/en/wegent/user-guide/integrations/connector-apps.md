@@ -34,7 +34,7 @@ All users and tasks in a Wegent deployment can share one `piece-runtime` service
    ```
 
 4. Enable **Math** under **System Administration → App Connections → Private connectors**. Ask the agent to call `ap-math__addition_math` with `first_number=12` and `second_number=30`. Check that the tool result is `42`. This action needs no external account.
-5. Enable other apps as needed. Users select **Add credentials** or **OAuth Authorization** under **Settings → Integrations → App Connections**. Providers validate personal credentials when the tool runs. Users selecting **Replace credentials** must enter all fields again.
+5. Enable other apps as needed. Users can connect directly in [Wework](#wework-connections) or select **Add credentials** or **OAuth Authorization** under **Settings → Integrations → App Connections** in Wegent Web. Users selecting **Replace credentials** must enter all fields again.
 
 The example includes reviewed read-only actions. GitHub and GitLab can read specific issues and requests on GitHub.com and GitLab.com. Slack returns channel details, Notion reads page properties, Jira Cloud looks up issues and Google Sheets reads spreadsheet metadata. Self-managed GitLab endpoints, arbitrary API calls and write actions are currently unsupported.
 
@@ -138,15 +138,23 @@ Open **Settings → Integrations → App Connections** to see the grants for you
 
 After authorization completes, select **Close window** on the result page to return to Wegent.
 
+<a id="wework-connections"></a>
+
 ## Using Apps In Wework
+
+Once an administrator publishes the app in Wegent Web, users can connect without opening Wegent Web.
+
+1. Connect to the same server and find the app under **Settings → Integrations → External systems → App connections**.
+2. If you see **OAuth Authorization**, select it and approve in the browser. If you see **Add credentials**, select it, fill in the fields, and select **Save**. **Credentials saved** means the server has encrypted and stored your credentials. To update or remove them, return to the app and choose **Replace credentials** or **Disconnect**.
+3. After synchronization, select **New chat** and name the app and task. The provider validates your credentials when the tool runs. Keep passwords and tokens out of chat.
 
 After Wework connects to the Wegent server, it synchronizes Connector Apps that are visible and callable for the current user:
 
 - Executor registers the local MCP server `wegent_apps`.
 - Each app gets a Wegent-managed local Skill.
 - Codex only receives tool names and schemas. It never sees administrator-managed fixed headers.
-- Connect unauthorized apps through the authorization card or connection settings; the interrupted step continues after local capability synchronization completes.
-- Expired connections can refresh automatically; explicitly revoked grants require reconnection. Temporary upstream failures or credential-decryption configuration faults are not treated as missing authorization.
+- If an authorization card appears in a conversation, select **Connect app** and follow the prompt to save credentials or authorize in the browser. The task resumes after synchronization.
+- Renewable OAuth connections can refresh automatically after expiration. Revoked grants require reconnection. Temporary upstream failures or credential-decryption configuration faults are not treated as missing authorization.
 
 When the server connection is removed, Wework removes the connector short credential, the `wegent_apps` MCP configuration, and generated Connector Skills.
 

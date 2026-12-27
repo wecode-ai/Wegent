@@ -27,36 +27,63 @@ export function hydrateRuntimeTranscript(
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
   const resetPagination = loaded && firstOverlap < 0
   const snapshotTurns = new Set<string>()
+  const questions = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {
     const turn = message.subtaskId
     if (!turn) continue
+    if (message.role === 'user' && !message.runtimeGuidance) questions.add(turn)
     if (message.role === 'user' && !snapshotTurns.has(turn)) unanswered.add(turn)
     if (message.role === 'assistant') unanswered.delete(turn)
     snapshotTurns.add(turn)
   }
   const idle = transcript.running === false
   const completeHistory = idle && !transcript.beforeCursor && !transcript.hasMoreBefore
-  // The latest page owns whole displayed turns. Discard obsolete local views
-  // inside that range while preserving prior pages and sends not yet delivered.
-  const retained = previous.filter(
-    (message, index) =>
-      (message.role === 'user' && message.pendingDelivery !== undefined && !message.subtaskId) ||
-      snapshotIds.has(message.id) ||
-      // A running page can publish the question before its already observed reply.
-      (transcript.running === true &&
-        message.role === 'assistant' &&
-        message.status === 'completed' &&
-        message.subtaskId &&
-        unanswered.has(message.subtaskId)) ||
-      (!completeHistory &&
-        (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
-        !resetPagination &&
-        (!idle || index < firstOverlap))
-  )
+  // Binding a live turn does not mean its input is already present in history.
+  // A read may still end at the last completed turn or expose only half a turn.
+  const missingInputs = new Map<string, string>()
+  let liveReply: ChatMessage | undefined
+  const retained = previous.filter((message, index) => {
+    if (snapshotIds.has(message.id) || message === liveReply) return true
+    const turn = message.subtaskId
+    if (message.role === 'user' && !message.runtimeGuidance) {
+      const local = message.pendingDelivery !== undefined
+      if (!turn && local) return true
+      const reply = previous[index + 1]
+      if (turn && !questions.has(turn)) {
+        const paired = reply?.role === 'assistant' && reply.subtaskId === turn
+        if (snapshotTurns.has(turn) && (local || (paired && snapshotIds.has(reply.id)))) {
+          missingInputs.set(turn, message.id)
+          return true
+        }
+        if (local && !snapshotTurns.has(turn)) {
+          if (!paired) return true
+          if (reply.status === 'streaming' || reply.status === 'pending') {
+            liveReply = reply
+            return true
+          }
+        }
+      }
+    }
+    if (
+      transcript.running &&
+      message.role === 'assistant' &&
+      turn &&
+      unanswered.has(turn) &&
+      message.status !== 'failed'
+    )
+      return true
+    return (
+      !completeHistory &&
+      (!turn || !snapshotTurns.has(turn)) &&
+      !resetPagination &&
+      (!idle || index < firstOverlap)
+    )
+  })
   let messages = chatReducer(retained, {
     type: 'merge-latest',
     messages: incoming,
+    missingInputs,
   })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
