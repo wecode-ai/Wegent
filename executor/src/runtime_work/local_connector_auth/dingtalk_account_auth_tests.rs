@@ -1489,6 +1489,8 @@ fn dingtalk_try_run_rejects_explicit_account_id_when_connector_missing_but_keeps
         .build()
         .unwrap()
         .block_on(async {
+            // Keep the broker owner stable across both installation lookups.
+            let _broker_lock = broker::test_lock().lock().await;
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path();
             let manifest = json!({

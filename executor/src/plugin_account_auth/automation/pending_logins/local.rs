@@ -34,9 +34,9 @@ impl PendingLogins {
         let mut owner = self.subscribe_owner();
         let waiting = self.registration_wait(revision, &(id, slug.to_owned()))?;
         loop {
-            let registered = waiting.completed.notified();
-            tokio::pin!(registered);
-            registered.as_mut().enable();
+            let changed = waiting.completed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             // A delivery can enqueue registration while its durable flag is
             // being cleared. Inspect the live queues after that read.
             let durable = queued().await?;
@@ -57,15 +57,17 @@ impl PendingLogins {
             } else if registering || durable {
                 tokio::select! {
                     _ = owner.changed() => {},
-                    _ = registered => {},
+                    _ = changed => {},
                 }
-            } else {
+            } else if !changed.as_mut().enable() {
+                // A staging commit may have released its ticket after the
+                // durable read. Only accept an uninterrupted idle snapshot.
                 return Ok(());
             }
         }
     }
 
-    pub(in crate::plugin_account_auth) fn delivery_finished(
+    pub(in crate::plugin_account_auth) fn delivery_changed(
         &self,
         revision: u64,
         id: u64,
@@ -188,20 +190,29 @@ mod tests {
         let logins = Arc::new(PendingLogins::default());
         let key = (PathBuf::from("plugin"), "mail".to_owned());
         let ticket = logins.resume_local(0, &key, false).unwrap();
-        let queued = std::cell::Cell::new(Some(true));
+        let queued = std::cell::Cell::new(None);
+        let staged = Notify::new();
         let cleared = Notify::new();
         let mut chat = Box::pin(logins.wait_for_chat_sync(0, 42, &key.0, &key.1, || async {
             if queued.get().is_none() {
+                if ticket.has_changed().is_ok() {
+                    // The read started before the local write was committed.
+                    staged.notified().await;
+                    return Ok(false);
+                }
                 cleared.notified().await;
             }
             Ok(queued.get().unwrap())
         }));
         assert!(futures_util::poll!(&mut chat).is_pending());
+        queued.set(Some(true));
+        logins.delivery_changed(0, 42, &key.1);
         logins.finish_local(&key, Some(&ticket));
+        staged.notify_one();
         // The retry is durable, but the next delivery does not yet own a ticket.
         assert!(futures_util::poll!(&mut chat).is_pending());
         queued.set(None);
-        logins.delivery_finished(0, 42, &key.1);
+        logins.delivery_changed(0, 42, &key.1);
         assert!(futures_util::poll!(&mut chat).is_pending());
         // Registration starts before the durable read returns false.
         logins.submit(42, key.1.clone());
