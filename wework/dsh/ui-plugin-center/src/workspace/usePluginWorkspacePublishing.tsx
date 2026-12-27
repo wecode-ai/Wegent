@@ -202,7 +202,13 @@ export function usePluginWorkspacePublishing({
         linkedId ?? (owned?.visibility === 'personal' ? Number(owned.id) : undefined)
       const [access] = await Promise.all([
         ownedPersonalPluginId
-          ? pluginApi.getMarketplacePluginAccess(ownedPersonalPluginId)
+          ? pluginApi.getMarketplacePluginAccess(ownedPersonalPluginId).catch(error => {
+              // A local source can outlive its listing. The selected intent resolves it again.
+              if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+                return null
+              }
+              throw error
+            })
           : Promise.resolve(null),
         refreshPublicationRequests(ownedPersonalPluginId),
       ])

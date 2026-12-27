@@ -20,18 +20,39 @@ const share = {
 } as const
 
 // The local row can be visible before the owner's cloud catalog arrives.
-test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale', 'concurrent'] as const)(
-  'shares an unexpanded local row when the cloud source is %s',
+test.each([
+  'new',
+  'linked',
+  'private',
+  'restricted',
+  'mixed-case',
+  'stale',
+  'concurrent',
+  'missing',
+  'deleted',
+  'forbidden',
+  'unavailable',
+  'publication-conflict',
+] as const)(
+  'resolves sharing for an unexpanded local plugin row when the cloud source is %s',
   async state => {
     const key = state === 'mixed-case' ? 'One-Skill' : 'one-skill'
     const plugin = installedItem('local', 'wework-personal', key)
     plugin.version = '1.1.0'
     if (state === 'linked' || state === 'stale') plugin.raw.spec.pluginId = 17
+    const failures: Partial<Record<typeof state, number>> = {
+      missing: 404,
+      deleted: 409,
+      forbidden: 403,
+      unavailable: 500,
+    }
+    const failure = failures[state]
+    if (failure) plugin.raw.spec.sourcePayload = { cloudPluginId: 16 }
     const detail = structuredClone(plugin.raw)
     Object.assign(detail.spec.components, { skills: [{ name: 'only' }] })
     const initialScope = state === 'private' || state === 'mixed-case' ? 'private' : 'restricted'
     let access: PluginAccessResponse | null =
-      state !== 'new' && state !== 'concurrent'
+      state !== 'new' && state !== 'concurrent' && state !== 'deleted'
         ? {
             pluginId: 17,
             accessRevision: 'opened',
@@ -82,9 +103,15 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale', 'con
       pluginApi: {
         searchPluginShareUsers: async () => ({ users: [] }),
         searchPluginShareGroups: async () => ({ items: [{ id: 7, name: 'Team' }] }),
-        listPublicationRequests: async () => ({ items: [], total: 0 }),
+        listPublicationRequests: async () => {
+          if (state === 'publication-conflict') throw new ApiError('Publication conflict', 409)
+          return { items: [], total: 0 }
+        },
         listMarketplacePlugins: vi.fn(async () => ({ items: access ? [listing] : [] })),
-        getMarketplacePluginAccess: async () => access,
+        getMarketplacePluginAccess: vi.fn(async (id: number) => {
+          if (id === 16 && failure) throw new ApiError('Source unavailable', failure)
+          return access
+        }),
         publishSubmission,
         updateMarketplacePluginAccess,
       },
@@ -103,6 +130,18 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale', 'con
       )
     )
     await act(() => result.current.openPublishCreatedPlugin(plugin))
+    if (failure)
+      expect(input.pluginApi.getMarketplacePluginAccess).toHaveBeenCalledExactlyOnceWith(16)
+    if (failure === 403 || failure === 500 || state === 'publication-conflict') {
+      expect(result.current.pluginPublishTarget).toBeNull()
+      expect(input.catalog.showNotice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'error',
+          message: state === 'publication-conflict' ? 'Publication conflict' : 'Source unavailable',
+        })
+      )
+      return
+    }
     const dialog = render(
       renderPluginWorkspaceDialogs({
         ...input,
@@ -111,6 +150,10 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale', 'con
     )
     expect(input.pluginApi.listMarketplacePlugins).not.toHaveBeenCalled()
     const next = dialog.getByTestId('plugin-share-intent-continue')
+    if (failure) {
+      expect(result.current.pluginPublishAccess).toBeNull()
+      expect(dialog.getByTestId('plugin-share-intent-enterprise')).toBeEnabled()
+    }
     expect(dialog.getByTestId('plugin-share-intent-dialog').textContent).not.toContain('v1.1.0')
     if (state === 'private') {
       // The upload can take longer than the access lookup budget. Only the active intent may read it.
@@ -200,6 +243,7 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale', 'con
     expect(result.current.pluginPublishError).toBeNull()
     expect(result.current.pluginPublishTarget).toBeNull()
     if (!access) {
+      expect(updateMarketplacePluginAccess).not.toHaveBeenCalled()
       expect(publishSubmission.mock.calls[0][1]).toMatchObject({
         version: plugin.version,
         listingType: 'skill',

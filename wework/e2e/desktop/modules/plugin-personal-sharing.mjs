@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from './shared.mjs'
-import { uploadPersonalVersionFixture } from './plugin-personal-uninstall-flow.mjs'
+import {
+  deletePersonalPluginListing,
+  uploadPersonalVersionFixture,
+} from './plugin-personal-uninstall-flow.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { accountPlugin, openPlugin, pluginApi, testId } from './plugin-regression-fixture.mjs'
 import { refreshPluginInventory } from './plugin-inventory-state.mjs'
@@ -109,9 +112,9 @@ async function selectShareTarget(control, name, type, id) {
   await control.command('waitFor', testId(`plugin-share-target-remove-${type}-${id}`))
 }
 
-async function openLocalSource(control, slug, version) {
+async function openLocalSource(control, slug, version, overwrite = false) {
   const archive = await singleSkillArchive(slug, version)
-  await importPersonalArchive(control, join(resultDir, slug), archive, version, slug)
+  await importPersonalArchive(control, join(resultDir, slug), archive, version, slug, overwrite)
   await openPlugin(control, { slug })
   await refreshPluginInventory(control)
   await control.command(
@@ -193,6 +196,25 @@ export async function verifySingleSkillSharing({
   const location = new URL(JSON.parse(await control.command('snapshot', 'body')).location)
   assert.ok(location.pathname.endsWith('/plugins/create'), location.pathname)
   assert.equal(location.searchParams.get('edit'), slug)
+  await control.command('navigate', 'body', { value: '/' })
+
+  // Another device deletes the listing while this local source still links to it.
+  await deletePersonalPluginListing(request, initialized.pluginId)
+  await openLocalSource(control, slug, '1.1.0', true)
+  const start = apiProxy.requests.length
+  await share()
+  assert.ok(
+    apiProxy.requests
+      .slice(start)
+      .some(
+        entry =>
+          entry.method === 'GET' && entry.path === `/api${path}/access` && entry.status === 409
+      ),
+    'Expected the stale cloud link to reach the access prefetch'
+  )
+  await selectShareTarget(control, recipient.user_name, 'user', recipient.id)
+  await save([member])
+  assert.equal((await pluginApi(recipientCloud, path)).version, '1.1.0')
   await control.command('navigate', 'body', { value: '/' })
 
   // Another device completes a private release after the local-only dialog opens.
