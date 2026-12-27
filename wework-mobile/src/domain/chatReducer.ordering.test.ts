@@ -389,6 +389,31 @@ describe('live user and assistant order', () => {
     })
     expect(batched.segments.at(-1)).toMatchObject({ content: 'Corrected' })
     expect(reads).toBe(0)
+    // The first command after prose starts a group. A burst extends only its tail.
+    const append = (id: string) => {
+      state = stream(state, {
+        name: 'response.block.created',
+        payload: {
+          subtaskId: 'turn',
+          data: { block: { id, type: 'tool', tool_name: 'bash', status: 'streaming' } },
+        },
+      })
+    }
+    append('a')
+    const single = projectAssistantTimeline(state[0])
+    append('b')
+    progress('!')
+    append('c')
+    const extended = projectAssistantTimeline(state[0])
+    expect(extended.segments.at(-3)).toMatchObject({
+      blocks: [{ id: `tool-${count - 1}` }, { id: 'progress', content: 'Read🙂!?!' }],
+    })
+    expect(extended.segments.at(-2)).toMatchObject({ content: 'Corrected' })
+    expect(extended.segments.at(-1)).toMatchObject({
+      blocks: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+    })
+    expect(single.segments.at(-1)).toMatchObject({ blocks: [{ id: 'a' }] })
+    expect(reads).toBe(0)
   })
 
   it('keeps PC prose boundaries across batched corrections, CRLF and marker lines', () => {

@@ -10,12 +10,13 @@ import type {
   ChatNarrativeBlock,
   ChatProcessingBlock,
   ChatSubagentBlock,
+  ChatToolBlock,
   RuntimeTranscriptMessage,
 } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus, normalizeBlock } from './mobileProcessingBlocks'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import { isRequestUserInputBlock } from '../../../packages/chat-core/src/runtime-user-input'
-import { createIndexedEditor, ItemRows } from './transcriptRows'
+import { AppendablePositions, createIndexedEditor, ItemRows } from './transcriptRows'
 
 export function mobileSubagentId(block: ChatSubagentBlock): string {
   return block.agentThreadId ?? block.agentId ?? block.id
@@ -60,7 +61,8 @@ interface BlockPosition {
   parent?: BlockPosition
 }
 interface BlockLayout {
-  positions: Map<string, BlockPosition>
+  positions: AppendablePositions<BlockPosition>
+  inputs: object
   thinkingPositions: BTree<number, boolean>
   crossTurnParents?: Map<number, Set<string>>
   parent?: object
@@ -78,6 +80,7 @@ const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
 interface TimelineEdits {
   base: object
   blocks: BTree<string, ChatNarrativeBlock>
+  appended: number
 }
 const timelineEdits = new WeakMap<object, TimelineEdits>()
 
@@ -87,15 +90,23 @@ export function takeTimelineEdits(key: object) {
   return edits
 }
 
-function nextTimelineContent(previous: object | undefined, block: ChatProcessingBlock) {
+function nextTimelineContent(
+  previous: object | undefined,
+  block: ChatProcessingBlock,
+  append = false
+) {
   if (!previous) return
   const key = {}
+  const pending = timelineEdits.get(previous)
+  let blocks: BTree<string, ChatNarrativeBlock> = pending?.blocks ?? EmptyBTree
   if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking') {
-    const pending = timelineEdits.get(previous)
-    const blocks = pending?.blocks.clone() ?? new BTree<string, ChatNarrativeBlock>()
-    blocks.set(block.id, block)
-    timelineEdits.set(key, { base: pending?.base ?? previous, blocks })
-  }
+    blocks = blocks.with(block.id, block, true)
+  } else if (!append) return key
+  timelineEdits.set(key, {
+    base: pending?.base ?? previous,
+    blocks,
+    appended: (pending?.appended ?? 0) + Number(append),
+  })
   return key
 }
 
@@ -149,7 +160,8 @@ function layout(blocks: ChatProcessingBlock[]) {
   }
   add(blocks)
   const result: BlockLayout = {
-    positions,
+    positions: new AppendablePositions(positions),
+    inputs: {},
     thinkingPositions: thinkingPositions ?? EmptyBTree,
     crossTurnParents,
     allRoots,
@@ -184,13 +196,45 @@ export function presentationKey(
   return view === 'tools' ? index.positions : (index[view] ??= {})
 }
 
-export function sameBlockLayout(before?: ChatProcessingBlock[], after?: ChatProcessingBlock[]) {
+export function sameBlockLayout(
+  before?: ChatProcessingBlock[],
+  after?: ChatProcessingBlock[],
+  key: 'positions' | 'inputs' = 'positions'
+) {
   return (
     before &&
     after &&
     layouts.has(before) &&
-    layouts.get(before)?.positions === layouts.get(after)?.positions
+    layouts.get(before)?.[key] === layouts.get(after)?.[key]
   )
+}
+
+// A new root tool cannot move earlier blocks or change any existing question.
+// Let the desktop projector handle coordination tools and child ownership.
+export function appendRootTool(source: ChatProcessingBlock[], tool: ChatToolBlock) {
+  const index = layout(source)
+  if (
+    !index.allRoots ||
+    tool.parentToolUseId ||
+    index.positions.get(tool.id) ||
+    isRequestUserInputBlock(tool) ||
+    projectWorkbenchSubagentActivity([tool])[0] !== tool
+  )
+    return
+  const position = source.length
+  const next = editBlock(source, position, tool)
+  layouts.set(next, {
+    ...index,
+    positions: index.positions.append(tool.id, { index: position }),
+    firstTimed: index.firstTimed < 0 ? position : index.firstTimed,
+    lastTimed: position,
+    collapseBlockers: index.collapseBlockers + Number(keepsTimelineOpen(tool)),
+    parent: nextTimelineContent(index.parent, tool, true),
+    thinking: nextTimelineContent(index.thinking, tool, true),
+  })
+  if (!position || projections.get(source) === emptyProjection)
+    projections.set(next, emptyProjection)
+  return next
 }
 
 // Narrative edits and agent status updates leave the row's tool inputs intact.

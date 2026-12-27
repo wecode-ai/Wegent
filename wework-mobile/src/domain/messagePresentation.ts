@@ -186,14 +186,18 @@ interface VisibleTimeline {
 const visibleTimelines = new WeakMap<object, VisibleTimeline>()
 const editBlock = createIndexedEditor<ChatProcessingBlock>()
 
+// Live output belongs to the immutable transcript. The timeline presents
+// the command input and status, so never cache a partial output here.
+function visibleBlock(block: ChatProcessingBlock) {
+  if (block.type !== 'tool' || !isActiveStatus(block.status) || block.toolOutput === undefined)
+    return block
+  const { toolOutput: _output, ...visible } = block
+  return visible
+}
+
 // Empty prose or an exact copy of the final reply can change segment boundaries.
 // Otherwise only the edited narrative rows and their owning segments change.
-function editTimeline(
-  previous: VisibleTimeline,
-  edits: ChatNarrativeBlock[],
-  content: string,
-  items: ChatMessage['runtimeDisplayItems']
-) {
+function editTimeline(previous: VisibleTimeline, edits: ChatNarrativeBlock[], content: string) {
   const texts = previous.texts.clone()
   let blocks = previous.blocks
   for (const block of edits) {
@@ -211,7 +215,6 @@ function editTimeline(
     }
     blocks = editProcessingBlock(blocks, index, block)
   }
-  retainProcessingEdits(previous.blocks, blocks, edits, editProcessingBlock, items)
   return { ...previous, blocks, texts }
 }
 
@@ -237,10 +240,19 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     (cached.texts.has(content) ? content : undefined) === cached.duplicate
   ) {
     if (!edits) return cached.blocks
-    const updated =
-      !cancelled &&
-      editTimeline(cached, [...edits.blocks.values()], content, message.runtimeDisplayItems)
+    const narratives = [...edits.blocks.values()]
+    const updated = !cancelled && editTimeline(cached, narratives, content)
     if (updated) {
+      for (let i = root.length - edits.appended; i < root.length; i++) {
+        updated.blocks = editBlock(updated.blocks, updated.blocks.length, visibleBlock(root[i]!))
+      }
+      retainProcessingEdits(
+        cached.blocks,
+        updated.blocks,
+        narratives,
+        editProcessingBlock,
+        message.runtimeDisplayItems
+      )
       visibleTimelines.set(key, updated)
       return updated.blocks
     }
@@ -259,12 +271,7 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     }
     if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking')
       positions.set(block.id, blocks.length)
-    // Live output belongs to the immutable transcript. The timeline presents
-    // the command input and status, so never cache a partial output here.
-    if (block.type === 'tool' && isActiveStatus(block.status) && block.toolOutput !== undefined) {
-      const { toolOutput: _output, ...visible } = block
-      blocks.push(visible)
-    } else blocks.push(block)
+    blocks.push(visibleBlock(block))
   }
   visibleTimelines.set(key, {
     cancelled,
@@ -311,9 +318,10 @@ const editRow = createIndexedEditor<MessageDisplayRow>()
 function editProcessingBlock(
   blocks: ChatProcessingBlock[],
   index: number,
-  block: ChatNarrativeBlock
+  block: ChatNarrativeBlock | ChatToolBlock
 ) {
   const next = editBlock(blocks, index, block)
+  if (block.type === 'tool') return next
   const layout = groupLayouts.get(blocks)
   const location = layout?.positions.get(index)
   if (layout && location) {

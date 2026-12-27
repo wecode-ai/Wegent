@@ -1,4 +1,5 @@
 import BTree, { EmptyBTree } from 'sorted-btree'
+import { appendHistory } from '../../../packages/chat-core/src/runtime-history-pages'
 import type { ChatMessage } from '@/types/runtime'
 
 interface TranscriptRows {
@@ -8,6 +9,23 @@ interface TranscriptRows {
 }
 
 const rows = new WeakMap<ChatMessage[], TranscriptRows>()
+
+// Keep the initial page's linear-time index. Only new IDs need a persistent
+// tree so a forked stream never changes the positions of an older snapshot.
+export class AppendablePositions<T> {
+  constructor(
+    private readonly initial: ReadonlyMap<string, T>,
+    private readonly tail: BTree<string, T> = EmptyBTree
+  ) {}
+
+  get(id: string) {
+    return this.initial.get(id) ?? this.tail.get(id)
+  }
+
+  append(id: string, position: T) {
+    return new AppendablePositions(this.initial, this.tail.with(id, position))
+  }
+}
 
 // An item can occur in more than one row. Stream events belong to the first
 // occurrence, while the agent overview displays the most recent occurrence.
@@ -146,13 +164,18 @@ export function createIndexedEditor<T>() {
   const versions = new WeakMap<T[], { base: T[]; edits: BTree<number, T> }>()
   return (items: T[], index: number, value: T) => {
     const previous = versions.get(items)
-    const base = previous?.base ?? items
+    const append = index === items.length
+    // Append below the edit overlay so alternating edits and appends never
+    // wrap one snapshot in another. Only replacements retain render ranges.
+    const source = previous?.base ?? items
+    const base = append ? appendHistory(source, [value]) : source
+    if (append && !previous) return base
     const prior: BTree<number, T> = previous?.edits ?? EmptyBTree
-    const edits = prior.with(index, value, true)
+    const edits = append ? prior : prior.with(index, value, true)
     const view = indexedView(base, i => edits.get(i) ?? base[i]!)
     versions.set(view, { base, edits })
     const rendered = ranges.get(items)
-    if (rendered) ranges.set(view, replaceRange(rendered, index, value))
+    if (!append && rendered) ranges.set(view, replaceRange(rendered, index, value))
     return view
   }
 }

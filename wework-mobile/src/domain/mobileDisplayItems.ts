@@ -1,11 +1,16 @@
-import type { ChatMessage, ChatNarrativeBlock, ChatProcessingBlock } from '@/types/runtime'
+import type {
+  ChatMessage,
+  ChatNarrativeBlock,
+  ChatProcessingBlock,
+  ChatToolBlock,
+} from '@/types/runtime'
 import { PLUGIN_WORKSPACE_RESULT_MARKER as marker } from '../../../packages/chat-core/src/plugin-workspace-result'
 import {
   runtimeProsePart,
   type RuntimeDisplayOrder,
   type RuntimeDisplayTimeline,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
-import { createIndexedEditor } from './transcriptRows'
+import { AppendablePositions, createIndexedEditor } from './transcriptRows'
 
 type Items = NonNullable<ChatMessage['runtimeDisplayItems']>
 export type DisplayItem = Items[number]
@@ -16,7 +21,7 @@ interface Position {
   repeated?: boolean
 }
 interface Order extends RuntimeDisplayOrder<ChatProcessingBlock> {
-  positions: Map<string, Position>
+  positions: AppendablePositions<Position>
   prose?: Prose
   previous?: { prose: Prose; timelines: Order['timelines'] }
 }
@@ -195,7 +200,7 @@ export function retainProcessingEdits(
   editBlock: (
     blocks: ChatProcessingBlock[],
     index: number,
-    block: ChatNarrativeBlock
+    block: ChatNarrativeBlock | ChatToolBlock
   ) => ChatProcessingBlock[],
   items: Items | undefined
 ) {
@@ -212,7 +217,28 @@ export function retainProcessingEdits(
       segments = editSegment(segments, segment, { ...previous, blocks })
     }
   }
-  order.timelines.set(after, { ...timeline, segments })
+  // Only ordinary, unanchored tools extend an existing visible layout.
+  for (let i = before.length; i < after.length; i++) {
+    const tool = after[i]!
+    if (tool.type !== 'tool') return
+    const last = segments.at(-1)
+    if (last?.kind === 'processing') {
+      const blocks = editBlock(last.blocks, last.blocks.length, tool)
+      segments = editSegment(segments, segments.length - 1, { ...last, blocks })
+    } else {
+      segments = editSegment(segments, segments.length, {
+        id: tool.id,
+        kind: 'processing',
+        blocks: [tool],
+      })
+    }
+  }
+  order.timelines.set(after, {
+    ...timeline,
+    segments,
+    processingAfterText:
+      timeline.processingAfterText || (after.length > before.length && timeline.spans.size > 0),
+  })
 }
 
 // Only prose can change without replacing the presentation order. The
@@ -229,17 +255,18 @@ export function displayOrder(items: Items, blocks?: ChatProcessingBlock[]) {
     }
     return known
   }
+  const positions = new Map<string, Position>()
   const order: Order = {
-    positions: new Map(),
+    positions: new AppendablePositions(positions),
     textIndices: [],
     lastBlockIndex: -1,
     timelines: new WeakMap(),
   }
   items.forEach((item, index) => {
-    let slot = order.positions.get(item.id)
+    let slot = positions.get(item.id)
     if (!slot) {
       slot = { first: index }
-      order.positions.set(item.id, slot)
+      positions.set(item.id, slot)
     } else slot.repeated = true
     if (item.type === 'block') {
       slot.block = true
@@ -254,6 +281,21 @@ export function displayOrder(items: Items, blocks?: ChatProcessingBlock[]) {
     order.prose = indexProse(items, order.textIndices, 0, order.textIndices.length)
   orders.set(items, order)
   return order
+}
+
+export function appendDisplayBlock(items: Items, id: string) {
+  const order = displayOrder(items)
+  const first = items.length
+  const next = edit(items, first, { id, type: 'block' })
+  orders.set(next, {
+    positions: order.positions.append(id, { first, block: true }),
+    textIndices: order.textIndices,
+    prose: order.prose,
+    previous: order.previous ?? (order.prose && { prose: order.prose, timelines: order.timelines }),
+    lastBlockIndex: first,
+    timelines: new WeakMap(),
+  })
+  return next
 }
 
 export function sameDisplayOrder(before?: Items, after?: Items) {

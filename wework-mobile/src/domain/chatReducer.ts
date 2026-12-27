@@ -2,6 +2,7 @@ import { userMessageIndex, userMessageIndices } from './editableGuidance'
 import type { JoinedReply } from './runtimeTranscript'
 import { withoutSupersededChildren } from './transcriptChildren'
 import {
+  appendRootTool,
   blockPosition,
   replaceBlockContents,
   rootProcessingBlocks,
@@ -11,6 +12,7 @@ import {
 } from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
 import {
+  appendDisplayBlock,
   displayItems,
   displayOrder,
   upsertDisplayItem,
@@ -123,7 +125,8 @@ export type ChatAction =
 
 function sameUserInput(before: ChatMessage, after: ChatMessage) {
   if (before.status !== after.status) return false
-  if (before.blocks === after.blocks || sameBlockLayout(before.blocks, after.blocks)) return true
+  if (before.blocks === after.blocks || sameBlockLayout(before.blocks, after.blocks, 'inputs'))
+    return true
   const changed = (a: ChatMessage, b: ChatMessage) =>
     a.blocks?.some(
       (block, index) =>
@@ -589,11 +592,23 @@ function createBlock(
 ): ChatMessage {
   if (!acceptsChildCreation(message, incoming, replacesItemId)) return message
   const items = displayItems(message)
-  const existing = message.blocks?.find(block => block.id === incoming.id)
-  const existingItem = items.find(item => item.id === incoming.id)
+  const order = displayOrder(items)
+  const slot = order.positions.get(incoming.id)
+  const source = message.blocks ?? []
+  const appended =
+    incoming.type === 'tool' &&
+    !slot &&
+    !replacesItemId &&
+    message.runtimeStatus !== 'cancelled' &&
+    (message.status === 'pending' || message.status === 'streaming')
+      ? appendRootTool(source, incoming)
+      : undefined
+  const index = appended ? -1 : source.findIndex(block => block.id === incoming.id)
+  const existing = source[index]
   if (
     !replacesItemId &&
-    existingItem?.type === 'assistant_text' &&
+    slot &&
+    items[slot.first]?.type === 'assistant_text' &&
     message.status === 'completed'
   ) {
     return message
@@ -613,14 +628,16 @@ function createBlock(
         existing.contentOriginalChars > codePointLength(incoming.content)))
   )
     return message
-  const blocks = mergeBlock(message.blocks ?? [], mergeToolSnapshot(existing, incoming))
+  const blocks = appended ?? mergeBlock(source, mergeToolSnapshot(existing, incoming), index)
   const item = { id: incoming.id, type: 'block' as const }
-  const lastTextIndex = items.findLastIndex(entry => entry.type === 'assistant_text')
+  const lastTextIndex = order.textIndices.at(-1)
   const insertBeforeReply =
-    !existingItem && !replacesItemId && message.status === 'completed' && lastTextIndex !== -1
-  const ordered = insertBeforeReply
-    ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
-    : upsertDisplayItem(items, item, replacesItemId)
+    !slot && !replacesItemId && message.status === 'completed' && lastTextIndex !== undefined
+  const ordered = appended
+    ? appendDisplayBlock(items, incoming.id)
+    : insertBeforeReply
+      ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
+      : upsertDisplayItem(items, item, replacesItemId)
   return {
     ...clearError(message),
     ...withDisplayItems(ordered),
@@ -904,9 +921,9 @@ function callIdFromData(data: Record<string, unknown>): string | undefined {
 
 function mergeBlock(
   blocks: ChatProcessingBlock[],
-  incoming: ChatProcessingBlock
+  incoming: ChatProcessingBlock,
+  index: number
 ): ChatProcessingBlock[] {
-  const index = blocks.findIndex(block => block.id === incoming.id)
   if (index < 0) return [...blocks, incoming]
   const prior = blocks[index]
   if (incoming.type === 'subagent' && prior?.type === 'subagent') {

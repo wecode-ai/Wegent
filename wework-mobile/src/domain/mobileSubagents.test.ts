@@ -4,6 +4,7 @@ import { chatReducer } from './chatReducer'
 import {
   buildMessageDisplaySegments,
   projectAssistantTimeline,
+  timelineAnchors,
   toolCommand,
 } from './messagePresentation'
 import {
@@ -34,6 +35,61 @@ const history = (blocks: Record<string, unknown>[]) =>
   })
 
 describe('Mobile subagent PC projection parity', () => {
+  it.each([16, 256])('appends root tools without revisiting %i previous tools', count => {
+    type State = ReturnType<typeof chatReducer>
+    const send = (state: State, name: string, data: Record<string, unknown>) =>
+      chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+    const append = (state: State, id: string) =>
+      send(state, 'response.block.created', {
+        block: { id, type: 'tool', tool_name: 'bash', status: 'streaming' },
+      })
+    let initial = send([], 'response.reasoning_summary_text.delta', { delta: 'Thinking' })
+    for (let i = 0; i < count; i++) initial = append(initial, `tool-${i}`)
+    const before = projectAssistantTimeline(initial[0]!)
+    const agents = mobileSubagentSummary(initial)
+    const anchors = timelineAnchors(initial[0]!)!
+    let reads = 0
+    // The first visible tool supplies the segment ID on every render.
+    for (const items of [before.blocks, initial[0]!.runtimeDisplayItems!]) {
+      for (const item of items.slice(1)) {
+        for (const field of ['id', 'type'] as const) {
+          const value = item[field]
+          Object.defineProperty(item, field, {
+            get() {
+              reads++
+              return value
+            },
+          })
+        }
+      }
+    }
+    const first = append(initial, 'first')
+    const edited = send(first, 'response.block.updated', {
+      block_id: 'first',
+      updates: { tool_output_delta: 'partial' },
+    })
+    const second = append(edited, 'second')
+    const fork = append(initial, 'second')
+    const timeline = projectAssistantTimeline(second[0]!)
+    const other = projectAssistantTimeline(fork[0]!)
+    expect(mobileSubagentSummary(second)).toBe(agents)
+    expect(reads).toBe(0)
+    expect(second[0]!.streamingThinkingContent).toBe('Thinking')
+    expect(second[0]!.blocks?.at(-2)).toHaveProperty('toolOutput', 'partial')
+    expect(timeline.blocks.at(-2)).not.toHaveProperty('toolOutput')
+    expect(timeline.blocks.slice(-2).map(block => block.id)).toEqual(['first', 'second'])
+    expect(timelineAnchors(second[0]!)!('second')).toBe(count + 2)
+    expect(timelineAnchors(fork[0]!)!('second')).toBe(count + 1)
+    expect(anchors('second')).toBeUndefined()
+    expect(before.blocks).toHaveLength(count)
+    expect(other.blocks).toHaveLength(count + 1)
+    expect(projectAssistantTimeline(first[0]!).blocks.at(-1)?.id).toBe('first')
+    expect(buildMessageDisplaySegments(timeline.blocks, '')[0]?.rows).toHaveLength(count + 2)
+  })
+
   it.each([8, 128, 512])('keeps child and reasoning deltas independent of %i main tools', count => {
     const preview = createPreviewOverlay(
       chatReducer([], {
