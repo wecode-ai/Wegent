@@ -302,7 +302,7 @@ fn interrupted_by_runtime_stop(result: &Result<crate::agents::CodexAppServerTurn
         || error == CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED)
 }
 
-fn fail_unlaunched_turn(
+pub(super) fn fail_unlaunched_turn(
     link: &mut RuntimeTaskLink,
     request: &ExecutionRequest,
     error: &AppIpcError,

@@ -1429,7 +1429,15 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             &task,
         );
-        let context = self.event_context(&request, &link)?;
+        let context = match self.event_context(&request, &link) {
+            Err(error)
+                if error.code == "permission_denied"
+                    && record["source"]["providerId"] == timer::ID =>
+            {
+                return self.reject_denied_timer(id, record, &link, request, error);
+            }
+            result => result?,
+        };
         if record["status"] == "preparing" {
             if record["ci_binding"].is_string() {
                 Box::pin(self.authorize_ci_task(&context, &link)).await?;

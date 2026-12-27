@@ -1030,7 +1030,7 @@ fn protected_turn(
     })
 }
 
-fn validate_acp_execution_policy(
+pub(super) fn validate_acp_execution_policy(
     request: &ExecutionRequest,
     direct_private_owner: bool,
     saved_policy_required: bool,
