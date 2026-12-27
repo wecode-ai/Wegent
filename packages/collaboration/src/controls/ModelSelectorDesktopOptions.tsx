@@ -51,10 +51,10 @@ export function DesktopModelOption({
   const Option = field ? ListboxItem<string> : Radio
   return (
     <Option
-      {...(field ? { render: <button type="button" />, disabled: modelDisabled } : {})}
+      disabled={field ? modelDisabled : undefined}
       value={'model:' + choiceKey}
       aria-disabled={modelDisabled || undefined}
-      type="button"
+      type={field ? undefined : 'button'}
       data-value={field?.getValue(model)}
       data-testid={
         field?.optionTestId?.(model) ??
