@@ -52,12 +52,72 @@ export interface ConnectorCredentialField {
   secret: boolean
 }
 
+interface PackageVersion {
+  package: string
+  version: string
+}
+
+export interface ConnectorListing extends PackageVersion {
+  name: string
+  description: string
+  installed: boolean
+}
+
+interface AuthChoice {
+  type: string
+  display_name: string
+}
+
+export interface InstalledPiece extends PackageVersion {
+  name: string
+  sha256: string
+  problem?: 'unsupported_bundle' | 'no_actions' | 'unsupported_auth'
+  auth: AuthChoice[]
+  actions: {
+    name: string
+    display_name: string
+    description: string
+    require_auth: boolean
+    outputs: string[]
+  }[]
+}
+
+export interface PieceReview extends PackageVersion {
+  sha256: string
+  tools: string[]
+  auth?: AuthChoice
+  host?: string
+  method?: 'GET' | 'POST'
+  outputs: Record<string, string[]>
+}
+
 export const connectorProfileApis = {
+  searchConnectorMarketplace(
+    query: string,
+    installed: boolean,
+    offset: number,
+    signal: AbortSignal
+  ): Promise<{ total: number; items: ConnectorListing[] }> {
+    return apiClient.post(
+      '/admin/connector-marketplace/search',
+      { query, installed, offset },
+      { signal }
+    )
+  },
+
+  installConnectorPackage({ package: name, version }: PackageVersion): Promise<InstalledPiece> {
+    return apiClient.post('/admin/connector-marketplace/install', { package: name, version })
+  },
+
+  publishConnectorPackage(review: PieceReview): Promise<ConnectorRelease> {
+    return apiClient.post('/admin/connector-marketplace/publish', review)
+  },
+
   getConnectorReleases(signal: AbortSignal): Promise<ConnectorRelease[] | null> {
     return apiClient.get('/admin/connector-releases', { cache: 'no-store', signal })
   },
 
-  getConnectorRelease(digest: string, signal: AbortSignal): Promise<ConnectorReleaseDetail> {
+  getConnectorRelease(digest: string, signal?: AbortSignal): Promise<ConnectorReleaseDetail> {
     return apiClient.get(`/admin/connector-releases/${encodeURIComponent(digest)}`, {
       cache: 'no-store',
       signal,
