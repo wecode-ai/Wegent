@@ -316,6 +316,8 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
     findValue,
     request,
     cloudProjectId: () => String(cloudProject.id),
+    waitForTask: (control, id) =>
+      waitForCompletedRuntimeTaskThread(control, id, modelResponseTimeoutMs),
   })
   const steps = [
     ...settings.steps,
@@ -886,6 +888,8 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           events = [assistantMessage('WEWORK_CONTROL_CLOUD_READY'), responseCompleted(id)]
           cloudCreatedReady = true
           progress.emit('change')
+        } else if (serialized.includes('WEWORK_SIDEBAR_ORDER_')) {
+          events = [assistantMessage('Sidebar task ready'), responseCompleted(id)]
         } else if (serialized.includes(CREATED)) {
           events = [assistantMessage('WEWORK_CONTROL_CREATED_READY'), responseCompleted(id)]
         } else if (serialized.includes(FOLLOW_UP)) {

@@ -11,6 +11,7 @@ export function createWorkbenchControlSettings({
   findValue,
   request,
   cloudProjectId,
+  waitForTask,
 }) {
   const lifecycle = { scope: 'app_lifecycle', target: 'dsh-control-lifecycle' }
   let extraRoot
@@ -46,6 +47,8 @@ export function createWorkbenchControlSettings({
     requestExecutor(localControl, 'runtime.settings.get', {}, uiTimeoutMs)
   let app
   let project
+  const orderedTasks = []
+  let projectPosition
   async function prepare(control, resultDir) {
     localControl = control
     initialTabs = await desktopSettings()
@@ -426,6 +429,72 @@ export function createWorkbenchControlSettings({
           assert.ok(saved.roots[1].endsWith(basename(extraRoot)))
         },
       ],
+    ]),
+    [
+      'update_workbench_settings',
+      () => ({ scope: 'project_sidebar', target: managedId, patch: { color: 'green' } }),
+      value => assert.ok(findValue(value, item => item.settings?.color === 'green')),
+    ],
+    [
+      'update_workbench_settings',
+      () => ({
+        scope: 'project_sidebar',
+        target: managedId,
+        patch: { before: project.projectKey },
+      }),
+      value => {
+        const saved = findValue(value, item => item.settings?.color === 'green').settings
+        projectPosition = saved.position
+        assert.ok(Number.isInteger(projectPosition))
+      },
+    ],
+    [
+      'get_workbench_settings',
+      () => ({ scope: 'project_sidebar', target: project.projectKey }),
+      value => assert.ok(findValue(value, item => item.settings?.position === projectPosition + 1)),
+    ],
+    ...['first', 'second'].map(label => [
+      'create_conversation',
+      () => ({
+        workspace_path: project.roots[0],
+        message: 'WEWORK_SIDEBAR_ORDER_' + label,
+        title: 'Sidebar order ' + label,
+      }),
+      async value => {
+        const task = findValue(value, item => item.accepted === true && item.conversation_id)
+        assert.ok(task)
+        await waitForTask(localControl, task.taskId)
+        orderedTasks.push(task.conversation_id)
+      },
+    ]),
+    [
+      'update_workbench_settings',
+      () => ({
+        scope: 'task_sidebar',
+        target: orderedTasks[0],
+        patch: { before: orderedTasks[1] },
+      }),
+      value =>
+        assert.ok(
+          findValue(
+            value,
+            item =>
+              item.settings?.manualPosition === 0 && item.settings.project_id === project.projectKey
+          )
+        ),
+    ],
+    ...[0, 1].map(index => [
+      'get_workbench_settings',
+      () => ({ scope: 'task_sidebar', target: orderedTasks[index] }),
+      value =>
+        assert.ok(
+          findValue(
+            value,
+            item =>
+              item.settings?.manualPosition === index &&
+              item.settings.project_id === project.projectKey
+          )
+        ),
     ]),
     [
       'update_workbench_settings',

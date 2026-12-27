@@ -32,6 +32,7 @@ fn imports_only_project_fields_and_durable_operations_once() {
     assert_eq!(project_state_store::version(&state), Some(version));
     project_state_store::update_at(
         &state,
+        None,
         || panic!("Legacy state was already imported"),
         |payload| {
             payload.insert(PROJECT_ORDER_KEY.into(), json!(["/legacy"]));
@@ -65,6 +66,7 @@ fn preserves_corrupt_state_and_does_not_publish_a_failed_import() {
     fs::write(&state, "{invalid canonical}").unwrap();
     assert!(project_state_store::update_at(
         &state,
+        None,
         || panic!("Corrupt state must not fall back"),
         |_| Ok(((), true))
     )
@@ -85,6 +87,7 @@ fn concurrent_updates_do_not_overwrite_other_projects() {
                 barrier.wait();
                 project_state_store::update_at(
                     state,
+                    None,
                     || Ok(Map::new()),
                     |payload| {
                         upsert_codex_global_project_payload(payload, path, None);
@@ -179,4 +182,16 @@ fn queued_cache_misses_share_one_snapshot_after_first_import() {
 
     assert!(Arc::ptr_eq(&first, &queued));
     assert!(Arc::ptr_eq(&first, &CodexGlobalProjectIndex::load()));
+}
+
+#[test]
+fn malformed_sidebar_containers_are_not_missing_entries() {
+    for section in [SIDEBAR_PROJECT_THREAD_ORDERS_KEY, PROJECT_APPEARANCES_KEY] {
+        let mut payload = Map::new();
+        assert!(sidebar_entry(&payload, section, "p").unwrap().is_none());
+        for invalid in [json!(false), json!({"p":null})] {
+            payload.insert(section.to_owned(), invalid);
+            assert!(sidebar_entry(&payload, section, "p").is_err());
+        }
+    }
 }

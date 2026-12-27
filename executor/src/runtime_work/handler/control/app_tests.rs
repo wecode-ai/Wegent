@@ -188,6 +188,51 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                     assert_eq!(write,saved);
                 }
             }
+            // Manual sorting must never assign either conversation to the project.
+            let other=tempfile::tempdir().unwrap();
+            handler.upsert_local_project(json!({"projectKey":"other","name":"Other","roots":[other.path()]})).await.unwrap();
+            for (task,key) in [("moving","settings-test"),("anchor","settings-test"),("foreign","other")] {
+                let mut link=seed(&handler,task);
+                link.runtime_project_key=Some(key.into());
+                handler.store.upsert_task(link);
+            }
+            let order=|anchor:&str| json!({"scope":"task_sidebar","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":{"before":workbench_control::conversation_id(DEVICE,anchor)}});
+            let ctx=context_for_device(DEVICE,"caller");
+            for invalid in ["moving","foreign"] {
+                assert_eq!(handler.control_workbench_settings(&ctx,order(invalid)).await.unwrap_err().code,"bad_request");
+            }
+            let sorted=tool(&runtime,&context,"update_workbench_settings",order("anchor")).await;
+            assert_eq!(sorted["settings"]["manualPosition"],0);
+            let index=CodexGlobalProjectIndex::load();
+            assert_eq!(index.thread_sort_order("settings-test","thread-anchor",0),1);
+            for thread in ["thread-moving","thread-anchor","thread-foreign"] {
+                assert!(index.sidebar_project_key_for_thread(thread).is_none());
+            }
+            // Thread replacement is independent of the project file revision.
+            handler.store.update_task("anchor",|link|link.thread_id=Some("replacement".into()));
+            assert!(index.sort_existing_project_thread("settings-test","thread-anchor",Some("thread-moving"),||handler.store.guard_thread_bindings([("moving","thread-moving"),("anchor","thread-anchor")].into_iter())).is_err());
+            assert_eq!(CodexGlobalProjectIndex::load().thread_sort_order("settings-test","thread-anchor",0),1);
+            handler.store.update_task("anchor",|link|link.thread_id=Some("thread-anchor".into()));
+            use crate::runtime_work::codex_global_state as sidebar;
+            sidebar::reorder_codex_global_project_thread("other","thread-anchor",None,true).unwrap();
+            assert!(index.sort_existing_project_thread("settings-test","thread-moving",Some("thread-anchor"),||Some(())).is_err());
+            sidebar::set_codex_global_project_pinned("settings-test",true,None).unwrap();
+            let pinned=CodexGlobalProjectIndex::load();
+            sidebar::set_codex_global_project_pinned("settings-test",false,None).unwrap();
+            assert!(pinned.sort_existing_project(pinned.project_for_key("settings-test").unwrap(),None).is_err());
+            assert!(!CodexGlobalProjectIndex::load().project_for_key("settings-test").unwrap().pinned);
+            let marker=json!({"kind":"emoji","emoji":"🌲"});
+            crate::runtime_work::codex_global_state::set_codex_global_project_appearance("settings-test",Some(json!({"marker":marker,"color":1}))).unwrap();
+            for color in [Value::Null, json!("green"), Value::Null]{
+                let result=tool(&runtime,&context,"update_workbench_settings",json!({"scope":"project_sidebar","target":target,"patch":{"color":color}})).await;
+                assert_eq!(result["settings"]["color"],color);
+                let index=CodexGlobalProjectIndex::load();
+                let appearance=index.project_for_key("settings-test").unwrap().appearance.as_ref().unwrap();
+                assert_eq!(appearance["marker"],marker);
+                assert_eq!(appearance.get("color"),color.as_str().map(|_|&color));
+            }
+            let moved=tool(&runtime,&context,"update_workbench_settings",json!({"scope":"project_sidebar","target":target,"patch":{"before":"other"}})).await;
+            assert_eq!(moved["settings"]["position"],0);
             let hooks=tool(&runtime,&context,"get_workbench_settings",json!({"scope":"hook"})).await;
             assert!(hooks["settings"]["items"].is_array());
             let supervisor = tool(

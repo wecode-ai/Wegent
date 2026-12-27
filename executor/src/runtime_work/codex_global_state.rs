@@ -80,6 +80,7 @@ pub(crate) struct CodexGlobalProject {
 
 #[derive(Debug, Default)]
 pub(crate) struct CodexGlobalProjectIndex {
+    source: Option<CodexGlobalProjectSourceSignature>,
     projects: Vec<CodexGlobalProject>,
     projects_by_key: HashMap<String, usize>,
     projects_by_root: HashMap<String, usize>,
@@ -241,6 +242,10 @@ impl CodexGlobalProjectIndex {
     pub fn load_shared() -> Arc<Self> {
         let _stage = diagnostics::Stage::start("load");
         cached_codex_global_project_index()
+    }
+
+    pub(crate) fn project_position(&self, key: &str) -> Option<usize> {
+        self.projects_by_key.get(key).copied()
     }
 
     pub fn projects(&self) -> &[CodexGlobalProject] {
@@ -1143,6 +1148,10 @@ fn apply_codex_global_state_ops(
                 if let (Some(project_key), Some(thread_id)) =
                     (op.project_key.as_deref(), op.thread_id.as_deref())
                 {
+                    assign_thread_to_project_payload(payload, thread_id, project_key);
+                    if let Some(before_thread_id) = op.before_id.as_deref() {
+                        assign_thread_to_project_payload(payload, before_thread_id, project_key);
+                    }
                     reorder_project_thread_payload(
                         payload,
                         project_key,
@@ -1200,11 +1209,14 @@ fn refresh_codex_global_project_cache_with_signature(
             return Arc::new(CodexGlobalProjectIndex::default());
         }
     };
-    let index = Arc::new(index_from_payload(&payload));
     let signature = CodexGlobalProjectSourceSignature {
         version: Some(version),
         ..signature
     };
+    let index = Arc::new(CodexGlobalProjectIndex {
+        source: Some(signature.clone()),
+        ..index_from_payload(&payload)
+    });
     if codex_global_project_source_signature() == signature {
         cache.signature = Some(signature);
         cache.index = Arc::clone(&index);
@@ -1327,6 +1339,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         .collect();
 
     CodexGlobalProjectIndex {
+        source: None,
         projects,
         projects_by_key,
         projects_by_root,
@@ -1896,6 +1909,130 @@ fn set_project_appearance_payload(
     }
 }
 
+impl CodexGlobalProjectIndex {
+    // Check the exact snapshot used to resolve both endpoints under the writer
+    // lock. This also covers derived membership from workspace roots and hints.
+    fn update_order<G>(
+        &self,
+        guard: impl FnOnce() -> Option<G>,
+        edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let path = project_state_store::path();
+        let version = self
+            .source
+            .as_ref()
+            .filter(|source| source.state_path == path)
+            .and_then(|source| source.version.as_ref())
+            .ok_or("Missing sidebar snapshot")?;
+        project_state_store::update_guarded(
+            &path,
+            Some(version),
+            || Err("Missing sidebar state".into()),
+            |payload| {
+                edit(payload)?;
+                Ok(((), true))
+            },
+            guard,
+        )
+    }
+
+    pub(crate) fn sort_existing_project_thread<G>(
+        &self,
+        project_key: &str,
+        thread_id: &str,
+        before: Option<&str>,
+        guard: impl FnOnce() -> Option<G>,
+    ) -> Result<(), String> {
+        self.update_order(guard, |payload| {
+            let order = sidebar_entry(payload, SIDEBAR_PROJECT_THREAD_ORDERS_KEY, project_key)?;
+            if order
+                .and_then(|item| item.get("threadIds"))
+                .is_some_and(|ids| !ids.is_array())
+            {
+                return Err("Invalid thread order".into());
+            }
+            reorder_project_thread_payload(
+                payload,
+                project_key,
+                thread_id,
+                before,
+                before.is_none(),
+            );
+            Ok(())
+        })
+    }
+
+    pub(crate) fn sort_existing_project(
+        &self,
+        project: &CodexGlobalProject,
+        before: Option<&str>,
+    ) -> Result<(), String> {
+        self.update_order(
+            || Some(()),
+            |payload| {
+                if project.pinned {
+                    set_text_list_item_pinned(
+                        payload,
+                        PINNED_PROJECT_IDS_KEY,
+                        &project.key,
+                        true,
+                        before,
+                    );
+                } else {
+                    project_order::reorder(payload, &project.key, before, before.is_none());
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+fn sidebar_entry<'a>(
+    payload: &'a Map<String, Value>,
+    section: &str,
+    key: &str,
+) -> Result<Option<&'a Map<String, Value>>, String> {
+    let Some(items) = payload.get(section) else {
+        return Ok(None);
+    };
+    let items = items
+        .as_object()
+        .ok_or_else(|| format!("Invalid {section}"))?;
+    items
+        .get(key)
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| format!("Invalid entry in {section}"))
+        })
+        .transpose()
+}
+
+pub(crate) fn change_project_color(key: &str, color: Option<&str>) -> Result<(), String> {
+    project_state_store::update(|payload| {
+        let entry = sidebar_entry(payload, PROJECT_APPEARANCES_KEY, key)?;
+        let stored = entry.and_then(|a| a.get("color"));
+        if match color {
+            None => stored.is_none(),
+            Some(value) => stored.and_then(Value::as_str) == Some(value),
+        } {
+            return Ok(((), false));
+        }
+        let mut appearance = entry.cloned().unwrap_or_default();
+        if let Some(color) = color {
+            appearance.insert("color".into(), json!(color));
+        } else {
+            appearance.remove("color");
+        }
+        set_project_appearance_payload(
+            payload,
+            key,
+            (!appearance.is_empty()).then_some(Value::Object(appearance)),
+        );
+        Ok(((), true))
+    })
+}
+
 fn reorder_project_thread_payload(
     payload: &mut Map<String, Value>,
     project_key: &str,
@@ -1903,10 +2040,6 @@ fn reorder_project_thread_payload(
     before_thread_id: Option<&str>,
     insert_at_end: bool,
 ) {
-    assign_thread_to_project_payload(payload, thread_id, project_key);
-    if let Some(before_thread_id) = before_thread_id {
-        assign_thread_to_project_payload(payload, before_thread_id, project_key);
-    }
     let orders = payload
         .entry(SIDEBAR_PROJECT_THREAD_ORDERS_KEY.to_owned())
         .or_insert_with(|| Value::Object(Map::new()));

@@ -56,6 +56,8 @@ In a personal task on this device, ask “Set my personal task limit to three an
 
 Available scopes include desktop preferences, the three task concurrency limits, Git worktree policy, local code project instructions and default models, Smart app residency and model selection, and installed DSH plugin enablement. Name the project, app or plugin you want to change. Changing automatic cleanup or retention can trigger pruning of archived worktrees.
 
+Personal tasks can set or clear a project color, reorder projects within the same pin group and change the manual order of Codex tasks within a project. Sorting preserves project membership.
+
 Try “Pin this task”, “Unpin this code project” or “Set the Open Settings shortcut to Control+Alt+K”. You can also list installed hooks and toggle those that allow it. An enabled hook can run its configured commands when the corresponding event occurs.
 
 You can also add, edit or remove global quick phrases and groups, reorder group steps, change a notification channel, inspect a linked Smart app’s verification status or export a package to Downloads. Disabling in-app delivery for collaboration or general notifications also marks that inbox as read. Task IM is independent. Check Downloads before repeating an export that timed out.
