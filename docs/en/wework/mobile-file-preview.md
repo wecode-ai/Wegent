@@ -18,10 +18,13 @@ not available. Closing the preview preserves the original conversation and unsen
 | Generated images in tool output                                            | Tap an image to open its full preview                                                                                                                                       |
 | **N files (N 个文件)** or **Edited N files (编辑 N 个文件)** below a reply | Expand and tap a path to inspect changes; when a historical diff is available, **More file actions → Open current file (打开当前文件)** opens the device's current contents |
 
-For interactive prototypes and charts, tap **Interactive preview (交互预览)** or **Wide interactive
-preview (宽屏交互预览)** in the reply. Pinch to zoom in full screen. Close the preview at the top right
-to return to the conversation. Each opening reads the file from the original task device and resets
-the controls. If the device is offline, tap **Retry (重试)** after reconnecting.
+Tap and scroll through interactive prototypes and charts directly in the reply. Tap the expand icon
+at the top right of the preview to open it in full screen and pinch to zoom. Full screen reuses the
+loaded file and starts with the default controls. Close it to resume the inline preview where you left off.
+
+Mobile loads the file from the original task device. It can read from the task workspace or the task's
+separate `outputs/visualizations` directory. For a separate output directory, also update the desktop app
+on the computer that generated the preview. If the device is offline, tap **Retry (重试)** after reconnecting.
 Interactive previews run scripts in isolation and accept files up to 1 MiB.
 
 Ordinary files open in a rounded native sheet. **Modified / All files (已修改 / 所有文件)** switch between

@@ -167,6 +167,10 @@ mod tests {
                     json!({"conversation_id":"example"}),
                 ),
                 (
+                    "set_conversation_goal",
+                    json!({"conversation_id":"example","objective":"Review"}),
+                ),
+                (
                     "set_conversation_supervisor",
                     json!({"conversation_id":"example","model":"example","mode":"suggest","interval_seconds":60}),
                 ),

@@ -16,7 +16,11 @@ import {
 } from '../../../../packages/chat-core/src/workspace-file-contract'
 import { workspaceParentPath } from '../../../../packages/chat-core/src/workspace-file-paths'
 import type { Attachment } from '../../../../packages/chat-core/src/runtime'
-import { resolveVisualizationPath } from '../../../../packages/chat-core/src/inline-visualization'
+import { createMarkdownReadQueue } from '@/services/markdownReadQueue'
+import {
+  createVisualizationResources,
+  readMobileVisualization,
+} from '@/services/mobileVisualization'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   isPhoneLocalFile,
@@ -77,7 +81,8 @@ export function FilePreviewProvider({
     [deviceId, path, taskId, workspaceSource]
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
-  const loadImageRequest = useMemo(() => createBoundedImageLoader(store), [store])
+  const enqueue = useMemo(createMarkdownReadQueue, [])
+  const loadImageRequest = useMemo(() => createBoundedImageLoader(store, enqueue), [store, enqueue])
   const loadImage = useMemo(
     () => createMarkdownImageLoader(store, loadImageRequest),
     [loadImageRequest, store]
@@ -108,6 +113,18 @@ export function FilePreviewProvider({
   )
   const currentBackend = useRef(backendSession)
   currentBackend.current = backendSession
+  const remoteSession = isPhoneLocalDeviceId(deviceId) ? undefined : backendSession
+  const visualizationResource = useMemo(
+    () =>
+      createVisualizationResources((path, signal) =>
+        enqueue(signal, () => {
+          if (!target || (remoteSession !== undefined && remoteSession !== currentBackend.current))
+            throw new Error('当前会话尚无可访问的文件目录')
+          return readMobileVisualization(api, target, path, signal)
+        })
+      ),
+    [api, target, remoteSession, enqueue]
+  )
   const previousBackend = useRef(backendSession)
   useLayoutEffect(() => {
     if (previousBackend.current === backendSession) return
@@ -277,18 +294,11 @@ export function FilePreviewProvider({
     () => ({
       target,
       openFile,
-      openVisualization: (part, changes) => {
-        const path = resolveVisualizationPath(part.file, changes)
-        if (!target || !path) {
-          showErrorAlert(
-            !target ? '当前会话尚无可访问的文件目录' : '无法在本次文件变更中找到对应的交互内容。',
-            { title: '无法打开交互预览' }
-          )
-          return
-        }
+      visualizationResource,
+      openVisualization: location => {
         Keyboard.dismiss()
         opening.current += 1
-        setLocations([{ ...part, target, path }])
+        setLocations([location])
       },
       acquireImage: (href, signal) => loadImage(href, target, apiBaseUrl, signal),
       loadChanges: (selection, signal) => {
@@ -351,6 +361,7 @@ export function FilePreviewProvider({
       invalidateAttachmentCache,
       isAttachmentPreviewable,
       loadImage,
+      visualizationResource,
       target,
       openFile,
       openLinkWithTarget,

@@ -566,16 +566,27 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn set_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.set_task_goal_checked(payload, None).await
+    }
+
+    pub(super) async fn set_task_goal_checked(
+        &self,
+        payload: Value,
+        control: Option<super::control::GoalControl<'_>>,
+    ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
         let sequence_gate = self.task_send_gate(&link.local_task_id);
         let _sequence_guard = sequence_gate.lock().await;
-        let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
+        let mutation = self.begin_goal_status_mutation(&link.local_task_id);
         let link = self
             .store
             .get_task(&link.local_task_id)
             .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
+        if let Some(check) = &control {
+            check.verify(self, &link.local_task_id, Some(&link))?;
+        }
         if let Some(expected) = payload.get("eventGoalExpected") {
             let current = self
                 .get_task_goal(json!({"taskId":link.local_task_id}))
@@ -592,7 +603,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if is_claude_runtime(&link.runtime) {
-            let goal = self.set_claude_goal(&link, &payload);
+            let goal = self.set_claude_goal(&link, &payload)?;
             self.sync_runtime_task_goal_status(
                 &link.local_task_id,
                 string_field(&goal, "status"),
@@ -626,15 +637,42 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .run_thread_action(&thread_id, async {
-                self.prepare_goal_model_route(&link, &thread_id, &payload)
+                let prepared = match self
+                    .prepare_goal_model_route(&link, &thread_id, &payload)
                     .await
-                    .map_err(|error| error.message)?;
-                self.invalidate_portable_codex_provenance(&link.local_task_id, None)
-                    .map_err(|error| error.message)?;
-                self.call_codex_thread_method("thread/goal/set", Value::Object(params))
-                    .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Ok(Err(error.message)),
+                };
+                if let Some(check) = &control {
+                    if let Err(error) = check.verify(self, &link.local_task_id, None) {
+                        self.rollback_goal_model_route(
+                            &thread_id,
+                            &link.local_task_id,
+                            prepared,
+                            Some(&mutation),
+                        );
+                        return Err(error);
+                    }
+                }
+                if let Err(error) =
+                    self.invalidate_portable_codex_provenance(&link.local_task_id, None)
+                {
+                    self.rollback_goal_model_route(
+                        &thread_id,
+                        &link.local_task_id,
+                        prepared,
+                        Some(&mutation),
+                    );
+                    return Ok(Err(error.message));
+                }
+                drop(prepared);
+                Ok::<_, AppIpcError>(
+                    self.call_codex_thread_method("thread/goal/set", Value::Object(params))
+                        .await,
+                )
             })
-            .await;
+            .await?;
         match result {
             Ok(result) => {
                 log_executor_event(

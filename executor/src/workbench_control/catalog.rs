@@ -108,6 +108,10 @@ fn build_capabilities() -> Vec<Value> {
         operation("get_runtime_capacity", "Read Runtime execution capacity and queues.", json!({}), &[], true),
         operation("list_models", "Read the owning device's safe model catalog.", json!({}), &[], true),
     ];
+    ops.push(operation("set_conversation_goal", "Set or replace a writable local Codex or Claude Code conversation goal on explicit owner request. Active (default) may continue work automatically. Use paused to store without activation.", json!({
+        "conversation_id":text(),"objective":text(),"status":{"type":"string","enum":["active","paused"]},
+        "token_budget":integer(1,9_007_199_254_740_991)
+    }), &["conversation_id","objective"],false));
     ops.push(operation("set_conversation_supervisor", "Configure supervision for a writable local conversation. Use a unique selectable model name or the desktop model key. Auto mode can send guidance; use only when explicitly requested.", json!({
         "conversation_id":text(),"model":text(),"mode":{"type":"string","enum":["suggest","auto"]},
         "instructions":{"type":"string"},"interval_seconds":{"type":"integer","enum":[10,30,60,300]}

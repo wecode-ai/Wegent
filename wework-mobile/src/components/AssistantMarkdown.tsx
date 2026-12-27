@@ -16,6 +16,8 @@ import {
 import { Linking, Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import { useMobileFilePreview } from './files/FilePreviewContext'
+import { MobileVisualizationPreview } from './files/MobileVisualizationPreview'
+import { resolveVisualizationPath } from '../../../packages/chat-core/src/inline-visualization'
 import {
   createStreamingVisualizationSplitter,
   type CodexInlineVisualization,
@@ -281,8 +283,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   return (
     <>
       {sections.map((section, index) =>
-        'file' in section ? (
-          <VisualizationLink key={index} part={section} fileChanges={fileChanges} />
+        'visualization' in section ? (
+          <InlineVisualization
+            key={section.key}
+            part={section.visualization}
+            fileChanges={fileChanges}
+          />
         ) : (
           <MarkdownChunk
             key={index}
@@ -301,7 +307,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   )
 })
 
-const VisualizationLink = memo(function VisualizationLink({
+const InlineVisualization = memo(function InlineVisualization({
   part,
   fileChanges,
 }: {
@@ -310,35 +316,71 @@ const VisualizationLink = memo(function VisualizationLink({
 }) {
   const preview = useMobileFilePreview()
   const { colors } = useTheme()
-  const title = part.title ?? part.file.split(/[\\/]/).at(-1)
+  const title = part.title ?? part.file.split(/[\\/]/).at(-1)!
+  const path = useMemo(
+    () => resolveVisualizationPath(part.file, fileChanges),
+    [part.file, fileChanges]
+  )
+  const target = preview?.target
+  const resourceFor = preview?.visualizationResource
+  const { file, mode } = part
+  const location = useMemo(
+    () =>
+      path && target && resourceFor
+        ? {
+            kind: 'visualization' as const,
+            file,
+            mode,
+            title,
+            target,
+            path,
+            resource: resourceFor(path),
+          }
+        : null,
+    [path, target, resourceFor, title, file, mode]
+  )
+  if (!location || !preview)
+    return (
+      <ErrorNotice
+        testID="markdown-visualization-unavailable"
+        title="无法打开交互预览"
+        error={
+          new Error(
+            !target ? '当前会话尚无可访问的文件目录' : '无法在本次文件变更中找到对应的交互内容。'
+          )
+        }
+      />
+    )
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`打开交互预览，${title}`}
-      testID="markdown-visualization-open"
-      onPress={() => {
-        if (preview) preview.openVisualization(part, fileChanges)
-        else showErrorAlert('当前页面没有可用的文件工作空间。', { title: '无法打开交互预览' })
-      }}
-      style={({ pressed }) => [
-        styles.visualization,
-        {
-          borderColor: colors.outlineVariant,
-          backgroundColor: pressed ? colors.elevation.level2 : colors.elevation.level1,
-        },
-      ]}
-    >
-      <Ionicons name="browsers-outline" size={22} color={colors.onSurface} />
-      <View style={styles.visualizationTitle}>
-        <Text variant="titleSmall" numberOfLines={2}>
+    <View style={[styles.visualization, { borderColor: colors.outlineVariant }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`全屏打开交互预览，${title}`}
+        testID="markdown-visualization-open"
+        onPress={() => preview.openVisualization(location)}
+        style={({ pressed }) => [
+          styles.visualizationHeader,
+          {
+            backgroundColor: pressed ? colors.elevation.level2 : colors.elevation.level1,
+          },
+        ]}
+      >
+        <Text style={styles.visualizationTitle} variant="titleSmall" numberOfLines={2}>
           {title}
         </Text>
-        <Text variant="bodySmall" style={{ color: colors.onSurfaceVariant }}>
-          {part.mode === 'wide' ? '宽屏交互预览' : '交互预览'}
-        </Text>
-      </View>
-      <Ionicons name="expand-outline" size={18} color={colors.onSurfaceVariant} />
-    </Pressable>
+        <Ionicons name="expand-outline" size={18} color={colors.onSurfaceVariant} />
+      </Pressable>
+      <MobileVisualizationPreview
+        key={JSON.stringify([
+          location.target.deviceId,
+          location.target.taskId,
+          location.target.path,
+          location.path,
+        ])}
+        location={location}
+        inline
+      />
+    </View>
   )
 })
 
@@ -538,16 +580,20 @@ const styles = StyleSheet.create({
   githubChipPressed: { opacity: 0.72 },
   githubChipText: { fontSize: 12, fontWeight: '500', letterSpacing: -0.1, flexShrink: 1 },
   visualization: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    minHeight: 48,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
     marginVertical: 8,
+    overflow: 'hidden',
   },
-  visualizationTitle: { flex: 1, gap: 2 },
+  visualizationHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    minHeight: 48,
+  },
+  visualizationTitle: { flex: 1 },
   imageLinks: { gap: 8, marginBottom: 12 },
   imageLink: { borderRadius: 10, padding: 12 },
 })

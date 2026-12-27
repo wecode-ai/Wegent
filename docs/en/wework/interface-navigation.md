@@ -18,8 +18,8 @@ When a suggestion appears in the empty mobile composer, press Space or tap **Acc
 
 Mobile files: **Conversation → top-right More → Files / Changes (更多 → 文件 / 更改)**,
 available when an accessible workspace is selected. Reply file links, attachments, and expanded change
-paths also open previews. For interactive prototypes and charts, tap **交互预览** or **宽屏交互预览**
-in the assistant reply to open a full-screen preview. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.
+paths also open previews. Interact with prototypes and charts directly in the reply. Tap the expand icon
+at the top right of the preview to open it in full screen. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.
 
 Mobile project and conversation management: **Wework ▾ → New project / Archived conversations**; project row **… → Pin, Rename, Archive all chats, Remove**; conversation row **swipe left → Archive** and **long-press → Pin, Rename, Copy ID, Archive**. Removing a project preserves files and conversations. Permanent deletion requires confirmation in Archived conversations. See [Wework Mobile](./mobile.md).
 
@@ -251,7 +251,7 @@ If the Issue summary above the composer cannot read its task count, use its retr
 | Project menus, members, assignment, archive all chats, archive/restore, boards, execution environments                    | [Project operations](./projects.md#project-controls)                                                                        |
 | File path menus, IDE, terminal, message actions, Diff review, tabs                                                        | [Workbench operations](./workbench.md#workspace-controls)                                                                   |
 
-Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
+If an installed personal plugin is missing its account association, open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Resync to current account**. Only the owner of the cloud listing can use this action. See [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
 Open **Cloud work → select a device → Plugins & sign-in** or **Plugins → Manage plugins → Manage by device** to [switch devices, check plugin sync and inspect app accounts and Skills](./plugins-and-skills.md#device-management).
 

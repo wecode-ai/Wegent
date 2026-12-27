@@ -70,6 +70,10 @@ With experimental features enabled, personal tasks can browse the Smart App mark
 
 The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
 
+### Set a conversation goal
+
+In a personal task you started directly, use `get_conversation_goal` to inspect a writable local Codex or Claude Code conversation. To explicitly set or replace its goal, pass `conversation_id` and `objective` to `set_conversation_goal`. An optional `token_budget` must be a positive integer. The default `active` status may continue work automatically. Set `status` to `paused` to save without activation. Check `accepted` and the returned `goal`. Use `clear_conversation_goal` to remove it.
+
 ### Configure a conversation supervisor
 
 In a personal task you started directly, inspect the target with `get_conversation_supervisor`. For a writable local conversation that supports supervision, call `set_conversation_supervisor` with `conversation_id`, `model`, `mode` and `interval_seconds` (10, 30, 60 or 300). Optionally include `instructions`. Select a model by its unique available name or full desktop model key. Use `suggest` for suggestions only. In `auto` mode the supervisor may send corrections automatically.

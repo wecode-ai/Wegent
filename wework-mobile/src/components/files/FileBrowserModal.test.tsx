@@ -6,6 +6,10 @@ import * as Sharing from 'expo-sharing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileFileStore } from '@/services/mobileFileStore'
 import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
+import {
+  createVisualizationResources,
+  readMobileVisualization,
+} from '@/services/mobileVisualization'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import { mobileFileKey } from '@/domain/mobileFiles'
@@ -180,9 +184,11 @@ describe('FileBrowserModal', () => {
         eof: offset === split,
         contentBase64: bytes.subarray(offset, offset ? undefined : split).toString('base64'),
       }))
+    const resource = createVisualizationResources((file, signal) =>
+      readMobileVisualization({ readWorkspaceFileChunk }, target, file, signal)
+    )(path)
     await render({
-      api: { readWorkspaceFileChunk } as unknown as RuntimeApi,
-      location: { kind: 'visualization', target, path, file: path, title, mode: 'wide' },
+      location: { kind: 'visualization', target, path, file: path, title, mode: 'wide', resource },
     })
     expect(element('visualization-preview')).toBeUndefined()
     expect(element('visualization-error')).toBeDefined()
@@ -194,7 +200,8 @@ describe('FileBrowserModal', () => {
       split,
       target.path,
       target.taskId,
-      expect.anything()
+      expect.anything(),
+      'visualization'
     )
     expect(view.source.html).toContain('示例')
     expect(view.source.html).toContain('width=1024')

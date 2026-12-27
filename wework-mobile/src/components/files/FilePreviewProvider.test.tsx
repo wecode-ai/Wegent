@@ -3,6 +3,7 @@ import React, { useEffect } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Linking } from 'react-native'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveVisualizationPath } from '../../../../packages/chat-core/src/inline-visualization'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import { isPreviewLinkAllowed, previewFileLink } from '../../../preview/protocol'
@@ -131,18 +132,22 @@ describe('FilePreviewProvider', () => {
       deletions: 0,
       files: [change],
     }
-    await act(() =>
-      actions.openVisualization(part, {
+    expect(
+      resolveVisualizationPath(part.file, {
         ...source,
         files: [change, { ...change, path: 'other/chart.html' }],
       })
-    )
-    expect(showErrorAlert).toHaveBeenCalledOnce()
-    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
-    await act(() => actions.openVisualization(part, source))
-    expect(modal().props.location).toEqual({ ...part, path: '/repo/outputs/chart.html', target })
+    ).toBeNull()
+    const path = resolveVisualizationPath(part.file, source)!
+    expect(path).toBe('/repo/outputs/chart.html')
+    const pool = actions.visualizationResource
+    const resource = pool(path)
+    const location = { ...part, path, target, resource }
+    await act(() => actions.openVisualization(location))
+    expect(modal().props.location).toBe(location)
     expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
     await act(() => renderer.update(tree(target, 'account-b')))
+    expect(actions.visualizationResource).not.toBe(pool)
     expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
   })
 
