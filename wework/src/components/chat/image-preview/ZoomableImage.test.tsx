@@ -39,3 +39,27 @@ it('keeps the point under the cursor fixed across wheel events and supports boun
   for (let i = 0; i < 20; i++) wheel(200)
   await waitFor(() => expect(image.style.width).toBe('80px'))
 })
+
+it('dismisses only a click that also started on the backdrop', () => {
+  let dismissals = 0
+  render(
+    <ZoomableImage
+      src="image.png"
+      alt="Sample"
+      controls={null}
+      imageTestId="image"
+      onBackdropClick={() => dismissals++}
+    />
+  )
+  const viewport = screen.getByTestId('attachment-image-viewport')
+  // A press and release on different elements can target their common ancestor.
+  fireEvent.pointerDown(screen.getByRole('img'))
+  fireEvent.pointerUp(viewport)
+  fireEvent.click(viewport)
+  expect(dismissals).toBe(0)
+
+  fireEvent.pointerDown(viewport)
+  fireEvent.pointerUp(viewport)
+  fireEvent.click(viewport)
+  expect(dismissals).toBe(1)
+})

@@ -130,9 +130,6 @@ function AttachmentImageBlockView({
                 <div
                   className="task-description-attachment-image-lightbox"
                   aria-label={`预览 ${filename}`}
-                  onClick={event => {
-                    if (event.target === event.currentTarget) setPreviewOpen(false)
-                  }}
                 />
               }
             >
@@ -155,7 +152,7 @@ function AttachmentImageBlockView({
                 src={src}
                 alt={filename}
                 imageTestId="task-description-preview-image"
-                className="h-full cursor-zoom-out"
+                className="h-full cursor-zoom-out p-10"
                 imageClassName="cursor-default"
                 onBackdropClick={() => setPreviewOpen(false)}
               />

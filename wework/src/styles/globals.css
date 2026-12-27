@@ -433,7 +433,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
   background: rgb(0 0 0 / 0.82);
   cursor: zoom-out;
 }

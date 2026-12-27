@@ -143,6 +143,7 @@ export function ZoomableImage({
     element.scrollTop += after.top + y * after.height - clientY
   }
 
+  const backdropPress = useRef(false)
   const drag = useRef<{ id: number; x: number; y: number } | null>(null)
   const canPan = (zoom ?? fitZoom) > fitZoom
   const imageProps = {
@@ -217,8 +218,16 @@ export function ZoomableImage({
       ref={setViewport}
       className={cn('flex min-h-0 min-w-0 flex-1 overflow-auto', className)}
       data-testid="attachment-image-viewport"
+      onPointerDownCapture={event => {
+        backdropPress.current = event.target === event.currentTarget
+      }}
+      onPointerCancelCapture={() => {
+        backdropPress.current = false
+      }}
       onClick={event => {
-        if (event.target === event.currentTarget) onBackdropClick?.()
+        const dismiss = backdropPress.current && event.target === event.currentTarget
+        backdropPress.current = false
+        if (dismiss) onBackdropClick?.()
       }}
     >
       {controls && createPortal(control, controls)}
