@@ -11,7 +11,7 @@
 //! statements sent to MySQL match the source query shapes.
 use std::collections::HashSet;
 
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use wegent_backend_persistence::task_routing::ByTaskId;
 use wegent_identity::sql_support::quote_sql_literal;
@@ -67,11 +67,50 @@ pub struct KindRow {
     pub kinds_updated_at: NaiveDateTime,
 }
 
-pub(crate) const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at";
+macro_rules! kind_columns {
+    ($document:literal) => {
+        concat!(
+            "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+             kinds.namespace AS kinds_namespace, ",
+            $document,
+            " AS kinds_json, kinds.is_active AS kinds_is_active, \
+             kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at"
+        )
+    };
+}
+
+pub(crate) const KIND_COLUMNS: &str = kind_columns!("kinds.json");
+
+/// Kinds have no unique natural key. Serialize catalog creation before looking
+/// up a slug, even at READ COMMITTED. Existing applications lock their own row.
+pub(crate) async fn lock_catalog_creation(tx: &mut impl MysqlTransaction) -> MysqlResult<()> {
+    let _: brz_mysql::MysqlRow = tx
+        .fetch_one("SELECT id FROM users ORDER BY id LIMIT 1 FOR UPDATE", ())
+        .await?;
+    Ok(())
+}
+
+// Keep the binding, epoch and visibility intact. Only full discovery and
+// invocation need the potentially large inline HTTP action schemas.
+pub(crate) const SUMMARY_COLUMNS: &str =
+    kind_columns!("JSON_REMOVE(kinds.json, '$.spec.httpTools')");
+
+// Session setup needs the disconnect marker and preferred registration even
+// on inactive rows. Only external tickets need to establish grant usability.
+pub(crate) const GRANT_BINDING_COLUMNS: &str = kind_columns!(
+    "JSON_OBJECT('spec', JSON_OBJECT(\
+     'oauthDisconnectId', JSON_EXTRACT(kinds.json, '$.spec.oauthDisconnectId'), \
+     'oauthRegistrationId', JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId')))"
+);
+pub(crate) const GRANT_STATUS_COLUMNS: &str =
+    kind_columns!("JSON_REMOVE(kinds.json, '$.spec.toolSummaries')");
+
+// Match row_to_app's exact lazy modes. Compact discovery still needs eager schemas.
+pub(crate) const COMPACT_COLUMNS: &str = kind_columns!(
+    "IF(CAST(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.toolLoadingMode')) AS BINARY) \
+     IN ('lazy','skill'), JSON_REMOVE(kinds.json, '$.spec.httpTools'), kinds.json)"
+);
 
 /// Load one user by username, mirroring `get_current_user`'s `first()` lookup.
 pub async fn find_user_by_name<M>(mysql: &M, user_name: &str) -> MysqlResult<Option<UserRow>>
@@ -339,7 +378,7 @@ pub(crate) async fn referenced_apps(mysql: &impl Mysql, scope: &str) -> MysqlRes
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.namespace = 'system' AND kinds.user_id = 0 \
+        "SELECT {SUMMARY_COLUMNS} FROM kinds WHERE kinds.namespace = 'system' AND kinds.user_id = 0 \
          AND kinds.kind IN ('ConnectorApp','PersonalConnectorApp') AND kinds.is_active = 1 AND kinds.name IN ({names})"
     );
     let rows: Vec<KindRow> = mysql.fetch_all(sql, ()).await?;
@@ -357,10 +396,11 @@ pub(crate) async fn scoped_catalog<M: Mysql>(
     mysql: &M,
     slug: Option<&str>,
     user_id: i64,
+    columns: &'static str,
 ) -> MysqlResult<Vec<KindRow>> {
     match slug {
-        None => user_catalog(mysql, user_id).await,
-        Some(slug) => Ok(find_connector_app_by_slug(mysql, slug)
+        None => projected_catalog(mysql, user_id, columns).await,
+        Some(slug) => Ok(projected_app_by_slug(mysql, slug, columns)
             .await?
             .filter(|row| row.kinds_name == slug)
             .into_iter()
@@ -368,6 +408,7 @@ pub(crate) async fn scoped_catalog<M: Mysql>(
     }
 }
 
+#[cfg(test)]
 pub async fn list_connector_app_kinds<M>(mysql: &M) -> MysqlResult<Vec<KindRow>>
 where
     M: Mysql,
@@ -435,18 +476,21 @@ pub async fn find_connector_app_by_slug<M>(mysql: &M, slug: &str) -> MysqlResult
 where
     M: Mysql,
 {
+    projected_app_by_slug(mysql, slug, KIND_COLUMNS).await
+}
+
+pub(crate) async fn projected_app_by_slug(
+    mysql: &impl Mysql,
+    slug: &str,
+    columns: &'static str,
+) -> MysqlResult<Option<KindRow>> {
     if crate::oauth::personal::custom(slug) {
         return personal_app(mysql, slug).await;
     }
     mysql
         .fetch_optional(
             &format!(
-                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-                 kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-                 kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-                 kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-                 kinds.updated_at AS kinds_updated_at \
-                 FROM kinds \
+                "SELECT {columns} FROM kinds \
                  WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
                  AND kinds.name = {} AND kinds.user_id = 0 AND kinds.is_active = 1 \
                  LIMIT 1",
@@ -483,7 +527,8 @@ pub(crate) async fn connector_apps_at_endpoint(
         .await
 }
 
-/// Load active grants for the requested catalog apps in one text query.
+/// Read the requested grants in one query. Personal credential forms also
+/// need the last revocation marker, even while the row is inactive.
 pub(crate) async fn list_connector_connections<'a, M, I>(
     mysql: &M,
     user_id: i64,
@@ -491,23 +536,34 @@ pub(crate) async fn list_connector_connections<'a, M, I>(
 ) -> MysqlResult<Vec<KindRow>>
 where
     M: Mysql,
-    I: IntoIterator<Item = &'a str> + Send,
+    I: IntoIterator<Item = (&'a str, bool)> + Send,
 {
-    let mut seen = HashSet::new();
-    let names = slugs
-        .into_iter()
-        .filter(|slug| seen.insert(*slug))
-        .map(quote_sql_literal)
-        .collect::<Vec<_>>();
+    let mut names = Vec::new();
+    let mut history = Vec::new();
+    for (slug, include_inactive) in slugs {
+        let name = quote_sql_literal(slug);
+        if include_inactive {
+            history.push(name.clone());
+        }
+        names.push(name);
+    }
     if names.is_empty() {
         return Ok(Vec::new());
     }
+    let activity = if history.is_empty() {
+        "kinds.is_active = 1".to_owned()
+    } else {
+        format!(
+            "(kinds.is_active = 1 OR kinds.name IN ({}))",
+            history.join(", ")
+        )
+    };
     mysql
         .fetch_all(
             format!(
                 "SELECT {KIND_COLUMNS} FROM kinds \
                  WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
-                 AND kinds.user_id = {user_id} AND kinds.name IN ({}) AND kinds.is_active = 1",
+                 AND kinds.user_id = {user_id} AND kinds.name IN ({}) AND {activity}",
                 names.join(", ")
             ),
             (),
@@ -579,11 +635,20 @@ async fn personal_app(mysql: &impl Mysql, slug: &str) -> MysqlResult<Option<Kind
         .await
 }
 
+#[cfg(test)]
+pub(crate) async fn user_catalog(mysql: &impl Mysql, user_id: i64) -> MysqlResult<Vec<KindRow>> {
+    projected_catalog(mysql, user_id, KIND_COLUMNS).await
+}
+
 /// Only the caller's own registrations and accepted shares enter their full catalog.
 /// Deduplicate identifiers before reading the application documents.
-pub(crate) async fn user_catalog(mysql: &impl Mysql, user_id: i64) -> MysqlResult<Vec<KindRow>> {
+pub(crate) async fn projected_catalog(
+    mysql: &impl Mysql,
+    user_id: i64,
+    columns: &'static str,
+) -> MysqlResult<Vec<KindRow>> {
     let sql = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds \
+        "SELECT {columns} FROM kinds \
          WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
            AND kinds.user_id = 0 AND kinds.is_active = 1 \
          UNION ALL SELECT {KIND_COLUMNS} FROM (\

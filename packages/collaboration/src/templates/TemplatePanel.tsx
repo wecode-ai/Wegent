@@ -2,9 +2,9 @@ import { InlinePanel } from '../controls/InlinePanel'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ComponentProps } from 'react'
+import { useContext, type ComponentProps } from 'react'
 import { createPortal } from 'react-dom'
-import { TemplateDialog } from './TemplateDialog'
+import { TemplateDialog, TemplateDialogFooter } from './TemplateDialog'
 
 /** Reuse the active project dialog for embedded template steps. */
 export function TemplatePanel({
@@ -15,7 +15,9 @@ export function TemplatePanel({
   embedded?: boolean
   footerTarget?: HTMLElement | null
 }) {
+  const dialogFooter = useContext(TemplateDialogFooter)
   if (!embedded) return <TemplateDialog {...props} />
+  const actions = footerTarget ?? dialogFooter
   return (
     <InlinePanel
       onEscape={() => {
@@ -27,8 +29,8 @@ export function TemplatePanel({
     >
       {props.description && <p className="collaboration-template-muted">{props.description}</p>}
       {props.children}
-      {footerTarget ? (
-        createPortal(props.footer, footerTarget)
+      {actions ? (
+        createPortal(props.footer, actions)
       ) : (
         <footer className="collaboration-template-actions">{props.footer}</footer>
       )}

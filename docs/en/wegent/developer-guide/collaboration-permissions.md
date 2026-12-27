@@ -755,6 +755,15 @@ ownership. The CI `stand-in-cloud` scenario uses a backend-issued personal API
 key for the remote Executor from assignment intake through public reply. The
 permission contract tests cover Developer and Viewer decisions with both credentials.
 
+When automation explicitly assigns an Issue to a person, the new assignment and
+the recipient's stand-in wakeup commit together. Replaying the same assignment
+creates no additional wakeup. The event only prompts a permission check. External
+Issue details expose a direct binding only to an assignee with execution access
+when the provider's sole assignee, the local external record and the sole active
+assignment agree. A label alone, a legacy index or a historical notification
+cannot authorize intake. Native cloud Issues retain their existing assignment
+and collaboration round checks.
+
 Executor account lookups choose the device-owner or session-profile endpoint
 using the same credential rule. An independent Issue is visible to a device key
 only while the account can act on its current assignment. Claim and reply

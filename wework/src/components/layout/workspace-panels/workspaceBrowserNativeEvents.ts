@@ -122,6 +122,11 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel): BrowserN
         model.actions.updateDeviceToolbar({ isEnabled: false })
       }
     },
+    panelRequest: event => {
+      if (!model.observed || event.label !== model.options.label) return
+      if (event.nativeLabel !== model.runtime.nativeLabel) return
+      model.options.onPanelRequest?.(event.visible, event.nativeLabel)
+    },
     closeRequest: event => {
       if (!model.observed) return
       if (event.label !== model.options.label || event.nativeLabel !== model.runtime.nativeLabel) {

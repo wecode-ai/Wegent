@@ -615,22 +615,32 @@ impl PageIssue {
 
     /// `_labels(issue)`: the issue's label names.
     pub fn labels(&self) -> Vec<String> {
+        self.label_names().map(str::to_owned).collect()
+    }
+
+    fn label_names(&self) -> impl Iterator<Item = &str> {
         self.labels
             .as_deref()
             .unwrap_or_default()
             .iter()
             .filter_map(|label| match label {
-                IssueLabel::Text(text) => Some(text.clone()),
-                IssueLabel::Object(label) => {
-                    if label.name.is_some() {
-                        label.name.clone()
-                    } else {
-                        label.title.clone()
-                    }
-                }
+                IssueLabel::Text(text) => Some(text.as_str()),
+                IssueLabel::Object(label) => label.name.as_deref().or(label.title.as_deref()),
                 IssueLabel::Other(_) => None,
             })
-            .collect()
+    }
+
+    /// The display projection accepts the first label. Delegation requires one unambiguous owner.
+    pub(crate) fn assigned_only_to(&self, user: i32) -> bool {
+        let mut owners = self
+            .label_names()
+            .filter_map(|name| name.strip_prefix(ASSIGNEE_PREFIX));
+        owners
+            .next()
+            .and_then(|owner| owner.strip_prefix("user:"))
+            .and_then(|owner| owner.split(':').next())
+            == Some(user.to_string().as_str())
+            && owners.next().is_none()
     }
 
     /// `_status(labels, state)`: the board status from labels.
@@ -882,6 +892,25 @@ mod tests {
         assert_eq!(label("user"), "wegent:assignee:user:42");
         assert_eq!(label("agent"), "wegent:assignee:agent:42");
         assert_eq!(label("team"), "wegent:assignee:team:42");
+    }
+
+    #[test]
+    fn delegation_requires_one_unambiguous_provider_assignee() {
+        let mut issue = issue_with(None, None);
+        for labels in [
+            serde_json::json!(["feedback", "wegent:assignee:user:42"]),
+            serde_json::json!([{"name":"wegent:assignee:user:42:Reviewer"}]),
+        ] {
+            issue.labels = Some(serde_json::from_value(labels).unwrap());
+            assert!(issue.assigned_only_to(42));
+            assert!(!issue.assigned_only_to(43));
+            issue
+                .labels
+                .as_mut()
+                .unwrap()
+                .push(IssueLabel::Text("wegent:assignee:group:2".into()));
+            assert!(!issue.assigned_only_to(42));
+        }
     }
 
     fn issue_with(description: Option<&str>, body: Option<&str>) -> PageIssue {

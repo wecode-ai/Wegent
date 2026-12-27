@@ -3551,7 +3551,7 @@ fn turn_start_params_includes_plan_collaboration_mode_when_requested() {
 }
 
 #[test]
-fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
+fn goal_turn_settings_reset_retained_mode_and_respect_explicit_plugins() {
     let mut request = ExecutionRequest {
         model_config: json!({
             "model_id": "gpt-5.5",
@@ -3562,15 +3562,23 @@ fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
         "collaborationMode".to_owned(),
         Value::String("default".to_owned()),
     );
-    let launch_config = CodexLaunchConfig {
+    let mut launch_config = CodexLaunchConfig {
         effort: Some("high".to_owned()),
         ..CodexLaunchConfig::default()
     };
-
-    let params = thread_collaboration_mode_update_params("thread-1", &request, &launch_config)
-        .expect("supported collaboration mode should produce settings");
+    let plugin = plugin_selection::SEARCH_PLUGIN;
+    launch_config
+        .plugins
+        .prefer_native(plugin, plugin_selection::NativeTool::Standalone);
+    launch_config
+        .plugins
+        .inherit(&mut json!({"disabledPluginIds": [plugin, "other@local"]}));
+    let goal = json!({"objective": format!("Use [$Search](plugin://{plugin})")});
+    let (_, settings) = initial_goal_params("thread-1", &request, &launch_config, &goal).unwrap();
+    let params = settings.expect("the goal should update both settings together");
 
     assert_eq!(params["threadId"], "thread-1");
+    assert_eq!(params["disabledPluginIds"], json!(["other@local"]));
     assert_eq!(params["collaborationMode"]["mode"], "default");
     assert_eq!(params["collaborationMode"]["settings"]["model"], "gpt-5.5");
     assert_eq!(
@@ -3581,13 +3589,23 @@ fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
 }
 
 #[test]
-fn thread_collaboration_mode_update_params_skips_missing_mode() {
-    assert!(thread_collaboration_mode_update_params(
+fn goal_turn_settings_skip_unchanged_selection_without_mode() {
+    let mut launch = CodexLaunchConfig::default();
+    let plugin = plugin_selection::SEARCH_PLUGIN;
+    launch
+        .plugins
+        .prefer_native(plugin, plugin_selection::NativeTool::Standalone);
+    launch
+        .plugins
+        .inherit(&mut json!({"disabledPluginIds": [plugin]}));
+    let (_, settings) = initial_goal_params(
         "thread-1",
         &ExecutionRequest::default(),
-        &CodexLaunchConfig::default(),
+        &launch,
+        &json!({"objective":"Search for documentation"}),
     )
-    .is_none());
+    .unwrap();
+    assert!(settings.is_none());
 }
 
 #[test]
@@ -5446,9 +5464,14 @@ fn turn_start_params_includes_default_collaboration_mode_when_requested() {
 }
 
 #[test]
-fn thread_goal_set_params_rejects_empty_objective() {
-    let error = thread_goal_set_params("thread-1", &json!({"objective": "   "}))
-        .expect_err("empty objective should be rejected");
+fn initial_goal_params_reject_empty_objective() {
+    let error = initial_goal_params(
+        "thread-1",
+        &ExecutionRequest::default(),
+        &CodexLaunchConfig::default(),
+        &json!({"objective": "   "}),
+    )
+    .expect_err("empty objective should be rejected");
 
     assert_eq!(error, "initial goal objective is required");
 }

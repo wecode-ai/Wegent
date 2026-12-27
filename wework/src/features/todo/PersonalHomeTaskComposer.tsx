@@ -51,7 +51,7 @@ interface PersonalHomeTaskComposerProps {
 }
 
 export function PersonalHomeTaskComposer(props: PersonalHomeTaskComposerProps) {
-  const project = props.draft.projects.find(item => item.id === props.draft.projectId)
+  const project = props.draft.selectedProject
   const key = project ? `${project.project_store}:${project.id}` : ''
   const [selection, setSelection] = useState(() => ({
     key,
@@ -97,7 +97,7 @@ function ProjectTaskComposer({
   const { state, projectChat } = workbench
   const scopeKey = useId()
   const input = useRef<ChatInputHandle>(null)
-  const project = draft.projects.find(item => item.id === draft.projectId)
+  const project = draft.selectedProject
   const projectKey = project ? `${project.project_store}:${project.id}` : null
   const attachments = useWorkbenchAttachments({
     scopeKey,

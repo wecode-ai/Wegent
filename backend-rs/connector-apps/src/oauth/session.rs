@@ -61,6 +61,13 @@ pub(super) struct Session {
     pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_registration_id: Option<i64>,
+    /// An empty initial epoch is valid. Older registered sessions carry
+    /// their epoch in the persisted client registration instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_epoch: Option<String>,
+    /// Only deployment-managed registrations need to resolve a local client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_epoch: Option<String>,
     pub expires_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -69,6 +76,21 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn matches_app(&self, app: &ConnectorApp) -> bool {
+        let generation_matches = match self.configured_epoch.as_ref().or(self.app_epoch.as_ref()) {
+            Some(epoch) => epoch == &app.oauth_epoch,
+            // Registered callbacks also verify the persisted client against
+            // this exact generation. Direct sessions have no such binding.
+            None => self.is_dynamic() && self.oauth_registration_id.is_some(),
+        };
+        generation_matches
+            && app.enabled
+            && app.id == self.app_id
+            && app.slug == self.slug
+            && app.auth_type == "oauth2"
+            && self.resource.as_ref() == Some(&app.mcp_url)
+    }
+
     pub(super) fn is_dynamic(&self) -> bool {
         self.oauth == "dynamic"
     }

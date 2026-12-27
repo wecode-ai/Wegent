@@ -87,7 +87,11 @@ export function ProjectWorkbench({
   )
 }
 
-function currentRootView({ workspaceId, projectId, rootView }: CollaborationPlatformLocation) {
+export function currentRootView({
+  workspaceId,
+  projectId,
+  rootView,
+}: CollaborationPlatformLocation) {
   return workspaceId || projectId ? null : (rootView ?? 'home')
 }
 

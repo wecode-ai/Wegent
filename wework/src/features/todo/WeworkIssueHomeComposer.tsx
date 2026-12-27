@@ -1,4 +1,5 @@
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   ComposerProjectSelector,
@@ -8,55 +9,29 @@ import {
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { IssueHomeModeTabs, type IssueHomeTaskComposerProps } from '@wegent/collaboration/platform'
 import { AtSign, Cloud, Hash, Laptop } from 'lucide-react'
-import { useId, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
+import { memo, useId, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
-/** The Tasks-tab input with Issue persistence supplied by the collaboration host. */
-export function WeworkIssueHomeComposer({
-  ref,
-  renderTaskComposer,
-  ...props
-}: IssueHomeTaskComposerProps & {
-  renderTaskComposer?(props: IssueHomeTaskComposerProps): ReactNode
-}) {
+const ProjectPicker = memo(function ProjectPicker(
+  props: Pick<
+    IssueHomeTaskComposerProps,
+    'projects' | 'selectedProject' | 'workspaces' | 'projectId' | 'disabled' | 'onSelectProject'
+  >
+) {
   const { t } = useTranslation('common')
-  const [taskPending, setTaskPending] = useState(false)
-  const disabled = props.disabled || taskPending
-  const [taskMode, setTaskMode] = useState(false)
-  const [taskOpened, setTaskOpened] = useState(false)
-  const input = useRef<ComposerInputHandle>(null)
-  const [taskInput, setTaskInput] = useState<ComposerInputHandle | null>(null)
-  const getActiveInput = () => (taskMode ? taskInput : input.current)
-  const composerId = useId()
-  const selectedProject = props.projects.find(project => project.id === props.projectId)
+  const { disabled, selectedProject } = props
+  const workspaces = new Map(props.workspaces?.map(item => [item.id, item.name]))
   const projectLocation = (project: IssueHomeTaskComposerProps['projects'][number]) => {
     const location = t(
       project.project_store === 'local'
         ? 'issue_creation.local_space'
         : 'issue_creation.cloud_space'
     )
-    const workspace = props.workspaces?.find(item => item.id === project.workspace_id)
-    return workspace && workspace.name !== location ? `${location} · ${workspace.name}` : location
+    const workspace = project.workspace_id && workspaces.get(project.workspace_id)
+    return workspace && workspace !== location ? `${location} · ${workspace}` : location
   }
   const ProjectIcon = selectedProject?.project_store === 'local' ? Laptop : Cloud
-  useImperativeHandle(ref, () => ({
-    get element() {
-      return getActiveInput()?.element ?? null
-    },
-    focus: () => getActiveInput()?.focus(),
-    getValue: () => getActiveInput()?.getValue() ?? props.value,
-    setValue: (value, offset) => getActiveInput()?.setValue(value, offset),
-    insertReference: reference => getActiveInput()?.insertReference(reference),
-  }))
-  const insert = (text: string) => {
-    if (disabled) return
-    input.current?.insertReference(text)
-    input.current?.focus()
-  }
-  const handleDraftChange = (draft: string) => {
-    flushSync(() => props.onDraftChange?.(draft))
-  }
-  const projectControl = (
+  return (
     <div
       data-testid="collaboration-issue-project-bar"
       className="flex min-w-0 max-w-full items-center"
@@ -80,12 +55,59 @@ export function WeworkIssueHomeComposer({
             ),
           testId: 'collaboration-issue-project-' + project.id,
         }))}
-        onChange={id => {
-          props.onChange(getActiveInput()?.getValue() ?? props.value)
-          props.onSelectProject(id)
-        }}
+        onChange={props.onSelectProject}
       />
     </div>
+  )
+})
+
+/** The Tasks-tab input with Issue persistence supplied by the collaboration host. */
+export function WeworkIssueHomeComposer({
+  ref,
+  renderTaskComposer,
+  ...props
+}: IssueHomeTaskComposerProps & {
+  renderTaskComposer?(props: IssueHomeTaskComposerProps): ReactNode
+}) {
+  const { t } = useTranslation('common')
+  const [taskPending, setTaskPending] = useState(false)
+  const disabled = props.disabled || taskPending
+  const [taskMode, setTaskMode] = useState(false)
+  const [taskOpened, setTaskOpened] = useState(false)
+  const input = useRef<ComposerInputHandle>(null)
+  const [taskInput, setTaskInput] = useState<ComposerInputHandle | null>(null)
+  const getActiveInput = () => (taskMode ? taskInput : input.current)
+  const composerId = useId()
+  useImperativeHandle(ref, () => ({
+    get element() {
+      return getActiveInput()?.element ?? null
+    },
+    focus: () => getActiveInput()?.focus(),
+    getValue: () => getActiveInput()?.getValue() ?? props.value,
+    setValue: (value, offset) => getActiveInput()?.setValue(value, offset),
+    insertReference: reference => getActiveInput()?.insertReference(reference),
+  }))
+  const insert = (text: string) => {
+    if (disabled) return
+    input.current?.insertReference(text)
+    input.current?.focus()
+  }
+  const handleDraftChange = (draft: string) => {
+    flushSync(() => props.onDraftChange?.(draft))
+  }
+  const selectProject = useStableEvent((id: string) => {
+    props.onChange(getActiveInput()?.getValue() ?? props.value)
+    props.onSelectProject(id)
+  })
+  const projectControl = (
+    <ProjectPicker
+      projects={props.projects}
+      selectedProject={props.selectedProject}
+      projectId={props.projectId}
+      workspaces={props.workspaces}
+      disabled={disabled}
+      onSelectProject={selectProject}
+    />
   )
   return (
     <section
@@ -182,7 +204,7 @@ export function WeworkIssueHomeComposer({
               skills: [],
               selectedModel: null,
               selectedModelOptions: {},
-              isModelSelectionReady: true,
+              isModelSelectionReady: Boolean(props.selectedProject),
               selectedSkills: [],
               isOptionsLocked: false,
               attachments: props.attachments,

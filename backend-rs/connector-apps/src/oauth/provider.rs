@@ -32,16 +32,37 @@ pub(super) struct Metadata {
     pub scope: String,
 }
 
+/// The encrypted, non-secret client binding shared by both registration modes.
 #[derive(Deserialize, Serialize)]
-pub(super) struct DynamicClient {
+pub(super) struct RegisteredClient {
     pub issuer: String,
     pub resource: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
-    pub registration_endpoint: String,
+    pub registration_endpoint: Option<String>,
     pub redirect_uri: String,
     pub client_id: String,
     pub oauth_scope: Option<String>,
+}
+
+impl Metadata {
+    pub(super) fn registration(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        scope: Option<&str>,
+    ) -> RegisteredClient {
+        RegisteredClient {
+            issuer: self.issuer.clone(),
+            resource: self.resource.clone(),
+            authorization_endpoint: self.authorization_endpoint.clone(),
+            token_endpoint: self.token_endpoint.clone(),
+            registration_endpoint: self.registration_endpoint.clone(),
+            redirect_uri: redirect_uri.to_owned(),
+            client_id: client_id.to_owned(),
+            oauth_scope: scope.map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,7 +110,7 @@ fn parse_secure_url(raw: &str, field: &str) -> Result<Url, FastApiError> {
     })
 }
 
-fn secure_url(raw: &str, field: &str) -> Result<String, FastApiError> {
+pub(super) fn secure_url(raw: &str, field: &str) -> Result<String, FastApiError> {
     parse_secure_url(raw, field)?;
     Ok(raw.trim().to_owned())
 }
@@ -336,7 +357,7 @@ pub(super) async fn register(
     scope: Option<&str>,
     redirect_uri: &str,
     custom: bool,
-) -> Result<DynamicClient, FastApiError> {
+) -> Result<RegisteredClient, FastApiError> {
     let endpoint = metadata.registration_endpoint.as_deref().ok_or_else(|| {
         detail(
             StatusCode::BAD_GATEWAY,
@@ -381,16 +402,7 @@ pub(super) async fn register(
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(registration_failure)?;
-    Ok(DynamicClient {
-        issuer: metadata.issuer.clone(),
-        resource: metadata.resource.clone(),
-        authorization_endpoint: metadata.authorization_endpoint.clone(),
-        token_endpoint: metadata.token_endpoint.clone(),
-        registration_endpoint: endpoint.to_owned(),
-        redirect_uri: redirect_uri.to_owned(),
-        client_id: client_id.to_owned(),
-        oauth_scope: scope.map(str::to_owned),
-    })
+    Ok(metadata.registration(client_id, redirect_uri, scope))
 }
 
 pub(super) fn github_config() -> Result<(String, String), FastApiError> {
@@ -429,14 +441,17 @@ pub(super) async fn revoke_github_token(token: &str) {
 pub(super) async fn exchange(
     session: &Session,
     code: &str,
+    configured: Option<&super::OAuthClient>,
 ) -> Result<(TokenGrant, Option<String>), ()> {
     let http = if super::personal::custom(&session.slug) {
         super::personal::client(session.token_endpoint.as_deref().ok_or(())?).await?
     } else {
         client(false).map_err(|_| ())?
     };
-    let verifier = session.code_verifier.as_deref().ok_or(())?;
-    let request = if session.is_dynamic() {
+    let verifier = || session.code_verifier.as_deref().ok_or(());
+    let request = if let Some(config) = configured {
+        config.authorization_code(&http, session, code)?
+    } else if session.is_dynamic() {
         let endpoint = session.token_endpoint.as_deref().ok_or(())?;
         secure_url(endpoint, "token endpoint").map_err(|_| ())?;
         http.post(endpoint)
@@ -447,7 +462,7 @@ pub(super) async fn exchange(
                 ("client_id", session.client_id.as_deref().ok_or(())?),
                 ("code", code),
                 ("redirect_uri", session.redirect_uri.as_deref().ok_or(())?),
-                ("code_verifier", verifier),
+                ("code_verifier", verifier()?),
                 ("resource", session.resource.as_deref().ok_or(())?),
             ])
     } else {
@@ -462,7 +477,7 @@ pub(super) async fn exchange(
                 ("client_secret", secret.as_str()),
                 ("code", code),
                 ("redirect_uri", redirect.as_str()),
-                ("code_verifier", verifier),
+                ("code_verifier", verifier()?),
             ])
     };
     let payload = bounded_json(send(request).await?).await?;

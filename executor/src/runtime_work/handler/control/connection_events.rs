@@ -325,8 +325,7 @@ impl RuntimeWorkRpcHandler {
         if let (Some(task), Some(operation)) =
             (record["task_id"].as_str(), record["operation_id"].as_str())
         {
-            self.remove_queued_turn_for_command(task, Some(operation))
-                .await?;
+            self.remove_queued_event_turn(task, operation).await?;
         }
         Ok(())
     }

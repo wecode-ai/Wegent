@@ -13,7 +13,7 @@ use chrono::{NaiveDateTime, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::sensitive_data::CryptoError;
+use crate::{personal_credentials, sensitive_data::CryptoError};
 
 use super::db::KindRow;
 use super::models::{ConnectionResponse, ToolSummary};
@@ -48,6 +48,12 @@ struct CachedToolSummary {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ConnectionSpec {
+    #[serde(rename = "connectorAppSlug")]
+    connector_app_slug: Option<String>,
+    #[serde(rename = "personalBinding")]
+    personal_binding: Option<personal_credentials::Binding>,
+    #[serde(rename = "oauthDisconnectId")]
+    generation: Option<String>,
     /// `str(spec.get("status") or "disconnected")`.
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
     status: String,
@@ -106,6 +112,7 @@ struct ConnectionDocument {
 #[derive(Debug)]
 pub(crate) struct ConnectorConnection {
     pub(crate) slug: String,
+    pub(crate) personal_revision: Option<String>,
     /// `status` after `str(... or "disconnected")`.
     pub status: String,
     pub external_account_name: Option<String>,
@@ -167,15 +174,45 @@ pub async fn connected_access_token(
 impl ConnectorConnection {
     /// `_row_to_connection`: decode one `ConnectorConnection` kinds row.
     pub(crate) fn from_row(row: &KindRow) -> Self {
-        let spec = row
+        Self::decode(row, None)
+    }
+
+    pub(crate) fn for_app(row: &KindRow, app: &super::service::ConnectorApp, user_id: i64) -> Self {
+        Self::decode(row, Some((app, user_id)))
+    }
+
+    fn decode(row: &KindRow, context: Option<(&super::service::ConnectorApp, i64)>) -> Self {
+        let mut spec = row
             .kinds_json
             .0
             .project::<ConnectionDocument>()
             .and_then(|document| document.spec)
             .unwrap_or_default();
+        let generation = spec.generation.take().unwrap_or_default();
+        let personal = context.filter(|(app, _)| personal_credentials::managed(app));
+        let personal_authorized = personal.is_some_and(|(app, user_id)| {
+            spec.personal_binding.as_ref().is_some_and(|binding| {
+                spec.token_type == "personal"
+                    && !generation.is_empty()
+                    && spec.connector_app_slug.as_deref() == Some(app.slug.as_str())
+                    && !spec.access_token_encrypted.is_empty()
+                    && spec.refresh_token_encrypted.is_none()
+                    && spec.oauth_registration_id.is_none()
+                    && spec.expires_at.is_none()
+                    && binding.matches(app, user_id, row)
+            })
+        });
+        // Never expose a stale account, tool cache or secret through another
+        // auth mode. Keep the generation so a fresh form can replace the grant.
+        if !personal_authorized && (spec.personal_binding.is_some() || personal.is_some()) {
+            spec = ConnectionSpec::default();
+        }
         let (last_error, last_error_at) = parse_last_error(spec.last_error.as_ref());
         Self {
             slug: row.kinds_name.clone(),
+            personal_revision: personal.map(|(app, user_id)| {
+                personal_credentials::revision(app, user_id, Some(&generation))
+            }),
             status: if spec.status.is_empty() {
                 "disconnected".to_string()
             } else {
@@ -230,6 +267,8 @@ impl ConnectorConnection {
             crate::sensitive_data::decrypt_sensitive_data(&self.access_token_encrypted)?;
         Ok(if decrypted == self.access_token_encrypted {
             String::new()
+        } else if let Some(revision) = &self.personal_revision {
+            personal_credentials::open_fields(&decrypted, revision)?
         } else {
             decrypted
         })
@@ -326,8 +365,13 @@ pub(crate) fn has_oauth_client(connection: &ConnectorConnection) -> bool {
     connection.slug == "github" || connection.oauth_registration_id.is_some()
 }
 
+pub(crate) fn has_current_binding(connection: &ConnectorConnection) -> bool {
+    has_oauth_client(connection)
+        || (connection.personal_revision.is_some() && connection.token_type == "personal")
+}
+
 fn is_expired(connection: &ConnectorConnection) -> bool {
-    !has_oauth_client(connection)
+    !has_current_binding(connection)
         || connection.expires_at.is_some_and(|at| {
             let now = Utc::now();
             at <= now.naive_utc()

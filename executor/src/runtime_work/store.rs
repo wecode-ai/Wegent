@@ -2318,12 +2318,44 @@ impl RuntimeWorkStore {
         Ok(index.tasks.get(local_task_id).map(read))
     }
 
+    // The project writer already holds its file lock. Never block on the task
+    // index in this order or perform storage refreshes inside the guard.
+    pub(super) fn guard_thread_bindings<'a>(
+        &self,
+        bindings: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Option<impl Drop + '_> {
+        let index = self
+            .index
+            .try_lock()
+            .map_err(|error| {
+                crate::logging::log_executor_event(
+                    "Sidebar write could not acquire task index",
+                    &[("reason", error.to_string())],
+                );
+            })
+            .ok()?;
+        for (task, thread) in bindings {
+            if index.tasks.get(task)?.thread_id.as_deref() != Some(thread) {
+                return None;
+            }
+        }
+        Some(index)
+    }
+
     pub(super) fn read_retained_task<T>(
         &self,
         local_task_id: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
+        self.read_loaded_retained_task(local_task_id, read)
+    }
+
+    pub(super) fn read_loaded_retained_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
         let index = self.index.lock().ok()?;
         let task = index.tasks.get(local_task_id)?;
         let now_ms = current_time_ms();
@@ -5812,7 +5844,7 @@ use role_children::{DeletedRoleAttempt, RoleChildKey};
 mod telemetry;
 
 mod persistence;
-pub(crate) use persistence::atomic_write_file;
+pub(crate) use persistence::{atomic_write_file, atomic_write_guarded};
 
 mod archive_references;
 pub(crate) use archive_references::exclude_archive_references;

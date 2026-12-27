@@ -13,12 +13,15 @@
       "expected": 10948,
       "max": 16422
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Baseline from runs 46483107072 and 46487411607 including background work. Managed plugin controls add one login/logout, three grant updates and five manifest reads for two plugins."
   },
   "order": 198500,
   "scenario": "./scenarios/security-boundaries.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/office-preview-fixtures.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/office-preview-fixtures.mjs",
+    "wework/e2e/desktop/modules/managed-plugin-grants.mjs"
+  ],
   "ci": {
     "core": {
       "order": 146500,

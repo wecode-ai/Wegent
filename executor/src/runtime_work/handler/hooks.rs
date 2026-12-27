@@ -217,7 +217,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(hook_rpc_error)
     }
 
-    fn emit_hooks_changed(&self, plugin_id: &str) {
+    pub(super) fn emit_hooks_changed(&self, plugin_id: &str) {
         if let Some(sender) = &self.event_tx {
             let _ = sender
                 .send(json!({"event":"runtime.hooks.changed","payload":{"pluginId":plugin_id}}));

@@ -198,6 +198,17 @@ fn settings_rpc_persists_independent_partial_updates_and_rejects_invalid_limits(
         .unwrap()
         .block_on(async {
             let handler = RuntimeWorkRpcHandler::new("concurrency-test", "/bin/false");
+            let patch=|command:&str,key:Value|json!({"overrides":{(command):key}});
+            let first=patch("openSettings",json!({"key":null}));
+            let second=patch("openSearch",json!({"key":"Control+K"}));
+            let (a,b)=tokio::join!(handler.update_keybindings(first.clone()),handler.update_keybindings(second));
+            assert_eq!(a.unwrap()["changed"],true);
+            assert_eq!(b.unwrap()["changed"],true);
+            let same=handler.update_keybindings(first).await.unwrap();
+            assert_eq!(same["changed"],false);
+            assert_eq!(same["keybindings"].as_array().unwrap().len(),2);
+            handler.update_keybindings(patch("openSettings",Value::Null)).await.unwrap();
+            assert_eq!(handler.get_keybindings().await.unwrap()["keybindings"],json!([{"command":"openSearch","key":"Control+K"}]));
             let initial = handler.update_runtime_settings(json!({
                 "maxConcurrentTasks": 2,
                 "maxConcurrentStandInTasks": 4,

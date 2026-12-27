@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { SubagentOverviewProvider } from './blocks/SubagentSummary'
+import { SubagentActivityGroup } from './blocks/SubagentBlockItem'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -511,6 +512,7 @@ it('keeps parallel agents compact and settles independently of the streaming par
     const blocks = Array.from({ length: count }, (_, index) => ({
       type: 'subagent' as const,
       id: 'agent-' + index,
+      title: 'Agent ' + index,
       subtaskId: 1,
       createdAt: Date.now(),
       status:
@@ -536,17 +538,34 @@ it('keeps parallel agents compact and settles independently of the streaming par
           devices={[]}
           onOpenSubagent={vi.fn()}
         />
+        {visible && (
+          <SubagentActivityGroup blocks={blocks} variant="overview" onOpenSubagent={open} />
+        )}
       </SubagentOverviewProvider>
     )
   }
   const summary = () =>
     container.querySelector<HTMLButtonElement>('[data-testid="subagent-summary"]')
   const chips = () => container.querySelectorAll('[data-testid="subagent-activity-chip"]')
+  const overview = () =>
+    container.querySelectorAll<HTMLButtonElement>('[data-testid="subagent-overview-item"]')
+  const labels = (items: NodeListOf<Element>) =>
+    Array.from(items, row => row.getAttribute('aria-label'))
+  const [first, second, third] = [0, 1, 2].map(index => `Open Agent ${index} subagent`)
   update(3, 1)
   expect(chips()).toHaveLength(3)
+  expect(labels(chips())).toEqual([first, second, third])
   update(3, 1, true)
   expect(chips()).toHaveLength(0)
   expect(summary()?.textContent).toContain('1/3')
+  expect(labels(overview())).toEqual([second, third, first])
+  const working = overview()[1]
+  working.focus()
+  update(3, 2, true)
+  expect(labels(overview())).toEqual([third, first, second])
+  expect(document.activeElement).toBe(working)
+  act(() => working.click())
+  expect(open).toHaveBeenCalledWith('agent-2')
   update(3, 3)
   expect(summary()?.textContent).toContain('3 subagents completed')
   update(4, 2, false, true)

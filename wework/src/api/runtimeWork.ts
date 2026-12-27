@@ -349,9 +349,10 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.get('/runtime-work/im-notifications')
     },
     updateGlobalImNotification(
-      data: RuntimeGlobalIMNotificationUpdateRequest
+      data: RuntimeGlobalIMNotificationUpdateRequest,
+      signal?: AbortSignal
     ): Promise<RuntimeIMNotificationSettingsResponse> {
-      return client.put('/runtime-work/im-notifications/global', data)
+      return client.put('/runtime-work/im-notifications/global', data, { signal })
     },
     updateImNotificationPresence(
       data: RuntimeIMNotificationPresenceUpdateRequest

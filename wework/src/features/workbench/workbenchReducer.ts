@@ -118,6 +118,7 @@ export type WorkbenchAction =
   | {
       type: 'devices_refreshed'
       authoritative?: boolean
+      registeredDeviceNames?: WorkbenchState['registeredDeviceNames']
       devices: DeviceInfo[]
       user?: User
       standaloneDeviceId?: string | null
@@ -259,6 +260,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         user: null,
         projects: [],
         devices: [],
+        registeredDeviceNames: undefined,
         runtimeWork: null,
         runtimeWorkLoad: { phase: 'loading', error: null },
         currentProject: null,
@@ -374,6 +376,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         user: userForNavigationRefresh(state.user, action.user),
         isBootstrapping: action.user ? false : state.isBootstrapping,
         devices,
+        registeredDeviceNames: action.registeredDeviceNames ?? state.registeredDeviceNames,
         currentRuntimeTask: reconcileCurrentRuntimeTaskAddress(
           state.currentRuntimeTask,
           devices,

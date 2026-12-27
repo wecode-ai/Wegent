@@ -276,17 +276,17 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/sdadunderscoresdad">
-                    <img src="https://avatars.githubusercontent.com/u/130071748?v=4" width="80;" alt="sdadunderscoresdad"/>
-                    <br />
-                    <sub><b>+7</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/icycrystal4">
                     <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
                     <br />
                     <sub><b>Icycrystal4</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/sdadunderscoresdad">
+                    <img src="https://avatars.githubusercontent.com/u/130071748?v=4" width="80;" alt="sdadunderscoresdad"/>
+                    <br />
+                    <sub><b>+7</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -341,17 +341,17 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/parabala">
-                    <img src="https://avatars.githubusercontent.com/u/115564000?v=4" width="80;" alt="parabala"/>
-                    <br />
-                    <sub><b>Parabala</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/sleetdrop">
                     <img src="https://avatars.githubusercontent.com/u/88603?v=4" width="80;" alt="sleetdrop"/>
                     <br />
                     <sub><b>sleetdrop</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/parabala">
+                    <img src="https://avatars.githubusercontent.com/u/115564000?v=4" width="80;" alt="parabala"/>
+                    <br />
+                    <sub><b>Parabala</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -457,6 +457,13 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/NidhoggMegaCrop">
+                    <img src="https://avatars.githubusercontent.com/u/208040396?v=4" width="80;" alt="NidhoggMegaCrop"/>
+                    <br />
+                    <sub><b>NidhoggMegaCrop</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/qwertyerge">
                     <img src="https://avatars.githubusercontent.com/u/13088125?v=4" width="80;" alt="qwertyerge"/>
                     <br />
@@ -470,6 +477,8 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Junbaor</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/fingki">
                     <img src="https://avatars.githubusercontent.com/u/11422037?v=4" width="80;" alt="fingki"/>
@@ -477,13 +486,18 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Fingki</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/flyhope">
                     <img src="https://avatars.githubusercontent.com/u/5442948?v=4" width="80;" alt="flyhope"/>
                     <br />
                     <sub><b>李枨煊</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/yuchengpersonal">
+                    <img src="https://avatars.githubusercontent.com/u/231832496?v=4" width="80;" alt="yuchengpersonal"/>
+                    <br />
+                    <sub><b>yuchengpersonal</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -508,10 +522,26 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/JontyLee">
+                    <img src="https://avatars.githubusercontent.com/u/31982854?v=4" width="80;" alt="JontyLee"/>
+                    <br />
+                    <sub><b>JontyLee</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/LiDaiyan">
                     <img src="https://avatars.githubusercontent.com/u/36092701?v=4" width="80;" alt="LiDaiyan"/>
                     <br />
                     <sub><b>Li Daiyan</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
+                <a href="https://github.com/code-wangdi">
+                    <img src="https://avatars.githubusercontent.com/u/11024395?v=4" width="80;" alt="code-wangdi"/>
+                    <br />
+                    <sub><b>Code-wangdi</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -522,21 +552,12 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/code-wangdi">
-                    <img src="https://avatars.githubusercontent.com/u/11024395?v=4" width="80;" alt="code-wangdi"/>
-                    <br />
-                    <sub><b>Code-wangdi</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/wuding129">
                     <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
                     <br />
                     <sub><b>Wu</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/wxcfox">
                     <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
@@ -572,6 +593,8 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Graindt</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/gdouyang">
                     <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
@@ -593,8 +616,6 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Andrewzq777</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/pcbeingused33">
                     <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
@@ -630,18 +651,13 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Ray</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/octo-patch">
                     <img src="https://avatars.githubusercontent.com/u/266937838?v=4" width="80;" alt="octo-patch"/>
                     <br />
                     <sub><b>Octopus</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/JontyLee">
-                    <img src="https://avatars.githubusercontent.com/u/31982854?v=4" width="80;" alt="JontyLee"/>
-                    <br />
-                    <sub><b>JontyLee</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -651,8 +667,6 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Jasper Zhong</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/emreyoleridev">
                     <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>

@@ -14,6 +14,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::super::assignments::ensure_shadow;
 
+#[path = "feedback_submission_tests.rs"]
+mod feedback;
+
 struct Provider {
     base: String,
     calls: Arc<AtomicUsize>,
@@ -716,6 +719,7 @@ async fn external_creation_dispatches_one_manager_and_replays_the_provider_recei
     assert_eq!(after.status, "in_review");
     assert_eq!(after.metadata.0["tags"], json!(["topic"]));
     assert_eq!(after.metadata.0["collaboration_group"]["id"], "101");
+    dispatch_storage::verify_review_assignment(db).await;
     mysql.close().await;
     writer.close().await;
     reader.close().await;

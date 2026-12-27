@@ -35,4 +35,4 @@ pub(crate) mod response;
 mod upload;
 
 pub use response::AttachmentResponse;
-pub use upload::{AttachmentUpload, store_attachment};
+pub use upload::{AttachmentUpload, StagedAttachment, stage_attachment, store_attachment};

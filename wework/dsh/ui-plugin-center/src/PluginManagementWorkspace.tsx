@@ -1,5 +1,4 @@
 import { DeviceManagementButton } from '@/features/device-management/DeviceManagementButton'
-import { ManagedPluginSection } from './ManagedPluginSection'
 import { getToken } from '@/api/auth'
 import { createHttpClient } from '@/api/http'
 import { resolveRuntimeProviderExtension } from '@/providers'
@@ -22,7 +21,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import type { InstalledPlugin } from '@/types/api'
-import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
+import { PluginManagementTabs } from './PluginManagementTabs'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import type { ReactNode } from 'react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
@@ -38,7 +37,7 @@ import {
   marketplaceItemMarketplaceId,
 } from '@/components/plugins/pluginDistribution'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
-import { InstalledPluginRow } from '@/components/plugins/PluginManagementRows'
+import { InstalledPluginRow, PluginManagementList } from '@/components/plugins/PluginManagementRows'
 import {
   createPluginManagementSource,
   findGitMarketplaceVersionHint,
@@ -99,7 +98,7 @@ function PluginManagementWorkspaceContent({
   const knownDeviceId = isDesktopRuntime() ? getKnownLocalExecutorDeviceId() || '' : ''
   const cloudAvailable = Boolean(cloudToken === undefined ? getToken() : cloudToken)
 
-  const showCoreDshTab = isElectronRuntime()
+  const desktopTabs = isElectronRuntime()
   const localPluginApi = useMemo(
     () => resolveRuntimeProviderExtension('plugins').createLocalPluginApi(),
     []
@@ -130,7 +129,7 @@ function PluginManagementWorkspaceContent({
   const workspaceSource = useMemo(
     () =>
       createPluginManagementSource({
-        initialTab: showCoreDshTab ? initialTab : 'codex',
+        initialTab: desktopTabs ? initialTab : 'codex',
         cacheKey: marketplaceCacheKeyValue,
         knownDeviceId,
         localPluginApi,
@@ -144,7 +143,7 @@ function PluginManagementWorkspaceContent({
       cloudPluginApi,
       cloudAvailable,
       initialTab,
-      showCoreDshTab,
+      desktopTabs,
     ]
   )
   const observation = useMemo(() => workspaceSource.observe(t), [workspaceSource, t])
@@ -156,7 +155,6 @@ function PluginManagementWorkspaceContent({
     pendingUninstall,
     uninstallingPluginIds,
     pluginOperationNotice,
-    activeTab,
     updatingPluginId,
     currentDeviceId,
     checkingMarketplaces,
@@ -188,29 +186,6 @@ function PluginManagementWorkspaceContent({
     expectedCurrentReleaseId: number
     version: string
   } | null>(null)
-  const tabs = [
-    {
-      id: 'codex',
-      label: t('workbench.plugins_wework_surface', 'Codex 插件'),
-      testId: 'plugin-management-surface-wework',
-    },
-    {
-      id: 'core-dsh',
-      label: t('workbench.plugins_core_dsh_surface', 'Wework 插件'),
-      testId: 'plugin-management-surface-core-dsh',
-    },
-    {
-      id: 'mcp',
-      label: t('workbench.plugin_management_tab_mcp'),
-      testId: 'plugin-management-surface-mcp',
-    },
-    {
-      id: 'marketplaces',
-      label: t('workbench.plugins_marketplace_sources'),
-      testId: 'plugin-management-surface-marketplaces',
-    },
-  ] satisfies { id: PluginManagementTab; label: string; testId: string }[]
-
   const marketplaceById = useMemo(
     () => new Map(marketplaceItems.map(item => [String(item.id), item])),
     [marketplaceItems]
@@ -327,88 +302,36 @@ function PluginManagementWorkspaceContent({
           </div>
           <DeviceManagementButton />
         </header>
-        <ManagedPluginSection />
-        {showCoreDshTab ? (
-          <TabsRoot
-            value={activeTab}
-            activation="automatic"
-            loop
-            onValueChange={next => {
-              if (next) {
-                onCloseMcpShortcut?.()
-                setActiveTab(next)
-              }
-            }}
-            render={<div className="contents" />}
-          >
-            <TabsList
-              className="mb-5 flex min-h-11 items-end gap-6 overflow-x-auto border-b border-border md:min-h-0"
-              aria-label={t('workbench.plugins_management_tabs_label', '插件类型')}
-              data-testid="plugin-management-surface-tabs"
-            >
-              {tabs.map(tab => (
-                <TabsTab
-                  key={tab.id}
-                  value={tab.id}
-                  type="button"
-                  id={`plugin-management-${tab.id}-tab`}
-                  aria-controls={`plugin-management-${tab.id}-panel`}
-                  data-testid={tab.testId}
-                  className={[
-                    'relative flex h-11 min-w-11 shrink-0 items-center justify-center px-0.5 text-sm font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/30 md:h-8 md:min-w-0',
-                    activeTab === tab.id
-                      ? 'text-text-primary'
-                      : 'text-text-muted hover:text-text-secondary',
-                  ].join(' ')}
-                >
-                  {tab.label}
-                  {activeTab === tab.id && (
-                    <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-text-primary" />
-                  )}
-                </TabsTab>
-              ))}
-            </TabsList>
-          </TabsRoot>
-        ) : null}
-        {showCoreDshTab && activeTab === 'core-dsh' ? (
-          <div
-            id="plugin-management-core-dsh-panel"
-            role="tabpanel"
-            aria-labelledby="plugin-management-core-dsh-tab"
-            data-testid="plugin-management-core-dsh-panel"
-          >
-            <CoreDshPluginManagementSection onCreatePlugin={onCreateWeworkPlugin} />
-          </div>
-        ) : null}
-        {showCoreDshTab && activeTab === 'mcp' && (
-          <CustomMcpManagement onCloseShortcut={onCloseMcpShortcut} />
-        )}
-        {showCoreDshTab && activeTab === 'marketplaces' && (
-          <PluginMarketplaceManagement
-            api={localPluginApi}
-            checkingMarketplaces={checkingMarketplaces}
-            onCheck={checkGitMarketplace}
-            onSourcesLoaded={reconcileGitMarketplaceSources}
-            onRemoved={removeConfiguredMarketplaceFromInventory}
-            onReconcile={() => void refresh()}
-          />
-        )}
-        {!showCoreDshTab || activeTab === 'codex' ? (
-          <div
-            id={showCoreDshTab ? 'plugin-management-codex-panel' : undefined}
-            role={showCoreDshTab ? 'tabpanel' : undefined}
-            aria-labelledby={showCoreDshTab ? 'plugin-management-codex-tab' : undefined}
-            data-testid="plugin-management-codex-panel"
-          >
-            {isLoadingPlugins ? (
+        <PluginManagementTabs
+          key={initialTab}
+          initialTab={desktopTabs ? initialTab : 'codex'}
+          onSelect={next => {
+            onCloseMcpShortcut?.()
+            setActiveTab(next)
+          }}
+          coreDsh={
+            desktopTabs && <CoreDshPluginManagementSection onCreatePlugin={onCreateWeworkPlugin} />
+          }
+          mcp={desktopTabs && <CustomMcpManagement onCloseShortcut={onCloseMcpShortcut} />}
+          marketplaces={
+            desktopTabs && (
+              <PluginMarketplaceManagement
+                api={localPluginApi}
+                checkingMarketplaces={checkingMarketplaces}
+                onCheck={checkGitMarketplace}
+                onSourcesLoaded={reconcileGitMarketplaceSources}
+                onRemoved={removeConfiguredMarketplaceFromInventory}
+                onReconcile={() => void refresh()}
+              />
+            )
+          }
+          codex={() =>
+            isLoadingPlugins ? (
               <div className="py-10 text-sm text-text-secondary">
                 {t('workbench.plugins_loading_plugins', '正在加载插件')}
               </div>
             ) : installedPlugins.length > 0 ? (
-              <div
-                data-testid="plugin-management-installed-list"
-                className="rounded-[12px] border border-border/30 bg-background"
-              >
+              <PluginManagementList testId="plugin-management-installed-list">
                 {installedPlugins.map(plugin => {
                   const marketplaceItem = plugin.raw.spec.pluginId
                     ? marketplaceById.get(String(plugin.raw.spec.pluginId))
@@ -439,63 +362,59 @@ function PluginManagementWorkspaceContent({
                     ownedListing: ownedMarketplace ?? listing,
                   })
                   return (
-                    <div
+                    <InstalledPluginRow
                       key={plugin.id}
-                      className="border-b border-border/25 last:border-b-0 first:[&_.plugin-management-row]:rounded-t-[12px] last:[&_.plugin-management-row]:rounded-b-[12px]"
-                    >
-                      <InstalledPluginRow
-                        plugin={plugin}
-                        marketplaceItem={marketplaceItem}
-                        availableUpdate={update ?? versionHint ?? undefined}
-                        updating={updatingPluginId === plugin.id}
-                        updateDisabled={updatingPluginId !== null || !currentDeviceId}
-                        onUpdate={
-                          update
-                            ? async () => {
-                                const expectedCurrentReleaseId = await preparePublishedPluginUpdate(
-                                  update.id
-                                )
-                                if (expectedCurrentReleaseId === null) return
-                                setPendingUpdate({
-                                  id: plugin.id,
-                                  name: plugin.name,
-                                  releaseId: update.releaseId,
-                                  expectedCurrentReleaseId,
-                                  version: update.version,
-                                })
-                              }
-                            : undefined
-                        }
-                        onOpen={() => openInstalledPluginDetail(plugin)}
-                        onTry={() => tryPluginInChat(plugin.raw)}
-                        onPublish={
-                          ownerActions.showShareAction
-                            ? () => openOwnerPublicationDetail(plugin)
-                            : undefined
-                        }
-                        publishLabel={t('workbench.plugins_publish_to_marketplace', '发布')}
-                        onShare={
-                          ownerActions.canManageAccess
-                            ? () => openOwnerPublicationDetail(plugin)
-                            : undefined
-                        }
-                        shareLabel={t('workbench.plugins_manage_access', '管理权限')}
-                        onCopy={
-                          marketplaceItem?.accessRole === 'recipient' && marketplaceItem.allowCopy
-                            ? async () => {
-                                const copied = await copyMarketplacePlugin(marketplaceItem)
-                                if (copied) openInstalledPluginDetail(copied)
-                              }
-                            : undefined
-                        }
-                        onToggle={() => toggleInstalledPlugin(plugin.id)}
-                        onUninstall={() => requestUninstallPlugin(plugin.id, plugin.name)}
-                        isUninstalling={uninstallingPluginIds.has(plugin.id)}
-                      />
-                    </div>
+                      plugin={plugin}
+                      marketplaceItem={marketplaceItem}
+                      availableUpdate={update ?? versionHint ?? undefined}
+                      updating={updatingPluginId === plugin.id}
+                      updateDisabled={updatingPluginId !== null || !currentDeviceId}
+                      onUpdate={
+                        update
+                          ? async () => {
+                              const expectedCurrentReleaseId = await preparePublishedPluginUpdate(
+                                update.id
+                              )
+                              if (expectedCurrentReleaseId === null) return
+                              setPendingUpdate({
+                                id: plugin.id,
+                                name: plugin.name,
+                                releaseId: update.releaseId,
+                                expectedCurrentReleaseId,
+                                version: update.version,
+                              })
+                            }
+                          : undefined
+                      }
+                      onOpen={() => openInstalledPluginDetail(plugin)}
+                      onTry={() => tryPluginInChat(plugin.raw)}
+                      onPublish={
+                        ownerActions.showShareAction
+                          ? () => openOwnerPublicationDetail(plugin)
+                          : undefined
+                      }
+                      publishLabel={t('workbench.plugins_publish_to_marketplace', '发布')}
+                      onShare={
+                        ownerActions.canManageAccess
+                          ? () => openOwnerPublicationDetail(plugin)
+                          : undefined
+                      }
+                      shareLabel={t('workbench.plugins_manage_access', '管理权限')}
+                      onCopy={
+                        marketplaceItem?.accessRole === 'recipient' && marketplaceItem.allowCopy
+                          ? async () => {
+                              const copied = await copyMarketplacePlugin(marketplaceItem)
+                              if (copied) openInstalledPluginDetail(copied)
+                            }
+                          : undefined
+                      }
+                      onToggle={() => toggleInstalledPlugin(plugin.id)}
+                      onUninstall={() => requestUninstallPlugin(plugin.id, plugin.name)}
+                      isUninstalling={uninstallingPluginIds.has(plugin.id)}
+                    />
                   )
                 })}
-              </div>
+              </PluginManagementList>
             ) : (
               <div
                 data-testid="plugin-management-empty-state"
@@ -520,9 +439,9 @@ function PluginManagementWorkspaceContent({
                   {t('workbench.plugins_browse_marketplace', '浏览插件市场')}
                 </ControlButton>
               </div>
-            )}
-          </div>
-        ) : null}
+            )
+          }
+        />
       </div>
       {pluginOperationNoticeOverlay}
       {pendingUpdate && (

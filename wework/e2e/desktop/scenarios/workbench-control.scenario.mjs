@@ -1,3 +1,4 @@
+import { createWorkbenchControlSettings } from '../modules/workbench-control-settings.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -86,7 +87,7 @@ function callResult(body, callId) {
   return output
 }
 
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   const collaboration = createWorkbenchControlCollaboration({
     uiTimeoutMs,
     modelResponseTimeoutMs,
@@ -310,7 +311,16 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     }).events
   }
 
+  const settings = createWorkbenchControlSettings({
+    uiTimeoutMs,
+    findValue,
+    request,
+    cloudProjectId: () => String(cloudProject.id),
+    waitForTask: (control, id) =>
+      waitForCompletedRuntimeTaskThread(control, id, modelResponseTimeoutMs),
+  })
   const steps = [
+    ...settings.steps,
     [
       'get_control_context',
       () => ({}),
@@ -878,6 +888,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
           events = [assistantMessage('WEWORK_CONTROL_CLOUD_READY'), responseCompleted(id)]
           cloudCreatedReady = true
           progress.emit('change')
+        } else if (serialized.includes('WEWORK_SIDEBAR_ORDER_')) {
+          events = [assistantMessage('Sidebar task ready'), responseCompleted(id)]
         } else if (serialized.includes(CREATED)) {
           events = [assistantMessage('WEWORK_CONTROL_CREATED_READY'), responseCompleted(id)]
         } else if (serialized.includes(FOLLOW_UP)) {
@@ -943,6 +955,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         name: 'eredis',
         workspace_path: saved.roots[0],
       }
+      await settings.prepare(control, resultDir)
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',
@@ -1021,12 +1034,44 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       )
       sourceId = `conv_${Buffer.from(JSON.stringify([task.deviceId, task.taskId])).toString('base64url')}`
       await send(CONTROLLER)
+      for (const [checkpoint, action] of [
+        [settings.createStage, 'create'],
+        [settings.editStage, 'edit'],
+        [settings.worktreeStage, 'worktree'],
+        [settings.archiveStage, 'archive'],
+      ]) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          checkpoint,
+          modelResponseTimeoutMs
+        )
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="workbench-project-${action}-confirm"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+      }
+      // The task requests removal. Only the owner can decide in the confirmation dialog.
+      for (const [index, approve] of [false, true].entries()) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          settings.removalStage + index,
+          modelResponseTimeoutMs
+        )
+        await settings.respondToRemoval(approve)
+      }
       await waitForScenarioProgress(
         progress,
         () => ({ step: stage, error: failure }),
         steps.length,
         modelResponseTimeoutMs
       )
+      // Closing an app selects its neighboring tab, which can be pending interactions.
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: 'WEWORK_CONTROL_COMPLETE',
         timeoutMs: modelResponseTimeoutMs,

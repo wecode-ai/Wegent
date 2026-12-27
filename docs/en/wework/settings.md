@@ -50,6 +50,26 @@ The preference stays on the current device. Switching modes automatically restar
 Core DSH runtime so the plugin state takes effect immediately. Mode controls the Git plugin, so it
 cannot be enabled or disabled separately from the plugin management page.
 
+## Change settings from a personal task
+
+In a personal task on this device, ask “Set my personal task limit to three and leave the other limits unchanged” or “Make the workbench follow the system appearance.” The task can read the current value, save the requested fields and check the result without opening Settings.
+
+Available scopes include desktop preferences, the three task concurrency limits, Git worktree policy, local code project instructions and default models, Smart app residency and model selection, and installed DSH plugin enablement. Name the project, app or plugin you want to change. Changing automatic cleanup or retention can trigger pruning of archived worktrees.
+
+Personal tasks can set or clear a project color, reorder projects within the same pin group and change the manual order of Codex tasks within a project. An explicit move places a Codex task in another available project on the same device and keeps its working directory. Sorting preserves project membership.
+
+Try “Pin this task”, “Unpin this code project” or “Set the Open Settings shortcut to Control+Alt+K”. You can also list installed hooks and toggle those that allow it. An enabled hook can run its configured commands when the corresponding event occurs.
+
+You can also add, edit or remove global quick phrases and groups, reorder group steps, change a notification channel, inspect a linked Smart app’s verification status or export a package to Downloads. Disabling in-app delivery for collaboration or general notifications also marks that inbox as read. Task IM is independent. Check Downloads before repeating an export that timed out.
+
+Personal tasks can list tabs, pin or unpin them, change their order and set the startup tab. Review and confirm directories locally when creating a local project. Rename or remove a local project by ID. Removing it keeps its files on disk. Confirm the full directory list locally when changing project roots. With experimental features enabled, you can select an accessible default project space or clear the default.
+
+Personal tasks can create a permanent Git worktree from the first directory of a local project or archive all conversations in that project. Confirm the source directory and worktree name or review the project and conversation count before archiving. Each conversation still requires authorization. After a partial failure, check the archive before taking further action. Successfully archived conversations remain there.
+
+With experimental features enabled, personal tasks can browse the Smart App marketplace, install a selected release or local ZIP, bind a model, launch an app in its tab and stop it. Check the app ID and confirm removal on this device. Removal preserves instance data and linked sources. Check installation state after a timeout.
+
+The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
+
 ## General controls
 
 <a id="settings-controls"></a>
