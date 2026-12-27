@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import { installHtmlReadingBridge } from './htmlDocument'
@@ -54,6 +55,96 @@ describe('isolated HTML reading controls', () => {
     send('theme', 'system')
     send('theme', { theme: 'dark' })
     expect(host.dataset.theme).toBe('light')
+  })
+})
+
+describe('mobile visualization focus', () => {
+  // Use the same desktop dependency root as the preview bundle.
+  const { JSDOM } = createRequire(new URL('../../wework/package.json', import.meta.url))('jsdom')
+
+  function renderControls(inline: boolean) {
+    const fragment = `<label for="expr">Expression</label><input id="expr"><output></output>
+      <button><span>8</span></button><button id="result">=</button><button id="clear">Clear</button>
+      <button id="edit">Edit</button><button id="add">Add</button><output id="other"></output>
+      <input type="range" id="slider"><button id="step">Step</button>
+      <script>
+        const field = document.querySelector('input')
+        document.querySelector('button').onclick = () => {
+          field.setRangeText('8', field.selectionStart, field.selectionEnd, 'end')
+          document.querySelector('output').value = field.value
+          field.focus()
+        }
+        document.querySelector('#result').onclick = () => {
+          document.querySelector('output').value = '=' + field.value
+          field.focus()
+        }
+        document.querySelector('#clear').onclick = () => { field.value = ''; field.focus() }
+        document.querySelector('#edit').onclick = () => {
+          document.querySelector('#other').value = 'Editing'
+          field.focus()
+        }
+        document.querySelector('#add').onclick = () => {
+          const row = document.createElement('input')
+          row.id = 'new-row'
+          document.body.append(row)
+          row.focus()
+        }
+        document.querySelector('#step').onclick = () => {
+          const slider = document.querySelector('#slider')
+          slider.value = '5'
+          slider.focus()
+        }
+      </script>`
+    const html = visualizationDocument(fragment, 'Example', false, inline ? 'id' : undefined)
+    const frame = JSDOM.fragment(html).querySelector('iframe')
+    const { window } = new JSDOM(frame.srcdoc, {
+      runScripts: 'dangerously',
+      beforeParse(win: Window & typeof globalThis) {
+        win.ResizeObserver = class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        }
+      },
+    })
+    return window as Window & typeof globalThis
+  }
+
+  it.each(['inline', 'fullscreen'])('keeps keypad taps out of text editing in %s', mode => {
+    const window = renderControls(mode === 'inline')
+    const doc = window.document
+    const field = doc.querySelector('input')!
+    const tap = (selector: string) =>
+      doc
+        .querySelector(selector)!
+        .dispatchEvent(
+          new window.PointerEvent('click', { bubbles: true, pointerType: 'touch', detail: 1 })
+        )
+    try {
+      tap('#result')
+      expect(doc.activeElement?.id).not.toBe('expr')
+      tap('span')
+      tap('span')
+      expect(field.value).toBe('88')
+      tap('#result')
+      expect(doc.querySelector('output')!.value).toBe('=88')
+      tap('#clear')
+      expect(field.value).toBe('')
+      expect(doc.activeElement?.id).not.toBe('expr')
+      field.focus()
+      expect(doc.activeElement?.id).toBe('expr')
+      field.blur()
+      tap('#edit')
+      expect(doc.activeElement?.id).toBe('expr')
+      tap('#add')
+      expect(doc.activeElement?.id).toBe('new-row')
+      tap('#step')
+      expect(doc.activeElement?.id).toBe('slider')
+      doc.querySelector('button')!.click()
+      expect(doc.activeElement?.id).toBe('expr')
+    } finally {
+      window.close()
+    }
   })
 })
 

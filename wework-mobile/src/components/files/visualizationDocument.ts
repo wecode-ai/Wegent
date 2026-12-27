@@ -13,6 +13,57 @@ import {
 const HEIGHT_FRAGMENT = '#wework-height='
 const OVERFLOW_HEIGHT = MAX_VISUALIZATION_HEIGHT + 1
 
+// Inside this sandbox, keypad scripts can update a field and then call focus()
+// in the same tap. By the time a focus event arrives the keyboard is opening.
+// Keep the write, and skip only that synchronous request to edit the field.
+const touchFocus = `<script>(()=>{
+  let press;
+  const capture = event => {
+    if (event.pointerType === 'mouse' || (event.type === 'click' && !event.pointerType && !event.detail)) return;
+    if (event.target.closest?.('button,[role="button"],input[type="button"]')) {
+      press = { event: new WeakRef(event) };
+    }
+  };
+  for (const type of ['pointerdown','pointerup','touchstart','touchend','click']) {
+    addEventListener(type, capture, { capture: true, passive: true });
+  }
+  const active = () => press?.event.deref()?.eventPhase;
+  const record = field => {
+    if (!active() || !field.isConnected) return;
+    if (field instanceof HTMLOutputElement) press.output = new WeakRef(field);
+    else (press.edits ??= new WeakSet()).add(field);
+  };
+  const updates = field => {
+    if (field instanceof HTMLInputElement && !/^(text|number|search|tel|url|email|password)$/.test(field.type)) return false;
+    if (press.edits?.has(field)) return true;
+    // A result key can update just the paired output. Honor an explicit
+    // association, or an input immediately followed by its unlabeled result.
+    const output = press.output?.deref();
+    if (!output) return false;
+    return output.htmlFor.length ? output.htmlFor.contains(field.id) : field.nextElementSibling === output;
+  };
+  for (const proto of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype, HTMLOutputElement.prototype]) {
+    const value = Object.getOwnPropertyDescriptor(proto, 'value');
+    Object.defineProperty(proto, 'value', {
+      ...value,
+      set(next) {
+        value.set.call(this, next);
+        record(this);
+      }
+    });
+    if (proto === HTMLOutputElement.prototype) continue;
+    const { setRangeText, focus } = proto;
+    proto.setRangeText = function(...args) {
+      setRangeText.apply(this, args);
+      record(this);
+    };
+    proto.focus = function(...args) {
+      if (active() && updates(this)) return;
+      return focus.apply(this, args);
+    };
+  }
+})()</script>`
+
 export function inlineHeightFromUrl(url: string) {
   const prefix = 'about:blank' + HEIGHT_FRAGMENT
   if (!url.startsWith(prefix)) return
@@ -62,7 +113,7 @@ export function visualizationDocument(
   const observer = inlineToken ? `<script>${visualizationResizeObserver(inlineToken)}</script>` : ''
   const frame = `<!doctype html><html><head><meta charset="utf-8">
     <style>${CODEX_VISUALIZATION_HOST_STYLES}</style>
-    </head><body>${fragment}${observer}</body></html>`
+    ${touchFocus}</head><body>${fragment}${observer}</body></html>`
   return `<!doctype html><html><head><meta charset="utf-8">
     <meta name="viewport" content="${viewport},maximum-scale=5">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">
