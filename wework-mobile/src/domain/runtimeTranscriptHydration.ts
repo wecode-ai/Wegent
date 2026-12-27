@@ -27,6 +27,7 @@ import {
 import {
   acceptsNativeBlockEvent,
   bindStreamUser,
+  discardStreamOutput,
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
@@ -248,10 +249,20 @@ export function hydrateRuntimeTranscript(
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
       // A read started before a retry can still include the withdrawn draft,
       // even when the turn has since stopped. Removal never reopens a turn.
+      if (name === 'response.output_text.discarded') {
+        messages = discardStreamOutput(messages, payload, (turn, ids) => {
+          // A retry can reuse an item ID without emitting a new offset.
+          for (const id of ids) {
+            const key = textKey(turn, id)
+            observedText.delete(key)
+            snapshotText.delete(key)
+          }
+        })
+        continue
+      }
       if (
         subtaskId &&
         settled &&
-        name !== 'response.output_text.discarded' &&
         !updatesIndependentBlock(
           name,
           data,

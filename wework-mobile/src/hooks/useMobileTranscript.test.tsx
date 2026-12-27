@@ -163,6 +163,64 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages.map(message => message.content)).toEqual(['new', 'new-thread'])
   })
 
+  it.each([{ threadId: 'A' }, { runtimeHandle: { threadId: 'A' } }])(
+    'keeps an admitted successor when the first history page arrives late for %j',
+    async source => {
+      const folder = await mkdtemp(join(tmpdir(), 'thread-preview-'))
+      disk.directory = folder + '/'
+      const cache = new RuntimeSessionCache(null, new MobileRuntimeCache('https://example.test', 1))
+      const target = { ...first, runtime: 'codex' }
+      const selected = { ...target, ...source }
+      const { runtime, lifecycle, emit, Session } = localSession(cache)
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      try {
+        await act(() => renderer.update(<Session />))
+        await open(selected)
+        await runtime.subscribe(
+          selected,
+          event => state.dispatchMessages({ type: 'stream', event }),
+          vi.fn()
+        )
+        await act(() =>
+          emit({
+            event: 'response.created',
+            payload: { ...first, subtaskId: 'foreign', threadId: 'C' },
+          })
+        )
+        expect(lifecycle.activeSubtaskId(selected)).toBeUndefined()
+        await act(async () => {
+          const read = state.reloadTranscript(selected, 'subscribe')
+          const task = {
+            taskId: first.taskId,
+            threadId: 'B',
+            runtimeHandle: { threadId: 'B', conversationSessions: [{ threadId: 'A' }] },
+          }
+          const payload = { ...first, subtaskId: 'turn' }
+          emit({ event: 'response.created', payload: { ...payload, data: { task } } })
+          emit({
+            event: 'response.output_text.delta',
+            payload: { ...payload, threadId: 'B', data: { itemId: 'text', delta: 'Live' } },
+          })
+          pending.resolve({ ...page('stale', 'older'), threadId: 'A' })
+          await read
+        })
+        expect(state.readEventScope(selected)?.threadId).toBe('B')
+        expect(state.messages.map(message => message.content)).toEqual(['Live'])
+        expect(state.beforeCursor).toBeNull()
+        expect(lifecycle.activeSubtaskId(selected)).toBe('turn')
+        expect(await cache.preview({ ...target, threadId: 'A' })!.read()).toEqual([])
+        await open({ ...target, runtimeHandle: { thread_id: 'B' } })
+        expect(state.messages.map(message => message.content)).toEqual(['Live'])
+      } finally {
+        pending.resolve({ ...page(''), messages: [] })
+        runtime.dispose()
+        disk.directory = ''
+        await rm(folder, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('binds only task-scoped receipts when the new thread reuses a turn ID', async () => {
     const history = (threadId?: string) =>
       projectMobileRuntimeTranscript({
@@ -817,6 +875,50 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
     await load()
     expect(state.messages.map(m => m.content)).toEqual(['earlier', 'Question', 'Final'])
+  })
+
+  it('replays unpositioned replacement text after a retry reuses a discarded item ID', async () => {
+    const current = (content: string) =>
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        messages: [],
+        threadId: 'root',
+        running: true,
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [{ id: 'item', type: 'assistant_text', content }],
+          },
+        ],
+      })
+    getTranscript.mockResolvedValueOnce(current('old text'))
+    await load()
+    for (const [old, replacement] of [
+      ['old', 'New 🙂'],
+      ['New', 'Again'],
+    ] as const) {
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let reconnect!: Promise<unknown>
+      await act(() => {
+        reconnect = state.reloadTranscript(first, 'reconnect')
+        dispatchTurnEvent('response.output_text.discarded', { item_ids: ['item'] })
+        dispatchTurnEvent('response.output_text.delta', { item_id: 'item', delta: replacement })
+        dispatchTurnEvent('response.output_text.delta', { item_id: 'item', delta: ' text' })
+      })
+      const expected = replacement + ' text'
+      expect(state.messages.at(-1)?.content).toBe(expected)
+      await act(async () => {
+        pending.resolve(current(old))
+        await reconnect
+      })
+      expect(state.messages.at(-1)?.content).toBe(expected)
+      await act(() =>
+        dispatchTurnEvent('response.output_text.delta', { item_id: 'item', delta: '!' })
+      )
+      expect(state.messages.at(-1)?.content).toBe(expected + '!')
+    }
   })
 
   it.each(['before', 'during'] as const)(

@@ -1,5 +1,7 @@
 import { EmptyBTree, type default as BTree } from 'sorted-btree'
 import { eventBase, eventResult } from '../../../packages/chat-core/src/response-api-decoder'
+import type { RuntimeTaskAddress } from '@/types/runtime'
+import { runtimeAddressThreadId } from './conversationActions'
 
 export function parseRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value))
@@ -78,11 +80,11 @@ export interface TranscriptEventScope {
 
 export function transcriptEventRoute(
   identity: ReturnType<typeof transcriptEventIdentity>,
-  address: { taskId: string; threadId?: string | null },
+  address: RuntimeTaskAddress,
   scope?: TranscriptEventScope
 ) {
   if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return 'discard'
-  const current = scope?.threadId ?? address.threadId
+  const current = scope?.threadId ?? runtimeAddressThreadId(address)
   const changing = identity.threadId && current && identity.threadId !== current
   if (changing && identity.previousThreadId !== current) return 'other-thread'
   if (identity.subtaskId && scope?.supersededTurnIds.has(identity.subtaskId)) return 'discard'

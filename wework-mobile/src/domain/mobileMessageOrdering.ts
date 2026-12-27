@@ -814,12 +814,17 @@ function withoutDiscardedItems(row: ChatMessage, ids: ReadonlySet<string>) {
 
 // A retry withdraws unfinished text, including text reclassified as a process
 // block. Never create an assistant or bind a new user for a removal.
-export function discardStreamOutput(state: ChatMessage[], payload: Record<string, unknown>) {
+export function discardStreamOutput(
+  state: ChatMessage[],
+  payload: Record<string, unknown>,
+  onDiscard?: (turn: string, itemIds: string[]) => void
+) {
   let next = state
   emitResponseApiEvent(
     {
       onChatChunk({ subtaskId, discardedItemIds }) {
         if (!subtaskId || !discardedItemIds?.length) return
+        onDiscard?.(subtaskId, discardedItemIds)
         const turn = streamPositions(state).turns.get(subtaskId)
         if (!turn?.assistants.length) return
         const last = turn.assistants.at(-1)!

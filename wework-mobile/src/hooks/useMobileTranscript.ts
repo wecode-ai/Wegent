@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { EmptyBTree, type default as BTree } from 'sorted-btree'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
+import { runtimeAddressThreadId } from '@/domain/conversationActions'
 import {
   transcriptEventIdentity,
   transcriptEventRoute,
@@ -37,6 +38,11 @@ import { runtimeTranscriptKey as runtimeTaskKey } from '@/domain/runtimeTaskLife
 const MAX_CONVERSATIONS = 50
 const IDLE_TTL_MS = 5 * 60 * 1000
 let nextReceiptOwner = 0
+
+function previewAddress(address: RuntimeTaskAddress, confirmedThread?: string | null) {
+  const threadId = runtimeAddressThreadId(address) ?? confirmedThread
+  return threadId && threadId !== address.threadId ? { ...address, threadId } : address
+}
 
 function accessDenied(cause: unknown) {
   if (!cause || typeof cause !== 'object') return false
@@ -349,11 +355,7 @@ export function useMobileTranscript(
       const createdFrom = options?.createdFrom
       const store = options?.adoptDraft
         ? undefined
-        : cache?.preview(
-            createdFrom && existing?.threadId && !address.threadId
-              ? { ...address, threadId: existing.threadId }
-              : address
-          )
+        : cache?.preview(previewAddress(address, createdFrom && existing?.threadId))
       const previous = existing?.store
       if (existing && previous && previous.key !== store?.key) {
         // Only the original create receipt can resolve a provisional workspace or task ID.
@@ -363,7 +365,8 @@ export function useMobileTranscript(
         if (
           store &&
           (store.taskKey === previous.taskKey ||
-            (createdFrom && cache?.preview(createdFrom)?.taskKey === previous.taskKey)) &&
+            (createdFrom &&
+              cache?.preview(previewAddress(createdFrom))?.taskKey === previous.taskKey)) &&
           (!thread || thread === store.address.threadId) &&
           (!worktree || worktree === address.worktreeId)
         ) {
@@ -494,7 +497,7 @@ export function useMobileTranscript(
         if (
           identity?.previousThreadId &&
           identity.threadId !== identity.previousThreadId &&
-          identity.previousThreadId === (entry.threadId ?? address.threadId)
+          identity.previousThreadId === (entry.threadId ?? runtimeAddressThreadId(address))
         ) {
           closeSegment(entry, identity.previousThreadId, identity)
           bindThread(entry, identity.threadId)
@@ -629,7 +632,7 @@ export function useMobileTranscript(
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
-      if (!entry.store) entry.store = cache?.preview(address)
+      if (!entry.store) entry.store = cache?.preview(previewAddress(address))
       const previousSegment = entry.pending && entry.pending.threadId !== entry.threadId
       if (reason === 'reconnect' || (previousSegment && !entry.recovering)) beginRecovery(entry)
       const buffered = entry.buffered
@@ -682,7 +685,7 @@ export function useMobileTranscript(
           if (requestedThread !== entry.threadId && transcript.threadId !== entry.threadId)
             return null
           receive?.(transcript)
-          const previousThread = entry.threadId ?? address.threadId
+          const previousThread = entry.threadId ?? runtimeAddressThreadId(address)
           const changedThread = Boolean(
             previousThread && transcript.threadId && previousThread !== transcript.threadId
           )
@@ -859,7 +862,7 @@ export function useMobileTranscript(
       const key = runtimeTaskKey(address)
       const entry = entries.current.get(key)
       removeSnapshot(entries.current, key)
-      void (entry?.store ?? cache?.preview(address))?.write([])
+      void (entry?.store ?? cache?.preview(previewAddress(address)))?.write([])
     },
     [cache]
   )
