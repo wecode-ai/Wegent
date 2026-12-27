@@ -438,15 +438,8 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   cursor: zoom-out;
 }
 
-.task-description-attachment-image-lightbox > img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  cursor: default;
-}
-
 .task-description-attachment-image-lightbox-close {
+  z-index: 1;
   position: absolute;
   top: 20px;
   right: 20px;
