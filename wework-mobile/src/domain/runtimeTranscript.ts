@@ -44,18 +44,15 @@ const pageTurns = new WeakMap<
 // lacks a client ID. Only an explicit client binding can contradict a stream.
 const confirmedOpenings = new WeakSet<Turn>()
 
-// A page can start in a preceding segment, or partway through this one.
-// Only a native opening with an explicit client ID can stand in for a lost start.
-export function confirmedSegmentOpening(page: RuntimeTranscriptResponse) {
-  const native = pageTurns.get(page.messages)
-  const turn = native?.firstActive
+// The first active turn on a page may still be partway through its session.
+export function firstActivePrompt(page: RuntimeTranscriptResponse) {
+  const turn = pageTurns.get(page.messages)?.firstActive
   if (
     !page.threadId ||
     !turn?.id ||
     !turn.clientUserMessageId ||
     turn.orderOnly ||
-    !confirmedOpenings.has(turn) ||
-    (turn === native?.first && (page.beforeCursor || page.hasMoreBefore))
+    !confirmedOpenings.has(turn)
   )
     return
   return {

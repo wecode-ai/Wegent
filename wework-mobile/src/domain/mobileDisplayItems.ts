@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatNarrativeBlock, ChatProcessingBlock } from '@/types/runtime'
+import { PLUGIN_WORKSPACE_RESULT_MARKER as marker } from '../../../packages/chat-core/src/plugin-workspace-result'
 import {
   runtimeProsePart,
   type RuntimeDisplayOrder,
@@ -20,9 +21,19 @@ interface Order extends RuntimeDisplayOrder<ChatProcessingBlock> {
   previous?: { prose: Prose; timelines: Order['timelines'] }
 }
 type Timeline = RuntimeDisplayTimeline<ChatProcessingBlock>
+type MarkerEdge = string | { depth: number; quoted: boolean; escaped: boolean } | null
+interface ProseTail {
+  completed: string
+  visible: string
+  line: string
+  edge: MarkerEdge
+  hidden: boolean
+  cr: boolean
+}
 type Prose = ReturnType<typeof runtimeProsePart> & {
   first: number
   last: number
+  tail?: ProseTail
   left?: Prose
   right?: Prose
 }
@@ -34,6 +45,76 @@ function joinVisible(left: string, right: string) {
   return left && right ? left + '\n\n' + right : left || right
 }
 
+// Locate the first possible end of a marker object without reparsing every
+// closing brace inside strings or nested fields. The shared parser validates it.
+function markerEdge(edge: MarkerEdge, part: string): MarkerEdge {
+  if (edge === null) return null
+  if (typeof edge === 'string') {
+    const boundary = edge + part
+    const index = boundary.indexOf(marker)
+    if (index < 0) return boundary.slice(1 - marker.length)
+    part = boundary.slice(index + marker.length)
+    edge = { depth: 0, quoted: false, escaped: false }
+  }
+  let { depth, quoted, escaped } = edge
+  for (const char of part) {
+    if (quoted) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') quoted = false
+    } else if (char === '{') depth++
+    else if (!depth && char.trim()) return null
+    else if (char === '"') quoted = true
+    else if (char === '}' && --depth === 0) return null
+  }
+  return { depth, quoted, escaped }
+}
+
+// A delta can complete a CRLF or turn the current line into a plugin result.
+// Keep completed lines immutable and check only the marker-sized boundary.
+function projectProse(raw: string, previous?: Prose, appended?: string) {
+  const old = appended === undefined ? undefined : previous?.tail
+  const input = old && appended !== undefined ? (old.cr ? '\r' + appended : appended) : raw
+  const cr = input.endsWith('\r')
+  const lines = (cr ? input.slice(0, -1) : input).split(/\r?\n/)
+  let { completed, visible, line, edge, hidden } = old ?? {
+    completed: '',
+    visible: '',
+    line: '',
+    edge: '',
+    hidden: false,
+  }
+  let display = old ? previous!.display : ''
+  for (const [index, part] of lines.entries()) {
+    if (index) {
+      if (!hidden) completed += line + '\n'
+      visible = display
+      line = edge = ''
+      hidden = false
+    }
+    const nextEdge = markerEdge(edge, part)
+    const text = part.trimEnd()
+    if (text) {
+      hidden =
+        edge !== null &&
+        nextEdge === null &&
+        text.endsWith('}') &&
+        !runtimeProsePart(line + text).display
+      display = hidden ? visible : completed + line + text
+    }
+    edge = nextEdge
+    line += part
+  }
+  const prefix = completed + (hidden ? '\n' : line + '\n\n')
+  return {
+    raw,
+    prefix,
+    display,
+    ordered: display,
+    tail: { completed, visible, line, edge, hidden, cr },
+  }
+}
+
 // Share untouched paragraph ranges across snapshots, including a batch of
 // edits to different positions before the next render.
 function indexProse(
@@ -42,7 +123,8 @@ function indexProse(
   start: number,
   end: number,
   previous?: Prose,
-  changed = -1
+  changed = -1,
+  appended?: string
 ): Prose {
   if (previous && (changed < previous.first || changed > previous.last)) return previous
   const first = indices[start]
@@ -50,11 +132,11 @@ function indexProse(
   if (first === last) {
     const item = items[first]
     if (item.type !== 'assistant_text') throw new Error('Invalid assistant text position')
-    return { first, last, ...runtimeProsePart(item.content) }
+    return { first, last, ...projectProse(item.content, previous, appended) }
   }
   const mid = Math.floor((start + end) / 2)
-  const left = indexProse(items, indices, start, mid, previous?.left, changed)
-  const right = indexProse(items, indices, mid, end, previous?.right, changed)
+  const left = indexProse(items, indices, start, mid, previous?.left, changed, appended)
+  const right = indexProse(items, indices, mid, end, previous?.right, changed, appended)
   return {
     first,
     last,
@@ -198,7 +280,12 @@ export function withDisplayItems(items: Items) {
   }
 }
 
-export function upsertDisplayItem(items: Items, item: DisplayItem, replacesItemId = item.id) {
+export function upsertDisplayItem(
+  items: Items,
+  item: DisplayItem,
+  replacesItemId = item.id,
+  appended?: string
+) {
   const order = displayOrder(items)
   const slot = order.positions.get(replacesItemId) ?? order.positions.get(item.id)
   if (!slot) return [...items, item]
@@ -221,7 +308,8 @@ export function upsertDisplayItem(items: Items, item: DisplayItem, replacesItemI
       0,
       order.textIndices.length,
       order.prose,
-      index
+      index,
+      appended
     )
     // Retain only the last rendered text tree, never a chain of event snapshots.
     const previous = order.previous ?? { prose: order.prose, timelines: order.timelines }

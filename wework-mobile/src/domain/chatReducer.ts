@@ -20,6 +20,7 @@ import {
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   appendTextDelta,
+  streamTextLength,
   textDeltaTarget,
   transcriptEventIdentity,
   parseRecord,
@@ -520,9 +521,14 @@ function appendTextItem(
       ? { ...previous, content: incoming }
       : appendTextDelta(previous, incoming, offset, mode)
   if (next === previous) return message
+  // Corrections and out-of-order gap fills can change text before the old end.
+  const appended =
+    mode !== 'snapshot' && (offset === undefined || offset >= streamTextLength(previous))
+      ? incoming
+      : undefined
   return {
     ...clearError(message),
-    ...withDisplayItems(upsertDisplayItem(items, next)),
+    ...withDisplayItems(upsertDisplayItem(items, next, itemId, appended)),
     streamingThinkingContent: undefined,
     status: message.status === 'completed' ? message.status : 'streaming',
   }

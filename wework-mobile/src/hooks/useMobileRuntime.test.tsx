@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -225,6 +226,16 @@ describe('creating a conversation on the only computer', () => {
     'later-turn',
     'partial',
     'reopened',
+    'queued-boundary',
+    'announced-boundary',
+    'direct-boundary',
+    'native-cursor',
+    'wrong-task',
+    'wrong-previous',
+    'wrong-client',
+    'wrong-session',
+    'ascending',
+    'malformed',
   ])('uses only the next explicit opening client to recover a lost receipt (%s)', async mode => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
@@ -237,7 +248,7 @@ describe('creating a conversation on the only computer', () => {
     const history = {
       taskId: address.taskId,
       threadId: 'previous',
-      running: mode !== 'direct',
+      running: mode !== 'direct' && mode !== 'direct-boundary',
       messages: [],
     }
     mocks.transcript.mockResolvedValueOnce(history)
@@ -247,7 +258,7 @@ describe('creating a conversation on the only computer', () => {
     mocks.sendMessage.mockReturnValueOnce(receipt.promise)
     let direct: Promise<boolean> | undefined
     try {
-      if (mode === 'direct') {
+      if (mode === 'direct' || mode === 'direct-boundary') {
         await act(async () => {
           direct = state.send('Open', { attachmentIds: [42], attachments: [attachment] })
         })
@@ -271,7 +282,7 @@ describe('creating a conversation on the only computer', () => {
         await loseReceipt()
         expect(actions.queue!.getSnapshot()).toMatchObject([{ id: client, status: 'failed' }])
       }
-      if (mode === 'announced') {
+      if (mode === 'announced' || mode === 'announced-boundary') {
         const task = {
           taskId: address.taskId,
           threadId: 'current',
@@ -293,14 +304,38 @@ describe('creating a conversation on the only computer', () => {
         mocks.transcript.mockResolvedValueOnce(history)
         await act(() => state.openConversation(item))
       }
+      // The first page of a new session has a previous-session cursor even
+      // though the entire current segment has already been returned.
+      const cursor = {
+        task: mode === 'wrong-task' ? 'another' : address.taskId,
+        thread:
+          mode === 'native-cursor' ? 'current' : mode === 'wrong-previous' ? 'other' : 'previous',
+        native: mode === 'native-cursor' ? 'offset:5' : null,
+        ascending: mode === 'ascending',
+      }
+      const beforeCursor =
+        'wework-session:v1:' +
+        (mode === 'malformed'
+          ? 'invalid'
+          : Buffer.from(JSON.stringify(cursor)).toString('base64url'))
+      const paging =
+        mode.endsWith('-boundary') ||
+        mode.startsWith('wrong-') ||
+        ['native-cursor', 'ascending', 'malformed'].includes(mode)
+          ? {
+              beforeCursor,
+              hasMoreBefore: true,
+              sessionThreadId: mode === 'wrong-session' ? 'previous' : 'current',
+            }
+          : { hasMoreBefore: mode === 'partial' }
       mocks.transcript.mockResolvedValueOnce(
         projectMobileRuntimeTranscript({
           ...history,
+          ...paging,
           workspacePath: '/workspace',
           runtime: 'codex',
           running: false,
           threadId: 'current',
-          hasMoreBefore: mode === 'partial',
           turns: [
             ...(mode === 'later-turn' || mode === 'queue'
               ? [
@@ -325,7 +360,8 @@ describe('creating a conversation on the only computer', () => {
                   message: {
                     role: 'user',
                     id: mode === 'item-only' ? client : 'native',
-                    clientUserMessageId: mode === 'item-only' ? undefined : client,
+                    clientUserMessageId:
+                      mode === 'item-only' ? undefined : mode === 'wrong-client' ? 'other' : client,
                     content: 'Open',
                   },
                 },
@@ -344,7 +380,7 @@ describe('creating a conversation on the only computer', () => {
           await actions.queue!.expedite(client, 'queue')
         })
       } else await loseReceipt()
-      if (['direct', 'queue', 'announced', 'retry'].includes(mode)) {
+      if (['direct', 'queue', 'announced', 'retry'].includes(mode) || mode.endsWith('-boundary')) {
         expect(actions.queue!.getSnapshot()).toEqual([])
         expect(state.messages.at(-2)).toMatchObject({ id: client, attachments: [attachment] })
       } else {

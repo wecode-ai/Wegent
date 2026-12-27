@@ -400,7 +400,7 @@ describe('live user and assistant order', () => {
         relativePath: 'plugin',
         name: 'sample',
         displayName: 'Sample',
-        description: '',
+        description: 'quoted "} bracket',
         version: '1',
         listingType: 'plugin',
         logo: '',
@@ -420,6 +420,30 @@ describe('live user and assistant order', () => {
     })
     set('result', 'Result')
     const original = projectAssistantTimeline(state[0])
+    // Compare every streamed frame with the PC snapshot, including a complete
+    // result line that becomes ordinary text when the next chunk arrives.
+    const escape = marker.indexOf('\\') + 1
+    for (const delta of [
+      '\r',
+      '\n' + marker.slice(0, 8),
+      marker.slice(8, escape),
+      marker.slice(escape, escape + 2),
+      marker.slice(escape + 2, -1),
+      '}',
+      '  ',
+      'literal',
+      '\r\n' + marker + '\r',
+      '\n~~~\n::git-',
+      'commit{}\n~~~\n🙂',
+    ]) {
+      send('response.output_text.delta', { itemId: 'second', delta })
+      const current = projectAssistantTimeline(state[0])
+      expect(current).toEqual(projectRuntimeAssistantDisplay(state[0], current.blocks))
+    }
+    send('response.output_text.delta', { itemId: 'second', offset: 2, delta: 't' })
+    expect(projectAssistantTimeline(state[0]).segments[0]).toMatchObject({
+      content: 'First\n\nSet',
+    })
     for (const first of ['Edited', 'Space  ', 'CR\r', `Before\r\n${marker}`, marker, 'Again']) {
       set('first', first)
       set('second', `${marker}\r\nNext`)

@@ -15,8 +15,8 @@ import {
   type MobileInputSettlement,
   resolveMobileUserInput,
 } from '@/domain/requestUserInput'
+import { confirmedSegmentOpening } from '@/domain/mobileSessionCursor'
 import {
-  confirmedSegmentOpening,
   conflictsWithOpening,
   olderTranscriptPage,
   withoutSegmentReplacements,
@@ -64,6 +64,7 @@ interface ConversationSnapshot {
   receiptOwner: number
   openingReceipt?: {
     owner: number
+    previousThreadId?: string
     client?: string
     turn?: string
     prompts: BTree<string, ChatMessage>
@@ -107,11 +108,12 @@ type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
 
 function changeReceiptOwner(
   entry: ConversationSnapshot,
-  opening?: Pick<SegmentEvent, 'subtaskId'>
+  opening?: Pick<SegmentEvent, 'subtaskId' | 'previousThreadId'>
 ) {
   entry.openingReceipt = opening
     ? {
         owner: entry.receiptOwner,
+        previousThreadId: opening.previousThreadId,
         turn: opening.subtaskId,
         prompts: userMessageIndices.get(entry.messages)?.unbound ?? EmptyBTree,
       }
@@ -747,7 +749,10 @@ export function useMobileTranscript(
           const opening =
             transcript.taskId === address.taskId &&
             (changedThread || (entry.openingReceipt && !entry.openingReceipt.client))
-              ? confirmedSegmentOpening(transcript)
+              ? confirmedSegmentOpening(
+                  transcript,
+                  changedThread ? previousThread : entry.openingReceipt?.previousThreadId
+                )
               : undefined
           if (changedThread) {
             changeReceiptOwner(entry, opening)
