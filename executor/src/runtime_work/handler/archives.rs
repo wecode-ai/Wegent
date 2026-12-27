@@ -603,7 +603,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if is_claude_runtime(&link.runtime) {
-            let goal = self.set_claude_goal(&link, &payload);
+            let goal = self.set_claude_goal(&link, &payload)?;
             self.sync_runtime_task_goal_status(
                 &link.local_task_id,
                 string_field(&goal, "status"),
@@ -637,20 +637,26 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .run_thread_action(&thread_id, async {
-                self.prepare_goal_model_route(&link, &thread_id, &payload)
+                if let Err(error) = self
+                    .prepare_goal_model_route(&link, &thread_id, &payload)
                     .await
-                    .map_err(|error| error.message)?;
-                if let Some(check) = &control {
-                    check
-                        .verify(self, &link.local_task_id, None)
-                        .map_err(|error| error.message)?;
+                {
+                    return Ok(Err(error.message));
                 }
-                self.invalidate_portable_codex_provenance(&link.local_task_id, None)
-                    .map_err(|error| error.message)?;
-                self.call_codex_thread_method("thread/goal/set", Value::Object(params))
-                    .await
+                if let Some(check) = &control {
+                    check.verify(self, &link.local_task_id, None)?;
+                }
+                if let Err(error) =
+                    self.invalidate_portable_codex_provenance(&link.local_task_id, None)
+                {
+                    return Ok(Err(error.message));
+                }
+                Ok::<_, AppIpcError>(
+                    self.call_codex_thread_method("thread/goal/set", Value::Object(params))
+                        .await,
+                )
             })
-            .await;
+            .await?;
         match result {
             Ok(result) => {
                 log_executor_event(

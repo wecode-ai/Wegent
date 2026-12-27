@@ -209,7 +209,8 @@ impl RuntimeWorkRpcHandler {
                     error.message
                 }
             })?;
-        self.set_claude_goal(&link, &json!({"status":"active"}));
+        self.set_claude_goal(&link, &json!({"status":"active"}))
+            .map_err(|error| error.message)?;
         self.update_event_goal_phase(&claim.id, &claim.operation, "activated")
             .map_err(|error| error.message)?;
         Ok(())
