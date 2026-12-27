@@ -391,15 +391,16 @@ async function publishSharedPlugin(cloud, userId) {
 async function verifyReceiptRevocation({ cloud, apiProxy, userId, id, invoke, slug, revoke }) {
   // The remote devices share this account's lease. Drain both initial
   // acknowledgements first, while delivery to the desktop is paused.
+  const remoteReceipts = () =>
+    cloud.queryDatabase(
+      `SELECT (state='installed' AND actual_release_id=desired_release_id AND actual_release_id>0) AS installed
+       FROM plugin_device_installations
+       WHERE user_id=%s AND installed_kind_id=%s AND device_id IN (%s,%s)`,
+      [userId, id, CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID]
+    )
   await until(
-    () =>
-      cloud.queryDatabase(
-        `SELECT device_id FROM plugin_device_installations
-       WHERE user_id=%s AND installed_kind_id=%s AND device_id IN (%s,%s)
-       AND state='installed' AND actual_release_id=desired_release_id AND actual_release_id>0`,
-        [userId, id, CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID]
-      ),
-    rows => rows.length === 2,
+    remoteReceipts,
+    rows => rows.length === 2 && rows.every(row => Number(row.installed) === 1),
     'Remote device receipts did not finish before the sharing edit'
   )
   const read = async () => {
@@ -456,6 +457,13 @@ async function verifyReceiptRevocation({ cloud, apiProxy, userId, id, invoke, sl
     'Both the receipt and revocation must advance writeRevision'
   )
   assert.equal(await accountPlugin(cloud, slug), undefined)
+  // A late removal receipt can otherwise be the first writer blocked by
+  // the next fixture, which must observe the installer's transaction.
+  await until(
+    remoteReceipts,
+    rows => rows.length === 0,
+    'Remote devices did not acknowledge revocation before reinstall'
+  )
 }
 
 function waitForSharingEdit(cloud, transactionId) {
