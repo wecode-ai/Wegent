@@ -75,6 +75,65 @@ fn preserves_corrupt_state_and_does_not_publish_a_failed_import() {
 }
 
 #[test]
+fn sidebar_writer_contention_releases_and_revalidates_task_binding() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("project-state.json");
+    fs::write(&state, "{}").unwrap();
+    let expected = project_state_store::version(&state).unwrap();
+    let attempts = std::cell::Cell::new(0);
+    let result = project_state_store::update_guarded(
+        &state,
+        &expected,
+        |payload| {
+            payload.insert(PROJECT_ORDER_KEY.into(), json!(["/project"]));
+            Ok(())
+        },
+        || {
+            // The competing writer can finish only once the binding lease drops.
+            attempts.set(attempts.get() + 1);
+            if attempts.get() > 1 {
+                return None;
+            }
+            let writer = fs::File::create(directory.path().join("project-state.lock")).unwrap();
+            fs2::FileExt::try_lock_exclusive(&writer).unwrap();
+            Some(writer)
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(fs::read_to_string(&state).unwrap(), "{}");
+}
+
+#[test]
+fn sidebar_publish_rechecks_snapshot_after_waiting_for_task_binding() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("project-state.json");
+    fs::write(&state, "{}").unwrap();
+    let expected = project_state_store::version(&state).unwrap();
+    let result = project_state_store::update_guarded(
+        &state,
+        &expected,
+        |payload| {
+            payload.insert(PROJECT_ORDER_KEY.into(), json!(["/stale"]));
+            Ok(())
+        },
+        || {
+            let writer = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(directory.path().join("project-state.lock"))
+                .unwrap();
+            fs2::FileExt::try_lock_exclusive(&writer).unwrap();
+            fs::write(&state, r#"{"other":true}"#).unwrap();
+            Some(())
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&state).unwrap(), r#"{"other":true}"#);
+}
+
+#[test]
 fn concurrent_updates_do_not_overwrite_other_projects() {
     let directory = tempfile::tempdir().unwrap();
     let state = directory.path().join("project-state.json");
