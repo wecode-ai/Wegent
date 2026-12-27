@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as pluginResults from '../../../packages/chat-core/src/plugin-workspace-result'
 import { chatReducer } from './chatReducer'
 import {
   buildMessageDisplaySegments,
@@ -418,11 +419,32 @@ describe('Mobile subagent PC projection parity', () => {
       agentType: 'Explorer',
       children: [{ id: 'child-text', content: 'Inspecting' }],
     })
-    apply('response.output_text.delta', { itemId: 'parent-text', delta: 'Parent' })
+    const reply = 'Parent'.repeat(1024)
+    apply('response.output_text.delta', { itemId: 'parent-text', delta: reply + '\r' })
     expect(collectMobileSubagents(state)).toBe(initial)
     apply('response.block.updated', { block_id: 'parent-plan', updates: { content_delta: ' A' } })
     expect(collectMobileSubagents(state)).toBe(initial)
-    apply('response.block.updated', { blockId: 'child-text', updates: { contentDelta: ' files' } })
+    const preview = createPreviewOverlay(
+      chatReducer([], {
+        type: 'replace',
+        messages: [{ id: 'preview', role: 'user', content: 'Ask' }],
+      })
+    )
+    const parent = () => projectAssistantTimeline(preview.rows(state).at(-1)!).content
+    expect(parent()).toBe(reply)
+    const scans = vi.spyOn(pluginResults, 'stripPluginWorkspaceResultMarkers')
+    try {
+      apply('response.block.updated', {
+        blockId: 'child-text',
+        updates: { contentDelta: ' files' },
+      })
+      expect(parent()).toBe(reply)
+      apply('response.output_text.delta', { itemId: 'parent-text', delta: '\nDone' })
+      expect(parent()).toBe(reply + '\nDone')
+      expect(scans.mock.calls.filter(([text]) => text.length >= reply.length)).toHaveLength(0)
+    } finally {
+      scans.mockRestore()
+    }
     expect(collectMobileSubagents(state)[0]?.children?.[0]).toHaveProperty(
       'content',
       'Inspecting files'

@@ -242,8 +242,8 @@ export function displayOrder(items: Items, blocks?: ChatProcessingBlock[]) {
       order.textIndices.push(index)
     }
   })
-  // A single final reply needs neither a join nor an ordered projection.
-  if (order.textIndices.length > 1 || order.lastBlockIndex > (order.textIndices[0] ?? Infinity))
+  // Even a single final reply needs its projection when only a child stream changes.
+  if (order.textIndices.length)
     order.prose = indexProse(items, order.textIndices, 0, order.textIndices.length)
   orders.set(items, order)
   return order
@@ -272,11 +272,9 @@ export function displayItems(message: ChatMessage): DisplayItem[] {
 }
 
 export function withDisplayItems(items: Items) {
-  const { prose, textIndices } = displayOrder(items)
-  const single = textIndices.length === 1 ? items[textIndices[0]] : undefined
   return {
     runtimeDisplayItems: items,
-    content: prose?.raw ?? (single?.type === 'assistant_text' ? single.content : ''),
+    content: displayOrder(items).prose?.raw ?? '',
   }
 }
 
@@ -298,21 +296,18 @@ export function upsertDisplayItem(
   ) {
     if (items[index] === item) return items
     const next = edit(items, index, item)
-    if (!order.prose) {
-      orders.set(next, order)
-      return next
-    }
+    const before = order.prose!
     const prose = indexProse(
       next,
       order.textIndices,
       0,
       order.textIndices.length,
-      order.prose,
+      before,
       index,
       appended
     )
     // Retain only the last rendered text tree, never a chain of event snapshots.
-    const previous = order.previous ?? { prose: order.prose, timelines: order.timelines }
+    const previous = order.previous ?? { prose: before, timelines: order.timelines }
     orders.set(next, { ...order, prose, previous, timelines: new WeakMap() })
     return next
   }
