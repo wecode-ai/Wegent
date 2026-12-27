@@ -219,7 +219,51 @@ pub(super) fn observed_waits<'a>(
     Some((ids, wait_seq(link).unwrap_or(0)))
 }
 
+// A retired request may already have released its keys. While it is queued,
+// its immutable command input must still name this receipt's original events.
+pub(in crate::runtime_work::handler) fn matches_queued_delivery(
+    command: &command_journal::RuntimeCommand,
+    record: &Value,
+) -> bool {
+    let extra = &command.turn.request.extra;
+    command.is_unlaunched_ci()
+        && record["operation_id"] == command.id
+        && record["task_id"] == command.turn.local_task_id
+        && command.turn.platform_command.is_none()
+        && extra.get("runtime_command_id") == Some(&record["operation_id"])
+        && extra.get("runtime_command_input").is_some_and(|input| {
+            input["resourceEventKeys"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty())
+                && input["resourceEventKeys"] == record["resource_event_keys"]
+        })
+}
+
 impl RuntimeWorkRpcHandler {
+    // Recovery reads an independently persisted receipt. Derive ownership
+    // from its row key before using the operation ID to retire any command.
+    pub(in crate::runtime_work::handler) fn ci_delivery_operation<'a>(
+        &self,
+        task: &str,
+        id: &str,
+        record: &'a Value,
+    ) -> Option<&'a str> {
+        let key = record["subscription_key"].as_str()?;
+        let operation = record["operation_id"].as_str()?;
+        (record["device_id"] == self.device_id
+            && record["task_id"] == task
+            && record["ci_binding"].is_string()
+            && record["reused_operation_id"].is_null()
+            && record["native_guidance"].is_null()
+            && self.subscription_id(task, key) == id
+            && super::super::execution::continuation_operation_id(
+                &self.device_id,
+                task,
+                &format!("connection-event:{id}"),
+            ) == operation)
+            .then_some(operation)
+    }
+
     // The caller holds turn_queue_operation through the event journal commit.
     // A reused receipt, native retry or recovery never owns an unstarted turn.
     pub(super) fn can_cancel_ci_command(
@@ -231,22 +275,14 @@ impl RuntimeWorkRpcHandler {
         if self.queue_restore_failed || self.queue_isolation.tasks.contains(task) {
             return Err(projection_error());
         }
-        let operation = super::super::execution::continuation_operation_id(
-            &self.device_id,
-            task,
-            &format!("connection-event:{id}"),
-        );
-        if record["operation_id"] != operation
-            || !record["reused_operation_id"].is_null()
-            || !record["native_guidance"].is_null()
-        {
+        let Some(operation) = self.ci_delivery_operation(task, id, record) else {
             return Ok(false);
-        }
+        };
         let journal = self
             .command_journal
             .lock()
             .expect("command journal poisoned");
-        let Some(command) = journal.get(&command_journal::key(task, &operation)) else {
+        let Some(command) = journal.get(&command_journal::key(task, operation)) else {
             // The operation ID is durable before the send. Absence is valid
             // only while acceptance has not been confirmed.
             return Ok(matches!(
@@ -254,16 +290,7 @@ impl RuntimeWorkRpcHandler {
                 Some("pending" | "needs_attention")
             ) && record["delivery_rejected"] != true);
         };
-        let extra = &command.turn.request.extra;
-        Ok(command.is_unlaunched_ci()
-            && command.id == operation
-            && command.turn.local_task_id == task
-            && command.turn.platform_command.is_none()
-            && !command.resource_event_keys.is_empty()
-            && extra.get("runtime_command_id") == Some(&record["operation_id"])
-            && extra
-                .get("runtime_command_input")
-                .is_some_and(|input| input["resourceEventKeys"] == record["resource_event_keys"]))
+        Ok(!command.resource_event_keys.is_empty() && matches_queued_delivery(command, record))
     }
 
     pub(super) fn task_ci_wait_seq_floor(

@@ -1615,6 +1615,43 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
             .unwrap();
             assert_eq!(result["subscription"]["status"], "cancelled");
             if row["subscription_key"] != *key {
+                // A damaged cancellation can name its same-task sibling's
+                // command. Recovery must not retire the real queued owner.
+                let path = handler.event_subscription_path();
+                let id = handler.subscription_id("caller", key);
+                event_store::update(&path, event_store::Scope::Row("operations", &id), |state| {
+                    let sibling = &mut state["operations"][&id];
+                    assert_eq!(sibling["status"], "cancelled");
+                    assert_eq!(sibling["task_id"], "caller");
+                    assert_ne!(sibling["operation_id"], operation);
+                    sibling["operation_id"] = json!(operation);
+                    assert!(ci::queue_cleanup_pending(sibling));
+                    Ok(())
+                })
+                .unwrap();
+                Box::pin(handler.dispatch_subscription_operations(true, false))
+                    .await
+                    .unwrap();
+                let kept = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+                assert_eq!(kept.queued_turns.len(), 1);
+                assert_eq!(
+                    kept.queued_turns[0].request.extra["runtime_command_id"],
+                    operation
+                );
+                assert_eq!(
+                    kept.commands[&command].state,
+                    command_journal::CommandState::Queued
+                );
+                assert_eq!(
+                    kept.commands[&command].resource_event_keys,
+                    turns.commands[&command].resource_event_keys
+                );
+                assert!(event_store::read(
+                    &path,
+                    event_store::Scope::Row("operations", &id),
+                    |state| { Ok(ci::queue_cleanup_pending(&state["operations"][&id])) }
+                )
+                .unwrap());
                 let current = handler.store.get_task("caller").unwrap();
                 assert_eq!(
                     current.runtime_handle["standInResult"]["status"],

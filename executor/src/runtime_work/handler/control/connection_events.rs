@@ -383,9 +383,7 @@ impl RuntimeWorkRpcHandler {
             if record["status"] == "cancelled" && record["ci_queue_cleaned"] == operation {
                 return Ok(());
             }
-            let restored = self
-                .remove_queued_ci_command(task, operation, record)
-                .await?;
+            let restored = self.remove_queued_ci_command(task, id, record).await?;
             // Only acknowledge the cancelled command whose cleanup succeeded.
             let settlement = event_store::update(
                 &self.event_subscription_path(),
@@ -1271,18 +1269,17 @@ impl RuntimeWorkRpcHandler {
         }
         if settling {
             ci::settlement_status(&record).ok_or_else(ci::projection_error)?;
-            if record["status"] == "delivered" && !record["reused_operation_id"].is_string() {
-                if let Some(operation) = record["operation_id"]
+            if record["status"] == "delivered"
+                && !record["reused_operation_id"].is_string()
+                && record["operation_id"]
                     .as_str()
-                    .filter(|op| self.ci_command_discarded(task, op))
-                {
-                    self.remove_queued_ci_command(task, operation, &record)
-                        .await?;
-                    record["status"] = json!("needs_attention");
-                    record["delivery_rejected"] = json!(true);
-                    record["error_code"] = json!("ci_command_discarded");
-                    return self.save_event_subscription(id, &record);
-                }
+                    .is_some_and(|op| self.ci_command_discarded(task, op))
+            {
+                self.remove_queued_ci_command(task, id, &record).await?;
+                record["status"] = json!("needs_attention");
+                record["delivery_rejected"] = json!(true);
+                record["error_code"] = json!("ci_command_discarded");
+                return self.save_event_subscription(id, &record);
             }
             // This receipt is already projected. The outstanding sibling will
             // project its own closure, including after an interrupted write.

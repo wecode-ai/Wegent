@@ -36,8 +36,9 @@ pub(super) fn interrupt_projection(
 ) {
     // Commit the second wait to the journal, but let native completion
     // observe only the first wait before the task projection catches up.
+    let checks = handler.subscription_id("caller", "checks");
     let superseded: &[&str] = if matches!(finish_at, "replace" | "next_replace") {
-        &["checks"]
+        &[checks.as_str()]
     } else {
         &[]
     };
@@ -76,8 +77,13 @@ pub(super) async fn close(
     reopen: impl FnOnce() -> RuntimeWorkRpcHandler,
 ) {
     let waiting = handler.store.get_task("caller").unwrap();
-    let operation =
-        continuation_operation_id(&handler.device_id, "caller", "connection-event:checks");
+    let checks = handler.subscription_id("caller", "checks");
+    let checks = checks.as_str();
+    let operation = continuation_operation_id(
+        &handler.device_id,
+        "caller",
+        &format!("connection-event:{checks}"),
+    );
     let replaced = matches!(finish_at, "replace" | "next_replace");
     let discarded = finish_at == "discarded";
     let worktree = finish_at == "late_worktree" || discarded;
@@ -92,7 +98,7 @@ pub(super) async fn close(
     } else {
         assert_eq!(
             waiting.runtime_handle["standInResult"]["ciWaits"],
-            json!({"checks":true})
+            json!({(checks):true})
         );
         if !discarded {
             handler.save_event_subscription(other, &wait).unwrap();
@@ -101,13 +107,14 @@ pub(super) async fn close(
     if !replaced {
         let mut first = wait.clone();
         if queued {
+            first["subscription_key"] = json!("checks");
             first["status"] = json!("pending");
             first["operation_id"] = json!(operation);
             first["continuation"] = json!("Inspect the CI result");
             first["source"] = json!({"name":"Repository"});
             first["events"] = json!([{"id":"terminal","text":"Checks failed","topicId":"pr"}]);
             first["resource_event_keys"] = json!(["a".repeat(64)]);
-            handler.save_event_subscription("checks", &first).unwrap();
+            handler.save_event_subscription(checks, &first).unwrap();
             // Hold admission until cancellation recovery finishes. Otherwise the
             // quota waker can launch the queued turn and change the generation.
             handler
@@ -154,7 +161,7 @@ pub(super) async fn close(
             first["delivery_rejected"] = json!(true);
             first["error_code"] = json!("assignment_revoked");
         }
-        handler.save_event_subscription("checks", &first).unwrap();
+        handler.save_event_subscription(checks, &first).unwrap();
     }
     let mut sibling = runtime_event_request_from_link(&waiting);
     if queued {
@@ -200,13 +207,13 @@ pub(super) async fn close(
         &handler.event_subscription_path(),
         Scope::ActiveOperations,
         |state| {
-            let first = &state["operations"]["checks"];
+            let first = &state["operations"][checks];
             if visible {
                 assert!(ci::queue_cleanup_pending(first));
                 assert!(first.get("ci_settlement_pending").is_none());
             } else {
                 assert_eq!(first["ci_settlement_pending"], true);
-                assert_eq!(first["ci_settlement_owner"], "checks");
+                assert_eq!(first["ci_settlement_owner"], checks);
             }
             Ok(())
         },
@@ -279,8 +286,8 @@ pub(super) async fn close(
         for pass in 0..2 {
             let snapshot = read(
                 &handler.event_subscription_path(),
-                Scope::Row("operations", "checks"),
-                |state| Ok(state["operations"]["checks"].clone()),
+                Scope::Row("operations", checks),
+                |state| Ok(state["operations"][checks].clone()),
             )
             .unwrap();
             assert_eq!(ci::queue_cleanup_pending(&snapshot), pass == 0);
@@ -289,7 +296,7 @@ pub(super) async fn close(
                 assert!(ci::owns_result(&snapshot, &pending));
             }
             handler
-                .poll_conversation_subscription("checks", snapshot)
+                .poll_conversation_subscription(checks, snapshot)
                 .await
                 .unwrap();
             let remaining = queue();

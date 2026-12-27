@@ -612,23 +612,36 @@ fn damaged_active_cleanup_blocks_only_its_own_task_after_restart() {
     let root = tempfile::tempdir().unwrap();
     let _env = EnvGuard::home(root.path().to_str().unwrap());
     let new_handler = || RuntimeWorkRpcHandler::new("control-test-device", "unused");
-    let path = new_handler().event_subscription_path();
+    let seed = new_handler();
+    let path = seed.event_subscription_path();
+    let operation = |task: &str, id: &str| {
+        crate::runtime_work::handler::control::execution::continuation_operation_id(
+            "control-test-device",
+            task,
+            &format!("connection-event:{id}"),
+        )
+    };
+    let bad = seed.subscription_id("held", "bad");
+    let sibling = seed.subscription_id("held", "sibling");
+    let other = seed.subscription_id("healthy", "other");
     transact(&path, |state| {
-        for (task, id) in [("held", "bad"), ("held", "sibling"), ("healthy", "other")] {
-            state["operations"][id] = json!({
+        for (task, key) in [("held", "bad"), ("held", "sibling"), ("healthy", "other")] {
+            let id = seed.subscription_id(task, key);
+            state["operations"][&id] = json!({
                 "task_id":task, "status":"cancelled", "ci_binding":"scope",
-                "operation_id":id, "subscription_key":id
+                "device_id":seed.device_id, "operation_id":operation(task, &id), "subscription_key":key
             });
         }
         Ok(())
     })
     .unwrap();
+    drop(seed);
     let db = open(&path).unwrap();
     assert_eq!(
         db.execute(
-            "UPDATE records SET value='{' WHERE section='operations' AND id='bad'
+            "UPDATE records SET value='{' WHERE section='operations' AND id=?1
          AND active=1 AND expires IS NULL",
-            []
+            [&bad]
         )
         .unwrap(),
         1
@@ -648,9 +661,12 @@ fn damaged_active_cleanup_blocks_only_its_own_task_after_restart() {
                 Ok(s["operations"][id].clone())
             })
         };
-        assert_eq!(record("bad").unwrap_err().code, "control_storage_failed");
-        assert!(ci::queue_cleanup_pending(&record("sibling").unwrap()));
-        assert_eq!(record("other").unwrap()["ci_queue_cleaned"], "other");
+        assert_eq!(record(&bad).unwrap_err().code, "control_storage_failed");
+        assert!(ci::queue_cleanup_pending(&record(&sibling).unwrap()));
+        assert_eq!(
+            record(&other).unwrap()["ci_queue_cleaned"],
+            operation("healthy", &other)
+        );
     }
 }
 
@@ -958,8 +974,10 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
     let mut wait = json!({"task_id":"caller", "device_id":handler.device_id,
         "ci_binding":ci::binding(&link).unwrap(),"wait_for_event":true,"status":"armed"});
     handler.store.upsert_task(link);
-    handler.save_event_subscription("checks", &wait).unwrap();
-    let other = if terminal == "cancelled" { "a" } else { "z" };
+    let checks = handler.subscription_id("caller", "checks");
+    let checks = checks.as_str();
+    handler.save_event_subscription(checks, &wait).unwrap();
+    let other = if terminal == "cancelled" { "!" } else { "z" };
     let interrupt = "CREATE TRIGGER interrupt_write BEFORE UPDATE ON runtime_work_tasks
                     BEGIN SELECT RAISE(ABORT, 'projection interrupted'); END;";
     let sql = rusqlite::Connection::open(&database).unwrap();
@@ -1030,7 +1048,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         sql.execute_batch(interrupt).unwrap();
         assert_eq!(
             handler
-                .save_event_subscription("checks", &cancel)
+                .save_event_subscription(checks, &cancel)
                 .unwrap_err()
                 .code,
             "control_storage_failed"
@@ -1071,7 +1089,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
                 .unwrap();
             finish_turn(&handler, Outcome::Event("CI".into()));
         }
-        handler.save_event_subscription("checks", &cancel).unwrap();
+        handler.save_event_subscription(checks, &cancel).unwrap();
         assert_eq!(
             handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
             "waiting_ci"
@@ -1082,7 +1100,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
                 &handler.event_subscription_path(),
                 Scope::ActiveOperations,
                 |state| {
-                    assert_eq!(state["operations"]["checks"]["ci_settlement_pending"], true);
+                    assert_eq!(state["operations"][checks]["ci_settlement_pending"], true);
                     Ok(())
                 },
             )
@@ -1122,7 +1140,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         } else {
             "cancelled"
         };
-        for (id, status) in [(other, first), ("checks", terminal)] {
+        for (id, status) in [(other, first), (checks, terminal)] {
             wait["status"] = json!(status);
             wait["delivery_rejected"] = json!(status == "needs_attention");
             if status == "needs_attention" {
@@ -1143,8 +1161,8 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
                 assert_eq!(operations.as_object().unwrap().len(), 2);
                 assert_eq!(operations[other]["ci_settlement_pending"], true);
                 assert_eq!(operations[other]["ci_settlement_owner"], false);
-                assert_eq!(operations["checks"]["ci_settlement_pending"], true);
-                assert!(operations["checks"]["ci_settlement_owner"].is_string());
+                assert_eq!(operations[checks]["ci_settlement_pending"], true);
+                assert!(operations[checks]["ci_settlement_owner"].is_string());
                 Ok(())
             },
         )
@@ -1153,7 +1171,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
             wait["status"] = json!("cancelled");
             assert_eq!(
                 handler
-                    .save_event_subscription("checks", &wait)
+                    .save_event_subscription(checks, &wait)
                     .unwrap_err()
                     .code,
                 "invalid_event_subscription"

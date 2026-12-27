@@ -33,9 +33,12 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn remove_queued_ci_command(
         &self,
         task: &str,
-        operation: &str,
+        id: &str,
         record: &Value,
     ) -> Result<bool, AppIpcError> {
+        let operation = self
+            .ci_delivery_operation(task, id, record)
+            .ok_or_else(ci::projection_error)?;
         let guard = self.turn_queue_operation.lock().await;
         if self.queue_restore_failed || self.queue_isolation.tasks.contains(task) {
             return Err(ci::projection_error());
@@ -49,7 +52,12 @@ impl RuntimeWorkRpcHandler {
                 return Ok(false);
             };
             match command.state {
-                CommandState::Queued => Some(command.turn.request.subtask_id.clone()),
+                CommandState::Queued => {
+                    if !ci::matches_queued_delivery(command, record) {
+                        return Err(ci::projection_error());
+                    }
+                    Some(command.turn.request.subtask_id.clone())
+                }
                 // Recovery can resume between the queue commit and task projection.
                 CommandState::Cancelled => None,
                 _ => return Ok(false),
