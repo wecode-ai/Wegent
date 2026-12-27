@@ -196,7 +196,7 @@ function updateTimeline(
 export function retainProcessingEdits(
   before: ChatProcessingBlock[],
   after: ChatProcessingBlock[],
-  edits: ChatNarrativeBlock[],
+  edits: (ChatNarrativeBlock | ChatToolBlock)[],
   editBlock: (
     blocks: ChatProcessingBlock[],
     index: number,
@@ -209,8 +209,12 @@ export function retainProcessingEdits(
   const timeline = order.timelines.get(before)
   if (!timeline) return
   let { segments } = timeline
+  let locations =
+    timeline.locations instanceof AppendablePositions
+      ? timeline.locations
+      : new AppendablePositions(timeline.locations)
   for (const block of edits) {
-    for (const { segment, index } of timeline.narratives.get(block.id) ?? []) {
+    for (const { segment, index } of timeline.locations.get(block.id) ?? []) {
       const previous = segments[segment]
       if (previous.kind !== 'processing') throw new Error('Invalid processing segment')
       const blocks = editBlock(previous.blocks, index, block)
@@ -222,6 +226,7 @@ export function retainProcessingEdits(
     const tool = after[i]!
     if (tool.type !== 'tool') return
     const last = segments.at(-1)
+    const index = last?.kind === 'processing' ? last.blocks.length : 0
     if (last?.kind === 'processing') {
       const blocks = editBlock(last.blocks, last.blocks.length, tool)
       segments = editSegment(segments, segments.length - 1, { ...last, blocks })
@@ -232,10 +237,12 @@ export function retainProcessingEdits(
         blocks: [tool],
       })
     }
+    locations = locations.append(tool.id, [{ segment: segments.length - 1, index }])
   }
   order.timelines.set(after, {
     ...timeline,
     segments,
+    locations,
     processingAfterText:
       timeline.processingAfterText || (after.length > before.length && timeline.spans.size > 0),
   })

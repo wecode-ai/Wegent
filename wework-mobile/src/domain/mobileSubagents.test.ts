@@ -3,6 +3,8 @@ import * as pluginResults from '../../../packages/chat-core/src/plugin-workspace
 import { chatReducer } from './chatReducer'
 import {
   buildMessageDisplaySegments,
+  generatedImagesFromBlocks,
+  processingActivityStats,
   projectAssistantTimeline,
   timelineAnchors,
   toolCommand,
@@ -49,6 +51,8 @@ describe('Mobile subagent PC projection parity', () => {
     let initial = send([], 'response.reasoning_summary_text.delta', { delta: 'Thinking' })
     for (let i = 0; i < count; i++) initial = append(initial, `tool-${i}`)
     const before = projectAssistantTimeline(initial[0]!)
+    const images = generatedImagesFromBlocks(initial[0]!.blocks)
+    const stats = processingActivityStats(buildMessageDisplaySegments(before.blocks, '')[0]!.rows)
     const agents = mobileSubagentSummary(initial)
     const anchors = timelineAnchors(initial[0]!)!
     let reads = 0
@@ -87,7 +91,11 @@ describe('Mobile subagent PC projection parity', () => {
     expect(before.blocks).toHaveLength(count)
     expect(other.blocks).toHaveLength(count + 1)
     expect(projectAssistantTimeline(first[0]!).blocks.at(-1)?.id).toBe('first')
-    expect(buildMessageDisplaySegments(timeline.blocks, '')[0]?.rows).toHaveLength(count + 2)
+    const rows = buildMessageDisplaySegments(timeline.blocks, '')[0]!.rows
+    expect(rows).toHaveLength(count + 2)
+    expect(processingActivityStats(rows).command).toBe(stats.command + 2)
+    expect(generatedImagesFromBlocks(second[0]!.blocks)).toBe(images)
+    expect(reads).toBe(0)
   })
 
   it.each([8, 128, 512])('keeps child and reasoning deltas independent of %i main tools', count => {
@@ -129,6 +137,7 @@ describe('Mobile subagent PC projection parity', () => {
     const main = timeline().blocks
     expect(main).toHaveLength(count)
     const initial = collectMobileSubagents(state)
+    const images = generatedImagesFromBlocks(state[0]!.blocks)
     let reads = 0
     for (const block of main) {
       const type = block.type
@@ -169,6 +178,90 @@ describe('Mobile subagent PC projection parity', () => {
     state = snapshot
     dispatch('response.block.updated', { block_id: 'root', updates: { content: '' } })
     expect(state[0]!.streamingThinkingContent).toBe('First')
+
+    const agents = collectMobileSubagents(state)
+    const tool = { type: 'tool', tool_name: 'bash', status: 'streaming', timestamp: 100 }
+    const command = { ...tool, id: 'command' }
+    dispatch('response.block.created', { block: command })
+    dispatch('response.block.updated', {
+      block_id: command.id,
+      updates: { tool_output_delta: 'result' },
+    })
+    const running = timeline()
+    dispatch('response.block.created', { block: { ...tool, id: 'sibling' } })
+    const beforeExit = state
+    dispatch('response.block.updated', {
+      block_id: command.id,
+      block: { ...command, status: 'done', timestamp: 140, tool_output: '' },
+      updates: { status: 'done', duration_ms: 40 },
+    })
+    // The sibling has not yet been rendered when its terminal event arrives.
+    dispatch('response.block.updated', { block_id: 'sibling', updates: { status: 'error' } })
+    const finished = timeline()
+    expect(generatedImagesFromBlocks(state[0]!.blocks)).toBe(images)
+    expect(collectMobileSubagents(state)).toBe(agents)
+    expect(reads).toBe(0)
+    expect(running.blocks.at(-1)?.status).toBe('streaming')
+    expect(finished.blocks.slice(-2)).toMatchObject([
+      { id: 'command', status: 'done', toolOutput: 'result', createdAt: 100, completedAt: 140 },
+      { id: 'sibling', status: 'error' },
+    ])
+    expect(finished.segments.at(-1)).toMatchObject({
+      kind: 'processing',
+      blocks: [
+        { id: 'command', status: 'done' },
+        { id: 'sibling', status: 'error' },
+      ],
+    })
+    dispatch('response.block.updated', {
+      block_id: command.id,
+      block: command,
+      updates: { status: 'streaming', tool_output_delta: 'stale' },
+    })
+    expect(timeline().blocks.at(-2)).toMatchObject({ status: 'done', toolOutput: 'result' })
+    expect(projectAssistantTimeline(beforeExit[0]!).blocks.at(-1)?.status).toBe('streaming')
+    state = beforeExit
+    dispatch('response.block.updated', {
+      block_id: 'sibling',
+      block: { ...tool, id: 'sibling', status: 'done', timestamp: 400 },
+      updates: { status: 'done', duration_ms: 300 },
+    })
+    expect(timeline().blocks.at(-1)).toMatchObject({ createdAt: 100, completedAt: 400 })
+    expect(finished.blocks.at(-1)?.status).toBe('error')
+  })
+
+  it('reveals an orphan image only when its ordinary parent arrives, keeping agent images hidden', () => {
+    const image = {
+      type: 'tool',
+      tool_name: 'image_generation',
+      status: 'done',
+      render_payload: { imageBase64: 'aW1hZ2U=' },
+    }
+    let state = history([
+      rawAgent,
+      { ...image, id: 'private', parent_tool_use_id: rawAgent.id },
+      { ...image, id: 'orphan', parent_tool_use_id: 'late' },
+    ])
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'parent-turn', data } },
+      })
+    }
+    dispatch('response.in_progress', {})
+    expect(generatedImagesFromBlocks(state[0]!.blocks)).toEqual([])
+    dispatch('response.block.created', { block: { ...image, id: 'public' } })
+    const before = state[0]!
+    expect(generatedImagesFromBlocks(before.blocks).map(item => item.id)).toEqual(['public'])
+    dispatch('response.block.created', {
+      block: { id: 'late', type: 'tool', tool_name: 'bash', status: 'streaming' },
+    })
+    expect(generatedImagesFromBlocks(state[0]!.blocks).map(item => item.id)).toEqual([
+      'orphan',
+      'public',
+    ])
+    expect(projectAssistantTimeline(before).blocks.map(block => block.id)).toEqual(['public'])
+    expect(collectMobileSubagents(state)[0]!.children).toMatchObject([{ id: 'private' }])
   })
 
   it('keeps batched parent notes independent of reasoning and hides only exact reply copies', () => {

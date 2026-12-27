@@ -7,11 +7,20 @@ import {
   buildThinkingPreview,
   generatedImagesFromBlocks,
   getToolActivityKind,
+  type MessageDisplayRow,
   processingActivityStats,
   processingDurationLabel,
   processingSegmentTitle,
   shouldCollapseCompletedProcessing,
 } from './messagePresentation'
+import {
+  createIndexedEditor,
+  editToolRows,
+  initializeToolRows,
+  itemRanges,
+  toolRowIndex,
+  toolRowSlot,
+} from './transcriptRows'
 
 function tool(
   id: string,
@@ -31,6 +40,98 @@ function tool(
 }
 
 describe('messagePresentation', () => {
+  it.each([8, 64, 512])('extends a rendered timeline without rereading %i tools', count => {
+    const edit = createIndexedEditor<MessageDisplayRow>()
+    const command = (id: string, status: ChatToolBlock['status'] = 'streaming') =>
+      buildMessageDisplayRows([tool(id, 'exec_command', status)], '')[0]!
+    let reads = 0
+    const initial = Array.from({ length: count }, (_, index) => ({
+      ...command(`call-${index}`),
+      get id() {
+        reads++
+        return `call-${index}`
+      },
+    }))
+    const before = itemRanges(initial)
+    reads = 0
+    const first = edit(initial, count, command('first'))
+    const edited = edit(first, count, command('first', 'done'))
+    const second = edit(edited, count + 1, command('second'))
+    const fork = edit(initial, count, command('fork'))
+    const snapshots = [initial, first, edited, second, fork]
+    const rendered = snapshots.map(snapshot => itemRanges(snapshot))
+    expect(reads).toBe(0)
+    // A fresh render must produce the same keys, parents and live tail for every branch.
+    for (const [index, ranges] of rendered.entries()) {
+      expect(ranges[0]).toBe(before[0])
+      expect(ranges).toEqual(itemRanges([...snapshots[index]!]))
+    }
+  })
+
+  it('uses current positions and keys when a new timeline switches render modes', () => {
+    const edit = createIndexedEditor<ChatToolBlock>()
+    const custom = (items: ChatToolBlock[], offset: number) =>
+      itemRanges(
+        items,
+        () => offset,
+        item => `${offset}-${item.id}`
+      )
+    const initial = [tool('a', 'exec_command')]
+    custom(initial, 8)
+    const next = edit(initial, 1, tool('b', 'exec_command'))
+    const direct = itemRanges(next)
+    expect(custom(next, 64)).toEqual(custom([...next], 64))
+    expect(itemRanges(next)).toBe(direct)
+  })
+
+  it('keeps sparse tool rows stable across merges, deletion, replay and a fork', () => {
+    const slots = [0, 7, 8, 63, 64, 65, 72, 512]
+    let reads = 0
+    const initial = initializeToolRows(
+      slots.map(slot => ({
+        get id() {
+          reads++
+          return 't' + slot
+        },
+      })),
+      slots
+    )
+    const tail = itemRanges(initial).at(-1)
+    reads = 0
+    const merged = editToolRows(initial, 1, 3, { id: 'group' })
+    const paired = editToolRows(merged, 2, 2, { id: 'pair' })
+    const fork = editToolRows(merged, 2, 1)
+    const trimmed = editToolRows(paired, 3, 2)
+    const appended = editToolRows(trimmed, 3, 0, { id: 'new' }, 513)
+    expect(itemRanges(paired).at(-1)).toBe(tail)
+    expect(toolRowIndex(merged, 8)).toBeUndefined()
+    expect(toolRowIndex(fork, 64)).toBeUndefined()
+    expect(reads).toBe(0)
+    const check = (rows: typeof initial, positions: number[], ids: string[]) => {
+      const expected = ids.map(id => ({ id }))
+      expect(rows.map(row => row.id)).toEqual(ids)
+      expect([...rows]).toEqual(expected)
+      expect(rows.at(-1)).toEqual(expected.at(-1))
+      expect(JSON.stringify(rows)).toBe(JSON.stringify(expected))
+      expect(rows.map((_, index) => toolRowSlot(rows, index))).toEqual(positions)
+      expect(positions.map(slot => toolRowIndex(rows, slot))).toEqual([...ids.keys()])
+      expect(itemRanges(rows)).toEqual(itemRanges(initializeToolRows(expected, positions)))
+    }
+    check(
+      initial,
+      slots,
+      slots.map(slot => 't' + slot)
+    )
+    check(fork, [0, 7, 65, 72, 512], ['t0', 'group', 't65', 't72', 't512'])
+    check(paired, [0, 7, 64, 72, 512], ['t0', 'group', 'pair', 't72', 't512'])
+    check(trimmed, [0, 7, 64], ['t0', 'group', 'pair'])
+    check(appended, [0, 7, 64, 513], ['t0', 'group', 'pair', 'new'])
+    const empty = editToolRows(trimmed, 0, 3)
+    check(empty, [], [])
+    check(editToolRows(empty, 0, 0, { id: 'again' }), [0], ['again'])
+    expect(() => editToolRows(trimmed, 3, 0, { id: 'duplicate' }, 64)).toThrow(RangeError)
+  })
+
   it('hides completed thinking and keeps narrative/tool order', () => {
     const blocks: ChatProcessingBlock[] = [
       {

@@ -522,7 +522,7 @@ interface ProseSpan {
 export interface RuntimeDisplayTimeline<Block> {
   segments: RuntimeDisplaySegment<Block>[]
   spans: Map<number, ProseSpan>
-  narratives: Map<string, { segment: number; index: number }[]>
+  locations: Pick<ReadonlyMap<string, { segment: number; index: number }[]>, 'get'>
   processingAfterText: boolean
 }
 
@@ -591,7 +591,7 @@ function getOrderedRuntimeDisplaySegments<
 
   // Adjacent text items can share a region, including across hidden tools.
   const spans = order && new Map<number, ProseSpan>()
-  const narratives = order && new Map<string, { segment: number; index: number }[]>()
+  const locations = order && new Map<string, { segment: number; index: number }[]>()
   let span: ProseSpan | undefined
   let processingAfterText = false
   const blocksById = new Map(displayBlocks.map((block) => [block.id, block]))
@@ -626,16 +626,16 @@ function getOrderedRuntimeDisplaySegments<
       segments.push({ id: item.id, kind: 'processing', blocks: group })
       if (span) processingAfterText = true
     }
-    if (narratives && (block.type === 'text' || block.type === 'plan')) {
-      const locations = narratives.get(block.id) ?? []
-      locations.push({ segment: segments.length - 1, index: group.length })
-      narratives.set(block.id, locations)
+    if (locations && (block.type === 'text' || block.type === 'plan' || block.type === 'tool')) {
+      const entries = locations.get(block.id) ?? []
+      entries.push({ segment: segments.length - 1, index: group.length })
+      locations.set(block.id, entries)
     }
     group.push(block)
   })
 
-  if (order && spans && narratives)
-    order.timelines.set(displayBlocks, { segments, spans, narratives, processingAfterText })
+  if (order && spans && locations)
+    order.timelines.set(displayBlocks, { segments, spans, locations, processingAfterText })
   return segments
 }
 

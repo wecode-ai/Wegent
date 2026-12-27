@@ -13,8 +13,17 @@ import type {
   ChatToolBlock,
   RuntimeTranscriptMessage,
 } from '@/types/runtime'
-import { isActiveStatus, isTerminalBlockStatus, normalizeBlock } from './mobileProcessingBlocks'
+import {
+  applyMobileBlockUpdate,
+  type BlockUpdates,
+  isActiveStatus,
+  isTerminalBlockStatus,
+  mergeToolSnapshot,
+  normalizeBlock,
+} from './mobileProcessingBlocks'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
+import { preserveProcessingBlockTiming } from '../../../packages/chat-core/src/runtime-turn-helpers'
+import { normalizeToolName } from '../../../packages/chat-core/src/runtime-stream-helpers'
 import { isRequestUserInputBlock } from '../../../packages/chat-core/src/runtime-user-input'
 import { AppendablePositions, createIndexedEditor, ItemRows } from './transcriptRows'
 
@@ -49,6 +58,7 @@ const agentRows = new WeakMap<ChatMessage[], AgentIndex>()
 interface Projection {
   agents?: Agents
   children: ReadonlyMap<string, { parent: string; index: number }>
+  projectedIds?: ReadonlySet<string>
   changed?: string[]
 }
 const projections = new WeakMap<ChatProcessingBlock[], Projection>()
@@ -67,11 +77,13 @@ interface BlockLayout {
   crossTurnParents?: Map<number, Set<string>>
   parent?: object
   thinking?: object
+  images?: object
   allRoots: boolean
   firstTimed: number
   lastTimed: number
   collapseBlockers: number
-  visible?: Map<string, number>
+  visible?: AppendablePositions<number>
+  reserved?: Set<string>
 }
 const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
 
@@ -80,6 +92,7 @@ const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
 interface TimelineEdits {
   base: object
   blocks: BTree<string, ChatNarrativeBlock>
+  tools?: BTree<number, ChatToolBlock>
   appended: number
 }
 const timelineEdits = new WeakMap<object, TimelineEdits>()
@@ -93,19 +106,29 @@ export function takeTimelineEdits(key: object) {
 function nextTimelineContent(
   previous: object | undefined,
   block: ChatProcessingBlock,
-  append = false
+  change?: 'append' | { position: number; length: number }
 ) {
   if (!previous) return
   const key = {}
   const pending = timelineEdits.get(previous)
   let blocks: BTree<string, ChatNarrativeBlock> = pending?.blocks ?? EmptyBTree
+  let tools = pending?.tools
+  let appended = pending?.appended ?? 0
   if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking') {
     blocks = blocks.with(block.id, block, true)
-  } else if (!append) return key
+  } else if (change === 'append') appended++
+  else if (change && block.type === 'tool') {
+    // An unseen append will read the final block directly from the current roots.
+    if (change.position < change.length - appended) {
+      const prior: BTree<number, ChatToolBlock> = tools ?? EmptyBTree
+      tools = prior.with(change.position, block, true)
+    }
+  } else return key
   timelineEdits.set(key, {
     base: pending?.base ?? previous,
     blocks,
-    appended: (pending?.appended ?? 0) + Number(append),
+    tools,
+    appended,
   })
   return key
 }
@@ -127,6 +150,7 @@ function layout(blocks: ChatProcessingBlock[]) {
   let lastTimed = -1
   let collapseBlockers = 0
   let crossTurnParents: BlockLayout['crossTurnParents']
+  let reserved: BlockLayout['reserved']
   function add(
     items: (ChatProcessingBlock | ProcessingBlock)[],
     parent?: BlockPosition,
@@ -149,12 +173,14 @@ function layout(blocks: ChatProcessingBlock[]) {
           lastTimed = index
         }
       }
-      if (
-        (!parent && (block.parentToolUseId || block.type === 'subagent')) ||
-        positions.has(block.id)
-      )
-        allRoots = false
-      if (!parent || !positions.has(block.id)) positions.set(block.id, position)
+      // A late parent can expose an orphan. A repeated ID can address different
+      // blocks in the source and the projected hierarchy.
+      const parentId = block.parentToolUseId
+      if (parentId) (reserved ??= new Set()).add(parentId)
+      const duplicate = positions.has(block.id)
+      if (duplicate) (reserved ??= new Set()).add(block.id)
+      if ((!parent && (parentId || block.type === 'subagent')) || duplicate) allRoots = false
+      if (!parent || !duplicate) positions.set(block.id, position)
       if (block.type === 'subagent' && block.children) add(block.children, position, root ?? index)
     })
   }
@@ -164,6 +190,7 @@ function layout(blocks: ChatProcessingBlock[]) {
     inputs: {},
     thinkingPositions: thinkingPositions ?? EmptyBTree,
     crossTurnParents,
+    reserved,
     allRoots,
     firstTimed,
     lastTimed,
@@ -190,7 +217,7 @@ export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
 // The parent hides reasoning. Neither timeline renders raw command output.
 export function presentationKey(
   blocks: ChatProcessingBlock[],
-  view: 'tools' | 'parent' | 'thinking'
+  view: 'tools' | 'parent' | 'thinking' | 'images'
 ) {
   const index = layout(blocks)
   return view === 'tools' ? index.positions : (index[view] ??= {})
@@ -209,31 +236,80 @@ export function sameBlockLayout(
   )
 }
 
-// A new root tool cannot move earlier blocks or change any existing question.
-// Let the desktop projector handle coordination tools and child ownership.
+function independentRootTool(source: ChatProcessingBlock[], tool: ChatToolBlock) {
+  return (
+    !tool.parentToolUseId &&
+    !layout(source).reserved?.has(tool.id) &&
+    !projections.get(source)?.projectedIds?.has(tool.id) &&
+    !isRequestUserInputBlock(tool) &&
+    projectWorkbenchSubagentActivity([tool])[0] === tool
+  )
+}
+
+// An unrelated new root cannot move any earlier blocks, even when a sibling
+// agent has hidden children. Extend both the raw and the visible positions.
 export function appendRootTool(source: ChatProcessingBlock[], tool: ChatToolBlock) {
   const index = layout(source)
-  if (
-    !index.allRoots ||
-    tool.parentToolUseId ||
-    index.positions.get(tool.id) ||
-    isRequestUserInputBlock(tool) ||
-    projectWorkbenchSubagentActivity([tool])[0] !== tool
-  )
-    return
+  if (index.positions.get(tool.id) || !independentRootTool(source, tool)) return
   const position = source.length
   const next = editBlock(source, position, tool)
+  const visible = roots.get(source)
   layouts.set(next, {
     ...index,
     positions: index.positions.append(tool.id, { index: position }),
+    visible: visible && index.visible?.append(tool.id, visible.length),
     firstTimed: index.firstTimed < 0 ? position : index.firstTimed,
     lastTimed: position,
     collapseBlockers: index.collapseBlockers + Number(keepsTimelineOpen(tool)),
-    parent: nextTimelineContent(index.parent, tool, true),
-    thinking: nextTimelineContent(index.thinking, tool, true),
+    parent: nextTimelineContent(index.parent, tool, 'append'),
+    thinking: nextTimelineContent(index.thinking, tool, 'append'),
+    images: nextTimelineContent(index.images, tool, 'append'),
   })
-  if (!position || projections.get(source) === emptyProjection)
-    projections.set(next, emptyProjection)
+  if (visible) roots.set(next, visible === source ? next : editBlock(visible, visible.length, tool))
+  const projection = position ? projections.get(source) : emptyProjection
+  if (projection) projections.set(next, projection)
+  return next
+}
+
+// The executor can send the final tool snapshot and its updates together.
+// Keep the PC merge order and only publish the final version of an existing root.
+export function settleRootTool(
+  source: ChatProcessingBlock[],
+  id: string,
+  updates: BlockUpdates,
+  snapshot?: ChatToolBlock
+) {
+  const position = blockPosition(source, id)
+  if (!position || position.parent || updates.parentToolUseId !== undefined) return
+  const prior = source[position.index]!
+  if (
+    prior.type !== 'tool' ||
+    !isActiveStatus(prior.status) ||
+    !independentRootTool(source, prior) ||
+    normalizeToolName(prior.toolName) === 'contextcompaction' ||
+    (snapshot &&
+      (snapshot.id !== id ||
+        snapshot.toolName !== prior.toolName ||
+        snapshot.parentToolUseId !== prior.parentToolUseId ||
+        !isTerminalBlockStatus(snapshot.status) ||
+        isRequestUserInputBlock(snapshot)))
+  )
+    return
+  const merged = snapshot ? mergeToolSnapshot(prior, snapshot) : prior
+  if (merged.type !== 'tool') return
+  const base = snapshot ? preserveProcessingBlockTiming(prior, merged) : prior
+  if (base.type !== 'tool') return
+  const block = mergeToolSnapshot(base, applyMobileBlockUpdate(base, updates))
+  if (
+    block.type !== 'tool' ||
+    !isTerminalBlockStatus(block.status) ||
+    isRequestUserInputBlock(block)
+  )
+    return
+  const next = editBlock(source, position.index, block)
+  retainLayout(source, next, position.index, 'settled')
+  const projection = projections.get(source)
+  if (projection) projections.set(next, projection)
   return next
 }
 
@@ -275,7 +351,7 @@ export function replaceBlockContents(
       projectWorkbenchSubagentActivity([prior])[0] !== prior
     )
       return next
-    retainLayout(source, next, index, true)
+    retainLayout(source, next, index, 'output')
     if (projection) projections.set(next, projection)
     return next
   }
@@ -325,10 +401,12 @@ function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
   }
   const agents: Agents = { order: [], byId: new BTree() }
   const children = new Map<string, { parent: string; index: number }>()
+  let projectedIds: Set<string> | undefined
   const collect = (items: WorkbenchProcessingBlock<unknown>[], parent?: string) => {
     items.forEach((child, index) => {
       if (parent !== undefined) children.set(child.id, { parent, index })
       if (child.type !== 'subagent') return
+      if (child.anchorBlockId) (projectedIds ??= new Set()).add(child.id)
       // Projected children preserve their runtime file-change contract.
       const agent = child as ChatSubagentBlock
       const id = mobileSubagentId(agent)
@@ -343,7 +421,7 @@ function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
       ? projected
       : nestWorkbenchProcessingBlocks(projected)
   )
-  const projection = agents.order.length ? { agents, children } : emptyProjection
+  const projection = agents.order.length ? { agents, children, projectedIds } : emptyProjection
   projections.set(source, projection)
   return projection
 }
@@ -379,7 +457,9 @@ export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) 
     roots.set(blocks, blocks)
     return blocks
   }
-  index.visible = new Map(visible.map((block, position) => [block.id, position]))
+  index.visible = new AppendablePositions(
+    new Map(visible.map((block, position) => [block.id, position]))
+  )
   roots.set(blocks, visible)
   return visible
 }
@@ -404,7 +484,7 @@ export function thinkingAfterBlock(
   // An unchanged child cannot clear the parent's preview or revive old reasoning.
   if (
     root !== blocks &&
-    !layout(blocks).visible?.has(block.id) &&
+    layout(blocks).visible?.get(block.id) === undefined &&
     (created || sameBlockLayout(message.blocks, blocks))
   )
     return message.streamingThinkingContent
@@ -424,13 +504,20 @@ function retainLayout(
   previous: ChatProcessingBlock[],
   next: ChatProcessingBlock[],
   changed: number,
-  outputOnly = false
+  toolEdit?: 'output' | 'settled'
 ) {
   const index = layout(previous)
   const block = next[changed]!
-  const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(previous[changed]!))
+  const prior = previous[changed]!
+  const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(prior))
+  const visible = roots.get(previous)
+  const position = index.visible?.get(block.id)
   const visibleChanged =
-    !outputOnly && block.type !== 'subagent' && (!index.visible || index.visible.has(block.id))
+    toolEdit !== 'output' && block.type !== 'subagent' && (!index.visible || position !== undefined)
+  const settlement =
+    toolEdit === 'settled'
+      ? { position: position ?? changed, length: visible?.length ?? next.length }
+      : undefined
   layouts.set(
     next,
     delta || visibleChanged
@@ -442,18 +529,26 @@ function retainLayout(
               : index.thinkingPositions,
           parent:
             visibleChanged && block.type !== 'thinking'
-              ? nextTimelineContent(index.parent, block)
+              ? nextTimelineContent(index.parent, block, settlement)
               : index.parent,
-          thinking: visibleChanged ? nextTimelineContent(index.thinking, block) : index.thinking,
+          thinking: visibleChanged
+            ? nextTimelineContent(index.thinking, block, settlement)
+            : index.thinking,
+          images:
+            settlement &&
+            block.type === 'tool' &&
+            block.toolName === 'image_generation' &&
+            prior.type === 'tool' &&
+            prior.renderPayload !== block.renderPayload
+              ? undefined
+              : index.images,
           collapseBlockers: index.collapseBlockers + delta,
         }
       : index
   )
-  const visible = roots.get(previous)
   if (!visible) return
   if (visible === previous) roots.set(next, next)
   else {
-    const position = index.visible?.get(block.id)
     roots.set(next, position === undefined ? visible : editBlock(visible, position, block))
   }
 }
@@ -612,7 +707,7 @@ function retainChildProjection(
     changed.push(key)
     position = children.get(parent.id)
   }
-  projections.set(next, { children, agents: { order: agents.order, byId }, changed })
+  projections.set(next, { ...projection, agents: { order: agents.order, byId }, changed })
 }
 
 // Reconnect pages carry nested children, while a later event may contain only

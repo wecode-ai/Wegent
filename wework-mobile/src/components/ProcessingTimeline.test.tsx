@@ -356,6 +356,107 @@ describe('ProcessingTimeline streaming ownership', () => {
     }
   )
 
+  it.each([16, 256])(
+    'updates the visible command group without rescanning %i earlier tools',
+    async count => {
+      const preview = createPreviewOverlay(
+        chatReducer([], {
+          type: 'replace',
+          messages: [{ id: 'question', role: 'user', content: 'Run' }],
+        })
+      )
+      let state: ChatMessage[] = []
+      const send = (name: string, data: Record<string, unknown>) => {
+        state = chatReducer(state, {
+          type: 'stream',
+          event: { name, payload: { subtaskId: 'turn', data } },
+        })
+      }
+      const command = (id: string, status: string) => ({
+        id,
+        type: 'tool',
+        tool_name: 'exec_command',
+        tool_input: { cmd: 'pwd' },
+        status,
+      })
+      send('response.output_text.delta', { item_id: 'intro', delta: 'Working' })
+      for (let i = 0; i < count; i++)
+        send('response.block.created', { block: command('done-' + i, 'done') })
+      const current = () => preview.rows(state).at(-1)!
+      const initial = current()
+      await update(initial)
+      const viewport = nodes('processing-segment-scroll')[0]
+      expect(viewport).toBeDefined()
+      let reads = 0
+      for (const block of initial.blocks!) {
+        const type = block.type
+        Object.defineProperty(block, 'type', {
+          get() {
+            reads++
+            return type
+          },
+        })
+      }
+      for (const id of ['a', 'b']) {
+        send('response.block.created', { block: command(id, 'streaming') })
+        await update(current())
+        expect(nodes('tool-running-toggle-' + id)).toHaveLength(1)
+        expect(reads).toBe(0)
+      }
+      // Finishing b first leaves a between two completed groups.
+      for (const id of ['b', 'a']) {
+        send('response.block.updated', {
+          block_id: id,
+          block: command(id, 'done'),
+          updates: { status: 'done', tool_output: 'ok' },
+        })
+        await update(current())
+        expect(nodes('tool-running-toggle-' + id)).toHaveLength(0)
+        expect(nodes('processing-segment-scroll')[0] === viewport).toBe(true)
+        expect(reads).toBe(0)
+      }
+      const labels = () =>
+        renderer!.root.findAllByType('Text' as never).map(node => node.props.children)
+      expect(labels()).toContain(`已运行 ${count + 2} 条命令`)
+      expect(labels()).toContain(`调用 ${count + 2} 个工具`)
+      await update(initial)
+      expect(labels()).toContain(`已运行 ${count} 条命令`)
+    }
+  )
+
+  it('keeps expanded commands mounted while earlier completions merge rows', async () => {
+    let state: ChatMessage[] = []
+    const send = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+    }
+    for (let i = 0; i <= 64; i++) {
+      send('response.block.created', {
+        block: {
+          id: 't' + i,
+          type: 'tool',
+          tool_name: 'exec_command',
+          tool_input: { cmd: 'pwd' },
+          status: 'streaming',
+        },
+      })
+    }
+    await update(state[0]!)
+    const expanded = ['t8', 't64'].map(id => nodes('tool-running-toggle-' + id)[0]!)
+    await act(() => expanded.forEach(button => button.props.onPress()))
+    for (const block_id of ['t0', 't1', 't3', 't2']) {
+      send('response.block.updated', { block_id, updates: { status: 'done' } })
+      await update(state[0]!)
+      for (const button of expanded) {
+        expect(nodes(button.props.testID)[0] === button).toBe(true)
+        expect(button.props.accessibilityState.expanded).toBe(true)
+      }
+    }
+    expect(nodes('tool-running-toggle-t1')).toHaveLength(0)
+  })
+
   it.each(['groups', 'rows'])('updates only changed processing %s', async mode => {
     const count = 128
     const calls = Array.from({ length: count }, (_, index) => ({

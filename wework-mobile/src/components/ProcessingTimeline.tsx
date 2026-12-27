@@ -15,9 +15,11 @@ import {
 import { Text, useTheme } from 'react-native-paper'
 
 import {
+  processingActivity,
   buildMessageDisplaySegments,
   fileChangeLabel,
   generatedImagesFromBlocks,
+  isProcessingRowRunning,
   processingActivityStats,
   processingDurationLabel,
   processingSegmentTitle,
@@ -262,6 +264,22 @@ function renderRow(row: MessageDisplayRow) {
   return <ProcessingRow key={row.id} row={row} />
 }
 
+function renderDetail(block: ChatToolBlock) {
+  return <ToolActivityDetail block={block} key={block.id} />
+}
+
+function toolSections(rows: MessageDisplayRow[]) {
+  if (!processingActivity(rows).hasInput) return [rows]
+  const groups: MessageDisplayRow[][] = []
+  for (const row of rows) {
+    const current = groups.at(-1)
+    if (!current || isRequestUserInputRow(row) || isRequestUserInputRow(current[0]!))
+      groups.push([row])
+    else current.push(row)
+  }
+  return groups
+}
+
 const ProcessingSegment = memo(
   function ProcessingSegment({
     segment,
@@ -274,16 +292,7 @@ const ProcessingSegment = memo(
     position: ReturnType<typeof timelineAnchors>
   } & UserInputPresentation) {
     if (segment.kind === 'tool') {
-      const groups: MessageDisplayRow[][] = []
-      for (const row of segment.rows) {
-        if (
-          isRequestUserInputRow(row) ||
-          !groups.length ||
-          groups.at(-1)?.some(isRequestUserInputRow)
-        )
-          groups.push([row])
-        else groups.at(-1)!.push(row)
-      }
+      const groups = toolSections(segment.rows)
       return (
         <>
           {groups.map((rows, index) => {
@@ -327,32 +336,8 @@ const ProcessingSegment = memo(
         [...(previous.pendingInputKeys ?? [])].every(key => next.pendingInputKeys?.has(key)))) &&
     previous.onRequestUserInputSubmit === next.onRequestUserInputSubmit &&
     previous.onRequestUserInputSkip === next.onRequestUserInputSkip &&
-    (previous.segment === next.segment ||
-      (previous.segment.kind === 'tool' &&
-        previous.segment.id === next.segment.id &&
-        previous.segment.rows.length === next.segment.rows.length &&
-        previous.segment.rows.every((row, index) =>
-          sameDisplayRow(row, next.segment.rows[index]!)
-        )))
+    previous.segment === next.segment
 )
-
-function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): boolean {
-  if (previous === next) return true
-  if (previous.id !== next.id || previous.type !== next.type) return false
-  if (previous.type === 'tool' && next.type === 'tool') {
-    return previous.background === next.background && previous.block === next.block
-  }
-  if (previous.type === 'tool-group' && next.type === 'tool-group') {
-    return (
-      previous.kind === next.kind &&
-      previous.label === next.label &&
-      previous.failed === next.failed &&
-      previous.blocks.length === next.blocks.length &&
-      previous.blocks.every((block, index) => block === next.blocks[index])
-    )
-  }
-  return 'block' in previous && 'block' in next && previous.block === next.block
-}
 
 function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live: boolean }) {
   const theme = useTheme()
@@ -360,8 +345,8 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
   const [previewCollapsed, setPreviewCollapsed] = useState(false)
   const scroll = useRef<ScrollView>(null)
   const following = useRef(true)
-  const stats = processingActivityStats(rows)
-  const running = rows.some(isProcessingRowRunning)
+  const { stats, active } = processingActivity(rows)
+  const running = active > 0
   const preview = !useAutomaticCollapse(!running && !live)
   const contentExpanded = running || expanded || (preview && !previewCollapsed)
   const color = theme.colors.onSurfaceVariant
@@ -421,9 +406,7 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
               style={styles.segmentDetails}
               testID="processing-segment-details"
             >
-              {rows.map(row => (
-                <ProcessingRow key={row.id} row={row} />
-              ))}
+              {renderItems(rows, renderRow, {})}
             </Pressable>
           </ScrollView>
         </View>
@@ -464,14 +447,6 @@ function ProcessingStats({
         ))}
     </View>
   )
-}
-
-function isProcessingRowRunning(row: MessageDisplayRow): boolean {
-  if (row.type === 'tool' && row.background) return false
-  if (row.type === 'tool-group') {
-    return row.blocks.some(block => block.status !== 'done' && block.status !== 'error')
-  }
-  return row.block.status !== 'done' && row.block.status !== 'error'
 }
 
 function isRequestUserInputRow(row: MessageDisplayRow): boolean {
@@ -577,9 +552,7 @@ function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 't
           style={[styles.activityDetails, { borderLeftColor: theme.colors.outlineVariant }]}
           testID={`tool-group-details-${row.id}`}
         >
-          {row.blocks.map(block => (
-            <ToolActivityDetail block={block} key={block.id} />
-          ))}
+          {renderItems(row.blocks, renderDetail, {})}
         </View>
       ) : null}
     </View>

@@ -7,6 +7,7 @@ import {
   replaceBlockContents,
   rootProcessingBlocks,
   sameBlockLayout,
+  settleRootTool,
   thinkingAfterBlock,
   updateNestedChild,
 } from './mobileSubagents'
@@ -652,6 +653,38 @@ function createBlock(
   }
 }
 
+function applyRootToolResult(
+  message: ChatMessage,
+  blockId: string,
+  inline: ChatProcessingBlock | null,
+  updates: BlockUpdates
+) {
+  const status = updates.status ?? inline?.status
+  if (
+    !message.blocks ||
+    message.runtimeStatus === 'cancelled' ||
+    (inline && inline.type !== 'tool') ||
+    !status ||
+    !isTerminalBlockStatus(status)
+  )
+    return
+  const items = message.runtimeDisplayItems
+  const slot = items && displayOrder(items).positions.get(blockId)
+  // A snapshot can replace prose or introduce a previously unseen tool.
+  if ((items || inline) && (!slot?.block || slot.repeated)) return
+  const blocks = settleRootTool(message.blocks, blockId, updates, inline ?? undefined)
+  if (!blocks) return
+  return {
+    ...clearError(message),
+    blocks,
+    ...(inline &&
+      items && {
+        ...withDisplayItems(items),
+        streamingThinkingContent: thinkingAfterBlock(message, blocks, inline, true),
+      }),
+  }
+}
+
 function applyResponseBlockUpdate(
   state: ChatMessage[],
   identity: StreamIdentity,
@@ -671,6 +704,8 @@ function applyResponseBlockUpdate(
     },
     message => {
       const target = nativeSubagentBlock(message, blockId)
+      const settled = !target && applyRootToolResult(message, blockId, inline, updates)
+      if (settled) return settled
       if (target?.block && target.block.type !== 'subagent') {
         if (
           (updates.parentToolUseId !== undefined && updates.parentToolUseId !== target.agent.id) ||

@@ -1,4 +1,5 @@
 import BTree from 'sorted-btree'
+import { isRequestUserInputBlock } from '../../../packages/chat-core/src/runtime-user-input'
 import {
   getAssistantContentPresentation,
   isCancelledAssistantMessage,
@@ -13,12 +14,22 @@ import {
   rootProcessingBlocks,
   takeTimelineEdits,
 } from './mobileSubagents'
-import { createIndexedEditor } from './transcriptRows'
+import {
+  AppendablePositions,
+  createIndexedEditor,
+  initializeToolRows,
+  editToolRows,
+  toolRowIndex,
+} from './transcriptRows'
+import {
+  appendHistory,
+  prependHistory,
+} from '../../../packages/chat-core/src/runtime-history-pages'
 import { displayOrder, retainProcessingEdits } from './mobileDisplayItems'
 import {
   getToolActivityKind as getDesktopToolActivityKind,
   isWebSearchToolName,
-  summarizeToolBlocks,
+  toolActivitySummary,
   type ToolActivityKind as DesktopToolActivityKind,
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockActivity'
 import {
@@ -76,6 +87,51 @@ export interface ProcessingActivityStats {
 }
 
 const HIDDEN_TOOLS = new Set(['write_stdin', 'functions.write_stdin'])
+type ToolGroup = Extract<MessageDisplayRow, { type: 'tool-group' }>
+const toolSummaries = new WeakMap<
+  ToolGroup,
+  {
+    key: string
+    summary: ReturnType<typeof toolActivitySummary>
+    kinds: Set<ToolActivityKind>
+  }
+>()
+const editTool = createIndexedEditor<ChatToolBlock>()
+
+function completedGroup(
+  added: ChatToolBlock[],
+  previous?: ToolGroup,
+  following?: ToolGroup
+): ToolGroup {
+  const prior = previous && toolSummaries.get(previous)
+  const later = following && toolSummaries.get(following)
+  const summary = toolActivitySummary(added, prior?.summary, later?.summary)
+  const kinds = new Set(prior?.kinds)
+  if (later) for (const kind of later.kinds) kinds.add(kind)
+  for (const block of added) {
+    const kind = getToolActivityKind(block)
+    if (kind !== 'tool') kinds.add(kind)
+  }
+  let blocks = previous
+    ? added.reduce((rows, tool) => editTool(rows, rows.length, tool), previous.blocks)
+    : added
+  // Keep the larger page as the base so nested smaller pages shrink geometrically.
+  if (following)
+    blocks =
+      blocks.length < following.blocks.length
+        ? prependHistory(blocks, following.blocks, 0)
+        : appendHistory(blocks, following.blocks)
+  const group: ToolGroup = {
+    type: 'tool-group',
+    id: previous?.id ?? `tool-group-${added[0]!.id}`,
+    blocks,
+    kind: kinds.size === 1 ? kinds.values().next().value! : 'tool',
+    label: summary.label,
+    failed: previous?.failed || following?.failed || added.some(block => block.status === 'error'),
+  }
+  toolSummaries.set(group, { summary, kinds, key: prior?.key ?? toolActivityGroupKey(added[0]!) })
+  return group
+}
 
 export function buildMessageDisplayRows(
   blocks: ChatProcessingBlock[] | undefined,
@@ -85,6 +141,7 @@ export function buildMessageDisplayRows(
     showThinkingBlocks?: boolean
     turnEnded?: boolean
     onNarrative?: (blockIndex: number, rowIndex: number) => void
+    slots?: number[]
   } = {}
 ): MessageDisplayRow[] {
   const source = blocks ?? []
@@ -94,24 +151,19 @@ export function buildMessageDisplayRows(
   let completedTools: ChatToolBlock[] = []
   let completedGroupKey: string | null = null
   let consecutiveFileChanges: ChatFileChangesBlock[] = []
+  let groupStart = 0
 
   const flushCompletedTools = () => {
     if (!completedTools.length) return
-    const kind = getGroupKind(completedTools)
-    rows.push({
-      type: 'tool-group',
-      id: `tool-group-${completedTools[0]?.id}`,
-      blocks: completedTools,
-      kind,
-      label: summarizeToolActivity(completedTools),
-      failed: completedTools.some(block => block.status === 'error'),
-    })
+    options.slots?.push(groupStart)
+    rows.push(completedGroup(completedTools))
     completedTools = []
     completedGroupKey = null
   }
 
   const flushFileChanges = () => {
     if (!consecutiveFileChanges.length) return
+    options.slots?.push(groupStart)
     const block = mergeFileChangesBlocks(consecutiveFileChanges)
     rows.push({ type: 'file-changes', id: block.id, block })
     consecutiveFileChanges = []
@@ -130,6 +182,7 @@ export function buildMessageDisplayRows(
       )
         flushFileChanges()
       flushCompletedTools()
+      if (!consecutiveFileChanges.length) groupStart = index
       consecutiveFileChanges.push(block)
       continue
     }
@@ -144,6 +197,7 @@ export function buildMessageDisplayRows(
           !completed &&
           !block.parentToolUseId &&
           commandExecutionPayload(block)?.status === 'inProgress'
+        options.slots?.push(index)
         rows.push({
           type: 'tool',
           id: block.id,
@@ -157,6 +211,7 @@ export function buildMessageDisplayRows(
       const groupKey = toolActivityGroupKey(block)
       if (completedGroupKey && completedGroupKey !== groupKey) flushCompletedTools()
       completedGroupKey = groupKey
+      if (!completedTools.length) groupStart = index
       completedTools.push(block)
       continue
     }
@@ -181,13 +236,15 @@ interface VisibleTimeline {
   texts: BTree<string, number>
   duplicate?: string
   blocks: ChatProcessingBlock[]
-  positions: Map<string, number>
+  positions: AppendablePositions<number>
 }
 const visibleTimelines = new WeakMap<object, VisibleTimeline>()
 const editBlock = createIndexedEditor<ChatProcessingBlock>()
 
 // Live output belongs to the immutable transcript. The timeline presents
 // the command input and status, so never cache a partial output here.
+function visibleBlock(block: ChatToolBlock): ChatToolBlock
+function visibleBlock(block: ChatProcessingBlock): ChatProcessingBlock
 function visibleBlock(block: ChatProcessingBlock) {
   if (block.type !== 'tool' || !isActiveStatus(block.status) || block.toolOutput === undefined)
     return block
@@ -197,13 +254,23 @@ function visibleBlock(block: ChatProcessingBlock) {
 
 // Empty prose or an exact copy of the final reply can change segment boundaries.
 // Otherwise only the edited narrative rows and their owning segments change.
-function editTimeline(previous: VisibleTimeline, edits: ChatNarrativeBlock[], content: string) {
+function editTimeline(
+  previous: VisibleTimeline,
+  edits: (ChatNarrativeBlock | ChatToolBlock)[],
+  content: string
+) {
   const texts = previous.texts.clone()
   let blocks = previous.blocks
   for (const block of edits) {
     const index = previous.positions.get(block.id)
+    if (index === undefined) return
+    if (block.type === 'tool') {
+      if (blocks[index]?.type !== 'tool') return
+      blocks = editProcessingBlock(blocks, index, block)
+      continue
+    }
     const text = block.content.trim()
-    if (index === undefined || !text || (block.type === 'text' && text === content)) return
+    if (!text || (block.type === 'text' && text === content)) return
     const before = blocks[index]!
     if (before.type !== block.type || !before.content.trim()) return
     if (block.type === 'text') {
@@ -240,16 +307,24 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     (cached.texts.has(content) ? content : undefined) === cached.duplicate
   ) {
     if (!edits) return cached.blocks
-    const narratives = [...edits.blocks.values()]
-    const updated = !cancelled && editTimeline(cached, narratives, content)
+    const changes: (ChatNarrativeBlock | ChatToolBlock)[] = [...edits.blocks.values()]
+    for (const tool of edits.tools?.values() ?? []) changes.push(tool)
+    const updated = !cancelled && editTimeline(cached, changes, content)
     if (updated) {
       for (let i = root.length - edits.appended; i < root.length; i++) {
-        updated.blocks = editBlock(updated.blocks, updated.blocks.length, visibleBlock(root[i]!))
+        const tool = root[i]!
+        if (tool.type !== 'tool') throw new Error('Unexpected non-tool timeline append')
+        updated.positions = updated.positions.append(tool.id, updated.blocks.length)
+        updated.blocks = editProcessingBlock(
+          updated.blocks,
+          updated.blocks.length,
+          visibleBlock(tool)
+        )
       }
       retainProcessingEdits(
         cached.blocks,
         updated.blocks,
-        narratives,
+        changes,
         editProcessingBlock,
         message.runtimeDisplayItems
       )
@@ -269,7 +344,12 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
       texts.set(text, (texts.get(text) ?? 0) + 1)
       if (text === content) continue
     }
-    if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking')
+    if (
+      block.type === 'text' ||
+      block.type === 'plan' ||
+      block.type === 'thinking' ||
+      block.type === 'tool'
+    )
       positions.set(block.id, blocks.length)
     blocks.push(visibleBlock(block))
   }
@@ -278,7 +358,7 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     texts,
     duplicate: texts.has(content) ? content : undefined,
     blocks,
-    positions,
+    positions: new AppendablePositions(positions),
   })
   return blocks
 }
@@ -310,10 +390,93 @@ interface GroupLayout {
   turnEnded?: boolean
   groups: MessageDisplaySegment[]
   positions: Map<number, { group: number; index: number }>
+  tail?: ToolSpan
+  activeTools: Map<number, ToolSpan>
+}
+interface ToolSpan {
+  anchor: string
+  group: number
+  hasFileChanges: boolean
+  start: number
 }
 const groupLayouts = new WeakMap<ChatProcessingBlock[], GroupLayout>()
 const editGroup = createIndexedEditor<MessageDisplaySegment>()
 const editRow = createIndexedEditor<MessageDisplayRow>()
+
+function adjacentGroup(row: MessageDisplayRow | undefined, key: string) {
+  return row?.type === 'tool-group' && toolSummaries.get(row)?.key === key ? row : undefined
+}
+
+// A settlement can join both adjacent groups, but never moves the source
+// slots of other commands still running in the same turn.
+function updateToolRows(
+  rows: MessageDisplayRow[],
+  slot: number,
+  append: boolean,
+  block: ChatToolBlock,
+  hasFiles: boolean
+) {
+  const index = append ? rows.length : toolRowIndex(rows, slot)
+  const incoming =
+    hasFiles && isCompletedPatchTool(block) ? undefined : buildMessageDisplayRows([block], '')[0]
+  if (index === undefined) return incoming ? undefined : rows
+  const old = append ? undefined : rows[index]
+  if (old && (old.type !== 'tool' || old.id !== block.id || old.background)) return
+  if (!incoming) return append ? rows : undefined
+  let first = index
+  let remove = append ? 0 : 1
+  let replacement = incoming
+  if (incoming.type === 'tool-group') {
+    const key = toolActivityGroupKey(block)
+    const left = adjacentGroup(rows[index - 1], key)
+    const right = adjacentGroup(rows[index + remove], key)
+    if (left) first--
+    remove += Number(!!left) + Number(!!right)
+    if (left || right) replacement = completedGroup([block], left, right)
+  }
+  const next = editToolRows(rows, first, remove, replacement, remove ? undefined : slot)
+  rowActivity.set(next, extendActivity(processingActivity(rows), [incoming], old))
+  return next
+}
+
+function retainToolGroup(
+  layout: GroupLayout,
+  next: ChatProcessingBlock[],
+  index: number,
+  block: ChatToolBlock,
+  append: boolean
+) {
+  if (layout.turnEnded || !isCollapsibleToolBlock(block)) return
+  const span = append
+    ? (layout.tail ?? {
+        anchor: block.id,
+        group: layout.groups.length,
+        hasFileChanges: false,
+        start: index,
+      })
+    : layout.tail && index >= layout.tail.start
+      ? layout.tail
+      : layout.activeTools.get(index)
+  if (!span) return
+  const previous = layout.groups[span.group]?.rows ?? []
+  const rows = updateToolRows(previous, index - span.start, append, block, span.hasFileChanges)
+  if (!rows) return
+  const groups =
+    rows === previous
+      ? layout.groups
+      : editGroup(layout.groups, span.group, {
+          id: 'tool:' + span.anchor,
+          kind: 'tool',
+          anchor: span.anchor,
+          rows,
+        })
+  groupLayouts.set(next, {
+    ...layout,
+    groups,
+    tail: append ? span : layout.tail,
+    turnEnded: isActiveStatus(block.status) ? false : layout.turnEnded,
+  })
+}
 
 function editProcessingBlock(
   blocks: ChatProcessingBlock[],
@@ -321,8 +484,11 @@ function editProcessingBlock(
   block: ChatNarrativeBlock | ChatToolBlock
 ) {
   const next = editBlock(blocks, index, block)
-  if (block.type === 'tool') return next
   const layout = groupLayouts.get(blocks)
+  if (block.type === 'tool') {
+    if (layout) retainToolGroup(layout, next, index, block, index === blocks.length)
+    return next
+  }
   const location = layout?.positions.get(index)
   if (layout && location) {
     const group = layout.groups[location.group]!
@@ -362,15 +528,34 @@ export function buildMessageDisplaySegments(
 
   const groups: MessageDisplaySegment[] = []
   const positions = new Map<number, { group: number; index: number }>()
+  let tail: ToolSpan | undefined
+  const activeTools = new Map<number, ToolSpan>()
   let start = 0
   for (const segment of segments) {
+    const slots = segment.kind === 'tool' && !finalContent ? ([] as number[]) : undefined
     const rows = buildMessageDisplayRows(segment.blocks, finalContent, {
+      slots,
       groupCompletedTools: segment.kind === 'tool',
       showThinkingBlocks,
       turnEnded,
       onNarrative: (offset, index) =>
         positions.set(start + offset, { group: groups.length, index }),
     })
+    if (slots) {
+      initializeToolRows(rows, slots)
+      const span = {
+        group: groups.length,
+        anchor: segment.blocks[0]!.id,
+        hasFileChanges: segment.blocks.some(block => block.type === 'file_changes'),
+        start,
+      }
+      if (segment === segments.at(-1)) tail = span
+      else if (hasActiveTool && rows.length)
+        segment.blocks.forEach((block, i) => {
+          if (block.type === 'tool' && isActiveStatus(block.status))
+            activeTools.set(start + i, span)
+        })
+    }
     start += segment.blocks.length
     // Completion changes the rows, never their source segment's identity.
     if (rows.length) {
@@ -384,31 +569,77 @@ export function buildMessageDisplaySegments(
       turnEnded: hasActiveTool ? turnEnded : undefined,
       groups,
       positions,
+      tail,
+      activeTools,
     })
   return groups
 }
 
-export function processingActivityStats(rows: MessageDisplayRow[]): ProcessingActivityStats {
-  const stats: ProcessingActivityStats = { command: 0, file: 0, search: 0, edit: 0, other: 0 }
-  const addTool = (block: ChatToolBlock) => {
-    const kind = getToolActivityKind(block)
-    if (kind === 'command') stats.command += 1
-    else if (kind === 'file') stats.file += 1
-    else if (kind === 'search' || kind === 'web') stats.search += 1
-    else if (kind === 'edit' || kind === 'create') stats.edit += 1
-    else stats.other += 1
+interface Activity {
+  stats: ProcessingActivityStats
+  active: number
+  hasInput: boolean
+}
+const rowActivity = new WeakMap<MessageDisplayRow[], Activity>()
+
+export function isProcessingRowRunning(row: MessageDisplayRow) {
+  // Only settled commands enter a group.
+  return (
+    row.type !== 'tool-group' &&
+    !(row.type === 'tool' && row.background) &&
+    row.block.status !== 'done' &&
+    row.block.status !== 'error'
+  )
+}
+
+function extendActivity(
+  previous: Activity | undefined,
+  rows: MessageDisplayRow[],
+  removed?: Extract<MessageDisplayRow, { type: 'tool' }>
+): Activity {
+  const stats: ProcessingActivityStats = previous
+    ? { ...previous.stats }
+    : { command: 0, file: 0, search: 0, edit: 0, other: 0 }
+  let active = previous?.active ?? 0
+  let hasInput = previous?.hasInput ?? false
+  const countTool = (kind: ToolActivityKind, amount: number) => {
+    if (kind === 'command') stats.command += amount
+    else if (kind === 'file') stats.file += amount
+    else if (kind === 'search' || kind === 'web') stats.search += amount
+    else if (kind === 'edit' || kind === 'create') stats.edit += amount
+    else stats.other += amount
   }
 
   for (const row of rows) {
-    if (row.type === 'tool-group') row.blocks.forEach(addTool)
+    if (isProcessingRowRunning(row)) active++
+    if (row.type === 'tool-group')
+      row.blocks.forEach(block => countTool(getToolActivityKind(block), 1))
     else if (row.type === 'tool') {
+      hasInput ||= isRequestUserInputBlock(row.block)
       if (row.background) stats.backgroundCommands = (stats.backgroundCommands ?? 0) + 1
-      addTool(row.block)
+      countTool(row.kind, 1)
     } else if (row.type === 'file-changes') {
       stats.edit += row.block.fileChanges.fileCount || row.block.fileChanges.files.length
     }
   }
-  return stats
+  if (removed) {
+    countTool(removed.kind, -1)
+    if (isProcessingRowRunning(removed)) active--
+  }
+  return { stats, active, hasInput }
+}
+
+export function processingActivity(rows: MessageDisplayRow[]) {
+  let result = rowActivity.get(rows)
+  if (!result) {
+    result = extendActivity(undefined, rows)
+    rowActivity.set(rows, result)
+  }
+  return result
+}
+
+export function processingActivityStats(rows: MessageDisplayRow[]): ProcessingActivityStats {
+  return processingActivity(rows).stats
 }
 
 export function processingSegmentTitle(stats: ProcessingActivityStats): string {
@@ -425,10 +656,19 @@ export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
   if (!blocks?.length) return []
-  const key = presentationKey(blocks, 'tools')
+  const key = presentationKey(blocks, 'images')
   const cached = imageGroups.get(key)
   if (cached) return cached
-  const images = getGeneratedImages(rootProcessingBlocks(blocks)!, 'Generated image')
+  const changes = takeTimelineEdits(key)
+  const previous = changes && imageGroups.get(changes.base)
+  const root = rootProcessingBlocks(blocks)!
+  const images =
+    previous && changes
+      ? appendHistory(
+          previous,
+          getGeneratedImages(root.slice(root.length - changes.appended), 'Generated image')
+        )
+      : getGeneratedImages(root, 'Generated image')
   imageGroups.set(key, images)
   return images
 }
@@ -446,10 +686,6 @@ export function toolCommand(block: ChatToolBlock): string | undefined {
 
 export function getToolActivityKind(block: ChatToolBlock): ToolActivityKind {
   return isWebSearchToolName(block.toolName) ? 'web' : getDesktopToolActivityKind(block)
-}
-
-export function summarizeToolActivity(blocks: ChatToolBlock[]): string {
-  return summarizeToolBlocks(blocks)
 }
 
 export function processingDurationLabel(
@@ -523,13 +759,6 @@ export function fileChangeLabel(file: ChatFileChangeItem, running: boolean): str
   if (file.changeType === 'deleted') return `已删除 ${filename}`
   if (file.changeType === 'renamed') return `已重命名 ${filename}`
   return `已编辑 ${filename}`
-}
-
-function getGroupKind(blocks: ChatToolBlock[]): ToolActivityKind {
-  const kinds = blocks.map(getToolActivityKind)
-  const primary = kinds.filter(kind => kind !== 'tool')
-  const first = primary[0]
-  return first && primary.every(kind => kind === first) ? first : 'tool'
 }
 
 function toolActivityGroupKey(block: ChatToolBlock): string {
