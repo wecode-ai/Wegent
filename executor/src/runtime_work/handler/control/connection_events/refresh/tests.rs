@@ -357,6 +357,9 @@ async fn verify_ci_refresh(case: RefreshCase) {
                  CREATE TRIGGER count_health_writes AFTER UPDATE OF metadata ON runtime_work_tasks
                  WHEN NEW.task_id='task' BEGIN INSERT INTO health_writes VALUES (NEW.task_id); END;"
             ).unwrap();
+            Box::pin(handler.dispatch_released_ci_waits("task"))
+                .await
+                .unwrap();
             for _ in 0..2 {
                 Box::pin(handler.dispatch_conversation_connection_events(true, false))
                     .await

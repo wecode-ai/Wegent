@@ -1000,6 +1000,16 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
     ) -> Result<(), AppIpcError> {
+        let mut project = false;
+        let result = self.release_ci_wakeups(task, &mut project).await;
+        // Publish durable health changes once, even if reading a later wait failed.
+        if project {
+            self.reconcile_task_projection(&event_store::lock_projection(task))?;
+        }
+        result
+    }
+
+    async fn release_ci_wakeups(&self, task: &str, project: &mut bool) -> Result<(), AppIpcError> {
         let path = self.event_subscription_path();
         let mut after = String::new();
         while !self.is_busy_for_message_sequence(task) {
@@ -1026,15 +1036,11 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(invalid("Invalid local CI wakeup"));
             }
-            let mut project = false;
-            if let Err(error) = Box::pin(self.poll_subscription(&id, record, &mut project)).await {
+            if let Err(error) = Box::pin(self.poll_subscription(&id, record, project)).await {
                 log_executor_event(
                     "Conversation event processing deferred",
                     &[("code", error.code)],
                 );
-            }
-            if project {
-                self.reconcile_task_projection(&event_store::lock_projection(task))?;
             }
             after = id;
         }
