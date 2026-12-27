@@ -163,7 +163,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages.map(message => message.content)).toEqual(['new', 'new-thread'])
   })
 
-  it.each([{ threadId: 'A' }, { runtimeHandle: { threadId: 'A' } }])(
+  it.each([{ threadId: 'A' }, { runtimeHandle: { threadId: 'A' } }, {}])(
     'keeps an admitted successor when the first history page arrives late for %j',
     async source => {
       const folder = await mkdtemp(join(tmpdir(), 'thread-preview-'))
@@ -171,6 +171,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       const cache = new RuntimeSessionCache(null, new MobileRuntimeCache('https://example.test', 1))
       const target = { ...first, runtime: 'codex' }
       const selected = { ...target, ...source }
+      const unbound = !('threadId' in source || 'runtimeHandle' in source)
       const { runtime, lifecycle, emit, Session } = localSession(cache)
       const pending = deferred<RuntimeTranscriptResponse>()
       getTranscript.mockReturnValueOnce(pending.promise)
@@ -185,25 +186,47 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         await act(() =>
           emit({
             event: 'response.created',
-            payload: { ...first, subtaskId: 'foreign', threadId: 'C' },
+            payload: {
+              ...first,
+              subtaskId: 'foreign',
+              threadId: 'C',
+              ...(unbound && { data: { task: { taskId: 'other', threadId: 'C' } } }),
+            },
           })
         )
         expect(lifecycle.activeSubtaskId(selected)).toBeUndefined()
+        const payload = { ...first, subtaskId: 'turn' }
+        const append = (threadId: string, delta: string) =>
+          emit({
+            event: 'response.output_text.delta',
+            payload: { ...payload, threadId, data: { itemId: 'text', delta } },
+          })
         await act(async () => {
           const read = state.reloadTranscript(selected, 'subscribe')
+          if (unbound) {
+            emit({
+              event: 'response.created',
+              payload: {
+                ...payload,
+                clientUserMessageId: 'prompt-A',
+                data: { task: { taskId: first.taskId, threadId: 'A' } },
+              },
+            })
+            append('A', 'Old')
+            expect(state.readEventScope(selected)?.threadId).toBe('A')
+            expect(state.readMessages(selected).map(row => row.content)).toEqual(['Old'])
+            expect(state.reloadTranscript(selected)).toBe(read)
+          }
           const task = {
             taskId: first.taskId,
             threadId: 'B',
             runtimeHandle: { threadId: 'B', conversationSessions: [{ threadId: 'A' }] },
           }
-          const payload = { ...first, subtaskId: 'turn' }
           emit({ event: 'response.created', payload: { ...payload, data: { task } } })
-          emit({
-            event: 'response.output_text.delta',
-            payload: { ...payload, threadId: 'B', data: { itemId: 'text', delta: 'Live' } },
-          })
+          append('B', 'Live')
+          expect(state.readMessages(selected).map(row => row.content)).toEqual(['Live'])
           pending.resolve({ ...page('stale', 'older'), threadId: 'A' })
-          await read
+          expect(await read).toBeNull()
         })
         expect(state.readEventScope(selected)?.threadId).toBe('B')
         expect(state.messages.map(message => message.content)).toEqual(['Live'])
@@ -212,6 +235,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         expect(await cache.preview({ ...target, threadId: 'A' })!.read()).toEqual([])
         await open({ ...target, runtimeHandle: { thread_id: 'B' } })
         expect(state.messages.map(message => message.content)).toEqual(['Live'])
+        await act(() => {
+          append('A', 'Late')
+          append('B', '!')
+        })
+        expect(state.messages.map(message => message.content)).toEqual(['Live!'])
       } finally {
         pending.resolve({ ...page(''), messages: [] })
         runtime.dispose()
@@ -1915,7 +1943,20 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.historyLoaded).toBe(false)
     getTranscript.mockRejectedValueOnce(new Error('timeout'))
     await act(async () => {
-      await state.reloadTranscript(first).catch(error => state.fail(first, error.message))
+      const read = state.reloadTranscript(first)
+      const update = (status: string, threadId: string) =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'runtime.turn.updated',
+            payload: { ...first, subtaskId: 'turn', data: { status, threadId } },
+          },
+        })
+      update('settled', 'old')
+      expect(state.readEventScope(first)?.threadId).toBeUndefined()
+      update('started', 'current')
+      expect(state.readEventScope(first)?.threadId).toBe('current')
+      await read.catch(error => state.fail(first, error.message))
     })
     expect(state.loading).toBe(false)
     expect(state.historyLoaded).toBe(false)

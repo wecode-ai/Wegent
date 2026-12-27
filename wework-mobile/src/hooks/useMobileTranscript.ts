@@ -31,6 +31,7 @@ import {
   hydrateRuntimeTranscript,
   withdrawHistory,
 } from '@/domain/runtimeTranscriptHydration'
+import { eventResult } from '../../../packages/chat-core/src/response-api-decoder'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import { MobileTransportError } from '@/services/mobileAbort'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -90,7 +91,7 @@ interface ConversationSnapshot {
   settledInputs: Map<string, MobileInputSettlement>
   hydrationMessages?: ChatMessage[]
   recovering?: boolean
-  pending?: { threadId?: string | null; request: Promise<RuntimeTranscriptResponse | null> }
+  pending?: { owner: number; request: Promise<RuntimeTranscriptResponse | null> }
   older?: Promise<void>
   clearOlderFailure?: () => void
 }
@@ -549,22 +550,25 @@ export function useMobileTranscript(
           if (entry.hydrationMessages) entry.buffered.push(action)
           return
         }
-        if (
-          identity?.previousThreadId &&
-          identity.threadId !== identity.previousThreadId &&
-          identity.previousThreadId === (entry.threadId ?? runtimeAddressThreadId(address))
-        ) {
-          closeSegment(entry, identity.previousThreadId, identity)
-          bindThread(entry, identity.threadId)
-        }
-        if (identity?.threadId && identity.clientUserMessageId) {
-          recordLiveOpening(
-            entry.turnClients,
-            action.event,
-            identity,
-            entry.threadId ?? runtimeAddressThreadId(address)
+        if (identity?.threadId) {
+          const current = entry.threadId ?? runtimeAddressThreadId(address)
+          const { name, payload } = action.event
+          // The route verifies rotations. Only a task-scoped start can bind a new address.
+          if (current && current !== identity.threadId) {
+            closeSegment(entry, current, identity)
+            bindThread(entry, identity.threadId)
+          } else if (
+            !current &&
+            identity.taskId === address.taskId &&
+            (name === 'response.created' ||
+              name === 'response.in_progress' ||
+              (name === 'runtime.turn.updated' && eventResult(payload).status === 'started'))
           )
-          admitOpeningPrompt(entry, identity)
+            bindThread(entry, identity.threadId)
+          if (identity.clientUserMessageId) {
+            recordLiveOpening(entry.turnClients, action.event, identity, entry.threadId ?? current)
+            admitOpeningPrompt(entry, identity)
+          }
         }
       }
       if (action.type === 'user-input-response') {
@@ -705,7 +709,7 @@ export function useMobileTranscript(
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
       if (!entry.store) entry.store = cache?.preview(previewAddress(address))
-      const previousSegment = entry.pending && entry.pending.threadId !== entry.threadId
+      const previousSegment = entry.pending && entry.pending.owner !== entry.receiptOwner
       if (reason === 'reconnect' || (previousSegment && !entry.recovering)) beginRecovery(entry)
       const buffered = entry.buffered
       if (entry.pending) {
@@ -748,7 +752,7 @@ export function useMobileTranscript(
         setLoading(!entry.loaded && entry.messages.length === 0)
       entry.hydrationMessages ??= entry.messages
       const receive = observeRead?.(address)
-      const requestedThread = entry.threadId
+      const { threadId: requestedThread, receiptOwner: owner } = entry
       const request = reader
         .getTranscript(address)
         .then(transcript => {
@@ -822,10 +826,10 @@ export function useMobileTranscript(
           diagnostic('Read failed', {
             errorType: cause instanceof Error ? cause.name : typeof cause,
           })
+          const rotated = owner !== entry.receiptOwner && requestedThread !== entry.threadId
           if (
             entries.current.get(key) !== entry ||
-            ((entry.buffered !== buffered || requestedThread !== entry.threadId) &&
-              !accessDenied(cause))
+            ((entry.buffered !== buffered || rotated) && !accessDenied(cause))
           )
             return null
           if (recovering) entry.recovering = true
@@ -844,7 +848,7 @@ export function useMobileTranscript(
           )
             setLoading(false)
         })
-      entry.pending = { threadId: requestedThread, request }
+      entry.pending = { owner, request }
       return request
     },
     [currentAddress, failRead, entryFor, observeRead, bindThread, cache, publish, reader]
