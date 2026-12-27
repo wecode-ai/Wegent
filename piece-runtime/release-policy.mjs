@@ -65,11 +65,10 @@ export function supportedInput(prop) {
 // Credentials are single-line values supplied directly to an action. Neither
 // multiline signing keys nor an intermediate token exchange are supported.
 export function customAuthIssue(fields) {
-  if (
-    fields.some(
-      ({ key, label }) => /private[-_ ]?key/i.test(key) || /private[-_ ]?key/i.test(label)
-    )
-  )
+  // Service account JSON keys embed a signing key and need an additional
+  // token exchange even when the form describes them as a single secret.
+  const signingKey = /private[-_ ]?key|service[-_ ]?account[-_ ]?(?:json[-_ ]?)?key/i
+  if (fields.some(({ key, label }) => signingKey.test(key) || signingKey.test(label)))
     return 'Private-key authentication is unsupported. Use a direct credential.'
   if (!fields.some(field => field.secret)) return 'No supported secret field'
 }

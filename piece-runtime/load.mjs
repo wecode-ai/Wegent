@@ -9,6 +9,10 @@ const require = createRequire(import.meta.url)
 export const MAX_BUNDLE_BYTES = 8 * 1024 * 1024
 export const MAX_MANIFEST_BYTES = 128 * 1024
 
+export class UnsupportedBundleError extends Error {
+  code = 'unsupported_bundle'
+}
+
 function checkPiece(piece) {
   if (typeof piece !== 'string' || !Object.hasOwn(policies, piece))
     throw new Error('Unregistered piece')
@@ -29,7 +33,7 @@ export function load(piece, expectedVersion) {
 }
 
 function builtinOnly(id) {
-  if (!isBuiltin(id)) throw new Error('Expected a self-contained CommonJS bundle')
+  if (!isBuiltin(id)) throw new UnsupportedBundleError('Expected a self-contained CommonJS bundle')
   return require(id)
 }
 
@@ -56,7 +60,7 @@ function findPiece(exports) {
     value => typeof value?.getAction === 'function' && typeof value.metadata === 'function'
   )
   if (matches.length !== 1 || matches[0].getContextInfo?.().version !== '2') {
-    throw new Error('Unsupported piece or context version')
+    throw new UnsupportedBundleError('Unsupported piece or context version')
   }
   return matches[0]
 }

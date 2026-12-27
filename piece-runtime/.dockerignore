@@ -11,3 +11,13 @@
 !server.mjs
 !transport.mjs
 !worker.mjs
+!directory.mjs
+!import.mjs
+!installer.mjs
+!marketplace.mjs
+!snapshot.mjs
+!directory/
+!directory/activepieces.jsonl
+!protocol.mjs
+!registry.mjs
+!publish-worker.mjs

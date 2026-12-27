@@ -15,8 +15,13 @@ import { createRuntime } from '../server.mjs'
 const headers = { 'x-wegent-runtime-key': randomUUID() }
 const input = { method: 'POST', headers, body: '{"first_number":12,"second_number":30}' }
 
-async function start(t, libraryDir) {
-  const server = createRuntime({ key: headers['x-wegent-runtime-key'], concurrency: 1, libraryDir })
+async function start(t, libraryDir, marketplaceDir) {
+  const server = createRuntime({
+    key: headers['x-wegent-runtime-key'],
+    concurrency: 1,
+    libraryDir,
+    marketplaceDir,
+  })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => {
@@ -25,6 +30,23 @@ async function start(t, libraryDir) {
   })
   return { server, origin: 'http://127.0.0.1:' + server.address().port }
 }
+
+test('a bad local mount does not interrupt online releases or mask a failed lookup', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'piece-mounts-'))
+  t.after(() => rm(root, { recursive: true }))
+  const online = join(root, 'online')
+  const offline = join(root, 'not-a-directory')
+  await appendFile(offline, 'not a library')
+  const { origin } = await start(t, offline, online)
+  const list = origin + '/v1/releases'
+  const pkg = 'node_modules/@activepieces/piece-json'
+  const action = 'convert_text_to_json'
+  const release = publish(pkg, { ...inspect(pkg).review, tools: [action] }, online)
+  assert.deepEqual(await fetch(list, { headers }).then(r => r.json()), [release])
+  const url = [list, release.digest, release.version, action].join('/')
+  assert.deepEqual(await fetch(url, { ...input, body: '{"text":"42"}' }).then(r => r.json()), 42)
+  assert.equal((await fetch(list + '/' + '0'.repeat(64), { headers })).status, 503)
+})
 
 test('library calls pin the reviewed actions, outputs and bytes on every replica', async t => {
   const root = await mkdtemp(join(tmpdir(), 'piece-library-'))

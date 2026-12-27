@@ -205,24 +205,7 @@ const InlineVisualization = memo(function InlineVisualization({
       />
     )
   return (
-    <View style={[styles.visualization, { borderColor: colors.outlineVariant }]}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`全屏打开交互预览，${title}`}
-        testID="markdown-visualization-open"
-        onPress={() => preview.openVisualization(location)}
-        style={({ pressed }) => [
-          styles.visualizationHeader,
-          {
-            backgroundColor: pressed ? colors.elevation.level2 : colors.elevation.level1,
-          },
-        ]}
-      >
-        <Text style={styles.visualizationTitle} variant="titleSmall" numberOfLines={2}>
-          {title}
-        </Text>
-        <Ionicons name="expand-outline" size={18} color={colors.onSurfaceVariant} />
-      </Pressable>
+    <View>
       <MobileVisualizationPreview
         key={JSON.stringify([
           location.target.deviceId,
@@ -233,6 +216,18 @@ const InlineVisualization = memo(function InlineVisualization({
         location={location}
         inline
       />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`全屏打开交互预览，${title}`}
+        testID="markdown-visualization-open"
+        onPress={() => preview.openVisualization(location)}
+        style={({ pressed }) => [styles.expand, pressed && { opacity: 0.55 }]}
+      >
+        <Ionicons name="expand-outline" size={16} color={colors.onSurfaceVariant} />
+        <Text variant="labelMedium" style={{ color: colors.onSurfaceVariant }}>
+          全屏
+        </Text>
+      </Pressable>
     </View>
   )
 })
@@ -432,21 +427,14 @@ const styles = StyleSheet.create({
   },
   githubChipPressed: { opacity: 0.72 },
   githubChipText: { fontSize: 12, fontWeight: '500', letterSpacing: -0.1, flexShrink: 1 },
-  visualization: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    marginVertical: 8,
-    overflow: 'hidden',
-  },
-  visualizationHeader: {
+  expand: {
+    alignSelf: 'flex-end',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    minHeight: 48,
+    gap: 5,
+    minHeight: 44,
+    paddingHorizontal: 6,
   },
-  visualizationTitle: { flex: 1 },
   imageLinks: { gap: 8, marginBottom: 12 },
   imageLink: { borderRadius: 10, padding: 12 },
 })

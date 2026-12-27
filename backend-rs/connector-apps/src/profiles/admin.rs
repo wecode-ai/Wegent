@@ -424,6 +424,9 @@ mod tests {
             (1u16 << 1, "/api/admin/connector-releases"),
             (1u16 << 1, "/api/admin/connector-releases/:digest"),
             (1u16 << 5, "/api/admin/connector-releases/:digest/import"),
+            (1u16 << 5, "/api/admin/connector-marketplace/search"),
+            (1u16 << 5, "/api/admin/connector-marketplace/install"),
+            (1u16 << 5, "/api/admin/connector-marketplace/publish"),
         ] {
             assert!(
                 routes
