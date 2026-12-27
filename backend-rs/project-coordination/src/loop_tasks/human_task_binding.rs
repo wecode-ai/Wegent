@@ -7,11 +7,11 @@
 use brz_json::adapters::python_truthy as truthy;
 use serde_json::{Value, json};
 
-use super::assignment_events::{ActiveEvent, active_events};
+use super::assignment_events::active_events;
 use super::http_error::HttpError;
 use super::item_response::ProjectFacts;
-use super::loop_repository::{LoopItemRepository, TaskItemFullRow};
-use brz_mysql::Mysql;
+use super::loop_repository::{AssignmentMetadata, LoopItemRepository, TaskItemFullRow};
+use brz_mysql::{FromMysqlRow, Json, Mysql};
 
 /// The item's assignment comments may already be read by the shared
 /// `active_for_issues` batch. `None` falls back to the per-item read the
@@ -50,7 +50,7 @@ pub async fn human_task_binding_with_comments(
         }
     };
     let events = active_events(comments);
-    if events.len() != 1 || !direct_human_assignment(&events[0], item.assignee_user_id) {
+    if events.len() != 1 || !direct_human_assignment(events[0].metadata, item.assignee_user_id) {
         return Ok(None);
     }
     let assignment = &events[0];
@@ -74,13 +74,67 @@ pub async fn human_task_binding_with_comments(
 }
 
 /// Only the current explicit, non-workflow human assignment carries an identity.
-fn direct_human_assignment(assignment: &ActiveEvent<'_>, assignee_user_id: Option<i32>) -> bool {
-    let metadata = assignment.metadata;
+fn direct_human_assignment(metadata: &AssignmentMetadata, assignee_user_id: Option<i32>) -> bool {
     metadata.target_type.as_deref() == Some("human")
         && metadata.trigger.as_deref() != Some("default")
         && metadata.workflow_step.as_deref().is_none_or(str::is_empty)
         && assignee_user_id
             .is_some_and(|id| metadata.target_id.as_deref() == Some(id.to_string().as_str()))
+}
+
+/// Only called after checking live provider ownership and execution access.
+/// Read the shadow and its active assignment in the same snapshot. Two rows
+/// already disprove uniqueness, regardless of the size of the Issue history.
+pub(super) async fn external_assignee_detail(
+    mysql: &impl Mysql,
+    project: &str,
+    issue: &str,
+    viewer: i32,
+) -> Result<(Option<Value>, Option<Value>), HttpError> {
+    #[derive(FromMysqlRow)]
+    struct Row {
+        shadow: Option<Json<Value>>,
+        event_id: Option<String>,
+        assignment: Option<Json<brz_json::JsonProjection<AssignmentMetadata>>>,
+    }
+    let rows: Vec<Row> = mysql.fetch_all(
+        "SELECT t.metadata AS shadow, e.id AS event_id, e.metadata AS assignment
+         FROM loop_items t
+         LEFT JOIN loop_items a ON a.parent_id=t.id AND a.resource_type='assignment_index'
+           AND a.loop_item_id<>'' AND t.assignee_user_id=?
+           AND (t.deleted_at IS NULL OR t.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         LEFT JOIN loop_items e ON e.id=a.loop_item_id AND a.version>=2
+           AND e.resource_type='comment' AND e.loop_item_id=t.id AND e.cloud_project_id=t.cloud_project_id
+           AND (e.deleted_at IS NULL OR e.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         WHERE t.id=? AND t.resource_type='task' AND t.cloud_project_id=? LIMIT 2",
+        (viewer, issue, project),
+    ).await.map_err(HttpError::internal)?;
+    let binding = match rows.as_slice() {
+        [
+            Row {
+                shadow: Some(shadow),
+                event_id: Some(id),
+                assignment: Some(event),
+            },
+        ] if (shadow.0["external_index"] == true || shadow.0["external_shadow"] == true)
+            && !truthy(&shadow.0["workflow"])
+            && event.0.value.as_ref().is_some_and(|m| {
+                m.event_type.as_deref() == Some("assignment")
+                    && m.action.as_deref() == Some("assign")
+                    && m.trigger.as_deref() != Some("collaboration_round")
+                    && direct_human_assignment(m, Some(viewer))
+            }) =>
+        {
+            Some(direct_task_binding(issue, id))
+        }
+        _ => None,
+    };
+    Ok((
+        rows.into_iter()
+            .next()
+            .and_then(|row| row.shadow.map(|s| s.0)),
+        binding,
+    ))
 }
 
 /// The newest manager assignment is authoritative, including incomplete plans.

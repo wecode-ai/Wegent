@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Real Rust HTTP router and disposable MySQL, with loopback GitLab and S3 protocol doubles.
+use super::dispatch_storage::{assert_handoff, start, token};
 use super::*;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -131,24 +132,6 @@ async fn provider(listener: TcpListener) {
     }
 }
 
-async fn start(mysql: &MysqlService, public: bool) -> (String, tokio::task::JoinHandle<()>) {
-    let mut state = crate::app_test_support::app(mysql.clone());
-    Arc::get_mut(&mut state).unwrap().public_feedback_channel = public;
-    let app = crate::Application::build(state.clone()).await.unwrap();
-    let server = crate::http_server::Server::bind_with_authenticator(
-        "127.0.0.1:0".parse().unwrap(),
-        Arc::new(app.routes),
-        crate::auth::AppAuthenticator::new(state.authentication_services()),
-    )
-    .await
-    .unwrap();
-    let url = format!("http://{}/api/v1/feedback", server.local_addr().unwrap());
-    (
-        url,
-        tokio::spawn(async move { server.serve_until(std::future::pending()).await.unwrap() }),
-    )
-}
-
 async fn post(url: &str, report: &str, file: bool, expected: u16) -> Value {
     request(url, report, file, expected, None).await
 }
@@ -176,10 +159,7 @@ async fn request(url: &str, report: &str, file: bool, expected: u16, actor: Opti
     body.push_str("--boundary--\r\n");
     let mut request = brz_http::Client::new().post(url).unwrap();
     if let Some(actor) = actor {
-        let token=jsonwebtoken::encode(&jsonwebtoken::Header::default(),
-            &json!({"sub":format!("assignment-e2e-{actor}"),"exp":chrono::Utc::now().timestamp()+300}),
-            &jsonwebtoken::EncodingKey::from_secret(b"attachment-contract-test-key")).unwrap();
-        request = request.bearer_auth(&token);
+        request = request.bearer_auth(token(actor));
     }
     let response = request
         .header("content-type", "multipart/form-data; boundary=boundary")
@@ -297,7 +277,8 @@ async fn attachment_precedes_automation_and_replays_do_not_dispatch() {
         VALUES ('hook','incoming_hook','1001','wework','active',JSON_OBJECT(),7,'',NOW(),NOW()),
         ('rule','automation_rule','1001','wework','enabled',?,7,'',NOW(),NOW())",
         (Json(json!({"trigger_type":"event","event_type":"task.created","event_config":{"subscription_id":"hook","execution_target":"existing_issue"},"dispatch_target":{"kind":"human","id":"7"}})),)).await.unwrap();
-    let (signed_url, server) = start(db, false).await;
+    let (api, server) = start(db, false).await;
+    let signed_url = format!("{api}/feedback");
     post(&signed_url, "WF-test", false, 401).await;
     assert_eq!(
         request(
@@ -312,6 +293,7 @@ async fn attachment_precedes_automation_and_replays_do_not_dispatch() {
     );
     let signed_server = server;
     let (url, server) = start(db, true).await;
+    let url = format!("{url}/feedback");
     let preview = format!("{url}?preview=true");
     let invalid = brz_http::Client::new()
         .post(&preview)
@@ -397,6 +379,7 @@ async fn attachment_precedes_automation_and_replays_do_not_dispatch() {
     }
     assert_eq!(count(db, "feedback_receipt").await, 1);
     assert_runs(db, 1, "EXT-41").await;
+    assert_handoff(&api, "EXT-41", 1).await;
     // A failed legacy lookup precedes the first POST. Retrying must still
     // create the Issue once, even for clients without a receipt token.
     request(&signed_url, "WF-signed", true, 502, Some(7)).await;
@@ -422,12 +405,14 @@ async fn attachment_precedes_automation_and_replays_do_not_dispatch() {
     assert_ne!(one["duplicate"], two["duplicate"]);
     assert_eq!(count(db, "incoming_event").await, 3);
     assert_runs(db, 3, "TEST-1").await;
+    assert_handoff(&api, "TEST-1", 3).await;
     for _ in 0..2 {
         assert_eq!(post(&url, "WF-zip", true, 201).await["item_id"], "TEST-2");
         assert_eq!(count(db, "attachment").await, 1);
         assert_eq!(count(db, "incoming_event").await, 4);
         assert_runs(db, 4, "TEST-2").await;
     }
+    assert_handoff(&api, "TEST-2", 4).await;
     // A reporter grant does not turn a Viewer into a project dispatcher.
     request(&signed_url, "WF-viewer", false, 403, Some(8)).await;
     db.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.feedback_reporters',JSON_OBJECT('mode','selected','user_ids',JSON_ARRAY(8))) WHERE id='1001'",()).await.unwrap();

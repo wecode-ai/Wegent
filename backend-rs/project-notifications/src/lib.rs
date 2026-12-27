@@ -11,6 +11,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use wegent_project_coordination::{
     board_snapshot::external_provider::url_encode_path,
+    loop_tasks::human_task_binding::direct_human_assignment_id,
     project_store::{Node, status_name},
 };
 use wegent_socket_events::socketio_emit;
@@ -338,77 +339,35 @@ fn detail_preview(text: &str) -> String {
     }
 }
 
-fn direct_human_id(issue: &str, assignment: &str) -> String {
-    use sha1::{Digest, Sha1};
-    let namespace = [
-        0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
-        0xc8,
-    ];
-    let mut hash = Sha1::new();
-    hash.update(namespace);
-    hash.update(format!("wegent:direct-human:{issue}:{assignment}").as_bytes());
-    let digest = hash.finalize();
-    let mut bytes: [u8; 16] = digest[..16].try_into().expect("UUID bytes");
-    bytes[6] = (bytes[6] & 15) | 0x50;
-    bytes[8] = (bytes[8] & 63) | 0x80;
-    let hex = bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
+/// The caller has just inserted this assignment under the Issue lock. Replays
+/// reuse its ID and never enter the notification path.
 pub async fn direct_human_on(
     tx: &mut impl MysqlTransaction,
-    mysql: &MysqlService,
     project: &Node,
     issue: &Node,
     user: i64,
     actor: i64,
     assignee: &str,
     assignment: &str,
-) -> MysqlResult<Option<Pending>> {
-    let human_id = direct_human_id(&issue.id, assignment);
-    let existing:Option<(i64,)>=tx.fetch_optional("SELECT 1 FROM wework_notifications WHERE user_id=? AND kind='issue_dispatch_assignment' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.humanAssignmentId'))=? LIMIT 1",(user,human_id.as_str())).await?;
-    if existing.is_some() {
-        return Ok(None);
-    }
-    #[derive(FromMysqlRow)]
-    struct User {
-        user_name: String,
-    }
-    let actor_name: Option<User> = tx
+) -> MysqlResult<Pending> {
+    let actor_name: Option<(String,)> = tx
         .fetch_optional("SELECT user_name FROM users WHERE id=?", (actor,))
         .await?;
-    let mut payload = target(mysql, project, issue, user).await.map_err(|error| {
-        brz_mysql::MysqlError::InvalidQuery {
-            reason: error.to_string(),
-        }
-    })?;
-    if let Some(actor) = actor_name {
-        payload["actorName"] = json!(actor.user_name);
+    let mut payload = target_with_name(project, issue, Some(assignee));
+    if let Some((name,)) = actor_name {
+        payload["actorName"] = json!(name);
     }
-    enrich_assignment(&mut payload, issue, assignee, assignment, &human_id);
-    Ok(Some(
-        create_on(
-            tx,
-            user,
-            actor,
-            "issue_dispatch_assignment",
-            &format!("新任务：{}", issue.title.trim()),
-            &detail_preview(issue.description.trim()),
-            payload,
-        )
-        .await?,
-    ))
+    enrich_assignment(&mut payload, issue, assignee, assignment);
+    create_on(
+        tx,
+        user,
+        actor,
+        "issue_dispatch_assignment",
+        &format!("新任务：{}", issue.title.trim()),
+        &detail_preview(issue.description.trim()),
+        payload,
+    )
+    .await
 }
 
 /// The Issue and first assignment were created under the same intent lock.
@@ -423,13 +382,7 @@ pub fn initial_assignment(
 ) -> Pending {
     let mut payload = target_with_name(project, issue, Some(&assignee.user_name));
     payload["actorName"] = json!(actor.user_name);
-    enrich_assignment(
-        &mut payload,
-        issue,
-        &assignee.user_name,
-        assignment,
-        &direct_human_id(&issue.id, assignment),
-    );
+    enrich_assignment(&mut payload, issue, &assignee.user_name, assignment);
     prepare(
         i64::from(assignee.id),
         "issue_dispatch_assignment",
@@ -440,13 +393,8 @@ pub fn initial_assignment(
     )
 }
 
-fn enrich_assignment(
-    payload: &mut Value,
-    issue: &Node,
-    assignee: &str,
-    assignment: &str,
-    human_id: &str,
-) {
+fn enrich_assignment(payload: &mut Value, issue: &Node, assignee: &str, assignment: &str) {
+    let human_id = direct_human_assignment_id(&issue.id, assignment);
     let title = issue.title.trim();
     let instructions = if issue.description.trim().is_empty() {
         title
@@ -887,7 +835,7 @@ mod tests {
     #[test]
     fn human_work_identity_matches_the_source_uuid5_and_uses_collaboration_preferences() {
         assert_eq!(
-            direct_human_id("issue-1", "assignment-1"),
+            direct_human_assignment_id("issue-1", "assignment-1"),
             "0c1524ed-5607-54bc-b2fe-313d54d26484"
         );
         for kind in [
