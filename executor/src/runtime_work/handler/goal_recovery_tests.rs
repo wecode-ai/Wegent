@@ -444,6 +444,15 @@ fn goal_activation_binds_and_retains_the_route_until_the_goal_stops() {
                     .goal_model_route
                     .is_some()
             );
+            if status == Some("paused") {
+                let replacement = handler
+                    .prepare_goal_model_route(&link, "thread-1", &json!({"status":"active"}))
+                    .await
+                    .unwrap()
+                    .expect("second activation must prepare a route");
+                handler.rollback_goal_model_route("thread-1", "task-1", Some(replacement));
+                assert!(local_model_proxy::thread_has_bound_route("thread-1"));
+            }
             // Passive history refreshes must not drop the Goal's inference lease.
             handler.register_thread_event_route_from_store("thread-1");
             handler.sync_runtime_task_goal_status("task-1", Some("active".into()), None);

@@ -38,6 +38,7 @@ impl RuntimeWorkRpcHandler {
             child.to_owned(),
             RuntimeThreadEventRoute {
                 goal_model_route: None,
+                goal_route_revision: 0,
                 local_task_id,
                 request,
                 event_mapper,
@@ -303,6 +304,7 @@ impl RuntimeWorkRpcHandler {
                     child_thread_id.clone(),
                     RuntimeThreadEventRoute {
                         goal_model_route: None,
+                        goal_route_revision: 0,
                         local_task_id: local_task_id.clone(),
                         request,
                         event_mapper: event_mapper.clone(),
@@ -675,7 +677,9 @@ impl RuntimeWorkRpcHandler {
             let generation = next_thread_event_route_generation(&mut routing);
             RuntimeThreadEventRoute::new(local_task_id.clone(), request.clone(), active, generation)
         });
+        let mut retired_goal_route = None;
         if route.local_task_id != local_task_id {
+            retired_goal_route = route.goal_model_route.take();
             route.generation = next_thread_event_route_generation(&mut routing);
             route.event_mapper = Arc::new(Mutex::new(CodexNotificationEventMapper::default()));
             routing.replaying_route_generations.remove(thread_id);
@@ -702,6 +706,7 @@ impl RuntimeWorkRpcHandler {
         let pending_replay =
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
         drop(routing);
+        drop(retired_goal_route);
         self.replay_codex_notifications(pending_replay);
         true
     }

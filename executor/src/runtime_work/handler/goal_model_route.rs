@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::{agents::model_gateway, server::local_model_proxy::GatewayCredentials};
+use crate::{
+    agents::{model_gateway, ModelActionRegistration},
+    server::local_model_proxy::GatewayCredentials,
+};
+
+pub(super) struct PreparedGoalRoute {
+    generation: u64,
+    revision: u64,
+    previous: Option<ModelActionRegistration>,
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn model_gateway_credentials(
@@ -43,7 +52,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         thread_id: &str,
         payload: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<PreparedGoalRoute>, AppIpcError> {
         // A live turn already owns its route and model selection.
         if payload
             .get("status")
@@ -53,7 +62,7 @@ impl RuntimeWorkRpcHandler {
             || self.is_active_local_task(&link.local_task_id)
             || self.native_task_holds_capacity(&link.local_task_id)
         {
-            return Ok(());
+            return Ok(None);
         }
         let mut request = runtime_model_request(link, payload)?;
         if payload.get("modelConfig").is_none() {
@@ -86,6 +95,7 @@ impl RuntimeWorkRpcHandler {
         // Apply the execution profile while the Goal is still stopped. Otherwise
         // recovery reloads the passive history profile after activation and can
         // unload the native continuation that the mutation already started.
+        let mut prepared = None;
         let thread_path = runtime_thread_path_from_link(link);
         self.codex_app_server
             .resume_thread_for_model_action(
@@ -94,28 +104,60 @@ impl RuntimeWorkRpcHandler {
                 thread_id,
                 thread_path.as_deref(),
                 |registration| {
-                    self.retain_goal_model_route(thread_id, registration);
+                    prepared =
+                        self.retain_goal_model_route(thread_id, &link.local_task_id, registration);
                 },
             )
             .await
             .map_err(|error| AppIpcError::new("model_route_failed", error))?;
-        Ok(())
+        Ok(prepared)
     }
 
     pub(super) fn retain_goal_model_route(
         &self,
         thread_id: &str,
-        registration: Option<crate::agents::ModelActionRegistration>,
-    ) {
-        if let Some(route) = self
+        task_id: &str,
+        registration: Option<ModelActionRegistration>,
+    ) -> Option<PreparedGoalRoute> {
+        let mut routing = self
             .thread_event_routing
             .lock()
-            .expect("thread event routing lock should not be poisoned")
+            .expect("thread event routing lock should not be poisoned");
+        let route = routing
             .routes
             .get_mut(thread_id)
+            .filter(|route| route.local_task_id == task_id)?;
+        // Native activation may outlive an ambiguous resume response.
+        route.goal_route_revision = route.goal_route_revision.wrapping_add(1);
+        Some(PreparedGoalRoute {
+            generation: route.generation,
+            revision: route.goal_route_revision,
+            previous: std::mem::replace(&mut route.goal_model_route, registration),
+        })
+    }
+
+    pub(super) fn rollback_goal_model_route(
+        &self,
+        thread_id: &str,
+        task_id: &str,
+        prepared: Option<PreparedGoalRoute>,
+    ) {
+        let Some(prepared) = prepared else { return };
+        let mut routing = self
+            .thread_event_routing
+            .lock()
+            .expect("thread event routing lock should not be poisoned");
+        let Some(route) = routing.routes.get_mut(thread_id) else {
+            return;
+        };
+        // A new turn may already have taken ownership during resume.
+        if route.local_task_id == task_id
+            && route.generation == prepared.generation
+            && route.goal_route_revision == prepared.revision
         {
-            // Native activation may outlive an ambiguous resume response.
-            route.goal_model_route = registration;
+            let rejected = std::mem::replace(&mut route.goal_model_route, prepared.previous);
+            drop(routing);
+            drop(rejected);
         }
     }
 
@@ -128,6 +170,7 @@ impl RuntimeWorkRpcHandler {
             .values_mut()
         {
             if route.local_task_id == local_task_id {
+                route.goal_route_revision = route.goal_route_revision.wrapping_add(1);
                 route.goal_model_route = None;
             }
         }

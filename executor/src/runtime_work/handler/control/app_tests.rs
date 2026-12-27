@@ -639,3 +639,102 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
             )));
         });
 }
+
+#[test]
+fn late_goal_denial_releases_prepared_route_without_native_mutation() {
+    let _guard = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().to_str().unwrap();
+    let _env = EnvGuard::home(path);
+    let _codex = EnvGuard::set("CODEX_HOME", path);
+    let _executor_codex = EnvGuard::set("WEGENT_CODEX_HOME", path);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(check_late_goal_denial());
+}
+
+async fn check_late_goal_denial() {
+    use crate::runtime_work::handler::tests::{
+        install_native_history, isolated_runtime_work_handler,
+    };
+    use std::{fs, time::Duration};
+    let (mut handler, root) = isolated_runtime_work_handler("late-goal-denial");
+    seed(&handler, "caller");
+    let mut target = seed(&handler, "task-1");
+    let thread = "22222222-2222-4222-8222-222222222222";
+    target.thread_id = Some(thread.into());
+    target.goal_status = Some("paused".into());
+    let request = ExecutionRequest {
+        task_id: "task-1".into(),
+        subtask_id: "request-1".into(),
+        model_config: json!({"model_id":"goal-route-model","base_url":"http://synthetic.invalid/v1","api_key":"synthetic-key"}),
+        ..Default::default()
+    };
+    store_runtime_execution_request(&mut target.runtime_handle, &request);
+    handler.store.upsert_task(target);
+    handler.retain_runtime_model_config("task-1", &request.model_config);
+    install_native_history(&mut handler, &root, vec![], None);
+    fs::write(root.join("thread_resume.defer"), "").unwrap();
+    let writer = handler.clone();
+    let action = tokio::spawn(async move {
+        let ctx = context_for_device(&writer.device_id, "caller");
+        let args = json!({"conversation_id":workbench_control::conversation_id(&writer.device_id,"task-1"),"objective":"Must not apply"});
+        writer
+            .control_operation(&ctx, "set_conversation_goal", args)
+            .await
+    });
+    let resume = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(entry) = fs::read_to_string(root.join("requests.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| entry["method"] == "thread/resume")
+            {
+                break entry;
+            }
+            assert!(!action.is_finished(), "Goal ended before resume");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Goal must reach thread/resume");
+    let retained = || {
+        handler.thread_event_routing.lock().unwrap().routes[thread]
+            .goal_model_route
+            .is_some()
+    };
+    assert!(retained());
+    handler
+        .store
+        .update_task("task-1", |link| link.thread_id = Some("replacement".into()));
+    fs::write(root.join("test_fence.json"), "{}").unwrap();
+    fs::write(
+        root.join("test_fence.notifications.jsonl"),
+        json!({"id":resume["id"],"result":{"thread":{"id":thread,"modelProvider":"~"}}})
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+    handler
+        .call_codex_thread_method("test/fence", json!({"threadId":thread}))
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), action)
+            .await
+            .expect("Goal must reject changed binding")
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert!(!retained());
+    assert!(!fs::read_to_string(root.join("requests.jsonl"))
+        .unwrap()
+        .contains("thread/goal/set"));
+    handler.codex_app_server.restart().await;
+    let _ = fs::remove_dir_all(root);
+}

@@ -637,20 +637,26 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .run_thread_action(&thread_id, async {
-                if let Err(error) = self
+                let prepared = match self
                     .prepare_goal_model_route(&link, &thread_id, &payload)
                     .await
                 {
-                    return Ok(Err(error.message));
-                }
+                    Ok(prepared) => prepared,
+                    Err(error) => return Ok(Err(error.message)),
+                };
                 if let Some(check) = &control {
-                    check.verify(self, &link.local_task_id, None)?;
+                    if let Err(error) = check.verify(self, &link.local_task_id, None) {
+                        self.rollback_goal_model_route(&thread_id, &link.local_task_id, prepared);
+                        return Err(error);
+                    }
                 }
                 if let Err(error) =
                     self.invalidate_portable_codex_provenance(&link.local_task_id, None)
                 {
+                    self.rollback_goal_model_route(&thread_id, &link.local_task_id, prepared);
                     return Ok(Err(error.message));
                 }
+                drop(prepared);
                 Ok::<_, AppIpcError>(
                     self.call_codex_thread_method("thread/goal/set", Value::Object(params))
                         .await,
