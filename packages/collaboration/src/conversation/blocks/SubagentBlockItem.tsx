@@ -162,6 +162,7 @@ const SubagentRowContent = memo(function SubagentRowContent({
       excerpt(summary) ||
       excerpt(output) ||
       excerpt(description))
+  const previewId = preview ? `${statusId}-preview` : undefined
   const content = (
     <>
       <AgentFace state={state} seed={activityId} className="size-6" />
@@ -185,7 +186,10 @@ const SubagentRowContent = memo(function SubagentRowContent({
         />
       )}
       {preview && (
-        <span className="col-span-full line-clamp-3 break-words text-sm leading-5 text-text-secondary">
+        <span
+          id={previewId}
+          className="col-span-full line-clamp-3 break-words text-sm leading-5 text-text-secondary"
+        >
           {preview}
         </span>
       )}
@@ -203,7 +207,7 @@ const SubagentRowContent = memo(function SubagentRowContent({
           type="button"
           className={`${row} group cursor-pointer hover:bg-muted focus-visible:bg-muted`}
           aria-label={t('subagent.open_agent', { name })}
-          aria-describedby={statusId}
+          aria-describedby={previewId ? `${statusId} ${previewId}` : statusId}
           onClick={() => onOpen(activityId)}
           data-testid={layout.itemId}
         >
