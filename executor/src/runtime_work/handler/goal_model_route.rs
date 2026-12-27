@@ -113,6 +113,17 @@ impl RuntimeWorkRpcHandler {
             false,
         );
         self.ensure_notification_router().await;
+        self.resume_goal_model_route(link, thread_id, &request, gateway_credentials)
+            .await
+    }
+
+    pub(super) async fn resume_goal_model_route(
+        &self,
+        link: &RuntimeTaskLink,
+        thread_id: &str,
+        request: &ExecutionRequest,
+        gateway_credentials: Option<GatewayCredentials>,
+    ) -> Result<Option<PreparedGoalRoute>, AppIpcError> {
         // Apply the execution profile while the Goal is still stopped. Otherwise
         // recovery reloads the passive history profile after activation and can
         // unload the native continuation that the mutation already started.
@@ -125,7 +136,7 @@ impl RuntimeWorkRpcHandler {
         let thread_path = runtime_thread_path_from_link(link);
         self.codex_app_server
             .resume_thread_for_model_action(
-                &request,
+                request,
                 gateway_credentials,
                 thread_id,
                 thread_path.as_deref(),
@@ -169,15 +180,16 @@ impl RuntimeWorkRpcHandler {
         prepared: Option<PreparedGoalRoute>,
         completed_resume: Option<&goal_status::GoalStatusMutation>,
     ) {
-        let Some(prepared) = prepared else { return };
+        let Some(mut prepared) = prepared else { return };
         // Serialize the decision and swap with native status updates. A resume
         // without a receipt needs inference until native status settles.
         let status_guard = completed_resume.map(goal_status::GoalStatusMutation::lock_status);
-        let keep_inference = prepared.previous.is_none()
-            && self.store.read_loaded_task(task_id, |link| {
-                (completed_resume.is_none() || link.goal_status.as_deref() == Some("active"))
-                    && codex_thread_id_from_link(link).as_deref() == Some(thread_id)
-            }) == Some(true);
+        // The proxy transfers thread ownership before resume. An older token
+        // may no longer be bound when the credential source changed.
+        let keep_inference = self.store.read_loaded_task(task_id, |link| {
+            (completed_resume.is_none() || link.goal_status.as_deref() == Some("active"))
+                && codex_thread_id_from_link(link).as_deref() == Some(thread_id)
+        }) == Some(true);
         let mut routing = self
             .thread_event_routing
             .lock()
@@ -190,14 +202,16 @@ impl RuntimeWorkRpcHandler {
             && route.generation == prepared.generation
             && route.goal_route_revision == prepared.revision
         {
-            let restored = if keep_inference {
+            let inference = if keep_inference {
                 route
                     .goal_model_route
                     .as_ref()
                     .and_then(ModelActionRegistration::inference_only)
             } else {
-                prepared.previous
+                None
             };
+            // Drop the displaced registration only after both locks are released.
+            let restored = inference.or_else(|| prepared.previous.take());
             let rejected = std::mem::replace(&mut route.goal_model_route, restored);
             drop(routing);
             drop(status_guard);

@@ -480,6 +480,62 @@ fn goal_activation_binds_and_retains_the_route_until_the_goal_stops() {
 }
 
 #[test]
+fn failed_goal_resume_retains_replacement_gateway_inference() {
+    run_goal_test(async {
+        let (mut handler, root, mut request) = setup("goal-gateway-replacement");
+        let thread = "44444444-4444-4444-8444-444444444444";
+        request.model_config = json!({"model_id":"goal-route-model",
+            "base_url":"https://synthetic.invalid/v1","api_key":"synthetic-key",
+            "upstream_api_format":"openai-responses"});
+        handler.store.update_task("task-1", |link| {
+            link.thread_id = Some(thread.into());
+            link.goal_status = Some("blocked".into());
+            store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        install_native_history(&mut handler, &root, vec![], None);
+        let link = handler.local_task_link("task-1").unwrap();
+        handler
+            .prepare_goal_model_route(&link, thread, &json!({"status":"active"}))
+            .await
+            .unwrap();
+        let registration = || {
+            handler.thread_event_routing.lock().unwrap().routes[thread]
+                .goal_model_route
+                .clone()
+                .unwrap()
+        };
+        let direct = registration();
+        let gateway = local_model_proxy::GatewayCredentials::new(
+            Arc::new(Mutex::new(None)),
+            "https://synthetic.invalid".into(),
+            "https://synthetic.invalid/v1/responses".into(),
+            "https://synthetic.invalid/owner".into(),
+            7,
+        );
+        fs::write(
+            root.join("thread_resume.error-once.json"),
+            json!({"code":-32603,"message":"resume receipt lost"}).to_string(),
+        )
+        .unwrap();
+        let error = handler
+            .resume_goal_model_route(&link, thread, &request, Some(gateway))
+            .await
+            .err()
+            .expect("resume must fail after binding the gateway");
+        assert!(
+            error.message.contains("resume receipt lost"),
+            "{}",
+            error.message
+        );
+        let retained = registration();
+        assert!(!retained.shares_proxy_token(&direct));
+        assert!(retained.is_inference_only());
+        handler.codex_app_server.restart().await;
+        let _ = fs::remove_dir_all(root);
+    });
+}
+
+#[test]
 fn timed_out_goal_resume_or_activation_retains_its_route_until_native_state_confirms_stop() {
     run_goal_test(async {
         let _timeout = ScalarEnv::set("WEGENT_CODEX_RPC_TIMEOUT_SECONDS", "1");

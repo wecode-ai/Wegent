@@ -20,6 +20,14 @@ impl ModelActionRegistration {
     }
 
     #[cfg(test)]
+    pub(crate) fn shares_proxy_token(&self, other: &Self) -> bool {
+        self._model_route
+            .as_ref()
+            .zip(other._model_route.as_ref())
+            .is_some_and(|(left, right)| left.0 == right.0)
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_inference_only(&self) -> bool {
         self._model_route.is_some() && self._control_context.is_none()
     }
