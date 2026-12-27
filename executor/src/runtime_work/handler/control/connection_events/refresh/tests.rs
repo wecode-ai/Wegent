@@ -126,9 +126,12 @@ fn ci_refresh_server(
     discovered: Value,
     counts: Arc<Mutex<(usize, usize)>>,
     deliver: bool,
+    activation: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
 ) -> axum::Router {
     let checks = counts.clone();
     let collections = counts;
+    let during_activation = activation.is_some();
+    let activation = Arc::new(Mutex::new(activation));
     axum::Router::new()
         .route("/api/v1/loop-items/issue", axum::routing::get(|headers: axum::http::HeaderMap| async move {
             let reassigned = headers[axum::http::header::AUTHORIZATION] == "Bearer reassigned";
@@ -149,7 +152,18 @@ fn ci_refresh_server(
             }
             let allowed = session != "Bearer hidden"
                 && (session != "Bearer revoked-on-fetch" || checks.lock().unwrap().1 == 0);
-            async move { axum::Json(json!({"loop_item_id":"issue","loop_item":{"can_view_detail":allowed}})) }
+            // Only the post-attachment authorization holds the activation guard.
+            let attached = if during_activation && runtime.connection_observation_activations.try_write().is_err() {
+                activation.lock().unwrap().take()
+            } else { None };
+            async move {
+                if let Some(attached) = attached {
+                    let (release, ready) = tokio::sync::oneshot::channel();
+                    attached.send(release).unwrap();
+                    let _ = ready.await;
+                }
+                axum::Json(json!({"loop_item_id":"issue","loop_item":{"can_view_detail":allowed}}))
+            }
         }))
         .route("/wework/connections/v1/rpc", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
             let input = &body["input"];
@@ -158,7 +172,11 @@ fn ci_refresh_server(
                 "validate" => input.clone(),
                 "initializeObservation" => json!({"source":input,"checkpoint":{}}),
                 "collectObservation" => {
-                    assert_eq!(input["force"], true);
+                    if during_activation {
+                        assert_eq!(input["force"], false);
+                    } else {
+                        assert_eq!(input["force"], true);
+                    }
                     collections.lock().unwrap().1 += 1;
                     let events = if deliver {
                         let sha = "a".repeat(40);
@@ -253,6 +271,7 @@ fn desktop_ci_refresh_requires_current_assignment_and_cloud_task_access() {
             verify_ci_refresh(RefreshCase::RevokedBeforeWakeup).await;
             verify_ci_refresh(RefreshCase::DisconnectedBeforeRevocation).await;
             verify_ci_refresh(RefreshCase::InteractionBeforeRevocation).await;
+            verify_ci_refresh(RefreshCase::CaptureDuringActivation).await;
         });
 }
 
@@ -262,6 +281,7 @@ enum RefreshCase {
     RevokedBeforeWakeup,
     DisconnectedBeforeRevocation,
     InteractionBeforeRevocation,
+    CaptureDuringActivation,
 }
 
 async fn verify_ci_refresh(case: RefreshCase) {
@@ -277,13 +297,24 @@ async fn verify_ci_refresh(case: RefreshCase) {
     let counts = Arc::new(Mutex::new((0, 0)));
     let disconnected = matches!(case, RefreshCase::DisconnectedBeforeRevocation);
     let interacting = matches!(case, RefreshCase::InteractionBeforeRevocation);
-    let deliver = disconnected || interacting || matches!(case, RefreshCase::RevokedBeforeWakeup);
+    let activating = matches!(case, RefreshCase::CaptureDuringActivation);
+    let deliver = activating
+        || disconnected
+        || interacting
+        || matches!(case, RefreshCase::RevokedBeforeWakeup);
     let database = root.path().join("runtime.sqlite");
     if deliver {
         handler.store =
             RuntimeWorkStore::open_device(root.path().join("runtime/index.json"), &database, true);
     }
-    let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone(), deliver);
+    let (attached, activation) = tokio::sync::oneshot::channel();
+    let app = ci_refresh_server(
+        handler.clone(),
+        source.clone(),
+        counts.clone(),
+        deliver,
+        activating.then_some(attached),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -317,6 +348,54 @@ async fn verify_ci_refresh(case: RefreshCase) {
         assert_eq!(*counts.lock().unwrap(), (1, 0));
         connect("current");
     }
+    let ipc = crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
+    if activating {
+        handler.set_interaction_status("task", Some("waitingForUserInput"));
+        let observer = json!({"consumerKey":"pr-ui","generation":"1","source":source}).to_string();
+        let view_command = |key: &str| {
+            Box::pin(ipc.dispatch(
+                "device.execute_command",
+                json!({"command_key":key, "args":[observer]}),
+            ))
+        };
+        let (result, view) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(Box::pin(subscribe()), async {
+                let release = activation.await.unwrap();
+                let view = view_command("connection_observer_start").await.unwrap();
+                release.send(()).unwrap();
+                view
+            })
+        })
+        .await
+        .expect("The PR view must collect before subscription activation completes");
+        let status = &view["stdout"]["observation"];
+        let result = result.unwrap();
+        let wait = &result["subscription"];
+        assert_eq!(wait["observation_id"], status["id"]);
+        assert_eq!(wait["status"], "pending");
+        assert!(status["lastCollectedAt"].is_number());
+        assert_eq!(status["resourceStates"][0]["data"]["state"], "OPEN");
+        Box::pin(handler.dispatch_conversation_connection_events(true, false))
+            .await
+            .unwrap();
+        let task = handler.store.get_task("task").unwrap();
+        let projected = &task.runtime_handle["connectionEventSubscriptions"][0];
+        for item in [wait, projected] {
+            assert_eq!(
+                item["resource_events"][0]["external"]["conclusion"],
+                "failure"
+            );
+            assert_eq!(item["resource_states"], status["resourceStates"]);
+            assert_eq!(item["last_collected_at"], status["lastCollectedAt"]);
+            assert!(item["operation_id"].is_null());
+        }
+        assert_eq!(counts.lock().unwrap().1, 1);
+        assert!(handler.command_journal.lock().unwrap().is_empty());
+        view_command("connection_observer_stop").await.unwrap();
+        server.abort();
+        let _ = server.await;
+        return;
+    }
     let armed = subscribe().await.unwrap();
     assert_eq!(armed["subscription"]["status"], "armed");
     let id = handler.subscription_id("task", "watch");
@@ -329,7 +408,6 @@ async fn verify_ci_refresh(case: RefreshCase) {
         .unwrap()
     };
     assert!(saved()["ci_binding"].is_string());
-    let ipc = crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
     let refresh = || {
         ipc.dispatch(
             "device.execute_command",

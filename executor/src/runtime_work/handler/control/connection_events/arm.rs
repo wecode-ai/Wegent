@@ -244,10 +244,12 @@ impl RuntimeWorkRpcHandler {
                 &self.event_subscription_path(),
                 event_store::Scope::Activation(&observation_id, &id),
                 |state| {
-                    let stored = &state["observations"][&observation_id];
-                    let observation =
-                        json!({"sequence":stored["sequence"],"events":stored["events"]});
+                    // Preserve the full capture, including provider status and collection time.
+                    // Move it out temporarily instead of copying the entire event history.
+                    let observation = state["observations"][&observation_id].take();
+                    observations::validate_observation(&observation)?;
                     observations::capture_consumers(state, &observation_id, &observation);
+                    state["observations"][&observation_id] = observation;
                     state["operations"]
                         .get(&id)
                         .cloned()

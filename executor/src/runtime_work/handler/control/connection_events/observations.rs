@@ -3,6 +3,21 @@ use super::*;
 use futures_util::{stream, StreamExt};
 use wegent_protocol::connection_events::{canonical_json, event_identity, observation_identity};
 
+pub(super) fn validate_observation(observation: &Value) -> Result<(), AppIpcError> {
+    if !observation.is_object()
+        || !observation["source"].is_object()
+        || !observation["checkpoint"].is_object()
+        || !observation["events"].is_array()
+        || observation["sequence"].as_u64().is_none()
+    {
+        return Err(AppIpcError::new(
+            "control_storage_failed",
+            "Invalid observation source journal",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn has_captured_status(record: &Value) -> bool {
     // A pending timeout has no observation. A retry keeps its access error
     // until reauthorization. For event waits require the captured sequence.
@@ -228,17 +243,7 @@ impl RuntimeWorkRpcHandler {
             event_store::Scope::Row("observations", id),
             |state| Ok(state["observations"][id].clone()),
         )?;
-        if !observation.is_object()
-            || !observation["source"].is_object()
-            || !observation["checkpoint"].is_object()
-            || !observation["events"].is_array()
-            || observation["sequence"].as_u64().is_none()
-        {
-            return Err(AppIpcError::new(
-                "control_storage_failed",
-                "Invalid observation source journal",
-            ));
-        }
+        validate_observation(&observation)?;
         Ok(observation)
     }
 

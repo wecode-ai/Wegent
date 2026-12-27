@@ -1116,7 +1116,16 @@ impl RuntimeWorkRpcHandler {
         let mut workers = stream::iter(batch.by_task)
             .map(|(task, records)| async move {
                 let mut project_observations = false;
-                let blocked = std::cell::OnceCell::new();
+                // A Claude binding may read the session file. Reuse it only to
+                // defer this batch, never to authorize delivery after a reply.
+                let question = records
+                    .iter()
+                    .any(|(_, row)| local_ci_pending(row))
+                    .then(|| self.ci_question_snapshot(&task))
+                    .flatten();
+                let blocked = question
+                    .as_ref()
+                    .map(|link| (session::binding(link), ci::SubscriptionAccess::new(link)));
                 for (id, snapshot) in records {
                     // Keep the wakeup claimable. Only defer an intact, captured
                     // wait. The normal path handles stale or revoked sessions.
@@ -1124,10 +1133,10 @@ impl RuntimeWorkRpcHandler {
                         && snapshot["operation_id"].is_null()
                         && snapshot["ci_settlement_pending"] != true
                         && observations::has_captured_status(&snapshot)
-                        && blocked
-                            .get_or_init(|| self.ci_question_snapshot(&task))
-                            .as_ref()
-                            .is_some_and(|link| session::validate(&snapshot, link).is_ok())
+                        && blocked.as_ref().is_some_and(|(binding, access)| {
+                            matches!(binding, Ok(current) if *current == snapshot["session"])
+                                && access.can_read(&snapshot)
+                        })
                     {
                         self.mark_ci_projection_if_stale(
                             &task,
