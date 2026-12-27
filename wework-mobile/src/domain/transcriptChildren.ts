@@ -19,6 +19,7 @@ interface Child {
   turnId: string
   block: ProcessingBlock
   agent?: string
+  embedded?: boolean
 }
 export interface PendingChildren {
   links: BTree<string, Child[]>
@@ -32,21 +33,36 @@ function key(session: number | undefined, id: string) {
 export function pendingChildren(turns: Turn[], later?: PendingChildren): PendingChildren {
   const page = new Map<string, Child[]>()
   let parents: BTree<string, string> = later?.parents ?? EmptyBTree
-  for (const turn of turns) {
-    if (!turn.id) continue
-    for (const item of turn.items) {
-      if (item.type !== 'block') continue
-      const block = item.block
-      if (!block.parentToolUseId) continue
-      const parent = key(turn.sessionOffset, block.parentToolUseId)
-      const child: Child = { turnId: turn.id, block }
+  function index(
+    block: ProcessingBlock,
+    turnId: string,
+    session: number | undefined,
+    nestedParent?: string
+  ) {
+    const parentId = block.parentToolUseId ?? nestedParent
+    if (parentId && parentId !== block.id) {
+      const parent = key(session, parentId)
+      const child: Child = { turnId, block, embedded: nestedParent !== undefined }
       if (block.type === 'subagent') {
-        child.agent = key(turn.sessionOffset, block.id)
+        child.agent = key(session, block.id)
         parents = parents.with(child.agent, parent, true)
       }
       const children = page.get(parent)
       if (children) children.push(child)
       else page.set(parent, [child])
+    }
+    // A nested agent may own flat output on a different page. Its block
+    // already travels with its parent, so only index the ownership edge.
+    if (block.type === 'subagent' && block.children) {
+      for (const nested of block.children) {
+        if (nested.type === 'subagent') index(nested, turnId, session, block.id)
+      }
+    }
+  }
+  for (const turn of turns) {
+    if (!turn.id) continue
+    for (const item of turn.items) {
+      if (item.type === 'block') index(item.block, turn.id, turn.sessionOffset)
     }
   }
   let links: BTree<string, Child[]> = later?.links ?? EmptyBTree
@@ -64,13 +80,13 @@ export function advanceChildHistory(
   refreshed: TranscriptEdges['latest']
 ) {
   const { olderChildren, latestChildren } = previous
-  if (!latestChildren?.links.size) return olderChildren
   const moved = new Set<string>()
+  if (!latestChildren?.links.size) return { olderChildren, moved }
   for (const id of previous.latest.keys()) {
     if (id === firstId) break
     if (id && !refreshed.has(id)) moved.add(id)
   }
-  if (!moved.size) return olderChildren
+  if (!moved.size) return { olderChildren, moved }
   let links: BTree<string, Child[]> = olderChildren?.links ?? EmptyBTree
   let parents: BTree<string, string> = olderChildren?.parents ?? EmptyBTree
   for (const [parent, children] of latestChildren.links.entries()) {
@@ -82,7 +98,7 @@ export function advanceChildHistory(
     if (prefix.length)
       links = links.with(parent, appendHistory(links.get(parent) ?? [], prefix), true)
   }
-  return { links, parents }
+  return { olderChildren: { links, parents }, moved }
 }
 
 // Follow only reachable owners. Set iteration visits newly discovered
@@ -98,7 +114,7 @@ function linkedBlocks(
       for (const link of source?.links.get(owner) ?? []) {
         if (superseded.has(link.turnId)) continue
         if (link.agent) owners.add(link.agent)
-        blocks.push(link.block)
+        if (!link.embedded) blocks.push(link.block)
       }
     }
   }
@@ -183,6 +199,7 @@ export function refreshRetainedParent(
   row: ChatMessage,
   updates: NonNullable<ReturnType<typeof parentUpdates>>,
   page: TranscriptEdges,
+  preserved: ReadonlySet<string> | undefined,
   superseded: ReadonlySet<string>
 ) {
   const slots = updates.targets.get(row)
@@ -201,7 +218,14 @@ export function refreshRetainedParent(
       const remove = new Set<string>()
       for (const source of sources) {
         for (const link of source?.links.get(parent) ?? []) {
-          if (page.latest.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
+          // Native rollback removes the turn itself, without a supersession
+          // marker. Only links in the verified prefix precede this snapshot.
+          if (
+            page.latest.has(link.turnId) ||
+            superseded.has(link.turnId) ||
+            (preserved && !preserved.has(link.turnId))
+          )
+            remove.add(link.block.id)
         }
       }
       const children = reconcileChildren(agent.children, child => {

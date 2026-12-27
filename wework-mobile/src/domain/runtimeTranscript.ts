@@ -160,7 +160,11 @@ function restorePrefix(
     const item = known.items[index]!
     if (item.type === 'assistant_text' && !visible(turnId, item.id)) continue
     if (item.type === 'block') {
-      if (item.block.parentToolUseId) prefixChildren.push(item)
+      if (
+        item.block.parentToolUseId ||
+        (item.block.type === 'subagent' && item.block.children?.length)
+      )
+        prefixChildren.push(item)
       else if (item.block.type === 'text' && !visible(turnId, item.block.id)) continue
     }
     prefix.push(item)
@@ -188,6 +192,8 @@ export function latestTranscriptPage(
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
   let olderChildren = previous?.olderChildren
+  let preserved: ReadonlySet<string> | undefined =
+    native && !page.beforeCursor && !page.hasMoreBefore ? new Set<string>() : undefined
   let verifiedOverlap = false
   let gap: 'new-turn' | 'missing-items' | undefined
   if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
@@ -197,7 +203,9 @@ export function latestTranscriptPage(
     if (!joined) gap = known ? 'missing-items' : 'new-turn'
     else {
       verifiedOverlap = true
-      olderChildren = advanceChildHistory(previous, first.id, latest)
+      const advanced = advanceChildHistory(previous, first.id, latest)
+      olderChildren = advanced.olderChildren
+      preserved = advanced.moved
       if (joined !== first) {
         first = joined
         latest = new Map(latest).set(joined.id, joined)
@@ -216,7 +224,7 @@ export function latestTranscriptPage(
     latestChildren,
     olderChildren,
   }
-  return { page, first, gap, edges, verifiedOverlap }
+  return { page, first, gap, edges, verifiedOverlap, preserved }
 }
 
 // An older page can end inside the first loaded turn. Join native items before

@@ -1976,6 +1976,76 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       }
     })
 
+    it('refreshes mixed embedded and flat children without losing the new output', async () => {
+      const inner = {
+        ...owner.block,
+        id: 'inner',
+        agent_thread_id: 'inner-thread',
+      }
+      const middle = {
+        ...owner,
+        id: 'middle',
+        position: 3,
+        block: {
+          ...owner.block,
+          id: 'middle',
+          agent_thread_id: 'middle-thread',
+          parent_tool_use_id: 'worker',
+          children: [inner],
+        },
+      }
+      const start = turn('A', 2, owner)
+      const tail = (value?: string) => {
+        const page = turn('C', 5)
+        page.items.push(output('direct', 6, value ?? 'unchanged'))
+        if (value) {
+          const item = output('nested', 7, value)
+          item.block.parent_tool_use_id = 'inner'
+          page.items.push(item)
+        }
+        return page
+      }
+      const current = () =>
+        collectMobileSubagents(state.messages).find(agent => agent.id === 'inner')?.children
+      read([{ ...start, items: [...start.items, middle] }, tail('initial')], 'before-A')
+      await load()
+      expect(current()).toMatchObject([{ id: 'nested', content: 'initial' }])
+      for (const value of ['changed', undefined, 'restored', undefined]) {
+        read([tail(value)], 'before-C')
+        await act(async () => {
+          await state.reloadTranscript(first, value ? 'refresh' : 'reconnect')
+        })
+        expect(current()).toMatchObject(value ? [{ id: 'nested', content: value }] : [])
+      }
+    })
+
+    it.each([false, true])(
+      'drops a rolled-back child turn without a supersession marker (paged=%s)',
+      async paged => {
+        const a = turn('A', 2, owner)
+        const m = turn('M', 3)
+        const b = turn('B', 5, output('draft', 4))
+        const d = turn('D', 6)
+        const latest = (end: typeof b) =>
+          read(paged ? [m, end] : [a, m, end], paged ? 'before-M' : null)
+        latest(b)
+        await load()
+        if (paged) {
+          read([a], null)
+          await act(() => state.loadMoreMessagesBefore())
+        }
+        expect(children()).toEqual(['draft'])
+        for (let i = 0; i < 2; i++) {
+          latest(d)
+          await act(async () => {
+            await state.reloadTranscript(first, 'reconnect')
+          })
+          expect(state.messages.map(row => row.content)).toEqual(['A', 'M', 'D'])
+          expect(children()).toEqual([])
+        }
+      }
+    )
+
     it('keeps local output before a later child-only page through reconnects', async () => {
       const childOnly = (value: string) => ({
         ...turn('C', 6),

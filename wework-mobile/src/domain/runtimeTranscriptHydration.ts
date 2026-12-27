@@ -158,7 +158,8 @@ export function hydrateRuntimeTranscript(
         prompts.set(message.id, message)
     }
     if (!keep(message, index, turn)) return
-    if (updates) message = refreshRetainedParent(message, updates, latest.edges, superseded)
+    if (updates)
+      message = refreshRetainedParent(message, updates, latest.edges, latest.preserved, superseded)
     retained.push(message)
   })
   // Local sends can already have receipts before the first successful page.
