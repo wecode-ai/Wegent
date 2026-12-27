@@ -56,6 +56,13 @@ function previewAddress(address: RuntimeTaskAddress, confirmedThread?: string | 
   return threadId && threadId !== address.threadId ? { ...address, threadId } : address
 }
 
+function predatesPruning(entry: ConversationSnapshot, page: RuntimeTranscriptResponse) {
+  const through = entry.edges?.historyPrunedThrough
+  return (
+    through != null && (page.historyPrunedThrough == null || page.historyPrunedThrough < through)
+  )
+}
+
 function accessDenied(cause: unknown) {
   if (!cause || typeof cause !== 'object') return false
   const { status, code } = cause as { status?: number; code?: string }
@@ -596,6 +603,7 @@ export function useMobileTranscript(
           if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
           if (requestedThread !== entry.threadId && transcript.threadId !== entry.threadId)
             return null
+          if (predatesPruning(entry, transcript)) return null
           receive?.(transcript)
           entry.clearRefreshFailure = undefined
           const previousThread = entry.threadId ?? runtimeAddressThreadId(address)
@@ -738,6 +746,7 @@ export function useMobileTranscript(
           if (!isCurrentPage()) return
           if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
             return
+          if (predatesPruning(entry, transcript)) return
           receive?.(transcript)
           entry.clearOlderFailure = undefined
           const superseded = entry.supersededTurnIds

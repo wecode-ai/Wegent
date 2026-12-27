@@ -116,7 +116,13 @@ export function hydrateRuntimeTranscript(
     firstOverlap = previous.length
   }
   const disjoint = firstOverlap < 0 || latest.gap !== undefined
-  const resetPagination = loaded && disjoint
+  // Pruning can leave both the active thread and its first cursor unchanged.
+  // Session offsets do not tell us which closed sessions still exist.
+  const pruned =
+    edges !== undefined &&
+    transcript.historyPrunedThrough != null &&
+    transcript.historyPrunedThrough !== edges.historyPrunedThrough
+  const resetPagination = loaded && (disjoint || pruned)
   const disjointRecovery = recovering && disjoint
   const snapshotTurns = new Set<string>()
   const questions = new Set<string>()

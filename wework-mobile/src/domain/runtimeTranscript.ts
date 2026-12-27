@@ -26,6 +26,7 @@ import {
 } from './transcriptChildren'
 
 export interface TranscriptEdges {
+  historyPrunedThrough?: number | null
   oldest?: Turn
   latest: ReadonlyMap<string | null, Turn>
   latestChildren?: PendingChildren
@@ -194,6 +195,10 @@ export function projectMobileRuntimeTranscript(
 ): RuntimeTranscriptResponse {
   if (!Array.isArray(response.turns)) {
     throw new Error('Runtime transcript response is missing canonical turns')
+  }
+  const { historyPrunedThrough } = response
+  if (historyPrunedThrough != null && !Number.isSafeInteger(historyPrunedThrough)) {
+    throw new Error('Invalid assistant history watermark')
   }
   const page = projectRuntimePaneTranscript(response)
   const superseded = new Set(page.supersededTurnIds)
@@ -427,6 +432,7 @@ export function latestTranscriptPage(
   }
   const oldest = previous?.oldest
   const edges: TranscriptEdges = {
+    historyPrunedThrough: page.historyPrunedThrough,
     latest,
     oldest: sameTurn(oldest, first) ? first : oldest,
     latestChildren,
@@ -518,6 +524,8 @@ export function olderTranscriptPage(
   const inLatest = split && sameTurn(previous?.latest.get(last.id), last)
   const edges: TranscriptEdges = {
     ...previous,
+    // A valid older cursor also proves that all more recent sessions survived.
+    historyPrunedThrough: page.historyPrunedThrough,
     oldest: turns[0] ?? current,
     latest: previous?.latest ?? new Map(),
     olderChildren: pendingChildren(inLatest ? turns.slice(0, -1) : turns, previous?.olderChildren),

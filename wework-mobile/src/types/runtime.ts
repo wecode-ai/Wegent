@@ -191,6 +191,7 @@ export interface RuntimeTranscriptResponse {
   running?: boolean
   messages: RuntimeTranscriptMessage[]
   supersededTurnIds?: string[]
+  historyPrunedThrough?: number | null
   hasMoreBefore?: boolean
   beforeCursor?: string | null
 }

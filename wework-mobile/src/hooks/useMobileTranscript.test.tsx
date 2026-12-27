@@ -3716,6 +3716,91 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     ])
   })
 
+  it('retires stale pages and disk previews when assistant history expires behind the same cursor', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'assistant-preview-'))
+    disk.directory = folder + '/'
+    const cache = new RuntimeSessionCache(null, new MobileRuntimeCache('https://example.test', 1))
+    const target = { ...first, threadId: 'current', runtime: 'codex' }
+    const history = (
+      content: string,
+      sessionOffset: number,
+      beforeCursor: string | null,
+      historyPrunedThrough: number | null
+    ) =>
+      projectMobileRuntimeTranscript({
+        ...page('', beforeCursor),
+        threadId: target.threadId,
+        hasMoreBefore: !!beforeCursor,
+        historyPrunedThrough,
+        running: false,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'completed',
+            sessionOffset,
+            items: [{ id: 'text', type: 'assistant_text', content }],
+          },
+        ],
+      })
+    const saved = async () => (await cache.preview(target)!.read()).map(row => row.content)
+    const refresh = (through: number | null) =>
+      act(async () => {
+        getTranscript.mockResolvedValueOnce(history('current', 0, 'middle', through))
+        await state.reloadTranscript(target, 'reconnect')
+      })
+    try {
+      await act(() => renderer.update(<Harness cache={cache} />))
+      await open(target)
+      await refresh(null)
+      getTranscript.mockResolvedValueOnce(history('middle', -1, 'first', null))
+      await act(() => state.loadMoreMessagesBefore())
+      getTranscript.mockResolvedValueOnce(history('first', -2, 'more', null))
+      await act(() => state.loadMoreMessagesBefore())
+      await refresh(null)
+      expect(await saved()).toEqual(['first', 'middle', 'current'])
+
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let older!: Promise<void>
+      await act(() => {
+        older = state.loadMoreMessagesBefore()
+      })
+      await refresh(10)
+      await act(async () => {
+        pending.resolve(history('late', -3, null, null))
+        await older
+      })
+      expect(state.messages.map(row => row.content)).toEqual(['current'])
+      expect(await saved()).toEqual(['current'])
+      expect(state.beforeCursor).toBe('middle')
+
+      getTranscript.mockResolvedValueOnce(history('middle', -1, null, 10))
+      await act(() => state.loadMoreMessagesBefore())
+      await refresh(10)
+      expect(await saved()).toEqual(['middle', 'current'])
+      await act(() =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.output_text.delta',
+            payload: { subtaskId: 'live', data: { itemId: 'answer', delta: 'writing' } },
+          },
+        })
+      )
+      getTranscript.mockResolvedValueOnce({ ...history('current', 0, null, 20), running: true })
+      await act(async () => {
+        await state.reloadTranscript(target)
+      })
+      expect(state.messages.map(row => row.content)).toEqual(['current', 'writing'])
+      expect(await saved()).toEqual(['current'])
+      expect(state.beforeCursor).toBeNull()
+    } finally {
+      disk.directory = ''
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
   it('keeps a reused turn separate through native rotation, refresh and older pages', async () => {
     const history = (content: string, threadId: string, sessionOffset = 0) => {
       const active = threadId === 'b' && sessionOffset === 0
