@@ -1,11 +1,11 @@
-import { memo, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createCollaborationTranslator } from '../i18n'
 import { PanelFeedback, usePanelData } from '../platform/usePanelData'
 import { ArrowRight, FileJson, MessageSquarePlus, SquareTerminal, Sparkles } from 'lucide-react'
 import { Button } from '../markdown/Button'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { Textarea } from '../controls/Textarea'
-import { SelectField } from '../controls/SelectField'
+import { ModelReferenceField } from '../controls/ModelReferenceField'
 import {
   requireValue,
   type Binding,
@@ -27,8 +27,6 @@ import {
 import { failure } from './report'
 import { Steps } from './RunDetails'
 
-const ModelPicker = memo(SelectField<string>)
-
 interface Props {
   busy: boolean
   setBusy(value: boolean): void
@@ -42,10 +40,7 @@ interface Props {
 export function ProgramStudio({ editor, device, zh, busy, setBusy, review, close }: Props) {
   const catalog = usePanelData(device.developmentModels ?? device.models)
   const models = catalog.data ?? []
-  const modelOptions = useMemo(
-    () => catalog.data?.map(({ id, label }) => ({ value: id, label })) ?? [],
-    [catalog.data]
-  )
+
   const [source, setSource] = useState(() => splitDefinition(editor.binding.definition))
   const [suggested, setSuggested] = useState<SourceCode & { changes: string[] }>()
   const [unparsed, setUnparsed] = useState('')
@@ -194,9 +189,8 @@ export function ProgramStudio({ editor, device, zh, busy, setBusy, review, close
               }
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <ModelPicker
-                density="compact"
-                appearance="plain"
+              <ModelReferenceField
+                locale={zh ? 'zh-CN' : 'en'}
                 className="max-w-full sm:w-60"
                 testId="integration-developer-model"
                 value={modelId}
@@ -204,7 +198,7 @@ export function ProgramStudio({ editor, device, zh, busy, setBusy, review, close
                 disabled={locked}
                 accessibleLabel={zh ? '开发模型' : 'Development model'}
                 placeholder={zh ? '选择开发模型' : 'Choose development model'}
-                options={modelOptions}
+                options={models}
               />
               <Button
                 size="sm"
