@@ -4,7 +4,7 @@ import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
 import { generatedImagesFromBlocks, projectAssistantTimeline } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
-import { createPreviewOverlay } from './transcriptRows'
+import { createPreviewOverlay, messageOrder } from './transcriptRows'
 import type { Attachment, ChatMessage } from '@/types/runtime'
 
 const attachment: Attachment = {
@@ -47,7 +47,8 @@ describe('chatReducer', () => {
           },
         },
       }
-      const receipt = chatReducer(appliedFirst ? stream(initial, applied) : initial, {
+      const beforeReceipt = appliedFirst ? stream(initial, applied) : initial
+      const receipt = chatReducer(beforeReceipt, {
         type: 'follow-up',
         message: {
           id: 'g',
@@ -61,6 +62,10 @@ describe('chatReducer', () => {
           attachments: [attachment],
         },
       })
+      if (appliedFirst) {
+        expect(messageOrder(receipt)).toBe(messageOrder(beforeReceipt))
+        expect(beforeReceipt[1]?.attachments).toBeUndefined()
+      }
       expect(receipt[2]?.blocks?.[0]).toMatchObject({
         toolName: 'conversation_guidance',
         status: appliedFirst ? 'done' : 'streaming',
@@ -267,8 +272,12 @@ describe('chatReducer', () => {
     expect(merged[0].attachments).toEqual([updated])
     const removed = chatReducer(merged, {
       type: 'merge-latest',
-      messages: [{ id: 'user', role: 'user', content: 'Inspect', attachments: [] }],
+      messages: [
+        { id: 'user', role: 'user', subtaskId: 'turn', content: 'Inspect', attachments: [] },
+      ],
     })
+    expect(removed[0].subtaskId).toBe('turn')
+    expect(chatReducer(removed, { type: 'follow-up', message: original[0] })).toBe(removed)
     const prepended = chatReducer(removed, {
       type: 'prepend',
       messages: [{ id: 'user', role: 'user', content: 'Inspect', attachments: [attachment] }],

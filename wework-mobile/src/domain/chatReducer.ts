@@ -54,6 +54,7 @@ import {
   acceptsChildCreation,
   acceptsNativeBlockEvent,
   bindStreamUser,
+  completeReceiptAttachments,
   reconcileRetryOutput,
   withdrawOutput,
   streamOutputChunk,
@@ -134,6 +135,10 @@ export function chatReducer(
   action: ChatAction,
   settledInputs?: ReadonlyMap<string, MobileInputSettlement>
 ): ChatMessage[] {
+  if (action.type === 'follow-up' && !action.correction && action.message.attachments?.length) {
+    const enriched = completeReceiptAttachments(state, action.message)
+    if (enriched !== state) return enriched
+  }
   if (
     (action.type === 'stream' && action.event.name === 'response.guidance.applied') ||
     (action.type === 'follow-up' && action.message.runtimeGuidance && !action.correction)

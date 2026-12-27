@@ -125,6 +125,30 @@ function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: number, 
   )
 }
 
+// The native reply can arrive before a queued prompt has a row of its own.
+function confirmedDelivery(
+  messages: ChatMessage[],
+  id: string,
+  guidance: boolean,
+  subtaskId?: string
+) {
+  const users = userMessageIndices.get(messages)
+  const position = users?.position(id)
+  if (position !== undefined) {
+    const row = messages[position]
+    if (row?.role !== 'user' || row.id !== id || Boolean(row.runtimeGuidance) !== guidance) return
+    if (!guidance) return row.subtaskId || row.turnId ? row : undefined
+    if (row.status !== 'completed' || !row.subtaskId || (subtaskId && row.subtaskId !== subtaskId))
+      return
+    return row
+  }
+  if (guidance) return
+  const reply = users?.reply(id)
+  const row = reply === undefined ? undefined : messages[reply]
+  if (row?.role === 'assistant' && row.runtimeClientUserMessageId === id && row.subtaskId)
+    return row
+}
+
 // Native turn and item IDs can start over in each segment. The old timeline
 // must stop owning live updates before the first event of the new segment.
 function closeSegment(entry: ConversationSnapshot, previous: string, identity: SegmentEvent) {
@@ -537,6 +561,15 @@ export function useMobileTranscript(
       return action => {
         if (!owner) return false
         const current = entries.current.get(key)
+        if (action.type === 'confirm-delivery') {
+          const { id, guidance, subtaskId, attachments } = action
+          if (!current || !acceptsReceipt(current, owner, guidance ? undefined : id)) return false
+          const applied = confirmedDelivery(current.messages, id, guidance, subtaskId)
+          if (!applied) return false
+          if (guidance && attachments?.length && !applied.attachments?.length)
+            dispatchToAddress(address, { type: 'follow-up', message: { ...applied, attachments } })
+          return true
+        }
         const followUp =
           action.type === 'follow-up' && !action.correction && !action.message.runtimeGuidance
             ? action.message
@@ -556,25 +589,6 @@ export function useMobileTranscript(
               )
           }
           return false
-        }
-        if (action.type === 'guidance-disconnected') {
-          // Only the original owner's applied steer can replace a lost HTTP receipt.
-          if (!current) return false
-          const { id, subtaskId, attachments } = action
-          const index = userMessageIndices.get(current.messages)?.position(id)
-          const applied = index === undefined ? undefined : current.messages[index]
-          if (
-            applied?.role !== 'user' ||
-            applied.id !== id ||
-            !applied.runtimeGuidance ||
-            applied.status !== 'completed' ||
-            !applied.subtaskId ||
-            (subtaskId && applied.subtaskId !== subtaskId)
-          )
-            return false
-          if (!attachments?.length || applied.attachments?.length) return true
-          dispatchToAddress(address, { type: 'follow-up', message: { ...applied, attachments } })
-          return true
         }
         dispatchToAddress(address, action)
         return true

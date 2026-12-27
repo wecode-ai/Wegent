@@ -55,13 +55,7 @@ export function projectMobileGuidance(
 ): ChatMessage[] {
   const index = userMessageIndices.get(messages)?.position(incoming.id) ?? messages.length
   const existing = messages[index]
-  // Delivery can win the race with HTTP. A late receipt may only supply attachments.
-  if (existing && (!existing.runtimeGuidance || existing.status === 'completed')) {
-    if (existing.attachments?.length || !incoming.attachments?.length) return messages
-    const next = messages.slice()
-    next[index] = { ...existing, attachments: incoming.attachments }
-    return applyActivityDelta(messages, next, 0)
-  }
+  if (existing && (!existing.runtimeGuidance || existing.status === 'completed')) return messages
   const user = { ...existing, ...incoming, content: existing?.content || incoming.content }
   const next = messages.slice()
   next[index] = user

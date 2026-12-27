@@ -315,7 +315,7 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
   })
 
-  async function startAsyncAnswer() {
+  async function startAsyncAnswer(running = false) {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
     const item = state.conversations[0]!
@@ -328,7 +328,7 @@ describe('creating a conversation on the only computer', () => {
     }
     const initial = {
       taskId: 'task',
-      running: false,
+      running,
       messages: [
         {
           id: 'assistant',
@@ -349,20 +349,79 @@ describe('creating a conversation on the only computer', () => {
     }
     mocks.transcript.mockResolvedValue(initial)
     await act(() => state.openConversation(item))
+    if (running) {
+      await act(() =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](item.address, {
+          name: 'response.created',
+          payload: { ...item.address, subtaskId: 'turn' },
+        })
+      )
+    }
     const response = {
       requestId: 0,
       interactionScope: 'turn',
       answers: { choice: { answers: ['One'] } },
     }
     const reply = deferred<{ accepted: true }>()
-    mocks.sendMessage.mockReturnValueOnce(reply.promise)
+    const transport = running ? mocks.guideTask : mocks.sendMessage
+    transport.mockReturnValueOnce(reply.promise)
     let pending!: Promise<boolean>
     await act(() => {
       pending = state.respondToUserInput(response)
     })
-    expect(mocks.sendMessage.mock.lastCall?.[1]).toBe('One')
-    return { item, initial, response, reply, pending }
+    expect(transport.mock.lastCall?.[1]).toBe('One')
+    return { item, initial, response, reply, pending, transport }
   }
+
+  it.each([
+    { running: false, match: true },
+    { running: true, match: true },
+    { running: false, match: false },
+    { running: true, match: false },
+  ])(
+    'requires the matching native async answer before settling a lost HTTP receipt %j',
+    async ({ running, match }) => {
+      const { item, response, reply, pending, transport } = await startAsyncAnswer(running)
+      const id = transport.mock.lastCall![2]
+      const payload = { ...item.address, subtaskId: running && match ? 'turn' : 'new-turn' }
+      const event = running
+        ? {
+            name: 'response.guidance.applied',
+            payload: { ...payload, data: { clientGuidanceId: id, message: 'One' } },
+          }
+        : {
+            name: 'response.created',
+            payload: { ...payload, clientUserMessageId: match ? id : 'other' },
+          }
+      try {
+        await act(() => {
+          mocks.lifecycleSubscribe.mock.lastCall![0](item.address, event)
+          mocks.conversationSubscribe.mock.lastCall![1](event)
+        })
+        await act(async () => {
+          reply.reject(new TypeError('Network request failed'))
+          if (match) expect(await pending).toBe(true)
+          else await expect(pending).rejects.toThrow('Network request failed')
+        })
+        expect(transport).toHaveBeenCalledOnce()
+        if (!match) {
+          expect(state.messages[0]?.blocks?.[0]).not.toHaveProperty('renderPayload.response')
+          return
+        }
+        expect(state.messages[0]?.blocks?.[0]).toMatchObject({
+          status: 'done',
+          renderPayload: { response },
+        })
+        expect(state.messages.filter(row => row.role === 'user')).toMatchObject([
+          { id, content: 'One', status: 'completed' },
+        ])
+        await expect(state.respondToUserInput(response)).rejects.toThrow('不再等待')
+        expect(transport).toHaveBeenCalledOnce()
+      } finally {
+        reply.resolve({ accepted: true })
+      }
+    }
+  )
 
   it('does not settle a new question or start a turn with an answer accepted after revocation', async () => {
     const { response, reply, pending } = await startAsyncAnswer()
@@ -480,7 +539,7 @@ describe('creating a conversation on the only computer', () => {
     ])
   })
 
-  it('places each queued prompt before its early reply when history refresh fails', async () => {
+  it.each([false, true])('orders queued prompts before replies (disconnect=%s)', async lost => {
     const { actions, address } = await openRunning()
     const emit = (name: string, subtaskId: string, data: Record<string, unknown>) => {
       const { taskId, deviceId } = address
@@ -518,7 +577,10 @@ describe('creating a conversation on the only computer', () => {
         expect(state.failures).toMatchObject([{ error: 'offline-' + turn }])
         const before = state.messages
         expect(before.at(-1)).toMatchObject({ content: answer, status: 'completed' })
-        await act(async () => receipt.resolve({ accepted: true }))
+        await act(async () => {
+          if (lost) receipt.reject(new TypeError('Network request failed'))
+          else receipt.resolve({ accepted: true })
+        })
         expect(state.messages.slice(-2)).toMatchObject([
           { role: 'user', id: client, turnId: turn, subtaskId: turn },
           { role: 'assistant', subtaskId: turn, content: answer, status: 'completed' },
@@ -534,6 +596,8 @@ describe('creating a conversation on the only computer', () => {
       ])
       expect(state.messages[1]?.attachments).toEqual([attachment])
       expect(actions.queue!.getSnapshot()).toEqual([])
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+      expect(state.running).toBe(false)
     } finally {
       await act(async () => {
         first.resolve({ accepted: true })
@@ -655,8 +719,18 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })
 
-  it.each(['direct', 'queued', 'other id', 'other turn', 'reopened', 'rejected', 'denied'])(
-    'settles guidance only on a matching applied event and a lost HTTP receipt (%s)',
+  it.each([
+    'direct',
+    'queued',
+    'other id',
+    'other turn',
+    'reopened',
+    'rejected',
+    'denied',
+    'late accepted',
+    'late unrelated',
+  ])(
+    'retains only matching applied guidance across a lost or late HTTP receipt (%s)',
     async scenario => {
       const { actions, address, complete } = await openRunning()
       const queue = actions.queue!
@@ -675,6 +749,7 @@ describe('creating a conversation on the only computer', () => {
       const id = 'client-guidance'
       mocks.randomUUID.mockReturnValueOnce(id)
       const direct = scenario === 'direct'
+      const late = scenario === 'late accepted' || scenario === 'late unrelated'
       if (!direct) await actions.submit('queue', 'now', files)
       const sent = direct
         ? actions.submit('guide', 'now', files)
@@ -688,7 +763,8 @@ describe('creating a conversation on the only computer', () => {
           await denyOnReconnect()
           await act(() => state.openConversation(item))
         }
-        const clientGuidanceId = scenario === 'other id' ? 'another' : id
+        const clientGuidanceId =
+          scenario === 'other id' || scenario === 'late unrelated' ? 'another' : id
         const subtaskId = scenario === 'other turn' ? 'another' : 'request'
         await act(() =>
           mocks.conversationSubscribe.mock.lastCall![1]({
@@ -704,14 +780,28 @@ describe('creating a conversation on the only computer', () => {
           { id: clientGuidanceId, subtaskId, runtimeGuidance: true, status: 'completed' },
           { role: 'assistant', blocks: [{ status: 'done' }] },
         ])
+        if (late) {
+          mocks.transcript.mockRejectedValueOnce(new Error('offline'))
+          const event = { name: 'response.completed', payload }
+          await act(async () => {
+            mocks.lifecycleSubscribe.mock.lastCall![0](address, event)
+            mocks.conversationSubscribe.mock.lastCall![1](event)
+          })
+          expect(state.running).toBe(false)
+        }
         await act(async () => {
-          if (scenario === 'rejected') receipt.resolve({ accepted: false })
+          if (late) receipt.resolve({ accepted: true })
+          else if (scenario === 'rejected') receipt.resolve({ accepted: false })
           else if (scenario === 'denied') receipt.reject(new RuntimeApiError('denied', 403))
           else receipt.reject(new TypeError('Network request failed'))
           const status = await sent
           if (direct) expect(status).toBe('已发送引导')
         })
-        if (direct || scenario === 'queued') {
+        if (scenario === 'late unrelated') {
+          expect(queue.getSnapshot()).toEqual([])
+          expect(state.messages).toMatchObject([{ id: 'another' }, { role: 'assistant' }])
+          expect(state.messages[0]?.attachments).toBeUndefined()
+        } else if (direct || scenario === 'queued' || late) {
           expect(queue.getSnapshot()).toEqual([])
           expect(state.messages).toMatchObject([
             { id, subtaskId: 'request', status: 'completed', attachments: files },
@@ -725,7 +815,8 @@ describe('creating a conversation on the only computer', () => {
         receipt.resolve({ accepted: true })
         await sent
       }
-      await act(complete)
+      if (late) expect(state.running).toBe(false)
+      else await act(complete)
       expect(mocks.guideTask).toHaveBeenCalledOnce()
       expect(mocks.sendMessage).not.toHaveBeenCalled()
     }
@@ -829,6 +920,81 @@ describe('creating a conversation on the only computer', () => {
     })
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
   })
+
+  it.each(['live', 'other', 'rejected', 'reopened', 'history'])(
+    'accepts an interrupted send only with confirmation from its original conversation (%s)',
+    async source => {
+      const { actions, address } = await openRunning()
+      const receipt = deferred<{ accepted: boolean; error?: string }>()
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      const sent = actions.submit('interrupt', 'replace', [attachment])
+      try {
+        expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(
+          address,
+          'replace',
+          expect.any(String),
+          expect.anything(),
+          { attachmentIds: [42], interrupt: true }
+        )
+        const id = mocks.sendMessage.mock.lastCall![2]
+        const clientUserMessageId = source === 'other' ? 'unrelated' : id
+        const subtaskId = 'replacement'
+        if (source === 'reopened') {
+          const item = state.conversations[0]!
+          await denyOnReconnect()
+          await act(() => state.openConversation(item))
+        }
+        if (source === 'history') {
+          mocks.transcript.mockResolvedValueOnce({
+            taskId: address.taskId,
+            running: true,
+            messages: [
+              { id: 'native', clientUserMessageId, role: 'user', content: 'replace', subtaskId },
+              { id: 'reply', role: 'assistant', content: 'Reply', subtaskId, status: 'streaming' },
+            ],
+          })
+          await act(async () => {
+            mocks.conversationSubscribe.mock.lastCall![2]()
+          })
+        } else {
+          const emit = (name: string, data: Record<string, unknown>) => {
+            const event = { name, payload: { ...address, clientUserMessageId, subtaskId, data } }
+            mocks.lifecycleSubscribe.mock.lastCall![0](address, event)
+            mocks.conversationSubscribe.mock.lastCall![1](event)
+          }
+          await act(() => {
+            emit('response.created', {})
+            emit('response.output_text.delta', {
+              item_id: 'reply',
+              delta: 'Reply',
+              item_offset_chars: 0,
+            })
+          })
+        }
+        expect(state.messages.at(-1)?.content).toBe('Reply')
+        const accepted = source === 'live' || source === 'history'
+        await act(async () => {
+          if (source === 'rejected') receipt.resolve({ accepted: false, error: 'Rejected' })
+          else receipt.reject(new TypeError('Network request failed'))
+          if (accepted) await expect(sent).resolves.toBe('已打断并发送')
+          else
+            await expect(sent).rejects.toThrow(
+              source === 'rejected' ? 'Rejected' : 'Network request failed'
+            )
+        })
+        expect(state.running).toBe(true)
+        expect(mocks.sendMessage).toHaveBeenCalledOnce()
+        if (accepted) {
+          expect(state.messages).toMatchObject([
+            { role: 'user', id, content: 'replace', subtaskId, attachments: [attachment] },
+            { role: 'assistant', content: 'Reply', subtaskId, status: 'streaming' },
+          ])
+        } else expect(state.messages).toMatchObject([{ role: 'assistant', content: 'Reply' }])
+      } finally {
+        receipt.resolve({ accepted: true })
+      }
+    }
+  )
 
   it('keeps the failed interrupt status with its original queue item', async () => {
     const { actions } = await openRunning()

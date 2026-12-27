@@ -339,9 +339,12 @@ export function useMobileRuntime(
     currentAddress: currentAddressRef,
     readMessages,
     captureReceipt,
-    isRunning: address => {
+    readTurn: address => {
       const key = runtimeTaskKey(address)
-      return lifecycle.isRunning(key, tasks.get(key)?.task)
+      return {
+        running: lifecycle.isRunning(key, tasks.get(key)?.task),
+        subtaskId: lifecycle.activeSubtaskId(address),
+      }
     },
     modelSelection,
     captureTurnStart: address => {

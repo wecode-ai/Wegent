@@ -59,6 +59,26 @@ function streamPositions(messages: ChatMessage[]) {
   return index
 }
 
+// A receipt can supply omitted attachments after history or a live steer won the race.
+// An explicit empty array is authoritative. The turn and visible blocks do not change.
+export function completeReceiptAttachments(state: ChatMessage[], receipt: ChatMessage) {
+  const index = userMessageIndex(state).position(receipt.id)
+  if (index === undefined) return state
+  const row = state[index]!
+  if (
+    row.attachments !== undefined ||
+    Boolean(row.runtimeGuidance) !== Boolean(receipt.runtimeGuidance) ||
+    (row.runtimeGuidance ? row.status !== 'completed' : !row.subtaskId && !row.turnId)
+  )
+    return state
+  const next = replaceStreamRow(state, index, withUploadPreviews(receipt, row))
+  const previous = positions.get(state)
+  if (previous) positions.set(next, previous)
+  retainSubagentRows(state, next, index)
+  retainPendingMobileUserInput(state, next)
+  return applyActivityDelta(state, next, 0)
+}
+
 function positionBuilder() {
   const users = new Map<string, number>()
   const turns = new BTree<string, TurnSlots>()

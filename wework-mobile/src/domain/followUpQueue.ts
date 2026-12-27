@@ -87,7 +87,13 @@ export class FollowUpRegistry {
 
 type Receipt =
   | ChatAction
-  | ({ type: 'guidance-disconnected' } & Pick<ChatMessage, 'id' | 'subtaskId' | 'attachments'>)
+  | {
+      type: 'confirm-delivery'
+      id: string
+      guidance: boolean
+      subtaskId?: string
+      attachments?: Attachment[]
+    }
 export type CaptureReceipt = (address: RuntimeTaskAddress) => (action: Receipt) => boolean
 export interface FollowUpHost {
   api: Pick<RuntimeApi, 'sendMessage' | 'guideTask'>
@@ -261,6 +267,16 @@ export class FollowUpQueue {
     const { api, lifecycle, publish, captureReceipt } = this.host
     const address = this.address
     const applyReceipt = captureReceipt(address)
+    const confirmed = (subtaskId?: string) =>
+      this.registry.active &&
+      !this.suspended &&
+      applyReceipt({
+        type: 'confirm-delivery',
+        id: message.id,
+        guidance: mode === 'guide',
+        subtaskId,
+        attachments: message.attachments,
+      })
     const attachmentIds = message.attachments?.map(file => file.id) ?? []
     const files = isPhoneLocalDeviceId(address.deviceId)
       ? { attachmentIds, localAttachments: message.attachments }
@@ -274,20 +290,20 @@ export class FollowUpQueue {
       try {
         result = await api.guideTask(address, message.content, message.id, files)
       } catch (cause) {
-        if (!isReceiptDisconnect(cause) || !this.registry.active || this.suspended) throw cause
-        const confirmed = applyReceipt({
-          type: 'guidance-disconnected',
-          id: message.id,
-          subtaskId: subtaskId ?? lifecycle.activeSubtaskId(address),
-          attachments: message.attachments,
-        })
-        if (!confirmed) throw cause
+        if (
+          !isReceiptDisconnect(cause) ||
+          !confirmed(subtaskId ?? lifecycle.activeSubtaskId(address))
+        )
+          throw cause
         return
       }
       if (result.accepted === false || result.success === false)
         throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
-      if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, subtaskId))
+      if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, subtaskId)) {
+        // A late receipt can enrich an applied steer, never open a pending turn.
+        if (attachmentIds.length) confirmed(subtaskId)
         return
+      }
       // Live events use the request subtask ID. The receipt identifies the native Codex turn.
       turnId = lifecycle.activeSubtaskId(address) ?? result.turnId ?? result.turn_id ?? undefined
     } else {
@@ -313,17 +329,21 @@ export class FollowUpQueue {
           ...(mode === 'interrupt' ? { interrupt: true } : {}),
           ...(correction ? { guidanceCorrection: correction } : {}),
         })
-        if (!result.accepted)
-          throw deliveryError(mode, result.error || '发送未被执行器接受', result.code)
-        if (this.revision === revision) this.revision++
+        if (!result?.accepted)
+          throw deliveryError(mode, result?.error || '发送未被执行器接受', result?.code)
       } catch (cause) {
         // A busy rejection confirms that another turn owns the task. Its terminal
         // event must still transition the lifecycle to idle and release this item.
         if (cause instanceof Error && busyRejection(mode, cause.message)) throw cause
-        if (this.revision === revision) this.busy = previous
-        if (lifecycle.sendRejected(transition) && transition.previousRunning !== true) publish()
-        throw cause
+        if (!isReceiptDisconnect(cause) || !confirmed()) {
+          if (lifecycle.sendRejected(transition)) {
+            if (this.revision === revision) this.busy = previous
+            if (transition.previousRunning !== true) publish()
+          }
+          throw cause
+        }
       }
+      if (this.revision === revision) this.revision++
     }
     if (!this.registry.active) return
     applyReceipt({

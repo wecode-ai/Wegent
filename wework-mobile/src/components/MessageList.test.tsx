@@ -583,7 +583,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
         messages: chat.messages,
         readMessages: chat.readMessages,
         captureReceipt: chat.captureReceipt,
-        isRunning: () => true,
+        readTurn: () => ({ running: true }),
         modelSelection: null,
         captureTurnStart: () => vi.fn(),
       })

@@ -14,6 +14,7 @@ import {
 } from '@/domain/requestUserInput'
 import { runtimeTranscriptKey } from '@/domain/runtimeTaskLifecycle'
 import { liveMessages } from '@/domain/transcriptRows'
+import { isReceiptDisconnect } from '@/services/mobileAbort'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type {
   ChatMessage,
@@ -29,7 +30,7 @@ interface MobileUserInputOptions {
   messages: ChatMessage[]
   readMessages: (address: RuntimeTaskAddress) => ChatMessage[]
   captureReceipt: CaptureReceipt
-  isRunning: (address: RuntimeTaskAddress) => boolean
+  readTurn: (address: RuntimeTaskAddress) => { running: boolean; subtaskId?: string }
   modelSelection: ModelSelectionConfig | null
   captureTurnStart: (address: RuntimeTaskAddress) => () => void
 }
@@ -56,8 +57,7 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
 
   const respond = useCallback(
     async (response: RequestUserInputResponse): Promise<boolean> => {
-      const { api, captureReceipt, isRunning, modelSelection, captureTurnStart } =
-        optionsRef.current
+      const { api, captureReceipt, readTurn, modelSelection, captureTurnStart } = optionsRef.current
       const {
         address,
         current: payload,
@@ -67,34 +67,37 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
       const applyReceipt = captureReceipt(address)
       inFlight.current.add(operationKey)
       try {
-        if (isAsyncRequestUserInputPayload(payload)) {
-          const message = requestUserInputResponseText(response)
-          if (isRunning(address)) {
-            const result = await api.guideTask(address, message, Crypto.randomUUID())
-            if (result.accepted === false || result.success === false)
-              throw new Error(result.error || '回答未被执行器接受')
-          } else {
-            if (!modelSelection) throw new Error('请选择可用模型后重试')
-            const id = Crypto.randomUUID()
-            const confirmTurn = captureTurnStart(address)
-            const result = await api.sendMessage(address, message, id, modelSelection)
-            if (!result.accepted) throw new Error(result.error || '回答未被执行器接受')
-            if (!applyReceipt({ type: 'user-input-response', response })) return true
-            applyReceipt({
-              type: 'optimistic-user',
-              id,
-              content: message,
-              createdAt: Date.now(),
-            })
-            applyReceipt({ type: 'user-delivered', id })
-            confirmTurn()
-            return true
-          }
-        } else {
+        if (!isAsyncRequestUserInputPayload(payload)) {
           const result = await api.respondToUserInput(address, response)
           if (!result.accepted) throw new Error(result.error || '回答未被执行器接受')
+          applyReceipt({ type: 'user-input-response', response })
+          return true
         }
-        applyReceipt({ type: 'user-input-response', response })
+        const message = requestUserInputResponseText(response)
+        const { running, subtaskId } = readTurn(address)
+        const id = Crypto.randomUUID()
+        const confirmTurn = running ? undefined : captureTurnStart(address)
+        try {
+          if (running) {
+            const result = await api.guideTask(address, message, id)
+            if (!result || result.accepted === false || result.success === false)
+              throw new Error(result?.error || '回答未被执行器接受')
+          } else {
+            if (!modelSelection) throw new Error('请选择可用模型后重试')
+            const result = await api.sendMessage(address, message, id, modelSelection)
+            if (!result?.accepted) throw new Error(result?.error || '回答未被执行器接受')
+          }
+        } catch (cause) {
+          if (
+            !isReceiptDisconnect(cause) ||
+            !applyReceipt({ type: 'confirm-delivery', id, guidance: running, subtaskId })
+          )
+            throw cause
+        }
+        if (!applyReceipt({ type: 'user-input-response', response }) || !confirmTurn) return true
+        applyReceipt({ type: 'optimistic-user', id, content: message, createdAt: Date.now() })
+        applyReceipt({ type: 'user-delivered', id })
+        confirmTurn()
         return true
       } finally {
         inFlight.current.delete(operationKey)
