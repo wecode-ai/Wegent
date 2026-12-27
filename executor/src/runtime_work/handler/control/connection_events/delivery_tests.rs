@@ -532,10 +532,16 @@ fn delegated_ci_cancellation_retires_only_its_queued_delivery_before_admission()
     verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::CancelQueued);
 }
 
+#[test]
+fn role_stop_retires_a_queued_ci_command_after_an_interrupted_receipt() {
+    verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::StopRole);
+}
+
 enum DeliveryAction {
     Run,
     CancelResume,
     CancelQueued,
+    StopRole,
 }
 
 fn verify_delegated_ci(target: Option<&str>, action: DeliveryAction) {
@@ -1032,6 +1038,17 @@ url = git@git.example:other/repo.git
         let (cancel, _cancellation) = tokio::sync::oneshot::channel();
         let (_stop, stopped) = tokio::sync::oneshot::channel();
         let turn = handler.start_local_task_execution("caller".into(), cancel, stopped);
+        if matches!(action, DeliveryAction::StopRole) {
+            handler.apply_native_lifecycle(
+                "caller",
+                &execution,
+                &json!({
+                    "method":"turn/started","params":{"threadId":thread,
+                        "turn":{"id":"original","status":"inProgress","agent_path":"/root"}}
+                })
+                .into(),
+            );
+        }
         handler
             .poll_conversation_connection_events(true)
             .await
@@ -1063,6 +1080,22 @@ url = git@git.example:other/repo.git
             .lock()
             .unwrap()
             .has_queued_task("caller"));
+        if matches!(action, DeliveryAction::StopRole) {
+            // A stop must not acknowledge an unconfirmed native start. Deliver
+            // the original turn's terminal notification before releasing CI.
+            handler.apply_native_lifecycle(
+                "caller",
+                &execution,
+                &json!({
+                    "method":"turn/completed","params":{"threadId":thread,
+                        "turn":{"id":"original","status":"completed","agent_path":"/root"}}
+                })
+                .into(),
+            );
+            let original = handler.store.get_task("caller").unwrap();
+            assert_eq!(original.status, "done");
+            assert_eq!(original.runtime_handle["lastTurnId"], "original");
+        }
         let mut released = handler.ci_turn_released.subscribe();
         assert!(handler.finish_local_task("caller", turn, Some(thread.into()), "done"));
         assert_eq!(released.try_recv().unwrap(), "caller");
@@ -1106,8 +1139,15 @@ url = git@git.example:other/repo.git
         subscribed["subscription"]["observation_id"]
     );
 
-    if matches!(action, DeliveryAction::CancelQueued) {
-        Box::pin(verify_queued_ci_delivery(&handler)).await;
+    if matches!(
+        action,
+        DeliveryAction::CancelQueued | DeliveryAction::StopRole
+    ) {
+        Box::pin(verify_queued_ci_delivery(
+            &handler,
+            matches!(action, DeliveryAction::StopRole),
+        ))
+        .await;
         handler
             .codex_app_server
             .request("test/stop", json!({}))
@@ -1138,14 +1178,7 @@ url = git@git.example:other/repo.git
     }
     let interrupt_receipt = delegated && scoped && !gitlab;
     if interrupt_receipt {
-        rusqlite::Connection::open(handler.event_subscription_path())
-            .unwrap()
-            .execute_batch(
-                "CREATE TRIGGER interrupt_receipt BEFORE UPDATE ON records
-                WHEN NEW.section='operations' AND NEW.status='delivered'
-                BEGIN SELECT RAISE(ABORT, 'interrupt command receipt'); END;",
-            )
-            .unwrap();
+        interrupt_delivery_receipt(&handler);
     }
     if delegated {
         // A pending event must start the next turn without a maintenance pass.
@@ -1500,7 +1533,18 @@ url = git@git.example:other/repo.git
     server.abort();
 }
 
-async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
+fn interrupt_delivery_receipt(handler: &RuntimeWorkRpcHandler) {
+    rusqlite::Connection::open(handler.event_subscription_path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER interrupt_receipt BEFORE UPDATE ON records
+            WHEN NEW.section='operations' AND NEW.status='delivered'
+            BEGIN SELECT RAISE(ABORT, 'interrupt command receipt'); END;",
+        )
+        .unwrap();
+}
+
+async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: bool) {
     use crate::runtime_work::handler::{
         concurrency::RuntimeSettings, turns::read_runtime_turn_state,
     };
@@ -1510,6 +1554,9 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
         scheduler
             .active_task_ids
             .insert("other".into(), RuntimeTaskKind::StandIn.into());
+    }
+    if stop_role {
+        interrupt_delivery_receipt(handler);
     }
     let mut keys = Vec::new();
     for expected in ["waiting_ci", "cancelled"] {
@@ -1540,6 +1587,44 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
             },
         )
         .unwrap();
+        if stop_role {
+            assert_eq!(row["status"], "pending");
+            let path = handler.event_subscription_path();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch("DROP TRIGGER interrupt_receipt")
+                .unwrap();
+            let stop = handler
+                .request_role_cancellation(
+                    json!({"userId":0,"taskId":"parent","root":"caller","branchTaskId":"caller"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stop["taskIds"], json!(["caller"]));
+            Box::pin(handler.flush_local_role_cancellations())
+                .await
+                .unwrap();
+            let retired = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+            assert!(retired.queued_turns.is_empty());
+            assert_eq!(
+                retired.commands[&command].state,
+                command_journal::CommandState::Cancelled
+            );
+            assert!(retired.commands[&command].resource_event_keys.is_empty());
+            let id = handler.subscription_id("caller", row["subscription_key"].as_str().unwrap());
+            event_store::read(&path, event_store::Scope::Row("operations", &id), |state| {
+                let current = &state["operations"][&id];
+                assert_eq!(current["status"], "cancelled");
+                assert_eq!(current["ci_queue_cleaned"], operation);
+                Ok(())
+            })
+            .unwrap();
+            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+            let role = store.stand_in_role_request("caller", 0).unwrap().unwrap();
+            assert_eq!(role["resultStatus"], "cancelled");
+            assert_eq!(role["resultReceipt"], "local-stop-confirmed");
+            break;
+        }
         assert_eq!(row["status"], "delivered");
         let next = row["subscription_key"].as_str().unwrap().to_owned();
         assert!(!keys.contains(&next));

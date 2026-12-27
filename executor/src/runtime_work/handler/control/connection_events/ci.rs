@@ -718,11 +718,11 @@ impl RuntimeWorkRpcHandler {
                         {
                             record["status"] = json!("cancelled");
                             mark_cloud_cancellation(record);
-                            cancelled.push((
-                                id.clone(),
-                                json!({"task_id":task,"device_id":self.device_id,
-                            "ci_binding":scope,"operation_id":record["operation_id"]}),
-                            ));
+                            // The send can commit a queue entry before its receipt.
+                            // Only those entries need the original delivery identity.
+                            if queue_cleanup_pending(record) {
+                                cancelled.push((id.clone(), record.clone()));
+                            }
                         }
                     }
                     Ok(())
