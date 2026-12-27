@@ -34,7 +34,7 @@ interface Order extends RuntimeDisplayOrder<ChatProcessingBlock> {
     prose: Prose
     timelines: Order['timelines']
     trimmed?: Prose
-    draft?: { id: string; prefix: Prose }
+    draftPrefix?: Prose
   }
 }
 type BaseTimeline = RuntimeDisplayTimeline<ChatProcessingBlock>
@@ -52,6 +52,7 @@ interface ProseTail {
 type Prose = ReturnType<typeof runtimeProsePart> & {
   first: number
   last: number
+  itemId?: string
   tail?: ProseTail
   left?: Prose
   right?: Prose
@@ -161,7 +162,7 @@ function indexProse(
       paragraph = projectProse(item.content, previous, appended)
       paragraphs.set(item, paragraph)
     }
-    return { first, last, ...paragraph }
+    return { first, last, itemId: item.id, ...paragraph }
   }
   // Split at powers of two so adding or withdrawing a final draft only
   // changes the right edge. Crossing a power of two reuses the old root.
@@ -205,21 +206,58 @@ function regionContent(prose: Prose, first: number, last: number): string {
   )
 }
 
+// Adjacent visible paragraphs share one segment. Only its first position
+// needs to track the current end when a later paragraph changes visibility.
+function paragraphSpan(timeline: Timeline, index: number) {
+  const positions = timeline.editedSpans ?? timeline.spans
+  const span = positions.get(index)
+  return span && positions.get(span.first)
+}
+
+function precedingParagraph(prose: Prose, index: number): number | undefined {
+  if (!prose.ordered || prose.first >= index) return
+  if (!prose.right) return prose.first
+  return precedingParagraph(prose.right, index) ?? precedingParagraph(prose.left!, index)
+}
+
+function removeDraftSegment(timeline: Timeline, index: number, prefix: Prose) {
+  const span = paragraphSpan(timeline, index)
+  if (!span) return timeline
+  if (span.last !== index || span.segment !== timeline.segments.length - 1) return
+  const positions = timeline.editedSpans ?? new AppendablePositions(timeline.spans)
+  let editedSpans = positions.without(index)
+  if (span.first === index)
+    return { ...timeline, segments: editSegment.dropLast(timeline.segments), editedSpans }
+  const last = precedingParagraph(prefix, index)
+  const previous = timeline.segments[span.segment]
+  if (last === undefined || last < span.first || previous.kind !== 'content') return
+  const content = regionContent(prefix, span.first, last)
+  const segments = editSegment(timeline.segments, span.segment, { ...previous, content })
+  editedSpans = editedSpans.without(span.first).append(span.first, { ...span, last })
+  return { ...timeline, segments, editedSpans }
+}
+
 function updateTimeline(
   timeline: Timeline,
   before: Prose,
   after: Prose,
+  lastBlock: number,
   root = after
 ): Timeline | undefined {
   if (before === after) return timeline
   if (before.left && before.right) {
-    const left = updateTimeline(timeline, before.left, after.left!, root)
-    return left && updateTimeline(left, before.right, after.right!, root)
+    const left = updateTimeline(timeline, before.left, after.left!, lastBlock, root)
+    return left && updateTimeline(left, before.right, after.right!, lastBlock, root)
   }
   if (before.display === after.display) return timeline
-  // Appearing or disappearing prose can split or merge processing groups.
-  if (Boolean(before.display) !== Boolean(after.display)) return
-  const span = (timeline.editedSpans ?? timeline.spans).get(after.first)
+  // Only a change in the middle can split or merge two processing groups.
+  if (Boolean(before.display) !== Boolean(after.display)) {
+    if (after.last !== root.last || lastBlock > after.last) return
+    return after.display
+      ? appendDraftSegment(timeline, root)
+      : removeDraftSegment(timeline, after.last, root)
+  }
+  const span = paragraphSpan(timeline, after.first)
   if (!span) return timeline
   const previous = timeline.segments[span.segment]
   if (previous.kind !== 'content') throw new Error('Invalid assistant text segment')
@@ -234,34 +272,46 @@ function updateTimeline(
 function reviseTimeline(
   timeline: Timeline,
   previous: NonNullable<Order['previous']>,
-  prose: Prose
+  order: Order
 ) {
-  const { trimmed, draft } = previous
-  if (trimmed) {
-    const index = previous.prose.last
-    const positions = timeline.editedSpans ?? new AppendablePositions(timeline.spans)
-    const span = positions.get(index)
-    if (!span || span.first !== span.last || span.segment !== timeline.segments.length - 1) return
-    timeline = {
-      ...timeline,
-      segments: editSegment.dropLast(timeline.segments),
-      editedSpans: positions.without(index),
-    }
-  }
-  return updateTimeline(timeline, trimmed ?? previous.prose, draft?.prefix ?? prose)
+  const { trimmed, draftPrefix } = previous
+  const prefix = trimmed ? removeDraftSegment(timeline, previous.prose.last, trimmed) : timeline
+  return (
+    prefix &&
+    updateTimeline(
+      prefix,
+      trimmed ?? previous.prose,
+      draftPrefix ?? order.prose!,
+      order.lastBlockIndex
+    )
+  )
 }
 
-function appendDraftSegment(updated: Timeline, id: string, prose: Prose) {
-  if (updated.segments.at(-1)?.kind !== 'processing') return
+function appendDraftSegment(updated: Timeline, prose: Prose) {
   let last = prose
   while (last.right) last = last.right
   if (!last.display) return updated
   const segment = updated.segments.length
   const positions = updated.editedSpans ?? new AppendablePositions(updated.spans)
+  const previous = updated.segments.at(-1)
+  if (previous?.kind === 'content') {
+    const index = precedingParagraph(prose, last.first)
+    const span = index === undefined ? undefined : paragraphSpan(updated, index)
+    if (!span || span.segment !== segment - 1) return
+    const extended = { ...span, last: last.first }
+    const editedSpans = positions
+      .without(span.first)
+      .append(span.first, extended)
+      .append(last.first, extended)
+    const content = joinVisible(previous.content, last.display)
+    const segments = editSegment(updated.segments, span.segment, { ...previous, content })
+    return { ...updated, segments, editedSpans }
+  }
+  if (!previous) return
   return {
     ...updated,
     segments: editSegment(updated.segments, segment, {
-      id,
+      id: last.itemId!,
       kind: 'content',
       content: last.display,
       sources: [],
@@ -275,7 +325,7 @@ function priorTimeline(order: Order, blocks: ChatProcessingBlock[]) {
   if (!previous) return order.timelines.get(blocks)
   order.previous = undefined
   const timeline = previous.timelines.get(blocks)
-  return timeline && reviseTimeline(timeline, previous, order.prose!)
+  return timeline && reviseTimeline(timeline, previous, order)
 }
 
 export function retainProcessingEdits(
@@ -291,7 +341,7 @@ export function retainProcessingEdits(
 ) {
   if (!items) return
   const order = displayOrder(items)
-  let draft = order.previous?.draft
+  let draft = order.previous?.draftPrefix
   let timeline = priorTimeline(order, before)
   if (!timeline) return
   // A reclassified note can itself be discarded. Keep the shorter layout
@@ -314,7 +364,7 @@ export function retainProcessingEdits(
   for (let i = before.length; i <= after.length; i++) {
     const block = after[i]
     if (draft && (!block || (order.positions.get(block.id)?.first ?? -1) > order.prose!.last)) {
-      timeline = appendDraftSegment({ ...timeline, segments }, draft.id, order.prose!)
+      timeline = appendDraftSegment({ ...timeline, segments }, order.prose!)
       if (!timeline) return
       segments = timeline.segments
       draft = undefined
@@ -350,10 +400,9 @@ export function displayOrder(items: Items, blocks?: ChatProcessingBlock[]) {
   const known = orders.get(items)
   if (known) {
     if (blocks && known.previous) {
-      const draft = known.previous.draft
+      const draft = known.previous.draftPrefix
       const timeline = priorTimeline(known, blocks)
-      const updated =
-        timeline && draft ? appendDraftSegment(timeline, draft.id, known.prose!) : timeline
+      const updated = timeline && draft ? appendDraftSegment(timeline, known.prose!) : timeline
       if (updated) known.timelines.set(blocks, updated)
     }
     return known
@@ -502,10 +551,10 @@ function appendReply(items: Items, item: DisplayItem, order: Order) {
     textIndices,
     prose: indexProse(next, textIndices, 0, textIndices.length, order.prose),
     previous:
-      order.prose && !order.shiftedReply && !order.previous?.draft
+      order.prose && !order.shiftedReply && !order.previous?.draftPrefix
         ? {
             ...(order.previous ?? { prose: order.prose, timelines: order.timelines }),
-            draft: { id: item.id, prefix: order.prose },
+            draftPrefix: order.prose,
           }
         : undefined,
     lastBlockIndex: order.lastBlockIndex,
@@ -545,7 +594,7 @@ export function dropLastDisplayItem(items: Items) {
   let previous = order.previous
   if (text) {
     if (!prose || order.shiftedReply) previous = undefined
-    else if (previous?.draft) previous = { ...previous, draft: undefined }
+    else if (previous?.draftPrefix) previous = { ...previous, draftPrefix: undefined }
     else if (previous?.trimmed) previous = undefined
     else
       previous = {
@@ -611,7 +660,7 @@ export function upsertDisplayItem(
     // A corrected final reply may have moved past late agent steps. Its
     // visible timeline is reusable only while the text itself is unchanged.
     const previous =
-      order.shiftedReply || (order.previous?.draft && index !== before.last)
+      order.shiftedReply || (order.previous?.draftPrefix && index !== before.last)
         ? undefined
         : (order.previous ?? { prose: before, timelines: order.timelines })
     orders.set(next, { ...order, prose, shiftedReply: false, previous, timelines: new WeakMap() })

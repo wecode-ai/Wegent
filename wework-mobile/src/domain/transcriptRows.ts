@@ -363,9 +363,25 @@ export function createIndexedEditor<T extends { id: string }>({ stablePositions 
     const length = items.length - 1
     const base = historyPrefix(prior?.base ?? items, length)
     const edits = prior?.edits.without(length, true)
-    if (!edits?.size || !length) return base
-    const view = indexedView(base, i => edits.get(i) ?? base[i]!)
-    versions.set(view, { base, edits })
+    if (!length) return base
+    let view = base
+    if (edits?.size) {
+      view = indexedView(base, i => edits.get(i) ?? base[i]!)
+      versions.set(view, { base, edits })
+    }
+    const rendered = stablePositions && positionedRanges.get(items)
+    if (rendered && !positionedRanges.has(view)) {
+      // Batched appends may not have been rendered yet. Otherwise remove
+      // the final leaf and promote its neighbour without rebuilding the tree.
+      if (rendered.length <= length) positionedRanges.set(view, rendered)
+      else {
+        const prefix = updateRange(rendered.roots, length, null)
+        positionedRanges.set(view, {
+          roots: updateRange(prefix, length - 1, { last: true }),
+          length,
+        })
+      }
+    }
     return view
   }
   function edit(items: T[], index: number, value: T) {

@@ -342,6 +342,37 @@ describe('ProcessingTimeline streaming ownership', () => {
       expect(lastNote()).toBe('Check files')
       expect(blockReads()).toBe(0)
       expect(reads()).toBe(0)
+
+      const openTool = nodes('tool-running-toggle-b')[0]!
+      await act(() => openTool.props.onPress())
+      for (const convert of [false, true]) {
+        send('response.output_text.delta', { item_id: 'draft', delta: 'Draft' })
+        await update(current())
+        expect(lastNote()).toBe('Draft')
+        send('response.output_text.delta', { item_id: 'suffix', delta: ' ' })
+        await update(current())
+        expect(lastNote()).toBe('Draft')
+        send('response.output_text.delta', { item_id: 'suffix', delta: 'continued' })
+        await update(current())
+        expect(lastNote()).toBe('Draft\n\n continued')
+        send('response.output_text.discarded', { item_ids: ['suffix'] })
+        await update(current())
+        expect(lastNote()).toBe('Draft')
+        if (convert) {
+          send('response.block.created', {
+            replacesItemId: 'draft',
+            block: { id: 'draft', type: 'text', content: 'Reclassified', status: 'done' },
+          })
+          await update(current())
+          expect(lastNote()).toBe('Reclassified')
+        }
+        send('response.output_text.discarded', { item_ids: ['draft'] })
+        await update(current())
+        expect(lastNote()).toBe('Check files')
+        expect(nodes('tool-running-toggle-b')[0] === openTool).toBe(true)
+        expect(openTool.props.accessibilityState.expanded).toBe(true)
+        expect(reads()).toBe(0)
+      }
     }
   )
 
