@@ -90,6 +90,41 @@ describe('FilePreviewProvider', () => {
     expect(actions.target?.taskId).toBe('another-task')
   })
 
+  it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {
+    const part = { kind: 'visualization' as const, file: 'chart.html', title: 'Chart' }
+    const change = {
+      path: 'outputs/chart.html',
+      change_type: 'created' as const,
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    }
+    const source = {
+      version: 1 as const,
+      status: 'active' as const,
+      device_id: target.deviceId,
+      workspace_path: target.path,
+      artifact_id: 'turn-file-changes/turn-1',
+      file_count: 1,
+      additions: 1,
+      deletions: 0,
+      files: [change],
+    }
+    await act(() =>
+      actions.openVisualization(part, {
+        ...source,
+        files: [change, { ...change, path: 'other/chart.html' }],
+      })
+    )
+    expect(showErrorAlert).toHaveBeenCalledOnce()
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
+    await act(() => actions.openVisualization(part, source))
+    expect(modal().props.location).toEqual({ ...part, path: '/repo/outputs/chart.html', target })
+    expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
+    await act(() => renderer.update(tree(target, 'account-b')))
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
+  })
+
   it('opens files over the mounted chat, supports stack back/close, and retains recent read position', async () => {
     await act(() => actions.openBrowser())
     expect(modal().props.location).toEqual({ kind: 'directory', target })

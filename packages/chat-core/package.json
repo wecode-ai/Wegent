@@ -96,6 +96,10 @@
       "types": "./src/codex-directives.ts",
       "import": "./src/codex-directives.ts"
     },
+    "./inline-visualization": {
+      "types": "./src/inline-visualization.ts",
+      "import": "./src/inline-visualization.ts"
+    },
     "./code-comment-context": {
       "types": "./src/code-comment-context.ts",
       "import": "./src/code-comment-context.ts"

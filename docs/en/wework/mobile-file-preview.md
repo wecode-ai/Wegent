@@ -18,7 +18,13 @@ not available. Closing the preview preserves the original conversation and unsen
 | Generated images in tool output                                            | Tap an image to open its full preview                                                                                                                                       |
 | **N files (N 个文件)** or **Edited N files (编辑 N 个文件)** below a reply | Expand and tap a path to inspect changes; when a historical diff is available, **More file actions → Open current file (打开当前文件)** opens the device's current contents |
 
-Files open in a rounded native sheet. **Modified / All files (已修改 / 所有文件)** switch between
+For interactive prototypes and charts, tap **Interactive preview (交互预览)** or **Wide interactive
+preview (宽屏交互预览)** in the reply. Pinch to zoom in full screen. Close the preview at the top right
+to return to the conversation. Each opening reads the file from the original task device and resets
+the controls. If the device is offline, tap **Retry (重试)** after reconnecting.
+Interactive previews run scripts in isolation and accept files up to 1 MiB.
+
+Ordinary files open in a rounded native sheet. **Modified / All files (已修改 / 所有文件)** switch between
 changes and an expandable directory tree. **Search files (搜索文件)** floats at the bottom; the title
 menu provides path entry, parent navigation, and refresh. A new conversation without a title menu
 retains a folder button for its selected project.

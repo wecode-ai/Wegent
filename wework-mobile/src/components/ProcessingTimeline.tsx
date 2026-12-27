@@ -107,6 +107,7 @@ export function ProcessingTimeline({
           return (
             <AssistantMarkdown
               key={segment.id}
+              fileChanges={message.fileChanges?.source}
               streaming={streaming}
               onOutputCopied={onOutputCopied}
             >

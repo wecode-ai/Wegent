@@ -1150,7 +1150,8 @@ export class RuntimeApi {
             timeout_seconds: input.timeoutSeconds,
             max_output_bytes: input.maxOutputBytes ?? 4096,
           },
-          input.timeoutSeconds * 1000 + 10_000
+          input.timeoutSeconds * 1000 + 10_000,
+          input.signal
         )
       : await this.request<RuntimeDeviceCommandResponse>(
           `/devices/${encodeURIComponent(deviceId)}/commands`,
