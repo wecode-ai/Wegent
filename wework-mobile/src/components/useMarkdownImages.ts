@@ -43,10 +43,13 @@ export function useMarkdownSections(
   const acquire = useMobileFilePreview()?.acquireImage
   return useMemo(() => {
     const resources = new Map<string, ImageResource>()
-    const sections: (MarkdownSection | CodexInlineVisualization)[] = []
+    const sections: (MarkdownSection | { visualization: CodexInlineVisualization; key: string })[] =
+      []
+    // Completing a stream splits standalone images into new rows before the preview.
+    let visualizationIndex = 0
     for (const content of chunks) {
       if (typeof content !== 'string') {
-        sections.push(content)
+        sections.push({ visualization: content, key: 'visualization-' + visualizationIndex++ })
         continue
       }
       if (streaming || !content.includes('![')) {

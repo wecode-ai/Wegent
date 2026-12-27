@@ -313,6 +313,68 @@ describe('RuntimeApi file protocols', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('reads a task-owned visualization outside the worktree through scoped IPC on both APP devices', async () => {
+    const path = '/home/me/.wegent/workspace/runtime-123/outputs/visualizations/demo.html'
+    const target = {
+      deviceId: 'app-record-11',
+      path: '/vol/worktrees/runtime-123/repo',
+      taskId: 'runtime-123',
+    }
+    const signal = new AbortController().signal
+    const request = vi.fn().mockResolvedValue({
+      success: true,
+      stdout: {
+        ...chunk(),
+        name: 'demo.html',
+        path,
+        content_base64: 'SGk=',
+        size: 2,
+        eof: true,
+        offset: 0,
+      },
+    })
+    const rpc = {
+      root: target.path,
+      path: '/home/me/.wegent/workspace/runtime-123/outputs/visualizations',
+      taskId: target.taskId,
+      commandKey: 'workspace_read_file_chunk',
+      args: ['demo.html', '0'],
+    }
+    const api = new RuntimeApi(config, undefined, undefined, {
+      request,
+      isAppDevice: () => true,
+    } as never)
+    await expect(readMobileVisualization(api, target, path, signal)).resolves.toBe('Hi')
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.workspace.read',
+      rpc,
+      target.deviceId,
+      expect.any(Number),
+      expect.objectContaining({ signal })
+    )
+    const phone = { ...target, deviceId: 'mobile-local:phone' }
+    const local = { runtime: { ownsDevice: (id: string) => id === phone.deviceId, request } }
+    const localApi = new RuntimeApi(null, undefined, undefined, undefined, local as never)
+    await expect(readMobileVisualization(localApi, phone, path, signal)).resolves.toBe('Hi')
+    expect(request).toHaveBeenLastCalledWith(
+      'runtime.workspace.read',
+      rpc,
+      expect.any(Number),
+      signal
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(
+      readMobileVisualization(
+        new RuntimeApi(config),
+        { ...target, deviceId: 'terminal' },
+        path,
+        signal
+      )
+    ).rejects.toThrow('工作区')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('stops oversized or cancelled remote visualization reads after the first chunk', async () => {
     const target = { deviceId: 'app-record-11', path: '/worktree', taskId: 'task-1' }
     const path = '/worktree/outputs/demo.html'

@@ -130,38 +130,45 @@ async function verifyGuidanceCorrection({
   }
 }
 
-async function verifyMobileVisualization(request, rpc, address, reference) {
+async function verifyMobileVisualization(request, rpc, address, references, forbiddenPath) {
   const history = await request('transcript', { ...address, limit: 5, includeFullContent: true })
-  const line = history.messages
+  const lines = history.messages
     .find(
       message => message.role === 'assistant' && message.content?.includes(completion('blocking'))
     )
     ?.content.split('\n')
-    .find(value => value.startsWith('visualize'))
-  assert.equal(line, reference, 'Mobile history lost the full visualization reference')
-  const { path } = JSON.parse(line.slice('visualize'.length, -1))
-  const ack = await rpc(
-    'runtime.workspace.read',
-    {
-      root: address.workspacePath,
-      path: dirname(path),
-      taskId: address.taskId,
-      commandKey: 'workspace_read_file_chunk',
-      args: [basename(path), '0'],
-    },
-    address.deviceId
-  )
-  assert.equal(ack.ok, true, JSON.stringify(ack.error))
-  const file = decode(ack.result)
-  assert.equal(file.success, true, 'The remote task did not allow its visualization to be read')
-  assert.equal(file.stdout.eof, true)
-  assert.equal(Buffer.from(file.stdout.content_base64, 'base64').toString(), VISUALIZATION)
+    .filter(value => value.startsWith('visualize'))
+  assert.deepEqual(lines, references, 'Mobile history lost a visualization reference')
+  const read = path =>
+    rpc(
+      'runtime.workspace.read',
+      {
+        root: address.workspacePath,
+        path: dirname(path),
+        taskId: address.taskId,
+        commandKey: 'workspace_read_file_chunk',
+        args: [basename(path), '0'],
+      },
+      address.deviceId
+    )
+  for (const line of lines) {
+    const { path } = JSON.parse(line.slice('visualize'.length, -1))
+    const ack = await read(path)
+    assert.equal(ack.ok, true, JSON.stringify(ack.error))
+    const file = decode(ack.result)
+    assert.equal(file.success, true, 'The remote task did not allow its visualization to be read')
+    assert.equal(file.stdout.eof, true)
+    assert.equal(Buffer.from(file.stdout.content_base64, 'base64').toString(), VISUALIZATION)
+  }
+  const denied = await read(forbiddenPath)
+  assert.equal(denied.ok, false)
+  assert.equal(denied.error.code, 'workspace_access_denied')
 }
 
 // Exercise Mobile's HTTP contract through the existing real cloud/APP runtime.
 // Only responses from the model are simulated, as in the surrounding checkpoint.
 export function createMobileRuntimeQuestions() {
-  let visualizationReference
+  let visualizationReferences
   let releaseRunning
   const runningGate = new Promise(resolve => {
     releaseRunning = resolve
@@ -228,7 +235,7 @@ export function createMobileRuntimeQuestions() {
         )
         const reply =
           kind === 'blocking'
-            ? `${completion(kind)}\n\n${visualizationReference}`
+            ? `${completion(kind)}\n\n${visualizationReferences.join('\n\n')}`
             : completion(kind)
         items = [assistantMessage(reply)]
       }
@@ -238,7 +245,7 @@ export function createMobileRuntimeQuestions() {
       return true
     },
 
-    async verify({ cloud, control, rpc, route, models, timeoutMs }) {
+    async verify({ cloud, control, rpc, route, models, timeoutMs, workspaceRoot }) {
       const model = models.find(
         item => item.runtime === 'codex' && item.model_id === DEFAULT_MODEL_ID
       )
@@ -289,6 +296,11 @@ export function createMobileRuntimeQuestions() {
 
       for (const kind of CASES) {
         const taskId = randomUUID()
+        const forbiddenPath = join(
+          workspaceRoot,
+          randomUUID(),
+          'outputs/visualizations/mobile.html'
+        )
         const guidance =
           kind === 'async-running'
             ? { id: randomUUID(), attachmentId: await uploadGuidanceFile(cloud, timeoutMs) }
@@ -346,10 +358,19 @@ export function createMobileRuntimeQuestions() {
           continue
         }
         if (kind === 'blocking') {
-          const path = join(address.workspacePath, 'outputs', 'visualizations', 'mobile.html')
-          await mkdir(dirname(path), { recursive: true })
-          await writeFile(path, VISUALIZATION)
-          visualizationReference = `visualize${JSON.stringify({ path, title: '交互原型', mode: 'wide' })}`
+          // An executor-owned task output may be separate from the working directory.
+          const paths = [address.workspacePath, join(workspaceRoot, taskId)].map(root =>
+            join(root, 'outputs', 'visualizations', 'mobile.html')
+          )
+          await Promise.all(
+            [...paths, forbiddenPath].map(async path => {
+              await mkdir(dirname(path), { recursive: true })
+              await writeFile(path, VISUALIZATION)
+            })
+          )
+          visualizationReferences = paths.map(
+            path => `visualize${JSON.stringify({ path, title: '交互原型', mode: 'wide' })}`
+          )
           assert.ok(
             payload.requestId !== undefined && payload.interactionScope,
             'A mobile answer requires the real scoped native request identity'
@@ -411,7 +432,13 @@ export function createMobileRuntimeQuestions() {
           'The completed canonical transcript lost the model reply'
         )
         if (kind === 'blocking') {
-          await verifyMobileVisualization(request, rpc, address, visualizationReference)
+          await verifyMobileVisualization(
+            request,
+            rpc,
+            address,
+            visualizationReferences,
+            forbiddenPath
+          )
           assert.ok(
             questionBlocks(restored, kind).some(
               block =>
