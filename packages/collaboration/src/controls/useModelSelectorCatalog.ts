@@ -7,10 +7,11 @@ import { defaultNewChatModel } from './runtimeModelSelection'
 
 // Field owners already restrict their catalogs to eligible models. Share the display
 // order across fields that reference the same immutable catalog (e.g. installed apps).
-function fieldCatalog(models: UnifiedModel[]) {
+function fieldCatalog(models: UnifiedModel[], grouped: boolean) {
+  const fields = grouped ? groupedFields : orderedFields
   const cached = fields.get(models)
   if (cached) return cached
-  const familyGroups = groupModelsByFamily(models, true)
+  const familyGroups = grouped ? groupModelsByFamily(models, true) : []
   const keys = new Map(models.map((model, index) => [model, String(index)]))
   const catalog = {
     familyGroups,
@@ -26,7 +27,8 @@ interface DisplayCatalog {
   choiceKey(model: UnifiedModel): string
   resolveChoice(key: string): UnifiedModel | undefined
 }
-const fields = new WeakMap<UnifiedModel[], DisplayCatalog>()
+const orderedFields = new WeakMap<UnifiedModel[], DisplayCatalog>()
+const groupedFields = new WeakMap<UnifiedModel[], DisplayCatalog>()
 const empty: UnifiedModel[] = []
 
 export function useModelSelectorCatalog(
@@ -35,11 +37,12 @@ export function useModelSelectorCatalog(
   open: boolean
 ) {
   const isField = Boolean(field)
+  const grouped = field?.grouped !== false
   const visibleModels = isField && !open ? empty : models
   return useMemo(() => {
     if (isField)
       return {
-        ...fieldCatalog(visibleModels),
+        ...fieldCatalog(visibleModels, grouped),
         desktopModels: visibleModels,
         defaultModel: null,
         powerPresets: [],
@@ -55,5 +58,5 @@ export function useModelSelectorCatalog(
       choiceKey: modelSelectionKey,
       resolveChoice: (key: string) => modelCatalogIndex(visibleModels).byKey.get(key),
     }
-  }, [isField, visibleModels])
+  }, [isField, visibleModels, grouped])
 }

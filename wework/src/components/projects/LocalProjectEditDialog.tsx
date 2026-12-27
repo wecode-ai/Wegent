@@ -738,7 +738,7 @@ function LocalProjectEditDialogContent({
                   disabled={aiDisabled}
                   buttonTestId="local-project-model-select"
                   buttonAriaLabel={t('workbench.project_default_model', '默认模型')}
-                  buttonClassName="w-full"
+                  buttonClassName="w-full border-0 bg-transparent"
                   field={{
                     value: selectedModelKey,
                     getValue: model => model.type + ':' + model.name,
@@ -748,7 +748,8 @@ function LocalProjectEditDialogContent({
                     },
                     placeholder: modelSelection?.modelName,
                   }}
-                  onSelectModel={model =>
+                  onSelectModel={model => {
+                    if (model && model === selectedModel) return
                     setModelSelection(
                       model
                         ? {
@@ -758,7 +759,7 @@ function LocalProjectEditDialogContent({
                           }
                         : null
                     )
-                  }
+                  }}
                 />
               </label>
               <SelectRoot

@@ -9,7 +9,6 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -105,7 +104,7 @@ export function ModelSelector({
   subscribeViewportRightBoundary,
 
   models,
-  field,
+  field: receivedField,
   getModelOptionId,
   selectedModel,
   hideProviderWhenClosed = false,
@@ -128,6 +127,13 @@ export function ModelSelector({
   menuClassName = '',
   maxClosedWidth,
 }: ModelSelectorProps & ModelSelectorHostProps) {
+  const field = receivedField && {
+    ...receivedField,
+    value: selectedModel ? receivedField.getValue(selectedModel) : receivedField.value,
+    optionTestId: (model: UnifiedModel) =>
+      receivedField.optionTestId?.(model) ??
+      (buttonTestId ? buttonTestId + '-option-' + receivedField.getValue(model) : undefined),
+  }
   const selectedModelOptions = persistentModeEnabled
     ? receivedOptions
     : withoutPersistentMode(receivedOptions)
@@ -283,7 +289,7 @@ export function ModelSelector({
   const unselectedLabel = defaultSelected
     ? defaultOption.label
     : (field?.placeholder ??
-      (familyGroups.length === 0
+      (models.length === 0
         ? (emptyTriggerLabel ?? emptyModelLabel)
         : t('workbench.model_picker_title', 'Select model')))
   const resolveControlLabel = useCallback(
@@ -370,32 +376,6 @@ export function ModelSelector({
       ? `${tooltipLabel}, ${selectedModelSourceLabel}`
       : tooltipLabel
 
-  const normalizedMobileQuery = mobileQuery.trim().toLowerCase()
-  const mobileModels = useMemo(() => {
-    const modelsToFilter = activeGroup?.models ?? []
-    if (!normalizedMobileQuery) return modelsToFilter
-
-    return modelsToFilter.filter((model) => {
-      const searchableText = [
-        model.name,
-        model.displayName,
-        model.modelId,
-        getFieldLabel?.(model),
-        getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel),
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return searchableText.includes(normalizedMobileQuery)
-    })
-  }, [
-    activeGroup,
-    normalizedMobileQuery,
-    getFieldLabel,
-    resolveControlLabel,
-    selectedModelOptions,
-  ])
-
   const isVisibleParallelModel = (model: UnifiedModel) =>
     isSameModelSelection(model, selectedModel) ||
     Boolean(parallelSelection?.eligibleKeys.has(modelSelectionKey(model)))
@@ -433,7 +413,6 @@ export function ModelSelector({
           choiceKey={choiceKey(model)}
           selected={Boolean(selected)}
           field={field}
-          buttonTestId={buttonTestId}
           getModelOptionId={getModelOptionId}
           translate={t}
           selectedModelOptions={selectedModelOptions}
@@ -509,7 +488,9 @@ export function ModelSelector({
   )
 
   const ChoiceGroup = field ? Listbox<string> : RadioGroup
-  const desktopSources = (
+  const desktopSources = isMobile ? null : field?.grouped === false ? (
+    renderDesktopModelOptions(desktopModels)
+  ) : (
     <ModelSelectorDesktopSources
       translate={t}
       familyGroups={familyGroups}
@@ -661,7 +642,7 @@ export function ModelSelector({
             familyGroups={familyGroups}
             activeGroup={activeGroup}
             activateMobileFamily={activateMobileFamily}
-            mobileModels={mobileModels}
+            models={field?.grouped === false ? desktopModels : activeGroup?.models}
             selectedModel={selectedModel}
             selectedModelOptions={selectedModelOptions}
             getModelOptionId={getModelOptionId}
@@ -703,6 +684,7 @@ export function ModelSelector({
             {...portalTheme}
             ref={desktopMenuWrapperRef}
             id={desktopMenuId}
+            data-testid={field && buttonTestId ? buttonTestId + '-menu' : undefined}
             aria-label={t('workbench.model_picker_title', '选择模型')}
             tabIndex={-1}
             style={{
@@ -866,11 +848,6 @@ export function ModelSelector({
                         </div>
                       ) : (
                         <ChoiceGroup
-                          data-testid={
-                            field && buttonTestId
-                              ? buttonTestId + '-menu'
-                              : undefined
-                          }
                           value={
                             modelSelectionMode === 'model' && selectedModel
                               ? 'model:' + choiceKey(selectedModel)

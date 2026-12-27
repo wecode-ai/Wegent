@@ -140,6 +140,7 @@ function ModelOptions({
         label:
           runnerModelDisplayName(model) + ' · ' + (model.cloud_model?.namespace ?? model.provider),
         id: runnerModelKey(model),
+        source: model.source,
       })),
     [catalog]
   )

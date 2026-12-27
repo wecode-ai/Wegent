@@ -17,7 +17,6 @@ import styles from './ModelSelector.module.css'
 export function DesktopModelOption({
   model,
   choiceKey,
-  buttonTestId,
   selected,
   field,
   getModelOptionId,
@@ -32,7 +31,6 @@ export function DesktopModelOption({
 > & {
   model: UnifiedModel
   choiceKey: string
-  buttonTestId?: string
   selected: boolean
   translate: CollaborationTranslate
   showVariants: boolean
@@ -59,7 +57,6 @@ export function DesktopModelOption({
       data-value={field?.getValue(model)}
       data-testid={
         field?.optionTestId?.(model) ??
-        (field && buttonTestId ? buttonTestId + '-option-' + field.getValue(model) : undefined) ??
         `model-option-${getModelOptionId?.(model) ?? model.name}`
       }
       data-model-provider-id={modelProviderId(model)}
@@ -82,7 +79,7 @@ export function DesktopModelOption({
           {fieldLabel ??
             getModelDisplayLabel(model, disabledMessage ? selectedModelOptions : {}, resolveControlLabel)}
         </span>
-        {isCloudModel(model) && (
+        {(field?.isCloud?.(model) ?? isCloudModel(model)) && (
           <Cloud
             aria-hidden={fieldLabel ? true : undefined}
             aria-label={t('workbench.environment_cloud', '云端')}

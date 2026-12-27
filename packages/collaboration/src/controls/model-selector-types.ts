@@ -13,6 +13,9 @@ export interface ParallelModelSelection {
 export interface ModelSelectorProps {
   field?: {
     value: string
+    /** Keep the domain catalog's order when it defines the default or has no families. */
+    grouped?: boolean
+    isCloud?(model: UnifiedModel): boolean
     getValue(model: UnifiedModel): string
     getLabel?(model: UnifiedModel): string
     placeholder?: string

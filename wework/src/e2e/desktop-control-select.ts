@@ -258,7 +258,11 @@ export async function chooseDesktopControlChoice(
   timeoutMs = 1000,
   replacementSelected?: () => boolean
 ): Promise<string> {
-  if (element instanceof HTMLSelectElement || (await registeredSelection(element)))
+  if (
+    element instanceof HTMLSelectElement ||
+    element.hasAttribute('data-model-field') ||
+    (await registeredSelection(element))
+  )
     return selectDesktopControlChoice(
       element,
       selection,

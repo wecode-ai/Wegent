@@ -199,12 +199,14 @@ export function AgentModelFields({
       models.filter(model => model.source !== 'cloud'),
       cloudCatalogModels,
       runtime
-    ).filter(entry => modelsByKey.has(runnerModelKey(entry.identity)))
-    return modelFieldCatalog(
-      entries,
-      entry => entry.model,
-      entry => runnerModelKey(entry.identity)
     )
+    const byKey = new Map(entries.map(entry => [runnerModelKey(entry.identity), entry.model]))
+    const ordered = []
+    for (const key of modelsByKey.keys()) {
+      const model = byKey.get(key)
+      if (model) ordered.push({ key, model })
+    }
+    return modelFieldCatalog(ordered, entry => entry.model, entry => entry.key)
   }, [models, modelsByKey, cloudCatalogModels, runtime])
   const getLabel = useMemo(() => {
     type Model = (typeof catalog.models)[number]
@@ -245,6 +247,7 @@ export function AgentModelFields({
           selectedModelOptions={{}}
           field={{
             value: modelValue,
+            grouped: false,
             getValue: catalog.getValue,
             getLabel,
             placeholder: routing.model

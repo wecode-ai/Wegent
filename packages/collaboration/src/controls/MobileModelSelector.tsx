@@ -1,6 +1,6 @@
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
 import { Check, Cloud, Search, X } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { useMemo, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
@@ -37,7 +37,7 @@ interface MobileModelSelectorProps {
   familyGroups: ReturnType<typeof groupModelsByFamily>
   activeGroup: ReturnType<typeof groupModelsByFamily>[number] | null | undefined
   activateMobileFamily(id: string): void
-  mobileModels: UnifiedModel[]
+  models?: UnifiedModel[]
   selectedModel: UnifiedModel | null
   getModelOptionId?: (model: UnifiedModel) => string
   selectedModelOptions: ModelOptions
@@ -63,7 +63,7 @@ export function MobileModelSelector({
   familyGroups,
   activeGroup,
   activateMobileFamily,
-  mobileModels,
+  models,
   selectedModel,
   getModelOptionId,
   selectedModelOptions,
@@ -77,6 +77,27 @@ export function MobileModelSelector({
   const mobileMenuRef = useRef<HTMLDivElement>(null)
   const mobileCloseButtonRef = useRef<HTMLButtonElement>(null)
   const resolveControlLabel = (key: string, fallback: string) => t(key, fallback)
+
+  const getLabel = field?.getLabel
+  const searchText = useMemo(() => {
+    const labels = new WeakMap<UnifiedModel, string>()
+    return (model: UnifiedModel) => {
+      const cached = labels.get(model)
+      if (cached !== undefined) return cached
+      const label = getLabel?.(model) ?? getModelDisplayLabel(model, selectedModelOptions, t)
+      const text = [model.name, model.displayName, model.modelId, label]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      labels.set(model, text)
+      return text
+    }
+  }, [getLabel, selectedModelOptions, t])
+  const query = mobileQuery.trim().toLowerCase()
+  const mobileModels = useMemo(() => {
+    if (!models) return []
+    return query ? models.filter(model => searchText(model).includes(query)) : models
+  }, [models, query, searchText])
 
   return createPortal(
     <div
@@ -94,7 +115,7 @@ export function MobileModelSelector({
             data-testid="model-selector-menu"
             data-mobile="true"
             className="absolute inset-x-0 bottom-0 flex h-[82dvh] flex-col rounded-t-[28px] border border-border bg-background shadow-[0_-18px_48px_rgba(0,0,0,0.18)]"
-            onClick={event => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
           />
         }
       >
@@ -129,7 +150,7 @@ export function MobileModelSelector({
               appearance="plain"
               data-testid="model-selector-search-input"
               value={mobileQuery}
-              onChange={event => setMobileQuery(event.target.value)}
+              onChange={(event) => setMobileQuery(event.target.value)}
               placeholder={t('workbench.search_models')}
               className="min-w-0 flex-1 text-base leading-5 placeholder:text-text-muted"
             />
@@ -145,28 +166,32 @@ export function MobileModelSelector({
             )}
           </div>
 
-          <div className="scrollbar-none -mx-5 mb-5 shrink-0 overflow-x-auto px-5">
-            <div className="flex gap-2">
-              {familyGroups.map(group => {
-                const active = group.config.id === activeGroup?.config.id
-                return (
-                  <ControlButton
-                    variant="unstyled"
-                    key={group.config.id}
-                    type="button"
-                    data-testid={`model-family-${group.config.id}`}
-                    onClick={() => activateMobileFamily(group.config.id)}
-                    className={[
-                      'h-11 min-w-[44px] shrink-0 rounded-full px-4 text-sm font-medium',
-                      active ? 'bg-text-primary text-background' : 'bg-surface text-text-secondary',
-                    ].join(' ')}
-                  >
-                    {group.config.label}
-                  </ControlButton>
-                )
-              })}
+          {familyGroups.length > 0 && (
+            <div className="scrollbar-none -mx-5 mb-5 shrink-0 overflow-x-auto px-5">
+              <div className="flex gap-2">
+                {familyGroups.map((group) => {
+                  const active = group.config.id === activeGroup?.config.id
+                  return (
+                    <ControlButton
+                      variant="unstyled"
+                      key={group.config.id}
+                      type="button"
+                      data-testid={`model-family-${group.config.id}`}
+                      onClick={() => activateMobileFamily(group.config.id)}
+                      className={[
+                        'h-11 min-w-[44px] shrink-0 rounded-full px-4 text-sm font-medium',
+                        active
+                          ? 'bg-text-primary text-background'
+                          : 'bg-surface text-text-secondary',
+                      ].join(' ')}
+                    >
+                      {group.config.label}
+                    </ControlButton>
+                  )
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           <section
             className="flex min-h-0 flex-1 flex-col space-y-2"
@@ -181,7 +206,7 @@ export function MobileModelSelector({
                 data-testid="model-selector-model-list"
                 className="scrollbar-none min-h-0 flex-1 space-y-2 overflow-y-auto pb-2"
               >
-                {mobileModels.map(model => {
+                {mobileModels.map((model) => {
                   const selected = field
                     ? field.getValue(model) === field.value
                     : isSameModelSelection(model, selectedModel)
@@ -189,7 +214,7 @@ export function MobileModelSelector({
                   const disabledMessage = modelDisabled
                     ? modelCompatibilityDisabledMessage(
                         model.compatibilityDisabledReason,
-                        resolveControlLabel
+                        resolveControlLabel,
                       )
                     : undefined
                   return (
@@ -228,9 +253,14 @@ export function MobileModelSelector({
                           ].join(' ')}
                         >
                           <span className="truncate">
-                            {field?.getLabel?.(model) ?? getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel)}
+                            {field?.getLabel?.(model) ??
+                              getModelDisplayLabel(
+                                model,
+                                selectedModelOptions,
+                                resolveControlLabel,
+                              )}
                           </span>
-                          {isCloudModel(model) && (
+                          {(field?.isCloud?.(model) ?? isCloudModel(model)) && (
                             <Cloud
                               aria-hidden={field?.getLabel ? true : undefined}
                               aria-label={t('workbench.environment_cloud', '云端')}
@@ -260,16 +290,18 @@ export function MobileModelSelector({
         </div>
 
         <div className="flex shrink-0 gap-3 border-t border-border bg-background/95 px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 backdrop-blur">
-          <ControlButton
-            variant="outline"
-            size="sm"
-            type="button"
-            data-testid="model-selector-auto-button"
-            onClick={() => handleSelectModel(null)}
-            className="h-11 flex-1 rounded-full border border-border bg-background text-sm font-semibold text-text-primary"
-          >
-            {t('workbench.model_auto_select')}
-          </ControlButton>
+          {!field && (
+            <ControlButton
+              variant="outline"
+              size="sm"
+              type="button"
+              data-testid="model-selector-auto-button"
+              onClick={() => handleSelectModel(null)}
+              className="h-11 flex-1 rounded-full border border-border bg-background text-sm font-semibold text-text-primary"
+            >
+              {t('workbench.model_auto_select')}
+            </ControlButton>
+          )}
           <ControlButton
             variant="primary"
             size="sm"
@@ -283,6 +315,6 @@ export function MobileModelSelector({
         </div>
       </DialogSurface>
     </div>,
-    document.body
+    document.body,
   )
 }

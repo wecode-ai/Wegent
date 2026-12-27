@@ -6,7 +6,12 @@ import { modelFieldCatalog } from './model-selector-utils'
 
 // Device catalogs expose opaque references and labels, without model execution settings.
 interface ModelReferenceFieldProps {
-  options: readonly { id: string; label: string; testId?: string }[]
+  options: readonly {
+    id: string
+    label: string
+    testId?: string
+    source?: 'cloud' | 'native' | null
+  }[]
   value: string
   onChange(value: string): void
   locale: string
@@ -35,10 +40,10 @@ export const ModelReferenceField = memo(function ModelReferenceField({
     () =>
       modelFieldCatalog(
         options,
-        item => ({ name: item.id, displayName: item.label, type: 'runtime' }),
-        item => item.id
+        (item) => ({ name: item.id, displayName: item.label, type: 'runtime' }),
+        (item) => item.id,
       ),
-    [options]
+    [options],
   )
   return (
     <ModelSelector
@@ -56,10 +61,13 @@ export const ModelReferenceField = memo(function ModelReferenceField({
         value,
         placeholder,
         defaultOption,
+        grouped: false,
         getValue: catalog.getValue,
-        optionTestId: model => catalog.byModel.get(model)!.item.testId,
+        getLabel: (model) => catalog.byModel.get(model)!.item.label,
+        isCloud: (model) => catalog.byModel.get(model)!.item.source === 'cloud',
+        optionTestId: (model) => catalog.byModel.get(model)!.item.testId,
       }}
-      onSelectModel={model => {
+      onSelectModel={(model) => {
         if (model) onChange(catalog.getValue(model))
         else if (defaultOption) onChange(defaultOption.value)
       }}
