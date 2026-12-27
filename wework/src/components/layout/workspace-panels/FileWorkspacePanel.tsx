@@ -128,8 +128,8 @@ export function FileWorkspacePanel({
   const { openFile: openMarkdownFile, navigationError } = useWorkspaceMarkdownFileNavigation({
     documentPath: preview?.path,
     onOpenFile: source.openFilePath,
-    onOpenFileTab:
-      stableTarget && onOpenFileTab ? path => onOpenFileTab(stableTarget, path) : undefined,
+    target: stableTarget,
+    onOpenFileTab,
     navigateWithDirtyGuard,
   })
   const canEditPreview = Boolean(preview?.editable && writeWorkspaceTextFile)
