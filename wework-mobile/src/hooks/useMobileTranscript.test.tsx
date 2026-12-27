@@ -556,6 +556,38 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.beforeCursor).toBeNull()
   })
 
+  it('coalesces explicit refreshes per address and keeps history and the cursor on failure', async () => {
+    await load()
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockClear().mockReturnValueOnce(pending.promise)
+    let read!: Promise<void>
+    await act(() => {
+      read = state.refreshConversation()
+      expect(state.refreshConversation()).toBe(read)
+    })
+    expect(getTranscript).toHaveBeenCalledExactlyOnceWith(first, { refresh: true })
+    expect(state.refreshingConversation).toBe(true)
+    expect(state.loading).toBe(false)
+    await open(second)
+    expect(state.refreshingConversation).toBe(false)
+    await open()
+    expect(state.refreshingConversation).toBe(true)
+    await act(async () => {
+      pending.reject(new Error('offline'))
+      await read
+    })
+    expect(state.refreshingConversation).toBe(false)
+    expect(state.messages[0]?.content).toBe('history')
+    expect(state.beforeCursor).toBe('older')
+    expect(onError).toHaveBeenCalledWith('offline', first, undefined, expect.any(Function))
+    getTranscript.mockResolvedValueOnce(page('updated'))
+    await act(async () => {
+      await onError.mock.lastCall![3]()
+    })
+    expect(getTranscript).toHaveBeenLastCalledWith(first, { refresh: true })
+    expect(state.messages[0]?.content).toBe('updated')
+  })
+
   it('keeps cached messages through a failed refresh and allows recovery', async () => {
     await load()
     getTranscript.mockRejectedValueOnce(new Error('offline'))

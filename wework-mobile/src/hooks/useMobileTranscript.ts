@@ -29,6 +29,7 @@ interface ConversationSnapshot {
   settledInputs: Map<string, ChatAction>
   hydrationMessages?: ChatMessage[]
   pending?: Promise<RuntimeTranscriptResponse | null>
+  refresh?: Promise<void>
   older?: Promise<void>
 }
 
@@ -53,6 +54,7 @@ export function useMobileTranscript(
   const [historyLoaded, setHistoryLoaded] = useState(false)
   const [beforeCursor, setBeforeCursor] = useState<string | null>(null)
   const [loadingMoreMessagesBefore, setLoadingMoreMessagesBefore] = useState(false)
+  const [refreshingConversation, setRefreshingConversation] = useState(false)
   const readRevision = useRef(0)
 
   useEffect(() => {
@@ -97,6 +99,7 @@ export function useMobileTranscript(
       setHistoryLoaded(entry.loaded)
       setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
+      setRefreshingConversation(Boolean(entry.refresh))
     },
     [currentAddress]
   )
@@ -140,6 +143,7 @@ export function useMobileTranscript(
     setHistoryLoaded(false)
     setBeforeCursor(null)
     setLoadingMoreMessagesBefore(false)
+    setRefreshingConversation(false)
   }, [])
 
   const fail = useCallback(
@@ -167,6 +171,7 @@ export function useMobileTranscript(
       buffered: [],
       hydrationMessages: undefined,
       pending: undefined,
+      refresh: undefined,
       older: undefined,
     })
   }, [])
@@ -217,20 +222,20 @@ export function useMobileTranscript(
   const reloadTranscript = useCallback(
     function readLatest(
       address: RuntimeTaskAddress,
-      afterPending = false
+      options: { afterPending?: boolean; refresh?: boolean } = {}
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
       if (entry.pending) {
-        if (!afterPending) return entry.pending
-        // A read started before the socket was ready cannot repair the gap on connection.
+        if (!options.afterPending && !options.refresh) return entry.pending
+        // An earlier snapshot cannot cover a reconnect gap or an explicit refresh.
         return entry.pending
           .catch(() => null)
           .then(() => {
             const active = currentAddress.current
             if (!active || runtimeTaskKey(active) !== key || entries.current.get(key) !== entry)
               return null
-            return readLatest(active)
+            return readLatest(active, { refresh: options.refresh })
           })
       }
       const read = ++readRevision.current
@@ -254,8 +259,10 @@ export function useMobileTranscript(
       entry.buffered = []
       entry.hydrationMessages = entry.messages
       const receive = observeRead?.(address)
-      const request = reader
-        .getTranscript(address)
+      const latest = options.refresh
+        ? reader.getTranscript(address, { refresh: true })
+        : reader.getTranscript(address)
+      const request = latest
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
@@ -293,7 +300,10 @@ export function useMobileTranscript(
             errorType: cause instanceof Error ? cause.name : typeof cause,
           })
           if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
-          onError(cause instanceof Error ? cause.message : String(cause), address)
+          const error = cause instanceof Error ? cause.message : String(cause)
+          if (options.refresh)
+            onError(error, address, undefined, () => readLatest(address, options))
+          else onError(error, address)
           throw cause
         })
         .finally(() => {
@@ -312,6 +322,21 @@ export function useMobileTranscript(
     },
     [currentAddress, entryFor, observeRead, onError, publish, reader]
   )
+
+  const refreshConversation = useCallback(() => {
+    const address = currentAddress.current
+    if (!address) return Promise.resolve()
+    const entry = entryFor(address)
+    if (entry.refresh) return entry.refresh
+    // The read owner has recorded any failure and its scoped retry.
+    const finish = () => {
+      entry.refresh = undefined
+      publish(address, entry)
+    }
+    entry.refresh = reloadTranscript(address, { refresh: true }).then(finish, finish)
+    publish(address, entry)
+    return entry.refresh
+  }, [currentAddress, entryFor, publish, reloadTranscript])
 
   const loadOlder = useCallback(
     async function readOlder(address: RuntimeTaskAddress): Promise<void> {
@@ -401,6 +426,8 @@ export function useMobileTranscript(
     dispatchToAddress,
     readMessages,
     reloadTranscript,
+    refreshingConversation,
+    refreshConversation,
     loadMoreMessagesBefore,
     retainDevices,
   }

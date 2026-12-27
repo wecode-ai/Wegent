@@ -18,10 +18,8 @@ import {
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
 import { formatDuration } from '../../../packages/collaboration/src/conversation/blocks/processingDuration'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
-import {
-  getGeneratedImages,
-  type GeneratedImageArtifact,
-} from '../../../packages/chat-core/src/generated-images'
+import type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
+import { prepareToolImageGallery } from '../../../packages/collaboration/src/conversation/assistantImageGallery'
 export type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
 import type {
   ChatFileChangeItem,
@@ -231,7 +229,7 @@ export function processingSegmentTitle(stats: ProcessingActivityStats): string {
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
-  return getGeneratedImages(blocks ?? [], 'Generated image')
+  return prepareToolImageGallery(blocks ?? [], 'Generated image').images
 }
 
 export function getToolActivityKind(block: ChatToolBlock): ToolActivityKind {

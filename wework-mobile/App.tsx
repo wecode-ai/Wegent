@@ -357,6 +357,8 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     onBack={navigation.goBack}
                     onLoadApps={runtime.loadComposerApps}
                     onLoadMoreMessagesBefore={runtime.loadMoreMessagesBefore}
+                    onRefreshConversation={runtime.refreshConversation}
+                    refreshingConversation={runtime.refreshingConversation}
                     conversationActions={{
                       onSettings: () => openSettings(navigation),
                       threadId: pinTarget?.threadId ?? null,

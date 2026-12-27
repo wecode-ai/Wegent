@@ -151,6 +151,29 @@ describe('AssistantMarkdown preview links', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
+  it('keeps a standalone generated file in its gallery without hiding other local images', async () => {
+    const acquireImage = vi
+      .fn()
+      .mockResolvedValue({ document: { uri: 'file:///other.png' }, release: vi.fn() })
+    const owner = {
+      target: { deviceId: 'pc', path: '/repo' },
+      acquireImage,
+    } as unknown as MobileFilePreviewActions
+    await act(() => {
+      renderer = create(
+        <FilePreviewContext.Provider value={owner}>
+          <AssistantMarkdown galleryPaths={new Set(['/repo/plot.png'])}>
+            {'![generated](plot.png)\n\n![other](other.png)'}
+          </AssistantMarkdown>
+        </FilePreviewContext.Provider>
+      )
+    })
+    expect(acquireImage).toHaveBeenCalledExactlyOnceWith('other.png', expect.anything())
+    expect(renderer!.root.findByType('Markdown' as never).props.markdown).toContain(
+      'file:///other.png'
+    )
+  })
+
   it('discards late device results and retries only the failed image', async () => {
     const pending = Promise.withResolvers<unknown>()
     const previous = vi.fn(() => pending.promise)

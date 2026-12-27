@@ -8,7 +8,8 @@ import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/work
 
 export interface MobileFilePreviewActions {
   target: MobileWorkspaceFileTarget | null
-  acquireImage: (href: string, signal: AbortSignal) => Promise<MobileFileLease>
+  isCurrentFileDevice: (deviceId: string) => boolean
+  acquireImage: (source: string | Attachment, signal: AbortSignal) => Promise<MobileFileLease>
   openBrowser: () => void
   openChangesBrowser: (selection?: WorkspaceGitSelection) => void
   loadChanges: (

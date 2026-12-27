@@ -127,6 +127,10 @@ export function AssistantConversationScreen(props: Props) {
         messages={activeTask ? runtime.messages : []}
         running={Boolean(activeTask && (runtime.running || runtime.sending))}
         onLoadMoreBefore={runtime.loadMoreMessagesBefore}
+        onRefresh={
+          active && activeTask && deviceAvailable ? runtime.refreshConversation : undefined
+        }
+        refreshing={Boolean(activeTask && runtime.refreshingConversation)}
         onRequestUserInputSubmit={deviceAvailable ? runtime.respondToUserInput : undefined}
         onRequestUserInputSkip={deviceAvailable ? runtime.skipUserInput : undefined}
         topInset={topInset}

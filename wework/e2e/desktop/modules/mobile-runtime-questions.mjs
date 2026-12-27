@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { visibleRuntimeUserMessage } from '../../../../packages/chat-core/src/runtime-user-message.js'
 import { DEFAULT_MODEL_ID } from './shared.mjs'
+import { ATTACHMENT_BASE64 } from './streaming-text-fixture.mjs'
 import { hasUserReplyAfterToolOutput, inputUserMessageTexts } from './desktop-server.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { until } from './plugin-regression-fixture.mjs'
@@ -160,6 +161,22 @@ async function verifyMobileVisualization(request, rpc, address, references, forb
     assert.equal(file.stdout.eof, true)
     assert.equal(Buffer.from(file.stdout.content_base64, 'base64').toString(), VISUALIZATION)
   }
+  // Exercise the mobile refresh and image read on the same real, opted-in App task.
+  const imagePath = join(address.workspacePath, 'outputs', 'generated-images', 'mobile.png')
+  await mkdir(dirname(imagePath), { recursive: true })
+  const expected = Buffer.from(ATTACHMENT_BASE64, 'base64')
+  await writeFile(imagePath, expected)
+  const refreshed = await request('transcript', { ...address, limit: 5, refresh: true })
+  assert.ok(
+    JSON.stringify(refreshed.turns).includes(completion('blocking')),
+    'Pulling the latest mobile page lost the completed reply'
+  )
+  const image = await read(imagePath)
+  assert.equal(image.ok, true, JSON.stringify(image.error))
+  const chunk = decode(image.result)
+  assert.equal(chunk.success, true, 'The task-scoped generated image read failed')
+  assert.equal(chunk.stdout.eof, true)
+  assert.deepEqual(Buffer.from(chunk.stdout.content_base64, 'base64'), expected)
   const denied = await read(forbiddenPath)
   assert.equal(denied.ok, false)
   assert.equal(denied.error.code, 'workspace_access_denied')
@@ -296,6 +313,7 @@ export function createMobileRuntimeQuestions() {
 
       for (const kind of CASES) {
         const taskId = randomUUID()
+        const followUpId = kind === 'async-idle' ? randomUUID() : null
         const forbiddenPath = join(
           workspaceRoot,
           randomUUID(),
@@ -410,7 +428,7 @@ export function createMobileRuntimeQuestions() {
           await post('send', {
             address,
             message: answer(kind),
-            clientUserMessageId: randomUUID(),
+            clientUserMessageId: followUpId,
             modelSelection,
           })
         }
@@ -464,6 +482,23 @@ export function createMobileRuntimeQuestions() {
             guidance,
             timeoutMs,
           })
+        } else if (followUpId) {
+          const inputs = restored.messages.filter(
+            message => message.role === 'user' && message.clientUserMessageId === followUpId
+          )
+          assert.equal(inputs.length, 1, 'The mobile follow-up must appear exactly once')
+          const [input] = inputs
+          assert.ok(input.turnId, 'The mobile follow-up must bind to the executor turn')
+          const replyIndex = restored.messages.findIndex(
+            message =>
+              message.role === 'assistant' &&
+              message.turnId === input.turnId &&
+              message.content?.includes(completion(kind))
+          )
+          assert.ok(
+            replyIndex > restored.messages.indexOf(input),
+            'The mobile follow-up must precede its own reply'
+          )
         }
       }
     },

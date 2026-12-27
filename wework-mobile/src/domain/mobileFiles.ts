@@ -6,6 +6,7 @@ import {
 import { resolveWorkspaceFilePath } from '../../../packages/chat-core/src/workspace-file-paths'
 import type { MobileWorkspaceFileTarget } from './mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
+import type { Attachment } from '@/types/runtime'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
 export function isPhoneLocalFile(request: MobileFileRequest): boolean {
@@ -21,6 +22,21 @@ export function isPhoneLocalFile(request: MobileFileRequest): boolean {
     case 'attachment':
       return isPhoneLocalDeviceId(request.attachment.workspace_file?.device_id)
   }
+}
+
+export function workspaceAttachmentRequest(
+  ref: NonNullable<Attachment['workspace_file']>,
+  deviceId: string,
+  owner?: MobileWorkspaceFileTarget | null
+): MobileFileRequest {
+  const target = {
+    ...(deviceId === owner?.deviceId && owner),
+    deviceId,
+    path: ref.workspace_path,
+  }
+  const path = resolveWorkspaceFilePath(target, ref.path)
+  if (!path) throw new Error('附件的设备文件路径无效')
+  return { kind: 'workspace', target, path }
 }
 
 export function mobileAttachmentRequest(
