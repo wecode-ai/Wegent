@@ -75,7 +75,6 @@ pub(super) async fn assert_handoff(url: &str, issue: &str, expected: usize) -> V
 }
 
 pub(super) async fn verify_review_assignment(db: &MysqlService) {
-    use crate::background_jobs::project::AutomationGateway;
     use wegent_project_coordination::project_store as store;
     use wegent_project_scheduler::{AssignmentTarget, AutomationHost};
 
@@ -87,7 +86,7 @@ pub(super) async fn verify_review_assignment(db: &MysqlService) {
         ('review-rule','automation_rule','1001',NULL,'enabled','',7,JSON_OBJECT(),NOW(),NOW())",
        (Json(json!({"event":{"type":"task.status_changed","subject_id":"EXT-186","payload":{"status":"in_review"}}})),)).await.unwrap();
     let state = crate::app_test_support::app(db.clone());
-    let gateway = AutomationGateway::new(&state);
+    let gateway = state.automation();
     let project = store::get(db, "project", "1001").await.unwrap().unwrap();
     let rule = store::get(db, "automation_rule", "review-rule")
         .await
@@ -138,7 +137,7 @@ pub(super) async fn verify_review_assignment(db: &MysqlService) {
     let issue = store::get(db, "task", "EXT-186").await.unwrap().unwrap();
     assert!(
         wegent_project_coordination::project_issues::assign_external(
-            &state.project_issues(),
+            &state.execution_queue().project_issues(),
             &project,
             &issue,
             "human",
@@ -242,5 +241,196 @@ pub(super) async fn check_dispatch_storage(mysql: &MysqlService, db: &MysqlServi
         dispatch::reply(mysql, "1001", "EXT-186", &reply)
             .await
             .is_err()
+    );
+}
+
+pub(super) async fn verify_manager_handoff(
+    db: &MysqlService,
+    issue: &wegent_project_coordination::project_store::Node,
+) {
+    use wegent_project_coordination::{
+        loop_item_executions::{
+            manager_round_finished, manager_round_outcomes, manager_round_waiting,
+        },
+        project_group_access::{coordination_key, current_dispatch_id},
+    };
+    let device = json!({"dispatch_protocol_version":1});
+    let server = json!({"dispatch_protocol_version":2});
+    let mut local = json!({"dispatch_assignments":[{"assignee_type":"agent","status":"running"}]});
+    assert!(
+        !manager_round_finished(db, "1001", &issue.id, &local, &device)
+            .await
+            .unwrap()
+    );
+    local["dispatch_assignments"][0]["status"] = json!("completed");
+    assert!(
+        manager_round_finished(db, "1001", &issue.id, &local, &device)
+            .await
+            .unwrap()
+    );
+    let dispatch = current_dispatch_id(&issue.metadata.0).unwrap();
+    let root = coordination_key("issue_coordination", &["1001", &issue.id, &dispatch]);
+    let (Json(coord),): (Json<Value>,) = db
+        .fetch_one(
+            "SELECT metadata FROM project_chat_messages WHERE message_id=? AND status='active'",
+            (root,),
+        )
+        .await
+        .unwrap();
+    assert_eq!(coord["assignment_key"], "key");
+    let batch = coordination_key("manager_assignment", &["1001", &issue.id, &dispatch, "1"]);
+    // Stand in for the two agents. Use persisted execution state for the manager's resume decision.
+    db.execute("INSERT INTO loop_item_executions(id,loop_item_id,cloud_project_id,execution_scope,status,execution_payload) VALUES(2,'EXT-186','1001','member-1','running','{}')",()).await.unwrap();
+    let data = json!({"activity_type":"manager_assignment","dispatch_id":dispatch,"coordination_round_id":"1","manager_runtime_task_id":"codex-queue-1-manager-initial","dispatch_assignments":[{"assignment_id":"review","execution_id":2,"assignee_type":"agent","assignee_id":"dev","agent_id":"dev","task_title":"verify","instructions":"长任务".repeat(9000)}]});
+    db.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,status,metadata,content) VALUES(?,'1001','EXT-186','completed',?,'')",(batch.as_str(),Json(data.clone()))).await.unwrap();
+    assert!(
+        !manager_round_finished(db, "1001", &issue.id, &data, &server)
+            .await
+            .unwrap()
+    );
+    let member = json!({"dispatch_id":dispatch,"coordination_round_id":"1","assignment_index":0,
+        "workflow_task_title":"verify","dispatch_role":"member","assignment_id":"review"});
+    let body = wegent_project_coordination::project_execution::dispatch::assignment_instruction(
+        db, "1001", &issue.id, "dev", &member,
+    )
+    .await
+    .unwrap();
+    assert!(body.ends_with(&"长任务".repeat(9000)));
+    let report = "verified😀".repeat(7000);
+    db.with_transaction(async |tx| {
+        tx.execute(
+            "UPDATE loop_item_executions SET status='completed' WHERE id=2",
+            (),
+        )
+        .await?;
+        wegent_project_coordination::project_store::save_member_result(
+            tx, "1001", &issue.id, 2, &report,
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert!(
+        manager_round_finished(db, "1001", &issue.id, &data, &server)
+            .await
+            .unwrap()
+    );
+    let (waiting, results) = manager_round_outcomes(db, "1001", &issue.id, &batch)
+        .await
+        .unwrap();
+    assert!(!waiting);
+    assert_eq!(results[0]["executionId"], 2);
+    assert_eq!(results[0]["result"], report);
+
+    // Polling, board projection and manager admission must agree when the
+    // asking turn is terminal but the underlying assignment is not.
+    let mut pending = data;
+    pending["dispatch_assignments"][0]["pending_reply"] =
+        json!({"execution_id":2,"question_id":10});
+    let verify = async |metadata: &Value, waiting: bool, id: i64, status: &str| {
+        db.execute(
+            "UPDATE project_chat_messages SET metadata=? WHERE message_id=?",
+            (Json(metadata.clone()), batch.as_str()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            manager_round_finished(db, "1001", &issue.id, metadata, &server)
+                .await
+                .unwrap(),
+            !waiting
+        );
+        let (blocked, items) = manager_round_outcomes(db, "1001", &issue.id, &batch)
+            .await
+            .unwrap();
+        assert_eq!(blocked, waiting);
+        assert_eq!(
+            manager_round_waiting(db, "1001", &issue.id, &batch)
+                .await
+                .unwrap(),
+            waiting
+        );
+        assert_eq!(items[0]["executionId"], id);
+        assert_eq!(items[0]["status"], status);
+        if waiting {
+            assert!(items[0].get("result").is_none());
+        }
+        items
+    };
+    verify(&pending, true, 2, "waiting_for_reply").await;
+    db.execute("INSERT INTO loop_item_executions(id,loop_item_id,cloud_project_id,execution_scope,status,execution_payload)
+        VALUES(3,'EXT-186','1001','comment:answer','running','{}')",()).await.unwrap();
+    pending["dispatch_assignments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("pending_reply");
+    pending["dispatch_assignments"][0]["continuation_execution_id"] = json!(3);
+    verify(&pending, true, 3, "running").await;
+    db.execute("UPDATE loop_item_executions SET status='completed',execution_payload=JSON_OBJECT('assignment_result','answer') WHERE id=3",()).await.unwrap();
+    let results = verify(&pending, false, 3, "completed").await;
+    assert_eq!(results[0]["result"], "answer");
+}
+
+pub(super) async fn verify_question_audience(db: &MysqlService) {
+    use wegent_project_coordination::{
+        cloud_projects::members::mention_members_on, project_group_access::can_answer_on,
+    };
+    let recipients = std::collections::HashSet::from([7, 8]);
+    let eligible = async |role: &str| {
+        let members = mention_members_on(&mut &*db, 1001, Some(101), "direct", &recipients, role)
+            .await
+            .unwrap();
+        members
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(eligible("Viewer").await, [7, 8].into());
+    assert_eq!(eligible("Developer").await, [7].into());
+    db.execute(
+        "UPDATE resource_members SET role='Developer' WHERE id=3",
+        (),
+    )
+    .await
+    .unwrap();
+    let users = eligible("Developer").await;
+    assert_eq!(users, [7, 8].into());
+    db.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,created_by_user_id,status,description,metadata,created_at,updated_at) VALUES
+        ('leader','chat_agent','1001',7,'active','',JSON_OBJECT('visibility','private','wegent_team_id',5678),NOW(),NOW()),
+        ('dev','chat_agent','1001',7,'active','',JSON_OBJECT('visibility','public'),NOW(),NOW())",()).await.unwrap();
+    let group =
+        json!({"leader":{"kind":"agent","id":"leader"},"members":[{"kind":"agent","id":"dev"}]});
+    assert!(
+        can_answer_on(&mut &*db, "1001", &group, "dev", &[7].into())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !can_answer_on(&mut &*db, "1001", &group, "dev", &users)
+            .await
+            .unwrap()
+    );
+    let mut legacy = group.clone();
+    legacy["leader"]["id"] = json!(5678);
+    assert!(
+        !can_answer_on(&mut &*db, "1001", &legacy, "dev", &users)
+            .await
+            .unwrap()
+    );
+    db.execute(
+        "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.visibility','public') WHERE id='leader'",
+        (),
+    )
+    .await
+    .unwrap();
+    assert!(
+        can_answer_on(&mut &*db, "1001", &group, "dev", &users)
+            .await
+            .unwrap()
+    );
+    assert!(
+        can_answer_on(&mut &*db, "1001", &legacy, "dev", &users)
+            .await
+            .unwrap()
     );
 }

@@ -1,14 +1,13 @@
 //! Recipient-owned durable Issue wakeups are independent of human notifications.
 use brz_mysql::MysqlExecutor;
+use brz_mysql::MysqlService;
 use brz_mysql::{
     FromMysqlRow, Json, MysqlIsolationLevel, MysqlResult, MysqlTransaction, MysqlTransactionOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{
-    http_compat::FastApiError, stand_in_comment_events::CommentEventRequest, state::AppState,
-};
+use crate::{http_compat::FastApiError, stand_in_comment_events::CommentEventRequest};
 
 #[cfg(test)]
 #[path = "stand_in_issue_events_mention_tests.rs"]
@@ -148,7 +147,7 @@ fn page(rows: Vec<EventRow>, after: i64) -> Value {
 
 #[brz_http_server::get("/api/v1/stand-in-issue-events")]
 async fn list_stand_in_issue_events(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
     #[auth] user: crate::auth::RuntimeAccount,
     query: brz_http_server::Query<EventQuery>,
 ) -> Result<Value, FastApiError> {
@@ -157,7 +156,7 @@ async fn list_stand_in_issue_events(
             json!([{"loc":["query","after"],"type":"greater_than_equal","msg":"after must be non-negative"}]),
         ));
     }
-    read_inbox_on(&mut &state.mysql, user.id, query.after)
+    read_inbox_on(&mut mysql, user.id, query.after)
         .await
         .map_err(|error| {
             tracing::error!(%error, "Stand-in Issue event read failed");
@@ -231,15 +230,15 @@ async fn poll_on(
 
 #[brz_http_server::post("/api/v1/stand-in-issue-events")]
 async fn poll_stand_in_issue_events(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: crate::auth::ReadOnlyRuntimeAccount,
     body: EventPoll,
 ) -> Result<Value, FastApiError> {
-    poll_for_account(state, user.id, body).await
+    poll_for_account(mysql, user.id, body).await
 }
 
 async fn poll_for_account(
-    state: &AppState,
+    mut mysql: &MysqlService,
     user_id: i32,
     body: EventPoll,
 ) -> Result<Value, FastApiError> {
@@ -256,10 +255,9 @@ async fn poll_for_account(
     let result = if body.comments.is_empty() {
         // The legacy path has exactly one indexed inbox read. Empty comment
         // requests likewise need no transaction or extra queries.
-        poll_on(&mut &state.mysql, user_id, &body).await
+        poll_on(&mut mysql, user_id, &body).await
     } else {
-        state
-            .mysql
+        mysql
             .with_transaction_options(
                 MysqlTransactionOptions::default()
                     .with_isolation_level(MysqlIsolationLevel::RepeatableRead),
@@ -277,11 +275,11 @@ async fn poll_for_account(
 
 #[cfg(test)]
 pub(crate) async fn test_poll(
-    state: &AppState,
+    state: &crate::AppState,
     user: crate::auth::SessionUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    poll_for_account(state, user.id, serde_json::from_value(body).unwrap()).await
+    poll_for_account(&state.mysql, user.id, serde_json::from_value(body).unwrap()).await
 }
 
 #[cfg(test)]

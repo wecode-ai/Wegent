@@ -10,10 +10,12 @@ pub(super) fn lost() -> FastApiError {
     FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, "Upload claim expired")
 }
 
-async fn renew(state: &AppState, receipt: &Receipt) -> Result<(), FastApiError> {
+async fn renew(state: &Feedback<'_>, receipt: &Receipt) -> Result<(), FastApiError> {
     // A request can reach GitLab in the same second it acquired the claim.
     // Always advance the deadline, so a zero-row update means a lost claim.
     let updated = state
+        .automation
+        .queue
         .mysql
         .execute(
             format!(
@@ -33,7 +35,7 @@ async fn renew(state: &AppState, receipt: &Receipt) -> Result<(), FastApiError> 
 }
 
 async fn stage(
-    state: &AppState,
+    state: &Feedback<'_>,
     http: &RequestHttp<'_>,
     dest: &Destination,
     form: &Form,
@@ -50,9 +52,9 @@ async fn stage(
     }
     if dest.provider == "gitlab" {
         let reads = ExternalIssueReads {
-            mysql: &state.mysql,
+            mysql: &state.automation.queue.mysql,
             attachment_http: http,
-            jwt_key: &state.auth.jwt_key,
+            jwt_key: &state.automation.queue.auth.jwt_key,
         };
         Box::pin(attachments::upload_feedback(
             &reads,
@@ -65,7 +67,10 @@ async fn stage(
             async || renew(state, receipt).await,
         ))
         .await?;
-        state.issue_page_cache.invalidate_project(&dest.id);
+        state
+            .automation
+            .issue_page_cache
+            .invalidate_project(&dest.id);
         return Ok(None);
     }
     let upload = AttachmentUpload {
@@ -81,14 +86,14 @@ async fn stage(
 }
 
 async fn finish(
-    state: &AppState,
+    state: &Feedback<'_>,
     dest: &Destination,
     receipt: &Receipt,
     staged: Option<&StagedAttachment>,
     status: &str,
 ) -> Result<Option<String>, FastApiError> {
     transaction_outcome::run(
-        &state.mysql,
+        &state.automation.queue.mysql,
         async |tx| {
             let mut current = receipt.lock_claim(tx, dest).await?;
             let event = if status == "attached" {
@@ -110,7 +115,7 @@ async fn finish(
 }
 
 pub(super) async fn complete(
-    state: &AppState,
+    state: &Feedback<'_>,
     http: &RequestHttp<'_>,
     dest: &Destination,
     form: &Form,
@@ -133,12 +138,13 @@ pub(super) async fn complete(
     .await;
     match result {
         Ok(Some(id)) => {
-            delivery::submit_event(state, id);
+            delivery::submit_event(state.events, id);
         }
         Ok(None) => {}
         Err(error) => {
             if let Ok(Some(file)) = stage {
-                file.discard_unreferenced(&state.mysql, http).await;
+                file.discard_unreferenced(&state.automation.queue.mysql, http)
+                    .await;
             }
             return Err(error);
         }

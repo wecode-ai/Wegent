@@ -2,8 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::state::AppState;
-
 pub(crate) struct ProjectGroupRoles {
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
@@ -11,11 +9,11 @@ pub(crate) struct ProjectGroupRoles {
 }
 
 impl ProjectGroupRoles {
-    pub(crate) fn new(app: &AppState) -> Self {
+    pub(crate) fn new(lookup: crate::permissions::ResourceLookup<'_>) -> Self {
         Self {
-            mysql: app.mysql.clone(),
-            redis: app.redis.clone(),
-            resolvers: app.entity_resolvers.clone(),
+            mysql: lookup.mysql.clone(),
+            redis: lookup.redis.cloned(),
+            resolvers: lookup.entity_resolvers.clone(),
         }
     }
 }

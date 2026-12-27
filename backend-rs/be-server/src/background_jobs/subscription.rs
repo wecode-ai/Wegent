@@ -40,7 +40,7 @@ mod webhook;
 mod workday;
 
 use super::BackgroundJobRegistry;
-use crate::AppState;
+use crate::responses::dispatch::DispatchResources;
 use std::{sync::Arc, time::Duration};
 
 pub(crate) const SCAN: &str = "app.tasks.subscription_tasks.check_due_subscriptions";
@@ -48,12 +48,14 @@ pub(crate) const EXECUTE: &str = "app.tasks.subscription_tasks.execute_subscript
 
 pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<AppState>,
+    state: Arc<DispatchResources>,
 ) -> anyhow::Result<()> {
-    let scan_state = state.clone();
+    let requests = state.requests.clone();
+    let jobs = state.hooks.background_jobs.clone();
     registry.register(SCAN, move |ctx, _| {
-        let state = scan_state.clone();
-        async move { schedule::scan(state, ctx).await }
+        let requests = requests.clone();
+        let jobs = jobs.clone();
+        async move { schedule::scan(&requests, &jobs, ctx).await }
     })?;
     registry.max_failures(SCAN, 1)?;
     registry.fixed_rate(

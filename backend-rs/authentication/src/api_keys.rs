@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use brz_mysql::MysqlService;
 
 /// `app.models.api_key.KEY_TYPE_PERSONAL`: the only `key_type` this listing
 /// returns.
@@ -27,20 +27,18 @@ const KEY_TYPE_PERSONAL: &str = "personal";
 /// GET /api/api-keys: the personal API-key listing for the authenticated user.
 #[brz_http_server::get("/api/api-keys")]
 async fn list_api_keys(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
 ) -> Result<APIKeyListResponse, FastApiError> {
-    api_keys(state, user.0.id).await
+    api_keys(mysql, user.0.id).await
 }
 
 /// Handler body for `GET /api/api-keys`.
-async fn api_keys(state: &AppState, user_id: i32) -> Result<APIKeyListResponse, FastApiError> {
-    let rows = fetch_api_keys(&state.mysql, user_id)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "api-keys database dependency failure");
-            FastApiError::unhandled()
-        })?;
+async fn api_keys(mysql: &MysqlService, user_id: i32) -> Result<APIKeyListResponse, FastApiError> {
+    let rows = fetch_api_keys(mysql, user_id).await.map_err(|error| {
+        tracing::error!(%error, "api-keys database dependency failure");
+        FastApiError::unhandled()
+    })?;
     let items: Vec<APIKeyItem> = rows.iter().map(api_key_item).collect();
     let total = items.len() as i64;
     Ok(APIKeyListResponse { items, total })

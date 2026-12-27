@@ -11,6 +11,7 @@
 //! (task_detail_helpers.py).
 use brz_json::RawJson;
 use brz_json::{JsonProjection, OpaqueJson, raw_json, raw_null};
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -150,7 +151,24 @@ struct WorkspaceRepositoryInput {
 }
 
 /// The `get_task_detail` chain: dependency sequence plus response assembly.
-pub async fn build_task_detail(
+/// HTTP, cancellation and Socket.IO share the same compiled future.
+pub fn build_task_detail<'a>(
+    state: &'a TaskViewsState,
+    task_id: i64,
+    user_id: i64,
+    client_origin: Option<&'a str>,
+    subtasks_ordered_in_sql: bool,
+) -> BoxFuture<'a, anyhow::Result<TaskDetailOutcome>> {
+    Box::pin(assemble(
+        state,
+        task_id,
+        user_id,
+        client_origin,
+        subtasks_ordered_in_sql,
+    ))
+}
+
+async fn assemble(
     state: &TaskViewsState,
     task_id: i64,
     user_id: i64,

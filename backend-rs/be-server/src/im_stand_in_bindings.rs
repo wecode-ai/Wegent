@@ -1,12 +1,13 @@
 //! IM conversation bindings identify a personal stand-in on an owned device.
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisBytes, cmd};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     auth::SessionUser, device_identity::resolve_runtime_route_identity, http_compat::FastApiError,
-    state::AppState,
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -38,7 +39,8 @@ fn owns_session(value: &Value, user: i64, key: &str) -> bool {
 
 #[brz_http_server::put("/api/im/private-sessions/:session_key/stand-in")]
 async fn bind_stand_in(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis_client: &Option<RedisService>,
     #[auth] user: SessionUser,
     session_key: String,
     body: Value,
@@ -53,7 +55,7 @@ async fn bind_stand_in(
         ));
     }
     let user_id = i64::from(user.id);
-    let redis = state.redis.as_ref().ok_or_else(FastApiError::unhandled)?;
+    let redis = redis_client.as_ref().ok_or_else(FastApiError::unhandled)?;
     let bytes: Option<RedisBytes> = redis
         .get(format!("channel:private_session:{session_key}"))
         .await
@@ -68,7 +70,7 @@ async fn bind_stand_in(
             "IM private session not found",
         ));
     }
-    let identity = resolve_runtime_route_identity(&state.mysql, user_id, &binding.device_id)
+    let identity = resolve_runtime_route_identity(mysql, user_id, &binding.device_id)
         .await
         .map_err(|_| FastApiError::unhandled())?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Device not found"))?;

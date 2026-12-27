@@ -39,7 +39,7 @@ async fn delegated_oauth_permissions() -> Result<()> {
         let endpoint:std::net::SocketAddr=std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
         ensure!(endpoint.ip().is_loopback());
         Arc::get_mut(&mut app).unwrap().redis=Some(brz_redis::RedisService::single(endpoint.to_string()).await?);
-        let routes=crate::startup::routes::build(app.clone()).await?;
+        let routes=crate::startup::routes::build(&app).await?;
         let auth=crate::auth::AppAuthenticator::new(app.authentication_services());
         let server=crate::http_server::Server::bind_with_authenticator("127.0.0.1:0".parse()?,routes,auth).await?;
         let base=format!("http://{}/api",server.local_addr()?);

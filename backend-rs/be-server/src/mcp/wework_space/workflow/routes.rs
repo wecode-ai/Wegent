@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
+use std::sync::Arc;
 use wegent_identity::{
     auth::session_auth_error,
     flexible_auth::{TransactionFlexibleUser, flexible_user_in_transaction},
@@ -62,7 +66,8 @@ fn optional(body: &Value, key: &str, max: usize) -> Result<Option<String>, Error
 }
 
 async fn submit(
-    state: &AppState,
+    queue: &QueueContext,
+    resources: AdmissionResources<'_>,
     project: i64,
     principal: TransactionFlexibleUser,
     header: Option<&str>,
@@ -72,7 +77,7 @@ async fn submit(
     normalize(&mut body)?;
     let key = field(&body, "loop_item_id", 64)?.to_owned();
     let agent = optional(&body, "manager_agent_id", 128)?;
-    let identity = authorization::identity(state, header);
+    let identity = authorization::identity(resources.auth, header);
     if agent.is_none() && !matches!(principal, TransactionFlexibleUser::Session(_)) {
         return Err(Error::forbidden(
             "Human coordination requires the leader's signed-in session",
@@ -122,9 +127,10 @@ async fn submit(
         "update_issue_status"
     };
     let managed = if let Some(identity) = identity.as_ref().filter(|v| v.task_id > 0) {
-        let mut context = authorization::resolve(state, identity, true)
-            .await
-            .map_err(|_| denied())?;
+        let mut context =
+            authorization::resolve(&queue.mysql, resources.task_store, identity, true)
+                .await
+                .map_err(|_| denied())?;
         context.task_id = Some(identity.task_id);
         context.subtask_id = Some(identity.subtask_id);
         if context.labels["dispatchId"] != command.dispatch
@@ -141,14 +147,14 @@ async fn submit(
         None
     };
     let (result, effects) = run_with_options(
-        &state.mysql,
+        &queue.mysql,
         store::automation_write_options(),
         async move |tx| {
             let actor = flexible_user_in_transaction(tx, principal)
                 .await
                 .map_err(session_auth_error)?;
             let board = Board {
-                state,
+                lookup: queue.resource_lookup(),
                 actor: &actor,
                 project,
             };
@@ -156,12 +162,12 @@ async fn submit(
                 .as_ref()
                 .map(Source::Managed)
                 .unwrap_or(Source::Http(&command));
-            Box::pin(admit(tx, &board, source, name, &body, &key)).await
+            Box::pin(admit(tx, &board, &resources, source, name, &body, &key)).await
         },
         Error::internal,
     )
     .await?;
-    effects.publish(state, project).await;
+    effects.publish(queue, project).await;
     Ok(if batch {
         result
     } else {
@@ -172,6 +178,7 @@ async fn submit(
 pub(super) async fn authorize_http(
     tx: &mut Tx,
     board: &Board<'_>,
+    user_reader: &Arc<dyn UserByIdReader>,
     issue: &store::Node,
     cmd: &Command,
 ) -> Result<Manager, Error> {
@@ -195,7 +202,11 @@ pub(super) async fn authorize_http(
         {
             return Err(denied());
         }
-        if !board.read(tx, &issue.id).await?.can_view_detail {
+        if !board
+            .read(tx, user_reader, &issue.id)
+            .await?
+            .can_view_detail
+        {
             return Err(denied());
         }
         let turn = cmd.round.clone().ok_or_else(|| invalid("Missing round"))?;
@@ -224,7 +235,7 @@ pub(super) async fn authorize_http(
         || (reply.is_none() && row.executor_owner_user_id != i64::from(user.id))
         || row.execution_environment == "wegent"
         || context["manager_agent_id"] != *agent
-        || !robot::authority::authorized_on(board.state, &mut &mut *tx, &row, Some(issue))
+        || !robot::authority::authorized_on(board.lookup, tx, &row, issue)
             .await
             .map_err(internal)?
     {
@@ -275,7 +286,7 @@ pub(super) async fn authorize_http(
         None => {
             crate::issue_assignment::require_dispatch_devices(
                 tx,
-                board.state,
+                board.lookup.mysql,
                 &row,
                 &[&conversation_device],
             )
@@ -314,22 +325,64 @@ pub(super) async fn authorize_http(
     })
 }
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/batch")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn submit_batch(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(oidc_config)] oidc_config: &crate::config::OidcConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     project_id: i64,
     #[auth] user: TransactionFlexibleUser,
     #[header("authorization")] header: Option<&str>,
     body: Value,
 ) -> Result<Value, Error> {
-    submit(state, project_id, user, header, body, true).await
+    submit(
+        queue,
+        AdmissionResources {
+            user_reader,
+            task_store,
+            auth: &queue.auth,
+            erp: &queue.erp,
+            frontend_url: &oidc_config.frontend_url,
+            attachment_http,
+        },
+        project_id,
+        user,
+        header,
+        body,
+        true,
+    )
+    .await
 }
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/manager-decision")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn submit_manager_decision(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(oidc_config)] oidc_config: &crate::config::OidcConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     project_id: i64,
     #[auth] user: TransactionFlexibleUser,
     #[header("authorization")] header: Option<&str>,
     body: Value,
 ) -> Result<Value, Error> {
-    submit(state, project_id, user, header, body, false).await
+    submit(
+        queue,
+        AdmissionResources {
+            user_reader,
+            task_store,
+            auth: &queue.auth,
+            erp: &queue.erp,
+            frontend_url: &oidc_config.frontend_url,
+            attachment_http,
+        },
+        project_id,
+        user,
+        header,
+        body,
+        false,
+    )
+    .await
 }

@@ -11,27 +11,30 @@
 //! are assembled. This adapter keeps those dependencies in `be-server` and
 //! exposes only their boolean outcomes to `wegent_workspaces`.
 
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use std::sync::Arc;
 
 use wegent_access::group_membership::has_permission;
 use wegent_capabilities::task_skills::kinds::KindCacheStore;
 
-use crate::AppState;
-
 pub(crate) struct WorkspaceTeamAccess {
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
-    erp: Arc<dyn crate::erp_provider::ErpProvider + Send + Sync>,
+    erp: Arc<dyn ErpProvider + Send + Sync>,
     resolvers: crate::permissions::EntityResolvers,
 }
 
 impl WorkspaceTeamAccess {
-    pub(crate) fn new(app: &AppState) -> Self {
+    pub(crate) fn new(
+        lookup: ResourceLookup<'_>,
+        erp: &Arc<dyn ErpProvider + Send + Sync>,
+    ) -> Self {
         Self {
-            mysql: app.mysql.clone(),
-            redis: app.redis.clone(),
-            erp: Arc::clone(&app.erp),
-            resolvers: app.entity_resolvers.clone(),
+            mysql: lookup.mysql.clone(),
+            redis: lookup.redis.cloned(),
+            erp: Arc::clone(erp),
+            resolvers: lookup.entity_resolvers.clone(),
         }
     }
 

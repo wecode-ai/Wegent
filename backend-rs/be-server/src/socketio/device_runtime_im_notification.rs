@@ -3,20 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use brz_redis::{Redis, SetExpiration, SetOptions};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::NotificationPlan;
 use crate::background_jobs::project::notifications::send_text;
-use crate::state::AppState;
+
 use wegent_runtime_work::{
     PrivateSession, optional_model_selection, runtime_notification_sessions,
     runtime_task_notification_key,
 };
 
 pub(super) async fn deliver(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
     user_id: i64,
     device_id: &str,
     payload: &Map<String, Value>,
@@ -30,11 +33,11 @@ pub(super) async fn deliver(
     if let Ok(Some(selection)) = optional_model_selection(selection) {
         address["modelSelection"] = serde_json::to_value(selection)?;
     }
-    let sessions = runtime_notification_sessions(state.redis.as_ref(), user_id, &address).await?;
+    let sessions = runtime_notification_sessions(optional_redis, user_id, &address).await?;
     if sessions.is_empty() {
         return Ok(());
     }
-    let redis = state.redis.as_ref().context("Redis is unavailable")?;
+    let redis = optional_redis.context("Redis is unavailable")?;
     let task_key = runtime_task_notification_key(&address).context("Invalid Runtime address")?;
     let status = if plan.waiting_for_user_input {
         "waiting_user_input"
@@ -64,7 +67,7 @@ pub(super) async fn deliver(
             .as_deref()
             .map(|id| receipt_key(user_id, &task_key, &session.session_key, id));
         match send_session(
-            state,
+            mysql,
             redis,
             &session,
             &address,
@@ -91,7 +94,7 @@ pub(super) async fn deliver(
 }
 
 async fn send_session(
-    state: &AppState,
+    mysql: &MysqlService,
     redis: &impl Redis,
     session: &PrivateSession,
     address: &Value,
@@ -99,7 +102,7 @@ async fn send_session(
     receipt: Option<&str>,
 ) -> Result<bool> {
     let Some(receipt) = receipt else {
-        return send_and_save_reply(state, redis, session, address, message, None).await;
+        return send_and_save_reply(mysql, redis, session, address, message, None).await;
     };
     let key = format!("{receipt}:lock");
     let token = crate::device_identity_lock::lock_token();
@@ -125,7 +128,7 @@ async fn send_session(
         if exists != 0 {
             return Ok(false);
         }
-        send_and_save_reply(state, redis, session, address, message, Some(receipt)).await
+        send_and_save_reply(mysql, redis, session, address, message, Some(receipt)).await
     }
     .await;
     let release: Result<i64, _> = redis.eval(
@@ -139,7 +142,7 @@ async fn send_session(
 }
 
 async fn send_and_save_reply(
-    state: &AppState,
+    mysql: &MysqlService,
     redis: &impl Redis,
     session: &PrivateSession,
     address: &Value,
@@ -151,7 +154,7 @@ async fn send_and_save_reply(
     } else {
         message.to_owned()
     };
-    let sent = send_text(&state.mysql, &serde_json::to_value(session)?, &message).await?;
+    let sent = send_text(mysql, &serde_json::to_value(session)?, &message).await?;
     if let Some(receipt) = receipt {
         redis.set(receipt, "sent").await?;
     }

@@ -4,6 +4,7 @@
 //! Read one bounded set of original assignments. A later sibling, revision
 //! or nested delegation must never change the set being checked.
 use super::*;
+use brz_mysql::MysqlService;
 use std::collections::HashSet;
 
 #[derive(Deserialize)]
@@ -14,7 +15,7 @@ pub(super) struct Batch {
 
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/progress", api_log = false)]
 pub(super) async fn progress(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: Batch,
@@ -34,7 +35,7 @@ pub(super) async fn progress(
         .map(String::as_str)
         .filter(|id| seen.insert(*id))
         .collect();
-    let rows = read_progress(state, user.id, issue_id, &ids).await?;
+    let rows = read_progress(mysql, user.id, issue_id, &ids).await?;
     // With a visible parent the left join produces one row per requested ID,
     // even when none of those children are currently readable.
     if rows.is_empty() {
@@ -57,7 +58,7 @@ pub(super) async fn progress(
 // Check the parent and each child independently in the same statement.
 // Missing, unrelated and revoked references produce the same empty result.
 async fn read_progress(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     parent: &str,
     ids: &[&str],
@@ -65,7 +66,7 @@ async fn read_progress(
     let invited = collaborator_exists("loop_items.id", "?");
     let visible = format!("{LIVE} AND (created_by_user_id=? OR {invited})");
     let due_at = effective_due_at();
-    state.mysql.fetch_all(
+    mysql.fetch_all(
         format!("SELECT JSON_OBJECT('issue_id',id,'assignee_id',NULLIF(assignee_user_id,0),
             'status',status,'version',version,'due_at',{due_at},
             'archived',COALESCE(JSON_EXTRACT(metadata,'$.archived'),CAST('false' AS JSON)))

@@ -28,7 +28,7 @@ struct Publication {
 }
 
 pub(super) async fn process(
-    state: &Arc<AppState>,
+    state: &Feedback<'_>,
     http: &RequestHttp<'_>,
     project: i64,
     reporter: Option<Arc<UserRow>>,
@@ -38,7 +38,7 @@ pub(super) async fn process(
 ) -> Result<Value, FastApiError> {
     let bundle = file.is_some();
     let plan = transaction_outcome::run_with_options(
-        &state.mysql,
+        &state.automation.queue.mysql,
         store::automation_write_options(),
         async |tx| {
             let dest =
@@ -102,7 +102,7 @@ pub(super) async fn process(
 }
 
 async fn native(
-    state: &AppState,
+    state: &Feedback<'_>,
     tx: &mut Tx,
     dest: &Destination,
     receipt: &mut Receipt,
@@ -112,7 +112,8 @@ async fn native(
     let mut input = form.input(dest.report_only)?;
     input.require_native_project = true;
     let (saved, rule) = Box::pin(write_issue(
-        state,
+        state.automation.queue.resource_lookup(),
+        &state.automation.queue.erp,
         tx,
         dest.project,
         dest.actor.clone(),
@@ -130,7 +131,7 @@ async fn native(
 
 impl Publication {
     async fn prepare(
-        state: &AppState,
+        state: &Feedback<'_>,
         tx: &mut Tx,
         dest: Destination,
         mut receipt: Receipt,
@@ -154,7 +155,14 @@ impl Publication {
         } else {
             form.input(false)?
         };
-        let draft = external::prepare(state, tx, dest.project, &dest.actor, &input).await?;
+        let draft = external::prepare(
+            state.automation.queue.resource_lookup(),
+            tx,
+            dest.project,
+            &dest.actor,
+            &input,
+        )
+        .await?;
         if draft.project.task_provider() != dest.provider {
             return Err(conflict("The feedback destination changed"));
         }
@@ -181,7 +189,7 @@ impl Publication {
 
     async fn commit(
         mut self,
-        state: &AppState,
+        state: &Feedback<'_>,
         http: &RequestHttp<'_>,
         form: &Form,
         preview: bool,
@@ -196,7 +204,7 @@ impl Publication {
             recover,
         } = self;
         transaction_outcome::run_with_options(
-            &state.mysql,
+            &state.automation.queue.mysql,
             store::automation_write_options(),
             async |tx| {
                 let mut current = receipt.lock_claim(tx, &dest).await?;
@@ -240,7 +248,14 @@ impl Publication {
                     input.description = issue.raw_body(&dest.provider).to_owned();
                 }
                 let created = draft
-                    .record(state, tx, dest.actor.clone(), &input, issue)
+                    .record(
+                        state.automation.queue.resource_lookup(),
+                        &state.automation.queue.erp,
+                        tx,
+                        dest.actor.clone(),
+                        &input,
+                        issue,
+                    )
                     .await?;
                 let bundle = current
                     .metadata
@@ -262,7 +277,7 @@ impl Publication {
 
     async fn publish(
         &mut self,
-        state: &AppState,
+        state: &Feedback<'_>,
         http: &RequestHttp<'_>,
         form: &Form,
     ) -> Result<Option<Published>, FastApiError> {
@@ -277,7 +292,7 @@ impl Publication {
                 return Ok(Some(Published::Historical(issue)));
             }
             self.receipt = transaction_outcome::run(
-                &state.mysql,
+                &state.automation.queue.mysql,
                 async |tx| {
                     let mut current = self.receipt.lock_claim(tx, &self.dest).await?;
                     current.claim("creating");
@@ -289,21 +304,28 @@ impl Publication {
             .await?;
         }
         self.draft
-            .publish(state, http, &self.input)
+            .publish(
+                &state.automation.queue.auth,
+                &state.automation.issue_page_cache,
+                http,
+                &self.input,
+            )
             .await
             .map(|issue| Some(Published::Current(issue)))
     }
 
     async fn find_report(
         &self,
-        state: &AppState,
+        state: &Feedback<'_>,
         http: &RequestHttp<'_>,
         report: &str,
     ) -> Result<Option<PageIssue>, FastApiError> {
         let config_error = |msg: String| conflict(&msg);
-        let (config, token) =
-            provider::resolve_provider_config(&state.auth.jwt_key, &self.draft.project)
-                .map_err(config_error)?;
+        let (config, token) = provider::resolve_provider_config(
+            &state.automation.queue.auth.jwt_key,
+            &self.draft.project,
+        )
+        .map_err(config_error)?;
         let repo = provider::provider_repository(&config).map_err(config_error)?;
         let provider = &self.dest.provider;
         let base = provider::api_base(provider, &config);

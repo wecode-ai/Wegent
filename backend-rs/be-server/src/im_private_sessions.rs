@@ -6,6 +6,7 @@
 //! optional manual stand-in binding. Switching to chat retains the binding.
 
 use brz_json::OpaqueJson;
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisBytes, cmd};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,7 +15,6 @@ use wegent_runtime_work::{decode_json, private_session_key};
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::im_stand_in_bindings::{Binding, binding_key, mode_key};
-use crate::state::AppState;
 
 const USER_PRIVATE_SESSIONS_PREFIX: &str = "channel:user_private_sessions:";
 const SESSION_BATCH_SIZE: usize = 128;
@@ -222,10 +222,7 @@ fn owned_session(user_id: i64, key: &str, address: Option<&[u8]>) -> Option<Stor
         .filter(|session| session.user_id == user_id && session.session_key == key)
 }
 
-async fn list_sessions(
-    redis: &brz_redis::RedisService,
-    user_id: i64,
-) -> Result<ListResponse, FastApiError> {
+async fn list_sessions(redis: &RedisService, user_id: i64) -> Result<ListResponse, FastApiError> {
     // Read the primary so a just-confirmed mode switch is immediately visible.
     let user_key = user_sessions_key(user_id);
     let mut index = cmd("ZREVRANGE");
@@ -291,11 +288,10 @@ fn private_session_dependency_error() -> FastApiError {
 /// injecting the process-lifetime application state.
 #[brz_http_server::get("/api/im/private-sessions")]
 async fn list_private_sessions(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis_client: &Option<RedisService>,
     #[auth] user: SessionUser,
 ) -> Result<ListResponse, FastApiError> {
-    let redis = state
-        .redis
+    let redis = redis_client
         .as_ref()
         .ok_or_else(private_session_dependency_error)?;
     list_sessions(redis, i64::from(user.id)).await

@@ -8,6 +8,7 @@ use crate::collaboration_agent_access::{
     authorization::agent_access,
     instance::{SLOT, SLOT_KEY},
 };
+use brz_mysql::MysqlService;
 
 fn status_sql() -> String {
     format!(
@@ -22,7 +23,7 @@ pub(super) struct ReceiptQuery {
 }
 
 pub(super) async fn receipt(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     issue_id: &str,
     team_id: i64,
@@ -30,7 +31,7 @@ pub(super) async fn receipt(
     query: ReceiptQuery,
 ) -> Result<Value, FastApiError> {
     let invited = collaborator_exists("loop_items.id", "?");
-    let row:Option<(String,String,Json<Value>)> = state.mysql.fetch_optional(
+    let row:Option<(String,String,Json<Value>)> = mysql.fetch_optional(
         format!("SELECT {},r.description,r.metadata FROM loop_items r WHERE r.id=? AND r.resource_type='agent_run'
         AND r.created_by_user_id=? AND r.assignee_team_id=? AND r.loop_item_id=?
         AND EXISTS (SELECT 1 FROM loop_items WHERE loop_items.id=r.loop_item_id AND {LIVE}
@@ -108,14 +109,14 @@ struct Entry {
 // The caller can persist a wait before dispatch. Only a currently authorized
 // address can report 'pending' while the new receipt is not yet committed.
 async fn read_batch(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     runs: &[Value],
 ) -> Result<Vec<Entry>, FastApiError> {
     let invited = collaborator_exists("loop_items.id", "?");
     let access = agent_access(actor, false);
     let status = status_sql();
-    state.mysql.fetch_all(
+    mysql.fetch_all(
         format!("SELECT CAST(c.ord AS SIGNED) AS position,i.task_id AS instance_id,
             IF(r.id IS NULL,'pending',{status}) AS status,
             LEFT(COALESCE(r.description,''),4096) AS output,
@@ -143,7 +144,7 @@ async fn read_batch(
 
 #[brz_http_server::post("/api/v1/personal-issues/agent-run-receipts", api_log = false)]
 async fn batch_receipts(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     body: Batch,
 ) -> Result<Value, FastApiError> {
@@ -156,7 +157,7 @@ async fn batch_receipts(
         .map(|key| key.resolve(user.id))
         .collect::<Result<Vec<_>, _>>()?;
     if !runs.is_empty() {
-        for row in read_batch(state, user.id, &runs).await? {
+        for row in read_batch(mysql, user.id, &runs).await? {
             let item = &mut runs[row.position as usize - 1];
             item["instance_id"] = json!(row.instance_id);
             item["status"] = json!(row.status);
@@ -181,7 +182,7 @@ fn only_post_is_registered_for_private_run_readback() {
 
 #[cfg(test)]
 pub(super) async fn verify(
-    state: &AppState,
+    state: &crate::AppState,
     issue: &str,
     run: &str,
     address: &str,
@@ -200,9 +201,11 @@ pub(super) async fn verify(
         json!({"issue_id":issue,"team_id":3102,"request_id":"first","instance_id":address,"run_id":run}),
     ] {
         let mixed = serde_json::from_value(json!({"runs":[invalid]})).unwrap();
-        assert!(batch_receipts(state, user(7), mixed).await.is_err());
+        assert!(batch_receipts(&state.mysql, user(7), mixed).await.is_err());
     }
-    let data = batch_receipts(state, user(7), batch()).await.unwrap();
+    let data = batch_receipts(&state.mysql, user(7), batch())
+        .await
+        .unwrap();
     assert_eq!(data["runs"][0]["status"], "completed");
     assert_eq!(data["runs"][0]["output"], "need logs");
     assert_eq!(data["runs"][1]["status"], "unavailable");
@@ -210,21 +213,35 @@ pub(super) async fn verify(
     assert_eq!(data["runs"][2]["request_id"], "first");
     assert_eq!(data["runs"][2]["status"], "completed");
     assert_eq!(data["runs"][3]["status"], "pending");
-    let outsider = batch_receipts(state, user(8), batch()).await.unwrap();
+    let outsider = batch_receipts(&state.mysql, user(8), batch())
+        .await
+        .unwrap();
     assert_eq!(outsider["runs"][0]["status"], "unavailable");
     assert!(outsider["runs"][0].get("output").is_none());
 }
 
 #[cfg(test)]
-pub(super) async fn verify_retired(state: &AppState, issue: &str, run: &str, user: SessionUser) {
+pub(super) async fn verify_retired(
+    state: &crate::AppState,
+    issue: &str,
+    run: &str,
+    user: SessionUser,
+) {
     let batch =
         serde_json::from_value(json!({"runs":[{"issue_id":issue,"team_id":3102,"run_id":run}]}))
             .unwrap();
-    let historical = receipt(state, user.id, issue, 3102, run, ReceiptQuery::default())
-        .await
-        .unwrap();
+    let historical = receipt(
+        &state.mysql,
+        user.id,
+        issue,
+        3102,
+        run,
+        ReceiptQuery::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(historical["output"], "need logs");
-    let data = batch_receipts(state, user, batch).await.unwrap();
+    let data = batch_receipts(&state.mysql, user, batch).await.unwrap();
     assert_eq!(data["runs"][0]["status"], "unavailable");
     assert!(data["runs"][0].get("output").is_none());
 }

@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, Deserialize, Serialize};
+use super::{Deserialize, Serialize};
 use crate::background_jobs::subscription::{claim_wiki_slot, state};
 use crate::http_compat::FastApiError;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 
 #[derive(Deserialize)]
 struct Slot {
@@ -18,13 +20,23 @@ struct Claim {
 }
 
 #[brz_http_server::post("/uds/subscriptions/claim", group = ipc, access = public)]
-async fn claim(#[inject(state)] app: &AppState, slot: Slot) -> Result<Claim, FastApiError> {
-    let execution_id = claim_wiki_slot(app, slot.subscription_id, &slot.expected, &slot.next)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error,"subscription claim failed");
-            FastApiError::internal()
-        })?;
+async fn claim(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(kind_cache_redis)] kind_cache_redis: &Option<RedisService>,
+    slot: Slot,
+) -> Result<Claim, FastApiError> {
+    let execution_id = claim_wiki_slot(
+        mysql,
+        kind_cache_redis.as_ref(),
+        slot.subscription_id,
+        &slot.expected,
+        &slot.next,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error,"subscription claim failed");
+        FastApiError::internal()
+    })?;
     Ok(Claim { execution_id })
 }
 
@@ -48,7 +60,11 @@ struct Finished {
 }
 
 #[brz_http_server::post("/uds/subscriptions/finish", group = ipc, access = public)]
-async fn finish(#[inject(state)] app: &AppState, input: Finish) -> Result<Finished, FastApiError> {
+async fn finish(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    input: Finish,
+) -> Result<Finished, FastApiError> {
     let message = input.message.as_deref();
     let (status, summary, error) = match input.status {
         Outcome::CompletedSilent => ("COMPLETED_SILENT", message, None),
@@ -56,12 +72,11 @@ async fn finish(#[inject(state)] app: &AppState, input: Finish) -> Result<Finish
     };
     // The Wiki worker suppresses notifications. Keep statistics and the
     // execution CAS in one transaction without publishing a second result.
-    let changed = app
-        .mysql
+    let changed = mysql
         .with_transaction(async |tx| {
             state::transition_cached_in(
                 tx,
-                app.redis.as_ref(),
+                redis.as_ref(),
                 input.execution_id,
                 status,
                 summary,

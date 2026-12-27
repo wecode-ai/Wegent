@@ -188,7 +188,7 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             return self.group_team(user_id, namespace, name).await;
         }
 
-        self.resolve_team_on(&mut &*self.mysql, user_id, namespace, name)
+        self.resolve_default_team_on(&mut &*self.mysql, user_id, name)
             .await
     }
 
@@ -212,7 +212,17 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         if namespace != "default" {
             return self.group_team_on(sql, user_id, namespace, name).await;
         }
+        self.resolve_default_team_on(sql, user_id, name).await
+    }
 
+    // Only the default namespace shares a lookup path between pool and transaction reads.
+    async fn resolve_default_team_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        user_id: i64,
+        name: &str,
+    ) -> MysqlResult<Option<KindRow>> {
+        let namespace = "default";
         let kinds = self.kind_store();
 
         // 1. The user's own Team.

@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    API_KEY_SELECT, APIKeyItem, APIKeyRow, AppState, FastApiError, SessionUser, pydantic_datetime,
+    API_KEY_SELECT, APIKeyItem, APIKeyRow, FastApiError, MysqlService, SessionUser,
+    pydantic_datetime,
 };
 use brz_http_server::{Response, StatusCode};
 use brz_mysql::MysqlTransaction;
@@ -19,13 +20,13 @@ struct CreatedKey {
 
 #[brz_http_server::post("/api/api-keys")]
 async fn create_api_key(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
     let (name, description) = parse_body(&body)?;
     let key = personal_key::generate();
-    let row = personal_key::insert(&state.mysql, user.0.id, &key, name, description)
+    let row = personal_key::insert(mysql, user.0.id, &key, name, description)
         .await
         .map_err(|_| FastApiError::unhandled())?;
     let item = APIKeyItem {
@@ -45,12 +46,12 @@ async fn create_api_key(
 
 #[brz_http_server::delete("/api/api-keys/:key_id")]
 async fn delete_api_key(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     key_id: i64,
 ) -> Result<Response, FastApiError> {
     let user_id = user.0.id;
-    let deleted=state.mysql.with_transaction(async |tx|{
+    let deleted=mysql.with_transaction(async |tx|{
         let select=API_KEY_SELECT;
         let row:Option<APIKeyRow>=tx.fetch_optional(format!("{select} WHERE api_keys.id = {key_id} AND api_keys.user_id = {user_id} AND api_keys.key_type = 'personal' LIMIT 1"),()).await?;
         let Some(row)=row else{return Ok(false)};

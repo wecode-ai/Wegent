@@ -1,22 +1,23 @@
 //! Rebuild the source chat-history cache only when a reused Task has none.
-use crate::AppState;
+
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlCol, Json, MysqlRow};
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisBytes, SetExpiration, SetOptions};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(super) async fn initialize(
-    app: &AppState,
+    optional_redis: Option<&RedisService>,
     tx: &mut brz_mysql::MysqlTransactionService,
     rows: &super::context::SessionRows,
     task: i64,
     previous: &[MysqlRow],
     mut refreshed: std::collections::HashMap<i64, MysqlRow>,
 ) -> Result<()> {
-    let redis = app
-        .redis
-        .as_ref()
-        .context("Subscription history requires Redis")?;
+    let redis = optional_redis.context("Subscription history requires Redis")?;
     let key = format!("chat:history:{task}");
     let cached = redis.get::<_, RedisBytes>(&key).await?;
     if has_history(cached.as_deref()) {
@@ -136,13 +137,15 @@ pub(crate) fn group_history_limit() -> i64 {
 /// A group send may revisit the same conversation on every human message.
 /// Only read MySQL on a cold cache, and exclude the message just committed.
 pub(crate) async fn initialize_group_turn(
-    app: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     task: i64,
     owner: i64,
     before: i64,
     limit: i64,
 ) -> Result<()> {
-    let Some(redis) = app.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return Ok(());
     };
     let key = format!("chat:history:{task}");
@@ -150,10 +153,9 @@ pub(crate) async fn initialize_group_turn(
     if has_history(cached.as_deref()) {
         return Ok(());
     }
-    let entries = app
-        .mysql
+    let entries = mysql
         .with_transaction(async |tx| {
-            load_entries(app.task_store.as_ref(), tx, task, owner, before, limit).await
+            load_entries(task_store.as_ref(), tx, task, owner, before, limit).await
         })
         .await?;
     // load_entries already orders the window. Compare against the value
@@ -164,7 +166,7 @@ pub(crate) async fn initialize_group_turn(
 
 /// Read only the completed history window needed for a cold cache.
 pub(super) async fn load_entries(
-    store: &dyn crate::task_store::TaskStore,
+    store: &dyn TaskStore,
     sql: &mut dyn crate::request_sql::RequestSql,
     task: i64,
     user: i64,

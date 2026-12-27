@@ -5,6 +5,7 @@
 //! Team cannot create an inbox or restore a retired address.
 use super::{authorization::agent_access, *};
 use crate::responses::create::wework;
+use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use wegent_project_coordination::project_store;
 use wegent_project_participation::assignment_index::index_id;
@@ -83,12 +84,11 @@ fn unavailable() -> FastApiError {
 
 #[brz_http_server::get("/api/v1/collaboration-agents/:team_id/instance", api_log = false)]
 async fn read_instance(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
 ) -> Result<Value, FastApiError> {
-    let mut view = state
-        .mysql
+    let mut view = mysql
         .with_transaction(async |tx| super::routing::issue_offers(tx, team_id, user.id).await)
         .await
         .map_err(internal_error)?
@@ -120,7 +120,7 @@ struct Match {
 
 #[brz_http_server::get("/api/v1/collaboration-agents/instances", api_log = false)]
 async fn search(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<Search>,
 ) -> Result<Value, FastApiError> {
@@ -152,8 +152,7 @@ async fn search(
     let access = agent_access(user.id, false);
     // Seek on idx_kinds_name_kind_ns_active and cap the physical candidate
     // window before checking grants. The slot is always a primary-key join.
-    let mut rows: Vec<Match> = state
-        .mysql
+    let mut rows: Vec<Match> = mysql
         .fetch_all(
             format!(
                 "SELECT k.id AS team_id, k.name,k.namespace,k.user_id AS owner_id,
@@ -177,13 +176,12 @@ async fn search(
 
 #[brz_http_server::patch("/api/v1/collaboration-agents/:team_id/instance", api_log = false)]
 async fn publish(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
     body: Publication,
 ) -> Result<Instance, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             let Some(mut current) = lookup(tx, team_id, user.id, true).await? else {
                 return Ok(Err(unavailable()));
@@ -240,7 +238,7 @@ pub(crate) async fn set(
     enabled: bool,
 ) -> Result<Option<String>, FastApiError> {
     publish(
-        state,
+        &state.mysql,
         actor,
         team,
         Publication {
@@ -255,7 +253,7 @@ pub(crate) async fn set(
 #[cfg(test)]
 async fn find(state: &AppState, actor: SessionUser, name: &str) -> Value {
     search(
-        state,
+        &state.mysql,
         actor,
         Query(Search {
             name: name.into(),
@@ -275,7 +273,7 @@ pub(crate) async fn verify_direct_visibility(
 ) {
     super::a2a::verify_address(state, actor().into(), 3101, expected).await;
     let found = find(state, actor(), "Direct").await;
-    let lookup = read_instance(state, actor(), 3101).await;
+    let lookup = read_instance(&state.mysql, actor(), 3101).await;
     if let Some(address) = expected {
         assert_eq!(found["instances"][0]["instance_id"], address);
         assert_eq!(lookup.unwrap()["instance_id"], address);
@@ -292,7 +290,7 @@ pub(crate) async fn verify_search(state: &AppState, user: fn(i32) -> SessionUser
     assert_eq!(found["instances"][0]["team_id"], 3102);
     assert_eq!(found["instances"][0]["owner_id"], "9");
     assert_eq!(find(state, user(7), "Direct").await["instances"], json!([]));
-    let live = read_instance(state, user(7), 3102).await.unwrap();
+    let live = read_instance(&state.mysql, user(7), 3102).await.unwrap();
     assert_eq!(live["instance_id"], address);
     assert_eq!(live["can_manage"], true);
 }

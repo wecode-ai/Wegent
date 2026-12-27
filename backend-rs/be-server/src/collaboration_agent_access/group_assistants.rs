@@ -5,8 +5,9 @@ pub(super) mod directory;
 mod documents;
 mod pulls;
 
-use super::{AppState, FastApiError, StatusCode};
+use super::{FastApiError, StatusCode};
 use crate::auth::RuntimeAccount;
+use crate::permissions::ResourceLookup;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,7 +65,8 @@ impl Window {
 
     pub async fn read(
         &self,
-        state: &AppState,
+        lookup: ResourceLookup<'_>,
+        decision_http: &brz_http::Client,
         actor: &RuntimeAccount,
         targets: &Targets<'_>,
     ) -> Result<(BTreeMap<i32, String>, References, bool), FastApiError> {
@@ -74,16 +76,25 @@ impl Window {
         {
             return Err(invalid());
         }
-        directory::require_targets(state, actor.id, group, targets).await?;
+        directory::require_targets(lookup.mysql, actor.id, group, targets).await?;
         let result = match &self.source {
             Source::Documents { id } => {
-                documents::references(state, actor.id, targets, *id, self.start, self.end).await?
+                documents::references(lookup, actor.id, targets, *id, self.start, self.end).await?
             }
             Source::Pulls { repository } => {
-                pulls::references(state, actor, targets, repository, self.start, self.end).await?
+                pulls::references(
+                    lookup.mysql,
+                    decision_http,
+                    actor,
+                    targets,
+                    repository,
+                    self.start,
+                    self.end,
+                )
+                .await?
             }
         };
-        let names = directory::require_targets(state, actor.id, group, targets).await?;
+        let names = directory::require_targets(lookup.mysql, actor.id, group, targets).await?;
         Ok((names, result.0, result.1))
     }
 }

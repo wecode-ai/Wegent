@@ -400,7 +400,14 @@ async fn inbox(
         ) {
             continue;
         }
-        if let Err(failure) = state.support.require_issue_read(&issue.id, user.id).await {
+        if let Err(failure) = crate::issue_access::require_project_issue_read(
+            state.issues(),
+            &state.attachment_http,
+            &issue.id,
+            user.id,
+        )
+        .await
+        {
             // Permission revocation removes the question from this user's inbox.
             if matches!(
                 failure.status(),
@@ -515,7 +522,14 @@ async fn report(
         .await
         .map_err(internal)?;
     let notify_responsible = match i32::try_from(responsible) {
-        Ok(recipient) => match state.support.require_issue_read(item_id, recipient).await {
+        Ok(recipient) => match crate::issue_access::require_project_issue_read(
+            state.issues(),
+            &state.attachment_http,
+            item_id,
+            recipient,
+        )
+        .await
+        {
             Ok(()) => true,
             Err(failure)
                 if matches!(

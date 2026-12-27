@@ -4,35 +4,40 @@ use super::{
     model::{self, Execute},
     state,
 };
-use crate::{AppState, responses::create::resolution};
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::responses::{create::resolution, dispatch::DispatchResources};
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
+use brz_redis::RedisService;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 pub(super) async fn execute(
-    app: Arc<AppState>,
+    app: Arc<DispatchResources>,
     ctx: brz_schedule::JobContext,
     input: Execute,
 ) -> Result<Value> {
     let key = format!("wegent:lock:subscription_execution:{}", input.execution_id);
     wegent_job_runtime::with_delivery_lock(
-        &app.background_jobs,
+        &app.hooks.background_jobs,
         &ctx,
         &key,
         Duration::from_secs(120),
-        async {
+        || async {
             let result = execute_inner(&app, &input).await;
             if let Err(error) = &result {
-                let current=model::execution(&app.mysql,input.execution_id).await?;
+                let current=model::execution(&app.requests.mysql,input.execution_id).await?;
                 let retry=current.as_ref().is_some_and(|record|retry_unlinked(record.task_id,&record.status,ctx.failures,model::setting("FLOW_DEFAULT_RETRY_COUNT",1)));
                 if retry {
-                    app.mysql.with_transaction(async|tx|{tx.execute("UPDATE background_executions SET retry_attempt=retry_attempt+1,error_message=?,updated_at=UTC_TIMESTAMP(),version=version+1 WHERE id=? AND task_id=0 AND status IN ('PENDING','RUNNING','RETRYING')",(error.to_string(),input.execution_id)).await?;Ok(())}).await?;
+                    app.requests.mysql.with_transaction(async|tx|{tx.execute("UPDATE background_executions SET retry_attempt=retry_attempt+1,error_message=?,updated_at=UTC_TIMESTAMP(),version=version+1 WHERE id=? AND task_id=0 AND status IN ('PENDING','RUNNING','RETRYING')",(error.to_string(),input.execution_id)).await?;Ok(())}).await?;
                     return result;
                 }
                 state::transition(
-                    &app.mysql,
-                    app.redis.as_ref(),
+                    &app.requests.mysql,
+                    app.requests.redis.as_ref(),
                     input.execution_id,
                     "FAILED",
                     None,
@@ -56,7 +61,7 @@ fn unix_seconds() -> f64 {
         .as_secs_f64()
 }
 
-async fn execute_inner(app: &Arc<AppState>, input: &Execute) -> Result<Value> {
+async fn execute_inner(app: &Arc<DispatchResources>, input: &Execute) -> Result<Value> {
     let start = unix_seconds();
 
     tracing::debug!(
@@ -66,7 +71,13 @@ async fn execute_inner(app: &Arc<AppState>, input: &Execute) -> Result<Value> {
     );
     // Missing entities are a completed business result. Only a failed lookup
     // should enter the retry path and re-read the execution.
-    let Some(mut data) = context::load(app, input.subscription_id, input.execution_id).await?
+    let Some(mut data) = context::load(
+        &app.requests.mysql,
+        &app.requests.task_store,
+        input.subscription_id,
+        input.execution_id,
+    )
+    .await?
     else {
         return Ok(json!({
             "status": "error",
@@ -83,8 +94,8 @@ async fn execute_inner(app: &Arc<AppState>, input: &Execute) -> Result<Value> {
         let now = chrono::Utc::now().naive_utc();
         if !super::workday::is_china_workday(now)? {
             state::transition(
-                &app.mysql,
-                app.redis.as_ref(),
+                &app.requests.mysql,
+                app.requests.redis.as_ref(),
                 data.execution.id,
                 "CANCELLED",
                 None,
@@ -97,7 +108,7 @@ async fn execute_inner(app: &Arc<AppState>, input: &Execute) -> Result<Value> {
     // Resume committed, undispatched turns after a crash. Delivered turns keep
     // their business state until the actual callback or timeout sweep arrives.
     let pending = if data.execution.task_id > 0 {
-        context::pending_session(app, &data).await?
+        context::pending_session(&app.requests.mysql, &app.requests.task_store, &data).await?
     } else {
         None
     };
@@ -108,12 +119,32 @@ async fn execute_inner(app: &Arc<AppState>, input: &Execute) -> Result<Value> {
     }
     let (setup, bots, bot) = match pending {
         Some(setup) => {
-            let (bots, bot) = bots(app, &data).await?;
+            let (bots, bot) = bots(
+                &app.requests.mysql,
+                &app.requests.entity_resolvers,
+                &app.requests.erp,
+                app.requests.kind_cache_redis.as_ref(),
+                &data,
+            )
+            .await?;
             (setup, bots, bot)
         }
         None => {
-            prepare_bound_task(app, &mut data).await?;
-            context::create(app, &mut data).await?
+            prepare_bound_task(
+                &app.requests.mysql,
+                app.requests.redis.as_ref(),
+                &app.requests.task_store,
+                &mut data,
+            )
+            .await?;
+            context::create(
+                app.requests.resource_lookup(),
+                &app.requests.task_store,
+                &app.requests.erp,
+                app.requests.kind_cache_redis.as_ref(),
+                &mut data,
+            )
+            .await?
         }
     };
     let task_id = setup.task_id;
@@ -124,11 +155,18 @@ async fn execute_inner(app: &Arc<AppState>, input: &Execute) -> Result<Value> {
     )
 }
 
-pub(crate) async fn mark_running(app: &AppState, task: i64, subtask: i64, user: i64) -> Result<()> {
+pub(crate) async fn mark_running(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    task: i64,
+    subtask: i64,
+    user: i64,
+) -> Result<()> {
     let changed = wegent_execution_completion::persist::mark_subscription_running(
-        &app.mysql,
-        app.redis.as_ref(),
-        app.task_store.as_ref(),
+        mysql,
+        redis,
+        task_store.as_ref(),
         task,
         subtask,
         user,
@@ -143,16 +181,19 @@ mod cancel;
 pub(crate) use cancel::cancel_task;
 
 pub(super) async fn bots(
-    app: &AppState,
+    mysql: &MysqlService,
+    resolvers: &EntityResolvers,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    kind_cache_redis: Option<&RedisService>,
     data: &context::ContextData,
 ) -> Result<(resolution::TeamBots, resolution::KindRow)> {
     let mut cache = crate::task_skills::kinds::KindCacheStore::new(
-        &app.mysql,
-        app.kind_cache_redis.as_ref(),
-        app.erp.as_ref(),
-        &app.entity_resolvers,
+        mysql,
+        kind_cache_redis,
+        erp.as_ref(),
+        resolvers,
     );
-    cache.use_kind_cache = app.kind_cache_redis.is_some();
+    cache.use_kind_cache = kind_cache_redis.is_some();
     let bots = resolution::resolve_team_bots(&cache, data.team.user_id, &data.team.json.0).await?;
     let bot = cache
         .get_by_name_and_namespace_row(
@@ -167,7 +208,12 @@ pub(super) async fn bots(
     Ok((bots, bot))
 }
 
-async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> Result<()> {
+async fn prepare_bound_task(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    data: &mut context::ContextData,
+) -> Result<()> {
     use wegent_task_store::{
         projection::task_column,
         task_store::{active_task_projection_statement, task_by_id_refresh_statement},
@@ -176,9 +222,8 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
     if !data.preserve_history || id <= 0 {
         return Ok(());
     }
-    let table = app.task_store.message_edit_tables(id).await?.tasks;
-    let Some(row): Option<brz_mysql::MysqlRow> = app
-        .mysql
+    let table = task_store.message_edit_tables(id).await?.tasks;
+    let Some(row): Option<brz_mysql::MysqlRow> = mysql
         .fetch_optional(
             active_task_projection_statement(&table).replace('?', &id.to_string()),
             (),
@@ -198,13 +243,12 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
         crd["status"]["status"].as_str(),
         Some("RUNNING" | "PENDING")
     ) {
-        if !cancel_task(app, id, owner).await? {
+        if !cancel_task(mysql, redis, task_store, id, owner).await? {
             return Ok(());
         }
         // Cancellation commits independently. Recheck ownership and reload
         // the execution, team and principal before starting a new turn.
-        let refreshed: brz_mysql::MysqlRow = app
-            .mysql
+        let refreshed: brz_mysql::MysqlRow = mysql
             .fetch_one(
                 task_by_id_refresh_statement(&table).replace('?', &id.to_string()),
                 (),
@@ -214,8 +258,7 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
             refreshed.get_required::<i64>("user_id")? == owner,
             "bound task owner changed"
         );
-        data.execution = app
-            .mysql
+        data.execution = mysql
             .fetch_one(
                 model::execution_by_id().replace('?', &data.execution.id.to_string()),
                 (),
@@ -227,8 +270,7 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
                 && data.execution.task_id == 0,
             "execution changed while cancelling task"
         );
-        data.team = app
-            .mysql
+        data.team = mysql
             .fetch_one(
                 format!(
                     "SELECT {} FROM kinds WHERE kinds.id = {}",
@@ -238,8 +280,7 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
                 (),
             )
             .await?;
-        let user: brz_mysql::MysqlRow = app
-            .mysql
+        let user: brz_mysql::MysqlRow = mysql
             .fetch_one(
                 wegent_identity::user_reader::USER_BY_ID_QUERY
                     .replace("? LIMIT 1", &owner.to_string()),

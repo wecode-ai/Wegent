@@ -23,3 +23,5 @@ wegent-backend-config = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]

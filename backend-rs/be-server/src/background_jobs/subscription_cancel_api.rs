@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! User-initiated cancellation commits the execution before stopping its task.
-use super::{AppState, execution, model, state};
+use super::{execution, model, state};
+use crate::task_store::TaskStore;
 use crate::{auth::SessionUser, http_compat::FastApiError};
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
+use std::sync::Arc;
 use wegent_subscriptions::{ExecutionRow, render_execution_detail};
 
 fn validate(status: &str) -> Result<(), FastApiError> {
@@ -34,21 +38,32 @@ fn unavailable(error: impl std::fmt::Display) -> FastApiError {
 
 #[brz_http_server::post("/api/subscriptions/executions/:execution_id/cancel")]
 async fn cancel_execution(
-    #[inject(state)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     execution_id: i64,
     #[auth] user: SessionUser,
     #[header("origin")] origin: Option<&str>,
 ) -> Result<Response, FastApiError> {
-    cancel_owned(app, execution_id, i64::from(user.id), origin).await
+    cancel_owned(
+        mysql,
+        redis.as_ref(),
+        task_store,
+        execution_id,
+        i64::from(user.id),
+        origin,
+    )
+    .await
 }
 
 async fn cancel_owned(
-    app: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     execution_id: i64,
     uid: i64,
     origin: Option<&str>,
 ) -> Result<Response, FastApiError> {
-    let mysql = &app.mysql;
     let query = format!(
         "{} AND background_executions.user_id = {uid} LIMIT 1",
         model::execution_by_id().replace('?', &execution_id.to_string())
@@ -73,7 +88,7 @@ async fn cancel_owned(
         .map_err(unavailable)?;
     let task: i64 = row.get_required("task_id").map_err(unavailable)?;
     if task > 0 {
-        match execution::cancel_task(app, task, uid).await {
+        match execution::cancel_task(mysql, optional_redis, task_store, task, uid).await {
             // The task transaction expires the refreshed execution in the Source session.
             Ok(true) => {
                 row = mysql
@@ -88,7 +103,7 @@ async fn cancel_owned(
         }
     }
     let detail = ExecutionRow::from_entity(&row).map_err(unavailable)?;
-    if let Some(redis) = app.redis.as_ref() {
+    if let Some(redis) = optional_redis {
         let event = model::Execution::from_mysql_row(row).map_err(unavailable)?;
         if let Err(error) = state::emit(mysql, redis, &event).await {
             tracing::warn!(%error,execution_id,"could not publish subscription cancellation");
@@ -141,7 +156,16 @@ mod tests {
         })
         .await;
         let app = crate::app_test_support::app(fixture.mysql.clone());
-        let response = cancel_owned(&app, 2539501, 3650, None).await.unwrap();
+        let response = cancel_owned(
+            &app.mysql,
+            app.redis.as_ref(),
+            &app.task_store,
+            2539501,
+            3650,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let brz_http_server::ResponseBody::Owned(bytes) = response.body() else {
             panic!("missing execution response")

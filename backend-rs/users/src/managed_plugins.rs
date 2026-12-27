@@ -1,8 +1,7 @@
 //! Account-owned grants are separate from editable preferences and public resource kinds.
-use crate::{
-    auth::SessionUser, http_compat::FastApiError, state::AppState, user_profile::ManagedPlugin,
-};
+use crate::{auth::SessionUser, http_compat::FastApiError, user_profile::ManagedPlugin};
 use brz_http_server::{Query, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,15 +149,13 @@ async fn grants(mysql: &impl Mysql, user_id: i32) -> Result<Grants, FastApiError
     Ok(row.map(|r| r.json.0).unwrap_or_default())
 }
 
-pub(crate) async fn eligible(state: &AppState, user_id: i32) -> bool {
+pub(crate) async fn eligible(mysql: &MysqlService, user_id: i32) -> bool {
     if !enabled() {
         return false;
     }
     match tokio::time::timeout(
         std::time::Duration::from_millis(500),
-        state
-            .mysql
-            .fetch_optional::<_, _, Account>(ELIGIBLE, (user_id,)),
+        mysql.fetch_optional::<_, _, Account>(ELIGIBLE, (user_id,)),
     )
     .await
     {
@@ -207,12 +204,12 @@ impl Grants {
 
 #[brz_http_server::get("/api/admin/managed-plugins")]
 async fn list(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<Target>,
 ) -> Result<Selection, FastApiError> {
     crate::admin_users::require_admin(&user.role)?;
-    let current = grants(&state.mysql, query.user_id).await?;
+    let current = grants(mysql, query.user_id).await?;
     Ok(Selection {
         catalog: catalog()
             .await?
@@ -227,7 +224,7 @@ async fn list(
 
 #[brz_http_server::put("/api/admin/managed-plugins")]
 async fn save(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
@@ -253,8 +250,7 @@ async fn save(
     let id = change.user_id;
     let revision = change.revision;
     // Serialize the first grant too: there may not be a resource row to lock yet.
-    let written = state
-        .mysql
+    let written = mysql
         .with_transaction(async |tx| {
             let account: Option<Account> = tx
                 .fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (id,))
@@ -337,12 +333,12 @@ fn release_revision(
 }
 
 pub(crate) async fn deliver(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i32,
     known: Option<&str>,
 ) -> Result<crate::users_me::ManagedPlugins, FastApiError> {
     let dir = DIRECTORY.as_ref().ok_or_else(FastApiError::internal)?;
-    let current = grants(&state.mysql, user_id).await?;
+    let current = grants(mysql, user_id).await?;
     let selected = if current.plugins.is_empty() {
         BTreeMap::new()
     } else {

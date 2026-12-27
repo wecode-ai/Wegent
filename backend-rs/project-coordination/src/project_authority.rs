@@ -13,6 +13,9 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use tokio::sync::OnceCell;
 use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
+mod group;
+pub(crate) use group::authorized_teams;
+
 pub(crate) const SUPPORTED_TEAM: &str = include_str!("../../../shared/data/collaboration-team.sql");
 
 pub(crate) fn collaboration_team_statement() -> String {
@@ -339,11 +342,7 @@ pub async fn agent_execution_on(
         let grant: Option<Grant> = query
             .fetch_optional(project_agent_grant_statement(workspace_id, agent_id), ())
             .await?;
-        if !grant.as_ref().is_some_and(approved)
-            && (grant.is_some() || truthy(&metadata["authorization_version"]))
-        {
-            bail!("Agent resource authorization is revoked or unavailable");
-        }
+        require_agent_grant(&metadata, grant.as_ref())?;
         None
     };
     Ok(Some(AuthorizedAgent { metadata, team }))
@@ -711,6 +710,16 @@ async fn require_bound_team(
     binding: Option<&Node>,
 ) -> Result<KindRow> {
     let workspace = parent_on(query, project_id).await?;
+    require_bound_team_in(query, project_id, workspace, team_id, binding).await
+}
+
+async fn require_bound_team_in(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    workspace: i64,
+    team_id: i64,
+    binding: Option<&Node>,
+) -> Result<KindRow> {
     let team: KindRow = query
         .fetch_optional(collaboration_team_statement(), (team_id,))
         .await?
@@ -754,8 +763,15 @@ async fn require_bound_team(
 }
 
 fn legacy_team_binding(binding: &Node, team_owner: i64) -> bool {
-    !truthy(&binding.metadata.0["authorization_version"])
-        && (team_owner == 0 || binding.created_by_user_id == team_owner)
+    legacy_owner_matches(
+        &binding.metadata.0["authorization_version"],
+        binding.created_by_user_id,
+        team_owner,
+    )
+}
+
+fn legacy_owner_matches(version: &serde_json::Value, creator: i64, owner: i64) -> bool {
+    !truthy(version) && (owner == 0 || creator == owner)
 }
 
 fn approved(grant: &Grant) -> bool {
@@ -782,11 +798,8 @@ pub async fn agent_on(
 ) -> Result<Node> {
     let agent:Option<Node>=query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(agent_id,project_id)).await?;
     let agent = agent.context("Agent is not enabled in this project")?;
-    if check_visibility
-        && agent.metadata.0["visibility"] == "private"
-        && agent.created_by_user_id != user_id
-    {
-        bail!("Private Agent is not shared with this member")
+    if check_visibility {
+        require_visibility(&agent, user_id)?;
     }
     if let Some(team_id) = integer(&agent.metadata.0["wegent_team_id"]).filter(|v| *v != 0) {
         require_bound_team(query, project_id, team_id, Some(&agent)).await?;
@@ -795,13 +808,28 @@ pub async fn agent_on(
         let grant: Option<Grant> = query
             .fetch_optional(project_agent_grant_statement(workspace, agent_id), ())
             .await?;
-        if !grant.as_ref().is_some_and(approved)
-            && (grant.is_some() || truthy(&agent.metadata.0["authorization_version"]))
-        {
-            bail!("Agent resource authorization is revoked or unavailable")
-        }
+        require_agent_grant(&agent.metadata.0, grant.as_ref())?;
     }
     Ok(agent)
+}
+
+pub(crate) fn require_visibility(agent: &Node, user_id: i64) -> Result<()> {
+    if agent.metadata.0["visibility"] == "private" && agent.created_by_user_id != user_id {
+        bail!("Private Agent is not shared with this member")
+    }
+    Ok(())
+}
+
+pub(crate) fn require_agent_grant(
+    metadata: &serde_json::Value,
+    grant: Option<&Grant>,
+) -> Result<()> {
+    if !grant.is_some_and(approved)
+        && (grant.is_some() || truthy(&metadata["authorization_version"]))
+    {
+        bail!("Agent resource authorization is revoked or unavailable")
+    }
+    Ok(())
 }
 
 pub fn integer(value: &serde_json::Value) -> Option<i64> {

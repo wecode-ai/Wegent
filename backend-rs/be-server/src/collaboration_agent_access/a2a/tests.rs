@@ -90,7 +90,14 @@ async fn send(state: &AppState, body: Value) -> Result<Value> {
     let actor = session(state, "qa-owner").await.into();
     let message = parse(body)?;
     let route = &message.parts.1.data;
-    let recipients = registry::resolve(state, &actor, route).await?;
+    let recipients = registry::resolve(
+        state.resource_lookup(),
+        &state.auth,
+        &state.decision_http,
+        &actor,
+        route,
+    )
+    .await?;
     let results = route
         .targets
         .iter()
@@ -116,9 +123,9 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
          (91001,8,'KnowledgeBase','shared','default',TRUE,JSON_OBJECT(),NOW(),NOW())", ()
     ).await?;
     state.mysql.execute(
-        "INSERT INTO knowledge_documents(kind_id,attachment_id,name,file_extension,file_size,status,user_id,is_active,
+        "INSERT INTO knowledge_documents(uuid,kind_id,attachment_id,name,file_extension,file_size,status,user_id,is_active,
          index_status,index_generation,splitter_config,source_type,source_config,origin,folder_id,created_at,updated_at)
-         SELECT 91001,0,title,'txt',1,'enabled',creator,TRUE,'success',1,JSON_OBJECT(),source_kind,JSON_OBJECT(),'user',0,created,NOW()
+         SELECT UUID(),91001,0,title,'txt',1,'enabled',creator,TRUE,'success',1,JSON_OBJECT(),source_kind,JSON_OBJECT(),'user',0,created,NOW()
          FROM (SELECT 'First' AS title,8 AS creator,'text' AS source_kind,'2026-12-14 08:00:00' AS created
                UNION ALL SELECT 'Before',8,'text','2026-12-14 07:59:59'
                UNION ALL SELECT 'Next',8,'text','2026-12-21 08:00:00'
@@ -131,13 +138,21 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
 pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> anyhow::Result<()> {
     seed(state).await?;
     assert_eq!(
-        registry::source_page(state, 7, 0).await.unwrap(),
+        registry::source_page(&state.mysql, 7, 0).await.unwrap(),
         json!({"items":[{"knowledgeBaseId":91001,"name":"shared"}],"nextCursor":null})
     );
-    let members = async || directory::page(state, 7, Some(81001), 0).await.unwrap();
-    assert!(directory::page(state, 8, Some(81001), 0).await.is_err());
+    let members = async || {
+        directory::page(&state.mysql, 7, Some(81001), 0)
+            .await
+            .unwrap()
+    };
+    assert!(
+        directory::page(&state.mysql, 8, Some(81001), 0)
+            .await
+            .is_err()
+    );
     assert!(members().await["items"][0]["address"].is_null());
-    crate::stand_in_account::verify_group_visibility(state, 8, false).await;
+    crate::stand_in_account::verify_group_visibility(&state.mysql, 8, false).await;
     let page = members().await;
     let address = page["items"][0]["address"].as_str().unwrap();
     assert_eq!(
@@ -159,17 +174,17 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
     verify_batch(state, address).await?;
     state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='KnowledgeBase' AND resource_id=91001", ()).await?;
     assert_eq!(
-        registry::source_page(state, 7, 0).await.unwrap()["items"],
+        registry::source_page(&state.mysql, 7, 0).await.unwrap()["items"],
         json!([])
     );
     assert_eq!(
         ask(state, address).await.unwrap_err().status(),
         StatusCode::NOT_FOUND
     );
-    crate::stand_in_account::verify_group_visibility(state, 8, true).await;
+    crate::stand_in_account::verify_group_visibility(&state.mysql, 8, true).await;
     assert!(members().await["items"][0]["address"].is_null());
     assert!(
-        directory::require_targets(state, 7, 81001, &Targets::from([(8, address)]))
+        directory::require_targets(&state.mysql, 7, 81001, &Targets::from([(8, address)]))
             .await
             .is_err()
     );
@@ -200,11 +215,11 @@ async fn verify_source_paging(state: &AppState) -> anyhow::Result<()> {
              CASE id WHEN 92002 THEN 'RestrictedAnalyst' WHEN 92065 THEN 'Developer' ELSE 'Reporter' END,
              'approved',8,NOW(),NOW(),NOW() FROM kinds WHERE id BETWEEN 92001 AND 92065 ORDER BY id", ()
     ).await?;
-    let page = registry::source_page(state, 7, 0).await.unwrap();
+    let page = registry::source_page(&state.mysql, 7, 0).await.unwrap();
     assert_eq!(page["items"], json!([]));
     let after = directory::positive_id(page["nextCursor"].as_str().unwrap()).unwrap();
     assert_eq!(
-        registry::source_page(state, 7, after).await.unwrap(),
+        registry::source_page(&state.mysql, 7, after).await.unwrap(),
         json!({"items":[{"knowledgeBaseId":92065,"name":"Design"}],"nextCursor":null})
     );
     Ok(())
@@ -268,7 +283,9 @@ async fn verify_portable_settings(state: &AppState, address: &str) -> anyhow::Re
                AND name='primary' AND is_active=TRUE AND json->>'$.spec.identities[0].roleId'='@primary'",
             (settings.to_string(),)
         ).await?;
-        let page = directory::page(state, 7, Some(81001), 0).await.unwrap();
+        let page = directory::page(&state.mysql, 7, Some(81001), 0)
+            .await
+            .unwrap();
         let published = &page["items"][0]["address"];
         if enabled {
             assert_eq!(published, address);
@@ -296,8 +313,10 @@ async fn verify_batch(state: &AppState, address: &str) -> anyhow::Result<()> {
         .await?;
     state.mysql.execute("INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,invited_by_user_id,requested_at,created_at,updated_at)
         VALUES ('Namespace',81001,'user','91009','Viewer','approved',7,NOW(),NOW(),NOW())", ()).await?;
-    crate::stand_in_account::verify_group_visibility(state, 91009, false).await;
-    let page = directory::page(state, 7, Some(81001), 0).await.unwrap();
+    crate::stand_in_account::verify_group_visibility(&state.mysql, 91009, false).await;
+    let page = directory::page(&state.mysql, 7, Some(81001), 0)
+        .await
+        .unwrap();
     let mut body = request(address);
     let targets = body["params"]["message"]["parts"][1]["data"]["targets"]
         .as_array_mut()

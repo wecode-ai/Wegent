@@ -28,7 +28,7 @@ pub async fn run(
         context,
         &format!("wegent:lock:video:poll:{}", poll.subtask_id),
         Duration::from_secs(300),
-        run_locked(state, &mut poll),
+        || async { run_locked(state, &mut poll).await },
     )
     .await;
     finish_attempt(context, &poll, result)

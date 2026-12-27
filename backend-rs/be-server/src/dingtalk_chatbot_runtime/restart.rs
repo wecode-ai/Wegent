@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::AppState;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_channel_streaming::messager_config::{decrypt_channel_config, dingtalk_credentials};
 use wegent_http_compat::FastApiError;
 use wegent_identity::auth::AdminUser;
@@ -17,7 +18,8 @@ fn extra_info(spec: &Value) -> Option<Value> {
 }
 #[brz_http_server::post("/api/admin/im-channels/:channel_id/restart")]
 async fn restart_im_channel(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(dingtalk_channels)] channels: &Arc<std::sync::OnceLock<super::ChannelStatus>>,
     #[auth] _admin: AdminUser,
     channel_id: i64,
 ) -> Result<Value, FastApiError> {
@@ -25,8 +27,7 @@ async fn restart_im_channel(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {channel_id} \
          AND kinds.kind = 'Messager' AND kinds.user_id = 0 AND kinds.is_active = true LIMIT 1"
     );
-    let row: KindRow = state
-        .mysql
+    let row: KindRow = mysql
         .fetch_optional(sql, ())
         .await
         .map_err(|_| FastApiError::unhandled())?
@@ -44,7 +45,7 @@ async fn restart_im_channel(
     let mut success = false;
     let mut status = None;
     if kind == "dingtalk"
-        && let Some(manager) = state.dingtalk_channels.get()
+        && let Some(manager) = channels.get()
     {
         success = manager.restart(channel_id).await.unwrap_or_else(|error| {
             tracing::warn!(channel_id,%error,

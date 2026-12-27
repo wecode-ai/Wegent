@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub(super) struct Batch<'a> {
     pub started: tokio::time::Instant,
-    pub state: &'a AppState,
+    pub state: &'a DeliveryResources,
     pub actor: &'a RuntimeAccount,
     pub id: &'a str,
     pub route: &'a Route,
@@ -47,7 +47,7 @@ impl Batch<'_> {
 
     async fn invoke(&self, index: usize, message: &str, replies: &[Value]) -> Result<Value> {
         let actor = self.actor.id;
-        tasks::active(self.state, actor, self.id).await?;
+        tasks::active(self.state.redis.as_ref(), actor, self.id).await?;
         let target = self.target(index);
         let recipient = &self.recipients[index];
         let id = format!("{}-{index}-{}", self.id, replies.len());
@@ -62,8 +62,13 @@ impl Batch<'_> {
                 (owner, device, "assistant", String::new())
             }
             Target::Agent { team_id, .. } => {
-                let instructions =
-                    agent_runs::a2a_instructions(self.state, *team_id, actor.into()).await?;
+                let instructions = agent_runs::a2a_instructions(
+                    self.state.resource_lookup(),
+                    &self.state.erp,
+                    *team_id,
+                    actor.into(),
+                )
+                .await?;
                 (
                     i64::from(actor),
                     self.route.device_id.clone(),
@@ -80,13 +85,14 @@ impl Batch<'_> {
                     return Err(invalid());
                 }
                 let answer = crate::external_agents::a2a::send_direct(
-                    self.state,
+                    &self.state.mysql,
+                    &self.state.auth,
                     actor,
                     project_id,
                     agent_id,
                     approved_text,
                     &id,
-                    || tasks::active(self.state, actor, self.id),
+                    || tasks::active(self.state.redis.as_ref(), actor, self.id),
                 )
                 .await?;
                 return Ok(json!({"answer":answer}));
@@ -143,7 +149,7 @@ impl Batch<'_> {
             personal = resolve().await?;
             &personal
         };
-        tasks::active(self.state, actor, self.id).await?;
+        tasks::active(self.state.redis.as_ref(), actor, self.id).await?;
         // Parallel reviews can use time saved by the coordinator. Keep the
         // first two stages within 160s, leaving 80s for synthesis and
         // 10s for coordination under the overall 250s deadline.
@@ -154,7 +160,9 @@ impl Batch<'_> {
             payload["peerBudgetSeconds"] = json!(rpc_seconds - 5);
         }
         let response = runtime_rpc::call_on_route(
-            self.state,
+            &self.state.mysql,
+            self.state.redis.as_ref(),
+            &self.state.socketio_rpc,
             owner,
             route,
             "runtime.a2a.turn",
@@ -275,8 +283,15 @@ impl Batch<'_> {
     }
 
     async fn recheck(&self) -> Result<()> {
-        tasks::active(self.state, self.actor.id, self.id).await?;
-        let current = registry::resolve(self.state, self.actor, self.route).await?;
+        tasks::active(self.state.redis.as_ref(), self.actor.id, self.id).await?;
+        let current = registry::resolve(
+            self.state.resource_lookup(),
+            &self.state.auth,
+            &self.state.decision_http,
+            self.actor,
+            self.route,
+        )
+        .await?;
         if self.recipients != current {
             return Err(unavailable());
         }

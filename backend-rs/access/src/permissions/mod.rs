@@ -96,21 +96,27 @@ pub trait EntityResolver<R: Redis>: Send + Sync {
     ) -> MysqlResult<Vec<i64>>;
 }
 
+/// Borrowed dependencies for resolving user-visible resources and their grants.
+#[derive(Clone, Copy)]
+pub struct ResourceLookup<'a> {
+    pub mysql: &'a brz_mysql::MysqlService,
+    pub redis: Option<&'a brz_redis::RedisService>,
+    pub entity_resolvers: &'a EntityResolvers,
+}
+
 /// A registry scoped to one application. Unknown entity types grant no roles.
 pub struct EntityResolvers<R: Redis = brz_redis::RedisService> {
-    resolvers: BTreeMap<String, Arc<dyn EntityResolver<R>>>,
+    resolvers: Arc<BTreeMap<String, Arc<dyn EntityResolver<R>>>>,
     active: Vec<(String, i64, Vec<String>)>,
     execution_scope: bool,
 }
 
-/// Share the registered resolvers with an independently owned registry, the
-/// same clone `match_bindings` performs per resolution step. Applications
-/// clone the registry at startup so a long-lived dependency state resolves
-/// entity bindings through the application's registrations.
+/// Registration is confined to startup. Readers share a snapshot of the
+/// resolver map while each resolution keeps its own recursion guard.
 impl<R: Redis> Clone for EntityResolvers<R> {
     fn clone(&self) -> Self {
         Self {
-            resolvers: self.resolvers.clone(),
+            resolvers: Arc::clone(&self.resolvers),
             active: self.active.clone(),
             execution_scope: self.execution_scope,
         }
@@ -142,9 +148,8 @@ impl<R: Redis> EntityResolvers<R> {
     /// group-role loops still issue their binding reads under this scope.
     pub fn for_execution(&self) -> Self {
         Self {
-            resolvers: self.resolvers.clone(),
-            active: self.active.clone(),
             execution_scope: true,
+            ..self.clone()
         }
     }
 
@@ -157,7 +162,7 @@ impl<R: Redis> EntityResolvers<R> {
     /// Public defaults include namespace membership backed by the shared database.
     pub fn public(mysql: brz_mysql::MysqlService) -> Self {
         let mut registry = Self {
-            resolvers: BTreeMap::new(),
+            resolvers: Arc::default(),
             active: Vec::new(),
             execution_scope: false,
         };
@@ -169,8 +174,7 @@ impl<R: Redis> EntityResolvers<R> {
         entity_type: impl Into<String>,
         resolver: impl EntityResolver<R> + 'static,
     ) {
-        self.resolvers
-            .insert(entity_type.into(), Arc::new(resolver));
+        Arc::make_mut(&mut self.resolvers).insert(entity_type.into(), Arc::new(resolver));
     }
     pub fn contains(&self, entity_type: &str) -> bool {
         self.resolvers.contains_key(entity_type)
@@ -240,11 +244,7 @@ impl<R: Redis> EntityResolvers<R> {
         if self.active.contains(&key) || self.active.len() >= 50 {
             return None;
         }
-        let mut nested = Self {
-            resolvers: self.resolvers.clone(),
-            active: self.active.clone(),
-            execution_scope: self.execution_scope,
-        };
+        let mut nested = self.clone();
         nested.active.push(key);
         Some(nested)
     }

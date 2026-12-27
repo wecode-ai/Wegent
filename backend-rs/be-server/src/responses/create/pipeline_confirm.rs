@@ -12,13 +12,15 @@
 //! and the `PENDING_CONFIRMATION` gate mirror the Socket.IO confirmation, and
 //! the handoff prompt reuses the shared
 //! [`crate::socketio::chat_send::pipeline_handoff`] reader.
+use crate::task_store::TaskStore;
 use brz_http_server::StatusCode;
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::http_compat::FastApiError;
 use crate::request_sql::{RequestSql, RouteKey};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
+
 use wegent_task_store::task_store_pipeline::pipeline_confirmation_payload;
 
 use super::continuation::Continuation;
@@ -123,7 +125,7 @@ pub(crate) fn plan(
 /// a new session.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn advance(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     transaction: &mut brz_mysql::MysqlTransactionService,
     continuation: &mut Continuation,
     team: &Value,
@@ -140,9 +142,7 @@ pub(crate) async fn advance(
     let row = transaction
         .fetch_optional_row(
             RouteKey::Task(task_id as u64),
-            &crate::task_store::task_for_update_first_statement(
-                state.task_store.table_templates().tasks,
-            ),
+            &crate::task_store::task_for_update_first_statement(task_store.table_templates().tasks),
             vec![StatementArg::Int(task_id)],
         )
         .await
@@ -162,7 +162,7 @@ pub(crate) async fn advance(
     let plan = plan(team, &task_json, task_json["status"]["status"].as_str())?;
     if message.trim().is_empty() && plan.context_mode != "none" {
         *message = crate::socketio::chat_send::pipeline_handoff(
-            state,
+            task_store,
             &mut *transaction,
             task_id,
             user_id,
@@ -177,8 +177,7 @@ pub(crate) async fn advance(
     }
     let mut task_json = task_json;
     task_json["spec"]["currentStage"] = serde_json::json!(plan.next_stage);
-    state
-        .task_store
+    task_store
         .update_task_json_on(
             &mut *transaction,
             task_id,

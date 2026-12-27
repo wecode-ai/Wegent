@@ -4,7 +4,12 @@
 //! Board tools own their own transaction and receipt. Never dispatch work or
 //! commit the Issue independently of that receipt.
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::user_reader::UserByIdReader;
 use brz_mysql::MysqlTransactionService as Tx;
+use std::sync::Arc;
 use wegent_project_coordination::{
     board_snapshot::repository::{ProjectRow, has_permission},
     cloud_projects::{
@@ -15,7 +20,7 @@ use wegent_project_coordination::{
 };
 
 pub(crate) struct Board<'a> {
-    pub state: &'a AppState,
+    pub lookup: ResourceLookup<'a>,
     pub actor: &'a UserRow,
     pub project: i64,
 }
@@ -23,7 +28,7 @@ pub(crate) struct Board<'a> {
 impl Board<'_> {
     async fn role(&self, tx: &mut Tx, required: &str) -> Result<&'static str, FastApiError> {
         let access = project_access_details(
-            &TransactionView::new(tx, &self.state.mysql),
+            &TransactionView::new(tx, self.lookup.mysql),
             self.project,
             self.actor.id,
             AccessSession::Fresh,
@@ -88,7 +93,7 @@ impl Board<'_> {
             return Err(HttpError::todo_not_found().into_fastapi());
         }
         let row = project_access_details(
-            &TransactionView::new(tx, &self.state.mysql),
+            &TransactionView::new(tx, self.lookup.mysql),
             self.project,
             self.actor.id,
             AccessSession::Fresh,
@@ -113,10 +118,11 @@ impl Board<'_> {
     pub(crate) async fn created_response(
         &self,
         tx: &mut Tx,
+        user_reader: &Arc<dyn UserByIdReader>,
         item: &wegent_project_coordination::loop_tasks::loop_repository::TaskItemFullRow,
     ) -> Result<LoopItemResponse, FastApiError> {
         let row = project_access_details(
-            &TransactionView::new(tx, &self.state.mysql),
+            &TransactionView::new(tx, self.lookup.mysql),
             self.project,
             self.actor.id,
             AccessSession::Request,
@@ -141,8 +147,8 @@ impl Board<'_> {
         )
         .await?;
         project_response_on(
-            self.state,
-            &TransactionView::new(tx, &self.state.mysql),
+            user_reader,
+            &TransactionView::new(tx, self.lookup.mysql),
             item,
             self.actor,
             &access,
@@ -153,6 +159,7 @@ impl Board<'_> {
     pub(crate) async fn read(
         &self,
         tx: &mut Tx,
+        user_reader: &Arc<dyn UserByIdReader>,
         id: &str,
     ) -> Result<LoopItemResponse, FastApiError> {
         let item = repository::item_on(&mut &mut *tx, id, false)
@@ -161,8 +168,8 @@ impl Board<'_> {
             .ok_or_else(HttpError::todo_not_found)?;
         let access = self.access(tx, &item).await?;
         project_response_on(
-            self.state,
-            &TransactionView::new(tx, &self.state.mysql),
+            user_reader,
+            &TransactionView::new(tx, self.lookup.mysql),
             &item.entity,
             self.actor,
             &access,
@@ -173,13 +180,14 @@ impl Board<'_> {
     pub(crate) async fn update(
         &self,
         tx: &mut Tx,
+        user_reader: &Arc<dyn UserByIdReader>,
         id: &str,
         version: i64,
         patch: &Value,
         schema: Option<&LoopNodeSchema>,
     ) -> Result<LoopItemResponse, FastApiError> {
         self.project(tx, true).await?;
-        let current = self.read(tx, id).await?;
+        let current = self.read(tx, user_reader, id).await?;
         if !current.permissions.edit_content {
             return Err(HttpError::todo_not_found().into_fastapi());
         }
@@ -221,7 +229,7 @@ impl Board<'_> {
                 None,
             )
             .await?;
-            return self.read(tx, id).await;
+            return self.read(tx, user_reader, id).await;
         }
         let request = transition_request.ok_or_else(FastApiError::internal)?;
         let (fields, changed) =
@@ -230,7 +238,7 @@ impl Board<'_> {
         let staged =
             transition_with_fields(tx, &item, self.actor, &access, &request, fields, changed)
                 .await?;
-        self.finish_transition(tx, &item, staged).await
+        self.finish_transition(tx, user_reader, &item, staged).await
     }
 
     /// Stage the local transition after manager admission. The caller must
@@ -238,11 +246,12 @@ impl Board<'_> {
     pub(crate) async fn manager_status(
         &self,
         tx: &mut Tx,
+        user_reader: &Arc<dyn UserByIdReader>,
         id: &str,
         version: i64,
         target: &str,
     ) -> Result<LoopItemResponse, FastApiError> {
-        let current = self.read(tx, id).await?;
+        let current = self.read(tx, user_reader, id).await?;
         if !current.permissions.edit_content {
             return Err(HttpError::todo_not_found().into_fastapi());
         }
@@ -264,17 +273,18 @@ impl Board<'_> {
         let request = Request::parse_patch(&body)?.ok_or_else(FastApiError::internal)?;
         let staged =
             transition_with_fields(tx, &item, self.actor, &access, &request, vec![], false).await?;
-        self.finish_transition(tx, &item, staged).await
+        self.finish_transition(tx, user_reader, &item, staged).await
     }
 
     async fn finish_transition(
         &self,
         tx: &mut Tx,
+        user_reader: &Arc<dyn UserByIdReader>,
         item: &Item,
         staged: Option<(LoopNodeSchema, cleanup::Pending)>,
     ) -> Result<LoopItemResponse, FastApiError> {
         // Use the same post-write snapshot for the receipt and automation filters.
-        let updated = self.read(tx, &item.entity.id).await?;
+        let updated = self.read(tx, user_reader, &item.entity.id).await?;
         if let Some((schema, pending)) = staged {
             let previous = item.entity.status.as_deref().unwrap_or_default();
             let payload = json!({
@@ -356,18 +366,36 @@ pub(crate) struct Publication {
 }
 
 impl Publication {
-    pub(crate) async fn publish(self, state: &AppState) {
+    pub(crate) async fn publish(self, queue: &QueueContext) {
         if let Some(notice) = self.effects.human_notice {
-            crate::issue_notification::deliver(state, vec![notice]);
+            crate::issue_notification::deliver(
+                &queue.mysql,
+                queue.redis.as_ref(),
+                queue.socketio_redis.as_ref(),
+                vec![notice],
+            );
         }
         if let Some(notification) = self.effects.notification {
-            notifications::deliver(state, notification).await;
+            notifications::deliver(
+                &queue.mysql,
+                queue.redis.as_ref(),
+                queue.recipient.as_deref(),
+                notification,
+            )
+            .await;
         }
         if let Some((project, id)) = self.agent {
             // The creator can change between assignment and publication.
-            match store::get(&state.mysql, "chat_agent", &id).await {
+            match store::get(&queue.mysql, "chat_agent", &id).await {
                 Ok(Some(agent)) if agent.created_by_user_id > 0 => {
-                    push::robot_creator(state, &project, agent.created_by_user_id, &id).await;
+                    push::robot_creator(
+                        queue.redis.as_ref(),
+                        queue.socketio_redis.as_ref(),
+                        &project,
+                        agent.created_by_user_id,
+                        &id,
+                    )
+                    .await;
                 }
                 Err(error) => tracing::warn!(%error, "failed to reload board assignment robot"),
                 _ => {}
@@ -377,16 +405,19 @@ impl Publication {
 }
 
 impl Board<'_> {
+    #[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
     pub(crate) async fn assign(
         &self,
         tx: &mut Tx,
+        user_reader: &Arc<dyn UserByIdReader>,
+        erp: &Arc<dyn ErpProvider + Send + Sync>,
         id: &str,
         version: i64,
         assignment: &BoardAssignment,
         schema: Option<&Arc<LoopNodeSchema>>,
     ) -> Result<(LoopItemResponse, Option<Publication>), FastApiError> {
         self.project(tx, true).await?;
-        let current = self.read(tx, id).await?;
+        let current = self.read(tx, user_reader, id).await?;
         if !current.permissions.assign {
             return Err(HttpError::todo_not_found().into_fastapi());
         }
@@ -422,7 +453,15 @@ impl Board<'_> {
             assign_human(tx, &scope, &item, self.actor, &access, &input, write, None).await
         } else {
             Box::pin(runner::assign(
-                tx, self.state, &scope, &item, &input, write, false, None,
+                tx,
+                self.lookup,
+                erp,
+                &scope,
+                &item,
+                &input,
+                write,
+                false,
+                None,
             ))
             .await
         }
@@ -433,7 +472,7 @@ impl Board<'_> {
         let agent = (input.assignee_type == AssigneeType::Agent)
             .then(|| (scope.project.to_owned(), input.assignee_id));
         Ok((
-            self.read(tx, id).await?,
+            self.read(tx, user_reader, id).await?,
             Some(Publication { effects, agent }),
         ))
     }

@@ -767,10 +767,38 @@ async fn device_rest_bot_reads_use_the_deployment_index_and_data_cache() {
         brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap();
     let mut app = crate::app_test_support::app(mysql);
     Arc::get_mut(&mut app).unwrap().redis = Some(redis.clone());
-    assert!(handle::bot_reader(&app, true).kind_store().redis.is_none());
+    assert!(
+        handle::bot_reader(
+            &app.mysql,
+            &app.entity_resolvers,
+            &app.erp,
+            app.kind_cache_redis.as_ref(),
+            true
+        )
+        .kind_store()
+        .redis
+        .is_none()
+    );
     Arc::get_mut(&mut app).unwrap().kind_cache_redis = Some(redis);
-    assert!(handle::bot_reader(&app, false).kind_store().redis.is_none());
-    let cache = handle::bot_reader(&app, true);
+    assert!(
+        handle::bot_reader(
+            &app.mysql,
+            &app.entity_resolvers,
+            &app.erp,
+            app.kind_cache_redis.as_ref(),
+            false
+        )
+        .kind_store()
+        .redis
+        .is_none()
+    );
+    let cache = handle::bot_reader(
+        &app.mysql,
+        &app.entity_resolvers,
+        &app.erp,
+        app.kind_cache_redis.as_ref(),
+        true,
+    );
     let mut sql = RecordingSql::default();
     let team = json!({"spec":{"members":[{"botRef":{"name":"assistant","namespace":"default"}}]}});
     let bots = resolution::resolve_team_bots_on(&mut sql, &cache, 17, &team)

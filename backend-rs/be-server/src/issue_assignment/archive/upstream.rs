@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::config::AuthConfig;
 use brz_http::RequestHttp;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::{
     board_snapshot::{external_provider as provider, repository::ProjectRow},
     cloud_projects::role_for_priority,
@@ -15,17 +17,22 @@ pub(super) struct Closed {
     pub(super) restoring: bool,
 }
 impl Closed {
-    pub(super) fn invalidate(&self, state: &AppState) {
+    pub(super) fn invalidate(&self, issue_page_cache: &IssuePageCache) {
         if let Some(project) = &self.project {
-            state.issue_page_cache.invalidate_project(&project.id);
+            issue_page_cache.invalidate_project(&project.id);
         }
     }
-    pub(super) async fn compensate(self, state: &AppState, http: &RequestHttp<'_>) {
+    pub(super) async fn compensate(
+        self,
+        auth_config: &AuthConfig,
+        issue_page_cache: &IssuePageCache,
+        http: &RequestHttp<'_>,
+    ) {
         if let Some(project) = &self.project {
             for number in self.numbers.iter().rev() {
                 if provider::set_issue_closed(
                     http,
-                    &state.auth.jwt_key,
+                    &auth_config.jwt_key,
                     project,
                     *number,
                     self.restoring,
@@ -36,7 +43,7 @@ impl Closed {
                     tracing::warn!("Failed to compensate external Issue state change");
                 }
             }
-            self.invalidate(state);
+            self.invalidate(issue_page_cache);
         }
     }
 }
@@ -68,16 +75,18 @@ fn subtree<'a>(nodes: &'a [Node], id: &str) -> Option<Vec<&'a Node>> {
     }
     Some(ordered)
 }
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn archive(
     tx: &mut MysqlTransactionService,
-    state: &Arc<AppState>,
+    callbacks: &dyn ExecutionCancellations,
+    auth: &AuthConfig,
     http: &RequestHttp<'_>,
     id: &str,
     actor: i32,
     project: ProjectRow,
     closed: &mut Closed,
 ) -> Result<Completion<Effects>, FastApiError> {
-    let (key, _, nodes) = load(tx, state, http, actor, &project, false).await?;
+    let (key, _, nodes) = load(tx, auth, http, actor, &project, false).await?;
     let tree = subtree(&nodes, id).ok_or_else(HttpError::todo_not_found)?;
     let ids = tree
         .iter()
@@ -88,13 +97,17 @@ pub(super) async fn archive(
     collect_bindings(tx, &mut effects, key, actor, &ids).await?;
     let project = closed.project.insert(project);
     for node in tree.iter().rev() {
-        provider::set_issue_closed(http, &state.auth.jwt_key, project, node.number, true).await?;
+        provider::set_issue_closed(http, &auth.jwt_key, project, node.number, true).await?;
         closed.numbers.push(node.number);
     }
     for node in tree {
         let rows:Vec<ExecutionRow>=tx.fetch_all(format!("SELECT {} FROM loop_item_executions WHERE loop_item_executions.loop_item_id = {} AND loop_item_executions.status IN ({}) FOR UPDATE",execution_columns(),quote(&node.id),cancellable()),()).await.map_err(assignment_write_error)?;
         effects
-            .cancel(tx, state, rows.into_iter().map(Execution::from).collect())
+            .cancel(
+                tx,
+                callbacks,
+                rows.into_iter().map(Execution::from).collect(),
+            )
             .await
             .map_err(assignment_write_error)?;
     }
@@ -131,7 +144,7 @@ fn close_children_first_and_deny_hidden_descendants() {
 
 async fn load(
     tx: &mut MysqlTransactionService,
-    state: &AppState,
+    auth_config: &AuthConfig,
     http: &RequestHttp<'_>,
     actor: i32,
     project: &ProjectRow,
@@ -151,7 +164,7 @@ async fn load(
         .ok_or_else(HttpError::insufficient_permission)?;
     let values = provider::list_issue_values_by_state(
         http,
-        &state.auth.jwt_key,
+        &auth_config.jwt_key,
         project,
         if restoring {
             "closed"
@@ -195,14 +208,14 @@ async fn load(
 }
 pub(super) async fn restore(
     tx: &mut MysqlTransactionService,
-    state: &AppState,
+    auth_config: &AuthConfig,
     http: &RequestHttp<'_>,
     id: &str,
     actor: i32,
     project: ProjectRow,
     changes: &mut Closed,
 ) -> Result<Completion<Value>, FastApiError> {
-    let (_, role, nodes) = load(tx, state, http, actor, &project, true).await?;
+    let (_, role, nodes) = load(tx, auth_config, http, actor, &project, true).await?;
     let tree = subtree(&nodes, id).ok_or_else(HttpError::todo_not_found)?;
     if tree[0]
         .parent
@@ -216,7 +229,7 @@ pub(super) async fn restore(
     let mut items = Vec::with_capacity(tree.len());
     for node in tree {
         let updated =
-            provider::set_issue_closed(http, &state.auth.jwt_key, project, node.number, false)
+            provider::set_issue_closed(http, &auth_config.jwt_key, project, node.number, false)
                 .await?;
         changes.numbers.push(node.number);
         let issue: PageIssue =
