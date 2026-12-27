@@ -632,6 +632,69 @@ describe('creating a conversation on the only computer', () => {
     await expect(actions.submit('queue', 'stale', [])).rejects.toThrow('会话已切换')
   })
 
+  it.each([false, true])(
+    'only a matching queued revision can use restored delivery (edited=%s)',
+    async edited => {
+      const { actions, address, complete } = await openRunning()
+      const queue = actions.queue!
+      const disconnect = new TypeError('Network request failed')
+      mocks.sendMessage.mockRejectedValueOnce(disconnect)
+      await actions.submit('queue', 'Original', [attachment])
+      const id = queue.getSnapshot()[0]!.id
+      await act(complete)
+      expect(queue.getSnapshot()).toMatchObject([{ id, status: 'failed' }])
+      expect(mocks.sendMessage.mock.lastCall?.[2]).toBe(id)
+      mocks.transcript.mockResolvedValueOnce({
+        taskId: address.taskId,
+        running: false,
+        messages: [
+          {
+            id: 'native',
+            clientUserMessageId: id,
+            role: 'user',
+            content: 'Original',
+            subtaskId: 'first',
+          },
+          { id: 'reply', role: 'assistant', content: 'Done', subtaskId: 'first' },
+        ],
+      })
+      await act(async () => {
+        mocks.conversationSubscribe.mock.lastCall![2]()
+      })
+      expect(state.messages.map(row => row.content)).toEqual(['Original', 'Done'])
+      if (edited) {
+        const sentIds = new Set([id])
+        for (const content of ['Edited', 'Original', 'Edited']) {
+          expect(queue.startEdit(id, 0)).toBe(true)
+          mocks.sendMessage.mockRejectedValueOnce(disconnect)
+          await act(() => queue.finishEdit(id, content))
+          expect(queue.getSnapshot()).toMatchObject([{ id, content, status: 'failed' }])
+          expect(state.running).toBe(false)
+          const call = mocks.sendMessage.mock.lastCall!
+          expect(call[1]).toBe(content)
+          expect(sentIds.has(call[2])).toBe(false)
+          sentIds.add(call[2])
+          expect(call[4]).toEqual({ attachmentIds: [42] })
+        }
+        const client = mocks.sendMessage.mock.lastCall![2]
+        await act(async () => {
+          await queue.expedite(id, 'queue')
+        })
+        expect(mocks.sendMessage.mock.lastCall?.[2]).toBe(client)
+        expect(state.messages.map(row => row.content)).toEqual(['Original', 'Done', 'Edited'])
+        expect(state.messages.at(-1)).toMatchObject({ id: client, attachments: [attachment] })
+        expect(mocks.sendMessage).toHaveBeenCalledTimes(5)
+      } else {
+        expect(queue.startEdit(id, 0)).toBe(true)
+        await act(() => queue.finishEdit(id, 'Original'))
+        expect(mocks.sendMessage).toHaveBeenCalledOnce()
+        expect(state.running).toBe(false)
+        expect(state.messages[0]).toMatchObject({ id, attachments: [attachment] })
+      }
+      expect(queue.getSnapshot()).toEqual([])
+    }
+  )
+
   it('drains one follow-up per turn when a background completion precedes acceptance', async () => {
     const { actions, complete } = await openRunning()
     mocks.randomUUID.mockReturnValueOnce('first').mockReturnValueOnce('second')

@@ -25,6 +25,12 @@ import {
 
 type Mode = 'queue' | 'guide' | 'interrupt'
 
+interface QueuedAttempt {
+  content: string
+  version: number
+  recover?: () => boolean
+}
+
 function busyRejection(mode: Mode, error: string | null) {
   return mode === 'queue' && isRuntimeQueueBusyError(error, '当前任务正在运行')
 }
@@ -133,6 +139,7 @@ export function pendingMessage(
 // Only non-empty queues are retained after leaving a conversation.
 export class FollowUpQueue {
   private readonly pending = new RuntimeConversationQueue<number>()
+  private readonly attempts = new Map<string, QueuedAttempt>()
   readonly subscribe = this.pending.subscribe
   readonly getSnapshot = this.pending.getSnapshot
   private revision = 0
@@ -195,7 +202,7 @@ export class FollowUpQueue {
     this.pump()
   }
   cancel(id: string) {
-    this.pending.cancel(id)
+    if (this.pending.take(id)) this.attempts.delete(id)
     this.pump()
   }
   startEdit(id: string, index: number) {
@@ -229,9 +236,26 @@ export class FollowUpQueue {
       isBusyError: error => busyRejection(mode, error),
       sendFailedText: '消息发送失败',
       guidanceFailedText: '引导失败',
-      guide: message => this.deliver(message, 'guide'),
-      send: message => this.deliver(message, mode),
+      guide: message => this.deliver(message, 'guide', true),
+      send: message => this.deliver(message, mode, true),
     }
+  }
+
+  private async sendQueued(message: RuntimePaneQueuedMessage, mode: Mode) {
+    // The draft keeps its place in the queue. A changed payload needs its own
+    // wire ID once an earlier version could have reached the executor.
+    const { id, content } = message
+    const prior = this.attempts.get(id)
+    if (prior?.content === content && prior.recover?.()) {
+      this.revision++
+    } else {
+      const version = prior ? prior.version + Number(prior.content !== content) : 0
+      const attempt = { content, version }
+      const outgoing = version ? { ...message, id: `${id}-v${version}` } : message
+      this.attempts.set(id, attempt)
+      await this.send(outgoing, mode, attempt)
+    }
+    this.attempts.delete(id)
   }
 
   async direct(message: RuntimePaneQueuedMessage, mode: Mode) {
@@ -242,7 +266,7 @@ export class FollowUpQueue {
     }
   }
 
-  private async deliver(message: RuntimePaneQueuedMessage, mode: Mode) {
+  private async deliver(message: RuntimePaneQueuedMessage, mode: Mode, queued = false) {
     if (!this.registry.active) throw new Error('会话已切换')
     if (this.suspended) throw new Error('请先重新加载会话')
     if (this.inFlight) throw new Error('正在发送，请稍后重试')
@@ -252,7 +276,8 @@ export class FollowUpQueue {
         : mode
     this.inFlight = true
     try {
-      await this.send(message, delivery)
+      if (queued) await this.sendQueued(message, delivery)
+      else await this.send(message, delivery)
       return { sent: true, guided: delivery === 'guide' }
     } catch (cause) {
       if (cause instanceof Error && 'status' in cause && typeof cause.status === 'number')
@@ -263,7 +288,7 @@ export class FollowUpQueue {
     }
   }
 
-  private async send(message: RuntimePaneQueuedMessage, mode: Mode) {
+  private async send(message: RuntimePaneQueuedMessage, mode: Mode, attempt?: QueuedAttempt) {
     const { api, lifecycle, publish, captureReceipt } = this.host
     const address = this.address
     const applyReceipt = captureReceipt(address)
@@ -283,6 +308,21 @@ export class FollowUpQueue {
       : { attachmentIds }
     const correction = message.guidanceCorrection
     let turnId: string | undefined
+    const acknowledge = () =>
+      applyReceipt({
+        type: 'follow-up',
+        correction: Boolean(correction),
+        message: {
+          id: correction?.clientGuidanceId ?? message.id,
+          role: 'user',
+          status: mode === 'guide' ? 'pending' : 'completed',
+          ...(turnId && { turnId, subtaskId: turnId, taskId: address.taskId }),
+          content: correction?.content ?? message.content,
+          attachments: message.attachments,
+          runtimeGuidance: mode === 'guide' || Boolean(correction),
+          createdAt: Date.now(),
+        },
+      })
     if (mode === 'guide') {
       const subtaskId = lifecycle.activeSubtaskId(address)
       const revision = this.revision
@@ -290,11 +330,12 @@ export class FollowUpQueue {
       try {
         result = await api.guideTask(address, message.content, message.id, files)
       } catch (cause) {
-        if (
-          !isReceiptDisconnect(cause) ||
-          !confirmed(subtaskId ?? lifecycle.activeSubtaskId(address))
-        )
+        if (!isReceiptDisconnect(cause)) throw cause
+        const target = subtaskId ?? lifecycle.activeSubtaskId(address)
+        if (!confirmed(target)) {
+          if (attempt) attempt.recover = () => confirmed(target)
           throw cause
+        }
         return
       }
       if (result.accepted === false || result.success === false)
@@ -335,7 +376,9 @@ export class FollowUpQueue {
         // A busy rejection confirms that another turn owns the task. Its terminal
         // event must still transition the lifecycle to idle and release this item.
         if (cause instanceof Error && busyRejection(mode, cause.message)) throw cause
-        if (!isReceiptDisconnect(cause) || !confirmed()) {
+        const disconnected = isReceiptDisconnect(cause)
+        if (!disconnected || !confirmed()) {
+          if (attempt && disconnected) attempt.recover = () => confirmed() && acknowledge()
           if (lifecycle.sendRejected(transition)) {
             if (this.revision === revision) this.busy = previous
             if (transition.previousRunning !== true) publish()
@@ -345,20 +388,6 @@ export class FollowUpQueue {
       }
       if (this.revision === revision) this.revision++
     }
-    if (!this.registry.active) return
-    applyReceipt({
-      type: 'follow-up',
-      correction: Boolean(correction),
-      message: {
-        id: correction?.clientGuidanceId ?? message.id,
-        role: 'user',
-        status: mode === 'guide' ? 'pending' : 'completed',
-        ...(turnId && { turnId, subtaskId: turnId, taskId: address.taskId }),
-        content: correction?.content ?? message.content,
-        attachments: message.attachments,
-        runtimeGuidance: mode === 'guide' || Boolean(correction),
-        createdAt: Date.now(),
-      },
-    })
+    if (this.registry.active) acknowledge()
   }
 }
