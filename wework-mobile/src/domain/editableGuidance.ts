@@ -8,7 +8,8 @@ export class UserMessageIndex {
     private readonly positions = new Map<string, number>(),
     private readonly appended: BTree<string, number> = EmptyBTree,
     private replies: BTree<string, number> = EmptyBTree,
-    public unbound: BTree<string, ChatMessage> = EmptyBTree
+    public unbound: BTree<string, ChatMessage> = EmptyBTree,
+    public historyPrefix = 0
   ) {}
 
   position(id: string) {
@@ -21,7 +22,8 @@ export class UserMessageIndex {
       this.positions,
       this.appended.with(id, position),
       this.replies,
-      this.unbound
+      this.unbound,
+      this.historyPrefix
     )
   }
 
@@ -39,7 +41,13 @@ export class UserMessageIndex {
   withReply(id: string, index: number) {
     const replies = this.recordReply(id, index)
     if (replies === this.replies) return this
-    const next = new UserMessageIndex(this.positions, this.appended, replies, this.unbound)
+    const next = new UserMessageIndex(
+      this.positions,
+      this.appended,
+      replies,
+      this.unbound,
+      this.historyPrefix
+    )
     next.lastGuidance = this.lastGuidance
     next.editable = this.editable
     return next
@@ -49,7 +57,11 @@ export class UserMessageIndex {
   editable?: string
 
   add(message: ChatMessage, position: number) {
-    if (message.sessionOffset) return
+    if (message.sessionOffset) {
+      // Only skip a contiguous archived prefix. Local rows can be interleaved.
+      if (position === this.historyPrefix) this.historyPrefix++
+      return
+    }
     const client = message.runtimeClientUserMessageId
     if (client && message.role === 'assistant' && message.subtaskId)
       this.replies = this.recordReply(client, position)

@@ -107,7 +107,8 @@ export function pendingMobileUserInput(
 function collectPendingInput(messages: ChatMessage[]): Map<string, RequestUserInputPayload> {
   const pending = new Map<string, RequestUserInputPayload>()
   let guidanceSeen = false
-  for (let i = messages.length - 1; i >= 0; i--) {
+  const start = userMessageIndices.get(messages)?.historyPrefix ?? 0
+  for (let i = messages.length - 1; i >= start; i--) {
     const message = messages[i]!
     // A delayed receipt can belong before the visible reply. Only a known
     // later turn can close a question that has no explicit answer yet.
@@ -212,7 +213,9 @@ export function reconcileMobileSnapshot(
       // only when the new page contains a question, preserving the last owner.
       if (!previousBlocks) {
         previousBlocks = new Map()
-        for (const message of previous) {
+        const start = userMessageIndices.get(previous)?.historyPrefix ?? 0
+        for (let i = start; i < previous.length; i++) {
+          const message = previous[i]!
           if (message.sessionOffset) continue
           for (const prior of message.blocks ?? []) {
             if (prior.type === 'tool') previousBlocks.set(prior.id, prior)
