@@ -409,6 +409,8 @@ describe('ChatComposer', () => {
       onBack: vi.fn(),
       onComposerFocusHandled: vi.fn(),
       onLoadMoreMessagesBefore: vi.fn(),
+      onRefreshConversation: vi.fn(),
+      refreshingConversation: false,
       onNewConversation: vi.fn(),
       onOpenAdvancedModel: vi.fn(),
       onSelectDevice: vi.fn(),

@@ -9,7 +9,8 @@ export class UserMessageIndex {
     private readonly appended: BTree<string, number> = EmptyBTree,
     private replies: BTree<string, number> = EmptyBTree,
     public unbound: BTree<string, ChatMessage> = EmptyBTree,
-    public historyPrefix = 0
+    public historyPrefix = 0,
+    public lastLocal?: string
   ) {}
 
   position(id: string) {
@@ -23,7 +24,8 @@ export class UserMessageIndex {
       this.appended.with(id, position),
       this.replies,
       this.unbound,
-      this.historyPrefix
+      this.historyPrefix,
+      this.lastLocal
     )
   }
 
@@ -46,7 +48,8 @@ export class UserMessageIndex {
       this.appended,
       replies,
       this.unbound,
-      this.historyPrefix
+      this.historyPrefix,
+      this.lastLocal
     )
     next.lastGuidance = this.lastGuidance
     next.editable = this.editable
@@ -68,6 +71,7 @@ export class UserMessageIndex {
     if (message.role === 'user') {
       if (unboundLocalPrompt(message)) this.unbound = this.unbound.with(message.id, message, true)
       this.positions.set(message.id, position)
+      if (message.pendingDelivery !== undefined) this.lastLocal = message.id
       this.lastGuidance = message.runtimeGuidance ? message.id : undefined
       this.editable = undefined
     } else if (message.status === 'streaming') {

@@ -54,6 +54,11 @@ export interface DeviceListResponse {
 export type RuntimeTaskAddress =
   import('../../../packages/chat-core/src/runtime').RuntimeTaskAddress
 
+export type TranscriptPageOptions = Pick<
+  import('../../../packages/chat-core/src/runtime').RuntimeTranscriptRequest,
+  'beforeCursor' | 'refresh'
+>
+
 export interface RuntimeTaskPinRequest {
   deviceId: string
   threadId: string

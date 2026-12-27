@@ -9,6 +9,7 @@ import {
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import type { ChatMessage, ChatToolBlock } from '@/types/runtime'
 import { userMessageIndices } from './editableGuidance'
+import { sameMessageTurn } from './transcriptRows'
 
 // A steer receipt, an applied event and a restored prompt all carry the
 // client ID. The native item ID remains on the user for history pagination.
@@ -72,28 +73,37 @@ export function projectMobileGuidance(
     },
     turn
   ) as ChatToolBlock
+  // A steer creates a new row in the same session. A pending receipt can name
+  // a different turn, so validate its owner again when the steer applies.
+  const before = next[index - 1]
+  const previous =
+    before?.role === 'assistant' && sameMessageTurn(before, user) ? before : undefined
   const after = next[index + 1]
+  const owner = after?.role === 'assistant' && sameMessageTurn(after, user) ? after : previous
+  const identity = {
+    taskId: user.taskId ?? owner?.taskId,
+    threadId: owner?.taskId ? owner.threadId : undefined,
+    sessionOffset: user.sessionOffset,
+    subtaskId: turn,
+    turnId: turn,
+  }
   if (after?.role === 'assistant') {
     if (after.blocks?.[0]?.id === block.id) {
       next[index + 1] = {
         ...after,
-        subtaskId: turn,
-        turnId: turn,
+        ...identity,
         blocks: [block, ...after.blocks.slice(1)],
       }
     }
     return applyActivityDelta(messages, next, delta)
   }
-  const before = next[index - 1]
-  if (before?.role === 'assistant' && before.subtaskId === turn) {
-    delta -= activeMessage(before)
-    next[index - 1] = { ...before, status: 'completed', runtimeGuidanceSplitBefore: true }
+  if (previous) {
+    delta -= activeMessage(previous)
+    next[index - 1] = { ...previous, status: 'completed', runtimeGuidanceSplitBefore: true }
   }
   next.splice(index + 1, 0, {
     id: mobileAssistantViewId(turn, user),
-    taskId: user.taskId,
-    subtaskId: turn,
-    turnId: turn,
+    ...identity,
     role: 'assistant',
     content: '',
     createdAt: user.createdAt,

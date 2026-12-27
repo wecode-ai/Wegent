@@ -1922,6 +1922,81 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.beforeCursor).toBeNull()
   })
 
+  it.each(['read', 'reconnect', 'revoked'] as const)(
+    'scopes a pull queued behind an outstanding %s to the live conversation',
+    async mode => {
+      await load()
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript
+        .mockClear()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(page('fresh'))
+      let prior!: Promise<unknown>
+      let reconnect: Promise<unknown> | undefined
+      let pull!: Promise<void>
+      await act(() => {
+        prior = state.reloadTranscript(first)
+        if (mode !== 'read') reconnect = state.reloadTranscript(first, 'reconnect')
+        pull = state.refreshConversation()
+      })
+      expect(state.refreshingConversation).toBe(true)
+      expect(getTranscript).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        if (mode === 'revoked') {
+          const denied = Object.assign(new Error('revoked'), { status: 403 })
+          pending.reject(denied)
+          await expect(prior).rejects.toBe(denied)
+        } else {
+          pending.resolve(page('stale'))
+          await prior
+        }
+        await Promise.all([pull, reconnect])
+      })
+      expect(state.refreshingConversation).toBe(false)
+      if (mode === 'revoked') {
+        expect(getTranscript).toHaveBeenCalledTimes(1)
+        expect(onError).toHaveBeenCalledWith('revoked', first, 'revoked')
+        expect(state.messages).toEqual([])
+      } else {
+        expect(getTranscript).toHaveBeenCalledTimes(2)
+        expect(getTranscript).toHaveBeenLastCalledWith(first, { refresh: true })
+        expect(state.messages.map(row => row.content)).toEqual(['fresh'])
+      }
+    }
+  )
+
+  it('coalesces explicit refreshes per address and keeps history and the cursor on failure', async () => {
+    await load()
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockClear().mockReturnValueOnce(pending.promise)
+    let read!: Promise<void>
+    await act(() => {
+      read = state.refreshConversation()
+      expect(state.refreshConversation()).toBe(read)
+    })
+    expect(getTranscript).toHaveBeenCalledExactlyOnceWith(first, { refresh: true })
+    expect(state.refreshingConversation).toBe(true)
+    expect(state.loading).toBe(false)
+    await open(second)
+    expect(state.refreshingConversation).toBe(false)
+    await open()
+    expect(state.refreshingConversation).toBe(true)
+    await act(async () => {
+      pending.reject(new Error('offline'))
+      await read
+    })
+    expect(state.refreshingConversation).toBe(false)
+    expect(state.messages[0]?.content).toBe('history')
+    expect(state.beforeCursor).toBe('older')
+    expect(onError).toHaveBeenCalledWith('offline', first, undefined, expect.any(Function))
+    getTranscript.mockResolvedValueOnce(page('updated'))
+    await act(async () => {
+      await onError.mock.lastCall![3]()
+    })
+    expect(getTranscript).toHaveBeenLastCalledWith(first, { refresh: true })
+    expect(state.messages[0]?.content).toBe('updated')
+  })
+
   it('keeps cached messages through a failed refresh and allows recovery', async () => {
     await load()
     getTranscript.mockRejectedValueOnce(new Error('offline'))

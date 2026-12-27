@@ -12,6 +12,7 @@ import { useMobileFilePreview, type MobileFilePreviewActions } from './FilePrevi
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const store = vi.hoisted(() => ({
+  acquire: vi.fn(),
   dispose: vi.fn(),
   invalidate: vi.fn(),
   retain: vi.fn(),
@@ -21,6 +22,7 @@ const store = vi.hoisted(() => ({
 }))
 vi.mock('@/services/mobileFileStore', () => ({
   MobileFileStore: class {
+    acquire = store.acquire
     dispose = store.dispose
     invalidate = store.invalidate
     retain = store.retain
@@ -57,7 +59,10 @@ describe('FilePreviewProvider', () => {
   let actions: MobileFilePreviewActions
   const mounted = vi.fn()
   const unmounted = vi.fn()
-  let api: { listWorkspaceDirectory: ReturnType<typeof vi.fn> }
+  let api: {
+    listWorkspaceDirectory: ReturnType<typeof vi.fn>
+    resolveFileDeviceId: ReturnType<typeof vi.fn>
+  }
   function Chat() {
     actions = useMobileFilePreview()!
     useEffect(() => {
@@ -89,7 +94,10 @@ describe('FilePreviewProvider', () => {
   const modal = () => renderer.root.findByType('FileBrowserModal' as never)
   beforeEach(async () => {
     vi.clearAllMocks()
-    api = { listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }) }
+    api = {
+      listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }),
+      resolveFileDeviceId: vi.fn().mockImplementation((id: string) => id),
+    }
     await act(() => {
       renderer = create(tree())
     })
@@ -110,6 +118,63 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.update(tree({ ...target, taskId: 'another-task' })))
     expect(actions).not.toBe(initial)
     expect(actions.target?.taskId).toBe('another-task')
+  })
+
+  it('shares the scoped image request between the inline preview and full screen without listing files', async () => {
+    const attachment = {
+      id: 1,
+      filename: 'generated.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: {
+        device_id: 'electron-a',
+        workspace_path: '/repo',
+        path: 'outputs/generated-images/icon.png',
+      },
+    }
+    api.resolveFileDeviceId.mockReturnValue(target.deviceId)
+    store.acquire.mockResolvedValueOnce({
+      document: { mimeType: 'image/png', size: 3 },
+      release: vi.fn(),
+    })
+    const [lease, timeline, markdown] = await Promise.all([
+      actions.acquireImage(attachment, new AbortController().signal),
+      actions.acquireAttachmentImage!(attachment, new AbortController().signal),
+      actions.acquireImage(attachment.workspace_file.path, new AbortController().signal),
+    ])
+    expect(api.resolveFileDeviceId).toHaveBeenCalledWith('electron-a', target.deviceId)
+    const scoped = { kind: 'workspace', target, path: '/repo/outputs/generated-images/icon.png' }
+    expect(store.acquire).toHaveBeenCalledExactlyOnceWith(
+      scoped,
+      expect.objectContaining({ complete: true })
+    )
+    await act(() => actions.openAttachment(attachment))
+    expect(modal().props.location.request).toEqual(scoped)
+    expect(api.listWorkspaceDirectory).not.toHaveBeenCalled()
+    lease.release()
+    timeline.release()
+    markdown.release()
+
+    const phoneFile = {
+      ...attachment,
+      workspace_file: { ...attachment.workspace_file, device_id: 'mobile-local:phone:stable' },
+    }
+    expect(actions.isAttachmentPreviewable?.(phoneFile)).toBe(false)
+    expect(actions.cachedAttachmentUri?.(phoneFile)).toBeNull()
+    expect(store.cachedUri).not.toHaveBeenCalled()
+    await expect(actions.acquireImage(phoneFile, new AbortController().signal)).rejects.toThrow(
+      '当前会话不能访问手机本地文件'
+    )
+    await act(() => actions.openAttachment(phoneFile))
+    expect(showErrorAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '当前会话不能访问手机本地文件' }),
+      { title: '无法打开文件' }
+    )
+    expect(modal().props.location.request).toEqual(scoped)
+    expect(store.acquire).toHaveBeenCalledOnce()
   })
 
   it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {
@@ -548,9 +613,9 @@ describe('FilePreviewProvider', () => {
     }
     await act(() => actions.openAttachment(workspaceImage))
     expect(modal().props.location.request).toEqual({
-      kind: 'attachment',
-      attachment: workspaceImage,
-      taskId: target.taskId,
+      kind: 'workspace',
+      target: { ...target, workspaceSource: 'remote' },
+      path: '/repo/image.png',
     })
     const inside = { ...draftAttachment, local_path: '/repo/image.png' }
     await act(() =>

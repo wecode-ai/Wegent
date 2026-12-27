@@ -27,7 +27,6 @@ import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspa
 import { conversationPinTarget } from '@/domain/conversationActions'
 import {
   allWorkspaces,
-  flattenConversations,
   indexConversations,
   mergeRuntimeWorkForDevices,
   projectConversationStatus,
@@ -188,6 +187,8 @@ export function useMobileRuntime(
   const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
   const stopRequestsRef = useRef(new Set<string>())
 
+  const tasksRef = useRef(tasks)
+  tasksRef.current = tasks
   const transcriptRetry = useRef<(address: RuntimeTaskAddress) => Promise<unknown>>(async () => {})
   const revokeFollowUp = useRef<ReturnType<typeof useMobileFollowUp>['revoke'] | null>(null)
   const reportTranscriptFailure = useCallback(
@@ -204,12 +205,11 @@ export function useMobileRuntime(
       }
       const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
+      const item = tasksRef.current.get(runtimeTaskKey(address))?.item
       const title =
-        page === 'revoked'
-          ? '历史消息'
-          : (flattenConversations(workRef.current).find(
-              item => runtimeTranscriptKey(item.address) === key
-            )?.title ?? '历史消息')
+        page !== 'revoked' && item && runtimeTranscriptKey(item.address) === key
+          ? item.title
+          : '历史消息'
       const id = `transcript${older ? '-older' : ''}:${key}`
       reportFailure({
         id,
@@ -239,7 +239,6 @@ export function useMobileRuntime(
     },
     [reportTranscriptFailure]
   )
-
   const currentTaskRunning = currentAddress
     ? projectedRuntimeTaskRunning(currentTask, taskRunningByKey.get(runtimeTaskKey(currentAddress)))
     : false
@@ -300,6 +299,8 @@ export function useMobileRuntime(
     captureReceipt,
     readMessages,
     reloadTranscript,
+    refreshConversation,
+    refreshingConversation,
     loadMoreMessagesBefore,
     retainDevices: retainTranscriptDevices,
     revokeDevices,
@@ -1182,6 +1183,8 @@ export function useMobileRuntime(
     error,
     connectionError,
     refresh,
+    refreshConversation,
+    refreshingConversation,
     loadMoreMessagesBefore,
     openConversation,
     startNewConversation,

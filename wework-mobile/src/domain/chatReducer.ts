@@ -64,7 +64,6 @@ import {
   withdrawOutput,
   streamOutputChunk,
   insertStreamUser,
-  withUploadPreviews,
   mergeLatestMessages,
   nativeSubagentBlock,
   nativeSubagentStatusTarget,
@@ -106,6 +105,7 @@ export type ChatAction =
   | {
       type: 'merge-latest'
       historyPrefix?: number
+      missingInputs?: ReadonlyMap<string, string>
       messages: RuntimeTranscriptMessage[]
       superseded?: ReadonlySet<string>
       splitReply?: SplitReply
@@ -141,7 +141,12 @@ export function chatReducer(
   action: ChatAction,
   settledInputs?: ReadonlyMap<string, MobileInputSettlement>
 ): ChatMessage[] {
-  if (action.type === 'follow-up' && !action.correction && action.message.attachments?.length) {
+  if (
+    action.type === 'follow-up' &&
+    !action.correction &&
+    action.message.attachments?.length &&
+    !action.message.questionReplies?.length
+  ) {
     const enriched = completeReceiptAttachments(state, action.message)
     if (enriched !== state) return enriched
   }
@@ -220,12 +225,10 @@ function reduceChat(
 ): ChatMessage[] {
   switch (action.type) {
     case 'follow-up': {
+      if (!action.correction)
+        return insertStreamUser(state, { ...action.message, pendingDelivery: false })
       const index = userMessageIndex(state).position(action.message.id)
-      if (index === undefined)
-        return action.correction
-          ? state
-          : insertStreamUser(state, { ...action.message, pendingDelivery: false })
-      if (!action.correction) return state
+      if (index === undefined) return state
       const next = state.slice()
       next[index] = { ...state[index]!, content: action.message.content }
       return next
@@ -248,15 +251,6 @@ function reduceChat(
     case 'user-input-cancelled':
       return settleMobileUserInput(state, action.key)
     case 'optimistic-user': {
-      const index = userMessageIndex(state).position(action.id)
-      if (index !== undefined) {
-        const current = state[index]!
-        const user = withUploadPreviews(action, current)
-        if (user === current) return state
-        const next = state.slice()
-        next[index] = user
-        return next
-      }
       return insertStreamUser(state, {
         id: action.id,
         role: 'user',

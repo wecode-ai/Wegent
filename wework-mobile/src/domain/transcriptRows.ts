@@ -1,6 +1,7 @@
 import BTree, { EmptyBTree } from 'sorted-btree'
 import { appendHistory } from '../../../packages/chat-core/src/runtime-history-pages'
-import type { ChatMessage } from '@/types/runtime'
+import { preserveCompletedImageArtifact } from '../../../packages/chat-core/src/runtime-turn-merge'
+import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 
 interface TranscriptRows {
   order: ChatMessage[]
@@ -417,13 +418,56 @@ export function previewRows(messages: readonly ChatMessage[]) {
   return rows.reverse()
 }
 
+export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
+  return (
+    !!a.subtaskId &&
+    a.subtaskId === b.subtaskId &&
+    (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0) &&
+    (!a.taskId || !b.taskId || a.taskId === b.taskId) &&
+    (!a.threadId || !b.threadId || a.threadId === b.threadId) &&
+    (a.turnId ?? a.subtaskId) === (b.turnId ?? b.subtaskId)
+  )
+}
+
+// A thin page can omit the file on a completed image. Only a matching native
+// reply and tool can supply it. An explicit replacement or removal always wins.
+export function retainGeneratedImages(previous: ChatMessage, next: ChatMessage) {
+  if (
+    !previous.blocks?.length ||
+    !next.blocks?.length ||
+    previous.blocks === next.blocks ||
+    !sameMessageTurn(previous, next)
+  )
+    return next
+  let local: Map<string, ChatProcessingBlock> | undefined
+  let blocks: ChatMessage['blocks']
+  for (const [index, block] of next.blocks.entries()) {
+    if (block.type !== 'tool' || block.toolName !== 'image_generation') continue
+    local ??= new Map(previous.blocks.map(item => [item.id, item]))
+    const old = local.get(block.id)
+    if (
+      old?.type !== 'tool' ||
+      old.subtaskId !== block.subtaskId ||
+      old.parentToolUseId !== block.parentToolUseId
+    )
+      continue
+    const merged = preserveCompletedImageArtifact(
+      { type: 'block', id: block.id, block: old },
+      { type: 'block', id: block.id, block }
+    )
+    if (merged.type !== 'block' || merged.block.type !== 'tool' || merged.block === block) continue
+    blocks ??= next.blocks.slice()
+    blocks[index] = merged.block
+  }
+  return blocks ? { ...next, blocks } : next
+}
+
 export function indexMessages(messages: ChatMessage[], unique = new Map<string, ChatMessage>()) {
   for (const message of messages) {
-    const attachments = unique.get(message.id)?.attachments
-    unique.set(
-      message.id,
-      !message.attachments && attachments ? { ...message, attachments } : message
-    )
+    const previous = unique.get(message.id)
+    const next = previous ? retainGeneratedImages(previous, message) : message
+    const attachments = previous?.attachments
+    unique.set(message.id, !next.attachments && attachments ? { ...next, attachments } : next)
   }
   return unique
 }

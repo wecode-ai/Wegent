@@ -447,6 +447,58 @@ describe('Mobile subagent PC projection parity', () => {
     expect(state[0]?.status).toBe('completed')
   })
 
+  it.each(['spawn', 'wait'])(
+    'settles a child only on its own thread after guidance during %s',
+    guidedTurn => {
+      const taskId = 'task'
+      const block = { ...rawAgent, id: 'subagent-child-thread' }
+      let state: ReturnType<typeof chatReducer> = []
+      const send = (subtaskId: string, name: string, data: Record<string, unknown>) => {
+        state = chatReducer(state, {
+          type: 'stream',
+          event: { name, payload: { taskId, subtaskId, data } },
+        })
+      }
+      const start = (turn: string) => {
+        send(turn, 'response.created', { task: { taskId, threadId: 'root' } })
+        if (turn !== guidedTurn) return
+        if (turn === 'spawn') {
+          state = chatReducer(state, {
+            type: 'follow-up',
+            message: {
+              id: 'guide',
+              role: 'user',
+              runtimeGuidance: true,
+              taskId,
+              subtaskId: turn,
+              content: 'Continue',
+              createdAt: 1,
+              status: 'pending',
+            },
+          })
+        }
+        send(turn, 'response.guidance.applied', {
+          client_guidance_id: 'guide',
+          message: 'Continue',
+        })
+      }
+      start('spawn')
+      send('spawn', 'response.block.created', { block })
+      send('spawn', 'response.completed', {})
+      start('wait')
+      expect(state.some(message => message.runtimeGuidanceContinuation)).toBe(true)
+      const finish = {
+        block_id: block.id,
+        updates: { status: 'done', agent_status: 'done' },
+      }
+      send('wait', 'response.block.updated', { ...finish, threadId: 'other' })
+      expect(mobileSubagentSummary(state).active).toBe(1)
+      send('wait', 'response.block.updated', finish)
+      expect(collectMobileSubagents(state)).toMatchObject([{ id: block.id, status: 'done' }])
+      expect(mobileSubagentSummary(state).active).toBe(0)
+    }
+  )
+
   it('keeps child output under the original agent across guidance and reconnect', () => {
     let state: ReturnType<typeof chatReducer> = []
     const dispatch = (name: string, data: Record<string, unknown>) => {

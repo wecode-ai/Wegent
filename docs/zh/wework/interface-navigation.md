@@ -10,7 +10,7 @@ sidebar_position: 2
 
 不知道某个功能在哪里时，先从本页查找入口，再阅读对应使用指南。本页描述桌面主窗口；弹窗、窄窗口和不同操作系统的布局可能不同。这里的路径是点击顺序，不是需要输入的命令。
 
-iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework 手机版](./mobile.md)。
+iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework 手机版](./mobile.md)。在已有会话的聊天记录顶部下拉，可[刷新当前会话](./mobile.md#mobile-conversation-refresh)。
 
 手机会话的空输入框显示建议时，按空格或点 **采纳** 可填入草稿。开关在主页 **Wework ▾ → 设置 → 输入 → 预测下一条回复**，详见[回复建议](./mobile.md#mobile-reply-suggestions)。
 
@@ -318,7 +318,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |
 | 个人 → Runtime      | 管理运行配置及项目默认配置                                                            | `/settings/personal/runtimes`           |
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
-| 集成 → 外部系统 | 管理应用连接及已授权的外部系统 | `/settings/external-systems` |
+| 集成 → 外部系统 | 为管理员发布的应用添加或更换凭据、授权或断开连接，见[应用连接](./plugins-and-skills.md#app-connections) | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
 | 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |

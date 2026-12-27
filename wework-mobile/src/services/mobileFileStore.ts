@@ -9,7 +9,12 @@ import {
 } from '../../../packages/chat-core/src/workspace-file-types'
 import { resolveWorkspaceFilePath } from '../../../packages/chat-core/src/workspace-file-paths'
 import { parseUnifiedDiff } from '../../../packages/collaboration/src/conversation/parseUnifiedDiff'
-import { localAttachmentPath, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
+import {
+  localAttachmentPath,
+  mobileFileKey,
+  mobileFileName,
+  workspaceAttachmentRequest,
+} from '@/domain/mobileFiles'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import type { RuntimeApi } from './runtimeApi'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
@@ -49,6 +54,7 @@ interface NativeFileRead {
 export interface MobileFileLease {
   document: LoadedMobileFile
   release: () => void
+  invalidate: () => void
 }
 
 type FileReadResult = Pick<NativeFileRead, 'document' | 'complete'>
@@ -100,6 +106,7 @@ export class MobileFileStore {
     let released = false
     return {
       document: this.withLineTarget(file.document, request, options.complete),
+      invalidate: () => this.invalidate(request, file.document.uri),
       release: () => {
         if (released) return
         released = true
@@ -275,6 +282,7 @@ export class MobileFileStore {
     let released = false
     return {
       document: this.withLineTarget(cached.document, request, true),
+      invalidate: () => this.invalidate(request, cached.document.uri),
       release: () => {
         if (released) return
         released = true
@@ -471,14 +479,8 @@ export class MobileFileStore {
     }
     if (request.kind === 'attachment' && request.attachment.workspace_file) {
       const ref = request.attachment.workspace_file
-      const target = {
-        deviceId: ref.device_id,
-        path: ref.workspace_path,
-        ...(request.taskId ? { taskId: request.taskId } : {}),
-      }
-      const path = resolveWorkspaceFilePath(target, ref.path)
-      if (!path) throw new Error('附件的设备文件路径无效')
-      return this.read({ kind: 'workspace', target, path }, file, options)
+      const owner = { deviceId: ref.device_id, path: ref.workspace_path, taskId: request.taskId }
+      return this.read(workspaceAttachmentRequest(ref, ref.device_id, owner), file, options)
     }
     if (request.kind === 'workspace') return this.readWorkspace(request, file, options)
     if (request.kind === 'image') {

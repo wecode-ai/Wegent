@@ -13,10 +13,14 @@ export function getSubagentConversationId(block: SubagentBlock) {
   return block.agentThreadId ?? block.agentId ?? block.id
 }
 
-export function getSubagentName(block: SubagentBlock, t: Translate): string {
+export function getSubagentName(
+  block: SubagentBlock,
+  t: Translate,
+  layout: 'inline' | 'overview' = 'inline'
+): string {
   return (
     block.title ||
-    block.description?.trim() ||
+    (layout === 'inline' && block.description?.trim()) ||
     block.agentType ||
     (block.agentId ? shortAgentId(block.agentId) : t('subagent.agent'))
   )

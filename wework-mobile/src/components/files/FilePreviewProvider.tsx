@@ -15,7 +15,6 @@ import {
   normalizeAbsoluteWorkspacePath,
 } from '../../../../packages/chat-core/src/workspace-file-contract'
 import { workspaceParentPath } from '../../../../packages/chat-core/src/workspace-file-paths'
-import type { Attachment } from '../../../../packages/chat-core/src/runtime'
 import { createMarkdownReadQueue } from '@/services/markdownReadQueue'
 import {
   createVisualizationResources,
@@ -29,12 +28,13 @@ import {
   mobileFileKey,
   mobileFileDevice,
   resolveMobileFileLink,
+  workspaceAttachmentRequest,
 } from '@/domain/mobileFiles'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { MobileFileStore } from '@/services/mobileFileStore'
 import { loadMobileWorkspaceChanges } from '@/services/mobileWorkspaceGit'
 import type { RuntimeApi } from '@/services/runtimeApi'
-import type { RuntimeTaskAddress } from '@/types/runtime'
+import type { Attachment, RuntimeTaskAddress } from '@/types/runtime'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import { FilePreviewContext, type MobileFilePreviewActions } from './FilePreviewContext'
 import { FilePreviewPresentation } from './FilePreviewPresentation'
@@ -82,7 +82,10 @@ export function FilePreviewProvider({
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
   const enqueue = useMemo(createMarkdownReadQueue, [])
-  const loadImageRequest = useMemo(() => createBoundedImageLoader(store, enqueue), [store, enqueue])
+  const loadImageRequest = useMemo(
+    () => createBoundedImageLoader(store, enqueue),
+    [store, enqueue, backendSession]
+  )
   const loadImage = useMemo(
     () => createMarkdownImageLoader(store, loadImageRequest),
     [loadImageRequest, store]
@@ -219,10 +222,16 @@ export function FilePreviewProvider({
   )
   const canReadRemoteTaskAttachment = typeof api.readTaskAttachmentFileChunk === 'function'
   const buildAttachmentRequest = useCallback(
-    (attachment: Attachment): Extract<MobileFileRequest, { kind: 'attachment' }> => {
+    (attachment: Attachment): MobileFileRequest => {
+      const ref = attachment.workspace_file
+      if (ref) {
+        if (isPhoneLocalDeviceId(ref.device_id) && !isPhoneLocalDeviceId(target?.deviceId))
+          throw new Error('当前会话不能访问手机本地文件')
+        const route = api.resolveFileDeviceId(ref.device_id, target?.deviceId)
+        return workspaceAttachmentRequest(ref, route, target)
+      }
       if (
         canReadRemoteTaskAttachment &&
-        !attachment.workspace_file &&
         !isPhoneLocalDeviceId(attachmentDeviceId) &&
         (!Number.isSafeInteger(attachment.id) || attachment.id <= 0) &&
         attachmentDeviceId &&
@@ -251,56 +260,90 @@ export function FilePreviewProvider({
         attachment: qualified,
       }
     },
-    [attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
+    [api, attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
+  )
+  // Render-time cache checks must fail closed. Explicit opens report the original routing error.
+  const previewRequest = useCallback(
+    (attachment: Attachment) => {
+      try {
+        const request = buildAttachmentRequest(attachment)
+        if (
+          request.kind === 'attachment' &&
+          !request.attachment.workspace_file &&
+          !request.deviceId &&
+          (!Number.isSafeInteger(attachment.id) || attachment.id <= 0)
+        )
+          return null
+        return request
+      } catch {
+        return null
+      }
+    },
+    [buildAttachmentRequest]
   )
   const isAttachmentPreviewable = useCallback(
-    (attachment: Attachment) => {
-      const qualified = qualifyAttachmentForTarget(attachment, target)
-      return Boolean(
-        qualified.workspace_file ||
-        (Number.isSafeInteger(qualified.id) && qualified.id > 0) ||
-        (canReadRemoteTaskAttachment &&
-          attachmentDeviceId &&
-          attachmentTaskId &&
-          localAttachmentPath(qualified))
-      )
-    },
-    [attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
+    (attachment: Attachment) => previewRequest(attachment) !== null,
+    [previewRequest]
   )
   const cachedAttachmentUri = useCallback(
-    (attachment: Attachment) => store.cachedUri(buildAttachmentRequest(attachment)),
-    [buildAttachmentRequest, store]
+    (attachment: Attachment) => {
+      const request = previewRequest(attachment)
+      return request ? store.cachedUri(request) : null
+    },
+    [previewRequest, store]
   )
   const subscribeAttachmentCache = useCallback(
-    (attachment: Attachment, listener: () => void) =>
-      store.subscribeCached(buildAttachmentRequest(attachment), listener),
-    [buildAttachmentRequest, store]
+    (attachment: Attachment, listener: () => void) => {
+      const request = previewRequest(attachment)
+      return request ? store.subscribeCached(request, listener) : () => {}
+    },
+    [previewRequest, store]
   )
   const acquireCachedAttachment = useCallback(
-    (attachment: Attachment) => store.acquireCached(buildAttachmentRequest(attachment)),
-    [buildAttachmentRequest, store]
+    (attachment: Attachment) => {
+      const request = previewRequest(attachment)
+      return request ? store.acquireCached(request) : null
+    },
+    [previewRequest, store]
   )
   const acquireAttachmentImage = useCallback(
-    (attachment: Attachment, signal: AbortSignal) =>
+    async (attachment: Attachment, signal: AbortSignal) =>
       loadImageRequest(buildAttachmentRequest(attachment), signal),
     [buildAttachmentRequest, loadImageRequest]
   )
   const invalidateAttachmentCache = useCallback(
-    (attachment: Attachment, uri: string) =>
-      store.invalidate(buildAttachmentRequest(attachment), uri),
-    [buildAttachmentRequest, store]
+    (attachment: Attachment, uri: string) => {
+      const request = previewRequest(attachment)
+      if (request) store.invalidate(request, uri)
+    },
+    [previewRequest, store]
   )
   const actions = useMemo<MobileFilePreviewActions>(
     () => ({
       target,
       openFile,
+      isCurrentFileDevice: device => {
+        if (!target) return false
+        try {
+          return api.resolveFileDeviceId(device, target.deviceId) === target.deviceId
+        } catch {
+          // Ambiguous references must not hide a Markdown image on the selected device.
+          return false
+        }
+      },
       visualizationResource,
       openVisualization: location => {
         Keyboard.dismiss()
         opening.current += 1
         setLocations([location])
       },
-      acquireImage: (href, signal) => loadImage(href, target, apiBaseUrl, signal),
+      acquireImage: async (source, signal) =>
+        loadImage(
+          typeof source === 'string' ? source : buildAttachmentRequest(source),
+          target,
+          apiBaseUrl,
+          signal
+        ),
       loadChanges: (selection, signal) => {
         if (!target) return Promise.reject(new Error('当前会话尚无可访问的文件目录'))
         return loadMobileWorkspaceChanges(api, target, selection, signal)
@@ -339,7 +382,13 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
-      openAttachment: attachment => openFile(buildAttachmentRequest(attachment)),
+      openAttachment: attachment => {
+        try {
+          openFile(buildAttachmentRequest(attachment))
+        } catch (cause) {
+          showError(cause)
+        }
+      },
       attachmentScopeKey,
       isAttachmentPreviewable,
       cachedAttachmentUri,

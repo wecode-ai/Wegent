@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { EmptyBTree, type default as BTree } from 'sorted-btree'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { runtimeAddressThreadId } from '@/domain/conversationActions'
@@ -10,11 +9,7 @@ import {
 } from '@/domain/mobileMessageFields'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import type { CaptureReceipt } from '@/domain/followUpQueue'
-import {
-  inputOwners,
-  type MobileInputSettlement,
-  resolveMobileUserInput,
-} from '@/domain/requestUserInput'
+import { inputOwners, resolveMobileUserInput } from '@/domain/requestUserInput'
 import { confirmedSegmentOpening } from '@/domain/mobileSessionCursor'
 import {
   admitTranscriptPage,
@@ -23,10 +18,8 @@ import {
   olderTranscriptPage,
   recordLiveOpening,
   recordPageOpenings,
-  TurnClients,
-  type TranscriptEdges,
 } from '@/domain/runtimeTranscript'
-import { createPreviewOverlay, previewRows, type PreviewOverlay } from '@/domain/transcriptRows'
+import { createPreviewOverlay } from '@/domain/transcriptRows'
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
@@ -36,15 +29,26 @@ import { requestUserInputResponseKey } from '../../../packages/chat-core/src/run
 import { MobileTransportError } from '@/services/mobileAbort'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { RuntimeSessionCache } from '@/services/runtimeSessionCache'
-import type { TranscriptPreview } from '@/services/transcriptPreview'
 import { recordMobileDiagnostic, recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 import { runtimeTranscriptKey as runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 
+import {
+  type ConversationSnapshot,
+  createSnapshot,
+  acceptsReceipt,
+  admitOpeningPrompt,
+  beginRecovery,
+  changeReceiptOwner,
+  closeSegment,
+  confirmedDelivery,
+  removeSnapshot,
+  retirePagination,
+} from './mobileTranscriptSnapshot'
+
 // The PC bounds apply to live snapshots. Disk previews are presentation-only.
 const MAX_CONVERSATIONS = 50
 const IDLE_TTL_MS = 5 * 60 * 1000
-let nextReceiptOwner = 0
 
 function previewAddress(address: RuntimeTaskAddress, confirmedThread?: string | null) {
   const threadId = runtimeAddressThreadId(address) ?? confirmedThread
@@ -61,171 +65,6 @@ function accessDenied(cause: unknown) {
     code === 'permission_denied' ||
     code === 'project_session_access_denied'
   )
-}
-
-interface ConversationSnapshot {
-  deviceId: string
-  receiptOwner: number
-  turnClients: TurnClients
-  openingReceipt?: {
-    owner: number
-    previousThreadId?: string
-    client?: string
-    turn?: string
-    prompts: BTree<string, ChatMessage>
-  }
-  store?: TranscriptPreview
-  previewRead?: Promise<ChatMessage[]>
-  previewOverlay?: PreviewOverlay
-  messages: ChatMessage[]
-  edges?: TranscriptEdges
-  beforeCursor: string | null
-  title?: string | null
-  threadId?: string | null
-  loaded: boolean
-  touchedAt: number
-  buffered: ChatAction[]
-  paginationGeneration: number
-  supersededTurnIds: Set<string>
-  segmentReplacements?: Set<string>
-  settledInputs: Map<string, MobileInputSettlement>
-  hydrationMessages?: ChatMessage[]
-  recovering?: boolean
-  pending?: { owner: number; request: Promise<RuntimeTranscriptResponse | null> }
-  older?: Promise<void>
-  clearOlderFailure?: () => void
-}
-
-function retirePagination(entry: ConversationSnapshot) {
-  entry.paginationGeneration++
-  entry.older = undefined
-  entry.clearOlderFailure?.()
-  entry.clearOlderFailure = undefined
-}
-
-function removeSnapshot(entries: Map<string, ConversationSnapshot>, key: string) {
-  const entry = entries.get(key)
-  if (entry) retirePagination(entry)
-  entries.delete(key)
-}
-
-type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
-
-function changeReceiptOwner(
-  entry: ConversationSnapshot,
-  opening?: Pick<SegmentEvent, 'subtaskId' | 'previousThreadId'>
-) {
-  entry.openingReceipt = opening
-    ? {
-        owner: entry.receiptOwner,
-        previousThreadId: opening.previousThreadId,
-        turn: opening.subtaskId,
-        prompts: userMessageIndices.get(entry.messages)?.unbound ?? EmptyBTree,
-      }
-    : undefined
-  entry.receiptOwner = ++nextReceiptOwner
-  entry.turnClients.nextSegment()
-  entry.settledInputs.clear()
-}
-
-function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: number, client?: string) {
-  return (
-    entry?.receiptOwner === owner ||
-    (client !== undefined &&
-      entry?.openingReceipt?.owner === owner &&
-      entry.openingReceipt.client === client)
-  )
-}
-
-// The native reply can arrive before a queued prompt has a row of its own.
-function confirmedDelivery(
-  messages: ChatMessage[],
-  id: string,
-  guidance: boolean,
-  subtaskId?: string
-) {
-  const users = userMessageIndices.get(messages)
-  const position = users?.position(id)
-  if (position !== undefined) {
-    const row = messages[position]
-    if (row?.role !== 'user' || row.id !== id || Boolean(row.runtimeGuidance) !== guidance) return
-    if (!guidance) return row.subtaskId || row.turnId ? row : undefined
-    if (row.status !== 'completed' || !row.subtaskId || (subtaskId && row.subtaskId !== subtaskId))
-      return
-    return row
-  }
-  if (guidance) return
-  const reply = users?.reply(id)
-  const row = reply === undefined ? undefined : messages[reply]
-  if (row?.role === 'assistant' && row.runtimeClientUserMessageId === id && row.subtaskId)
-    return row
-}
-
-// Native turn and item IDs can start over in each segment. The old timeline
-// must stop owning live updates before the first event of the new segment.
-function closeSegment(entry: ConversationSnapshot, previous: string, identity: SegmentEvent) {
-  changeReceiptOwner(entry, identity)
-  entry.segmentReplacements = undefined
-  const preview = previewRows(entry.messages).map(row => ({
-    ...row,
-    threadId: previous,
-    id: entry.openingReceipt?.prompts.has(row.id) ? row.id : JSON.stringify([previous, row.id]),
-    status: 'completed' as const,
-  }))
-  entry.previewOverlay = preview.length ? createPreviewOverlay(preview) : undefined
-  entry.messages = []
-  entry.beforeCursor = null
-  entry.edges = undefined
-  retirePagination(entry)
-  // A pending read can still return the new page. Only replay its segment.
-  if (entry.hydrationMessages) {
-    entry.hydrationMessages = entry.messages
-    entry.buffered.length = 0
-  }
-}
-
-// runtime.turn.updated can announce the segment before response.created
-// identifies its opening prompt. Never restore an unrelated pending send.
-function admitOpeningPrompt(
-  entry: ConversationSnapshot,
-  identity: Pick<SegmentEvent, 'threadId' | 'subtaskId' | 'clientUserMessageId'>,
-  fromHistory = false
-) {
-  const opening = entry.openingReceipt
-  const client = identity.clientUserMessageId
-  if (
-    !opening ||
-    opening.client ||
-    !client ||
-    !identity.threadId ||
-    identity.threadId !== entry.threadId ||
-    !identity.subtaskId ||
-    identity.subtaskId !== opening.turn
-  )
-    return
-  if (fromHistory) {
-    const index = userMessageIndices.get(entry.messages)?.position(client)
-    const row = index === undefined ? undefined : entry.messages[index]
-    if (!row || row.runtimeGuidance || row.subtaskId !== identity.subtaskId) return
-  }
-  opening.client = client
-  const prompt = opening.prompts.get(client)
-  opening.prompts = EmptyBTree
-  if (!prompt) return
-  const restore: ChatAction =
-    prompt.pendingDelivery && !fromHistory
-      ? { ...prompt, type: 'optimistic-user' }
-      : { type: 'follow-up', message: prompt }
-  if (!fromHistory && entry.hydrationMessages) entry.buffered.push(restore)
-  entry.messages = chatReducer(entry.messages, restore, entry.settledInputs)
-}
-
-// The stream resumes before the new page can start, especially if an older
-// read is still in flight. Its completion must not consume the new events.
-function beginRecovery(entry: ConversationSnapshot) {
-  entry.recovering = true
-  entry.hydrationMessages = entry.messages
-  entry.buffered = []
 }
 
 // A denied read identifies its own retry target. The active page can be a different task.
@@ -254,6 +93,7 @@ export function useMobileTranscript(
   const [historyLoaded, setHistoryLoaded] = useState(false)
   const [beforeCursor, setBeforeCursor] = useState<string | null>(null)
   const [loadingMoreMessagesBefore, setLoadingMoreMessagesBefore] = useState(false)
+  const [refreshingConversation, setRefreshingConversation] = useState(false)
   const readRevision = useRef(0)
 
   useEffect(() => {
@@ -268,19 +108,7 @@ export function useMobileTranscript(
     const key = runtimeTaskKey(address)
     let entry = entries.current.get(key)
     if (!entry) {
-      entry = {
-        deviceId: address.deviceId,
-        receiptOwner: ++nextReceiptOwner,
-        turnClients: new TurnClients(),
-        messages: [],
-        beforeCursor: null,
-        loaded: false,
-        touchedAt: Date.now(),
-        buffered: [],
-        paginationGeneration: 0,
-        supersededTurnIds: new Set(),
-        settledInputs: new Map(),
-      }
+      entry = createSnapshot(address)
       entries.current.set(key, entry)
       while (entries.current.size > MAX_CONVERSATIONS) {
         const oldest = entries.current.keys().next().value
@@ -303,6 +131,7 @@ export function useMobileTranscript(
       setHistoryLoaded(entry.loaded)
       setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
+      setRefreshingConversation(Boolean(entry.refresh))
     },
     [currentAddress]
   )
@@ -314,6 +143,7 @@ export function useMobileTranscript(
     setHistoryLoaded(false)
     setBeforeCursor(null)
     setLoadingMoreMessagesBefore(false)
+    setRefreshingConversation(false)
   }, [])
 
   // The composer retains the draft. Retire only the optimistic transcript
@@ -350,7 +180,12 @@ export function useMobileTranscript(
   )
 
   const failRead = useCallback(
-    (address: RuntimeTaskAddress, entry: ConversationSnapshot | undefined, cause: unknown) => {
+    (
+      address: RuntimeTaskAddress,
+      entry: ConversationSnapshot | undefined,
+      cause: unknown,
+      retry?: () => Promise<unknown>
+    ) => {
       const error = cause instanceof Error ? cause.message : String(cause)
       if (accessDenied(cause)) {
         // Personal desktop consent covers all tasks. Project grants are independent.
@@ -369,7 +204,8 @@ export function useMobileTranscript(
         onError(error, address, 'revoked')
         return
       }
-      onError(error, address)
+      if (retry) onError(error, address, undefined, retry)
+      else onError(error, address)
       if (!entry || cause instanceof MobileTransportError) return
       entry.previewRead = undefined
       if (!entry.loaded) void entry.store?.write([])
@@ -509,6 +345,7 @@ export function useMobileTranscript(
       buffered: [],
       hydrationMessages: undefined,
       pending: undefined,
+      refresh: undefined,
       older: undefined,
     })
   }, [])
@@ -697,7 +534,7 @@ export function useMobileTranscript(
   const reloadTranscript = useCallback(
     function readLatest(
       address: RuntimeTaskAddress,
-      reason: 'refresh' | 'subscribe' | 'reconnect' = 'refresh'
+      reason: 'manual' | 'refresh' | 'subscribe' | 'reconnect' = 'refresh'
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
@@ -706,21 +543,24 @@ export function useMobileTranscript(
       if (reason === 'reconnect' || (previousSegment && !entry.recovering)) beginRecovery(entry)
       const buffered = entry.buffered
       if (entry.pending) {
-        if (!previousSegment && (!entry.recovering || reason === 'refresh'))
-          return entry.pending.request
-        // A read preceding a reconnect or a native segment change cannot cover the new turn.
-        return entry.pending.request
+        const pending = entry.pending
+        if (reason === 'manual') pending.refreshOwner = entry.receiptOwner
+        else if (!previousSegment && (!entry.recovering || reason === 'refresh'))
+          return pending.request
+        // A pull and a reconnect behind the same read share one fresh page.
+        return pending.request
           .catch(() => null)
           .then(() => {
             const active = currentAddress.current
+            const manual = pending.refreshOwner === entry.receiptOwner
             if (
               !active ||
               runtimeTaskKey(active) !== key ||
               entries.current.get(key) !== entry ||
-              buffered !== entry.buffered
+              (reason === 'manual' ? !manual : buffered !== entry.buffered)
             )
               return null
-            return entry.pending?.request ?? readLatest(active)
+            return entry.pending?.request ?? readLatest(active, manual ? 'manual' : 'refresh')
           })
       }
       const recovering = entry.recovering
@@ -746,8 +586,11 @@ export function useMobileTranscript(
       entry.hydrationMessages ??= entry.messages
       const receive = observeRead?.(address)
       const { threadId: requestedThread, receiptOwner: owner } = entry
-      const request = reader
-        .getTranscript(address)
+      const latest =
+        reason === 'manual'
+          ? reader.getTranscript(address, { refresh: true })
+          : reader.getTranscript(address)
+      const request = latest
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
@@ -826,7 +669,14 @@ export function useMobileTranscript(
           )
             return null
           if (recovering) entry.recovering = true
-          failRead(address, entry, cause)
+          const retry =
+            reason === 'manual'
+              ? () =>
+                  entries.current.get(key) === entry && entry.receiptOwner === owner
+                    ? readLatest(address, 'manual')
+                    : Promise.resolve(null)
+              : undefined
+          failRead(address, entry, cause, retry)
           throw cause
         })
         .finally(() => {
@@ -846,6 +696,22 @@ export function useMobileTranscript(
     },
     [currentAddress, failRead, entryFor, observeRead, bindThread, cache, publish, reader]
   )
+
+  const refreshConversation = useCallback(() => {
+    const address = currentAddress.current
+    if (!address) return Promise.resolve()
+    const entry = entries.current.get(runtimeTaskKey(address))
+    if (!entry) return Promise.resolve()
+    if (entry.refresh) return entry.refresh
+    // The read owner has recorded any failure and its scoped retry.
+    const finish = () => {
+      entry.refresh = undefined
+      publish(address, entry)
+    }
+    entry.refresh = reloadTranscript(address, 'manual').then(finish, finish)
+    publish(address, entry)
+    return entry.refresh
+  }, [currentAddress, publish, reloadTranscript])
 
   const loadOlder = useCallback(
     async function readOlder(address: RuntimeTaskAddress): Promise<void> {
@@ -984,6 +850,8 @@ export function useMobileTranscript(
     captureReceipt,
     readMessages,
     reloadTranscript,
+    refreshingConversation,
+    refreshConversation,
     loadMoreMessagesBefore,
     retainDevices,
     revokeDevices,

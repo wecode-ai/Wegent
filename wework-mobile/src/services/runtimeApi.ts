@@ -13,7 +13,7 @@ import type {
   PersonalStandInSettings,
 } from '@/domain/mobileAssistant'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
-import type { RuntimeTaskSummary } from '@/types/runtime'
+import type { RuntimeTaskSummary, TranscriptPageOptions } from '@/types/runtime'
 import type {
   RuntimeLocalProjectUpsertRequest,
   RuntimeLocalProjectUpsertResponse,
@@ -170,7 +170,12 @@ export class RuntimeApi {
     private readonly uploadFile: RuntimeFileUploader = uploadRuntimeFile,
     getAccessToken: (() => string) | undefined = undefined,
     private readonly runtime?: Pick<RuntimeStream, 'executeCommand' | 'request'> &
-      Partial<Pick<RuntimeStream, 'getTranscript' | 'isAppDevice' | 'notifyAccessRevoked'>>,
+      Partial<
+        Pick<
+          RuntimeStream,
+          'getTranscript' | 'isAppDevice' | 'notifyAccessRevoked' | 'resolveFileDeviceId'
+        >
+      >,
     private readonly local?: LocalRuntimeApi
   ) {
     this.getAccessToken = getAccessToken ?? (() => this.config?.accessToken ?? '')
@@ -517,6 +522,10 @@ export class RuntimeApi {
     )
     assertDeviceCommandSucceeded(response, '无法读取设备文件')
     return normalizeWorkspaceTextFile(response.stdout, filePath)
+  }
+
+  resolveFileDeviceId(deviceId: string, selected?: string): string {
+    return this.runtime?.resolveFileDeviceId?.(deviceId, selected) ?? deviceId
   }
 
   async readWorkspaceFileChunk(
@@ -1119,7 +1128,7 @@ export class RuntimeApi {
 
   async getTranscript(
     address: RuntimeTaskAddress,
-    options: { beforeCursor?: string } = {}
+    options: TranscriptPageOptions = {}
   ): Promise<RuntimeTranscriptResponse> {
     if (this.runtime?.isAppDevice?.(address.deviceId)) {
       const response = await this.readTranscriptPackets({

@@ -3,6 +3,7 @@ import { FollowUpEditor } from './FollowUpEditor'
 import type { MobileFollowUp } from '@/hooks/mobileFollowUp'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { useMessageMenu } from './useMessageMenu'
+import { userMessageIndices } from '@/domain/editableGuidance'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { KeyboardAwareLegendList, useKeyboardScrollToEnd } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
@@ -26,6 +27,7 @@ import {
   Keyboard,
   Platform,
   Pressable,
+  RefreshControl,
   StyleSheet,
   View,
 } from 'react-native'
@@ -50,6 +52,7 @@ import { FileChangesSummary } from './FileChangesSummary'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import type { RequestUserInputHandlers } from './RequestUserInputCard'
 import { useMessageListDiagnostics } from './useMessageListDiagnostics'
+import { GalleryViewportContext, useGalleryViewport } from './useGalleryViewport'
 import { useMobileFilePreview } from './files/FilePreviewContext'
 import { ConversationFollowingContext, useConversationFollowing } from './useConversationReading'
 
@@ -68,6 +71,8 @@ interface MessageListProps extends RequestUserInputHandlers {
   loadingMoreBefore: boolean
   running: boolean
   onLoadMoreBefore: () => Promise<void>
+  onRefresh?: () => Promise<void>
+  refreshing?: boolean
   topInset: number
 }
 
@@ -79,6 +84,16 @@ interface ConfigurationListItem {
 const configurationItems: ConfigurationListItem[] = [
   { kind: 'configuration', id: 'new-conversation-configuration' },
 ]
+
+function paginationState(dataKey: string) {
+  return {
+    dataKey,
+    loading: false,
+    ready: false,
+    userScrolled: false,
+    attemptedCursor: null as string | null,
+  }
+}
 
 export function MessageList({
   followUp,
@@ -95,6 +110,8 @@ export function MessageList({
   loadingMoreBefore,
   running,
   onLoadMoreBefore,
+  onRefresh,
+  refreshing = false,
   onRequestUserInputSubmit,
   onRequestUserInputSkip,
   topInset,
@@ -105,25 +122,12 @@ export function MessageList({
   const listData = configuration ? configurationItems : order
   const pending = pendingMobileUserInput(live)
   const pendingInputKeys = useMemo(() => new Set(pending.keys()), [pending])
-  const previousRef = useRef({ dataKey, order, loading })
-  const paginationRef = useRef({
-    dataKey,
-    loading: false,
-    ready: false,
-    userScrolled: false,
-    attemptedCursor: null as string | null,
-  })
-  if (paginationRef.current.dataKey !== dataKey) {
-    paginationRef.current = {
-      dataKey,
-      loading: false,
-      ready: false,
-      userScrolled: false,
-      attemptedCursor: null,
-    }
-  }
+  const previousRef = useRef({ dataKey, order, live, loading, refreshing })
+  const paginationRef = useRef(paginationState(dataKey))
+  if (paginationRef.current.dataKey !== dataKey) paginationRef.current = paginationState(dataKey)
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef })
   const reading = useConversationFollowing(listRef, dataKey)
+  const gallery = useGalleryViewport(listRef, topInset)
   const diagnostics = useMessageListDiagnostics({
     listRef,
     contentInsetEndAdjustment,
@@ -141,19 +145,17 @@ export function MessageList({
 
   useEffect(() => {
     const previous = previousRef.current
-    previousRef.current = { dataKey, order, loading }
-    if (
-      previous.dataKey !== dataKey ||
-      loading ||
-      previous.loading ||
-      !hasAppendedUserMessage(previous.order, order)
-    )
-      return
+    previousRef.current = { dataKey, order, live, loading, refreshing }
+    if (previous.dataKey !== dataKey || loading || previous.loading) return
+    if (refreshing || previous.refreshing) {
+      const local = userMessageIndices.get(live)?.lastLocal
+      if (!local || userMessageIndices.get(previous.live)?.position(local) !== undefined) return
+    } else if (!hasAppendedUserMessage(previous.order, order)) return
     // The list owns measurement, animation and gesture interruption. Only a new
     // user turn overrides reading history; streamed deltas use built-in following.
     diagnostics.reportSend()
     void scrollMessageToEnd({ animated: true, closeKeyboard: false })
-  }, [dataKey, diagnostics.reportSend, loading, order, scrollMessageToEnd])
+  }, [dataKey, diagnostics.reportSend, loading, refreshing, order, live, scrollMessageToEnd])
 
   const loadEarlier = useCallback(
     async (automatic: boolean) => {
@@ -161,6 +163,7 @@ export function MessageList({
       if (
         pagination.dataKey !== dataKey ||
         loading ||
+        refreshing ||
         !beforeCursor ||
         loadingMoreBefore ||
         pagination.loading ||
@@ -175,7 +178,7 @@ export function MessageList({
         pagination.loading = false
       }
     },
-    [beforeCursor, dataKey, loading, loadingMoreBefore, onLoadMoreBefore]
+    [beforeCursor, dataKey, loading, refreshing, loadingMoreBefore, onLoadMoreBefore]
   )
 
   const fillViewport = useCallback(() => {
@@ -194,20 +197,21 @@ export function MessageList({
 
   const handleUserScroll = useCallback(() => {
     diagnostics.reportUserScroll()
+    const layout = listRef.current?.getState()
+    // A drag starting at the top belongs to the native pull gesture.
+    if (onRefresh && layout && layout.scroll <= 0) {
+      paginationRef.current.userScrolled = false
+      return
+    }
     paginationRef.current.userScrolled = true
-    if (listRef.current?.getState().isAtStart) void loadEarlier(false)
-  }, [diagnostics.reportUserScroll, listRef, loadEarlier])
+    if (layout?.isAtStart) void loadEarlier(false)
+  }, [diagnostics.reportUserScroll, listRef, loadEarlier, onRefresh])
 
   const activeStreaming = running || hasActiveMessage(live)
   const maintainScrollAtEnd = useMemo(
     () => ({
       animated: false,
-      on: {
-        dataAppend: true,
-        footerLayout: true,
-        layout: true,
-        itemLayout: activeStreaming,
-      },
+      on: { dataAppend: true, footerLayout: true, layout: true, itemLayout: activeStreaming },
     }),
     [activeStreaming]
   )
@@ -273,19 +277,20 @@ export function MessageList({
           if (paginationRef.current.dataKey !== dataKey) return
           paginationRef.current.ready = true
           reading.onReady()
+          gallery.notify()
           diagnostics.onReady?.()
           fillViewport()
         }}
-        onScroll={diagnostics.onScroll}
+        onScroll={event => {
+          diagnostics.onScroll?.(event)
+          gallery.notify()
+        }}
         onItemSizeChanged={diagnostics.onItemSizeChanged}
-        onLayout={
-          beforeCursor
-            ? event => {
-                diagnostics.onLayout?.(event)
-                fillViewport()
-              }
-            : diagnostics.onLayout
-        }
+        onLayout={event => {
+          diagnostics.onLayout?.(event)
+          gallery.notify()
+          fillViewport()
+        }}
         onContentSizeChange={
           beforeCursor
             ? (width, height) => {
@@ -298,6 +303,15 @@ export function MessageList({
         onUserScroll={handleUserScroll}
         maintainScrollAtEnd={maintainScrollAtEnd}
         maintainVisibleContentPosition
+        refreshControl={
+          onRefresh && !configuration ? (
+            <RefreshControl
+              testID="conversation-messages-refresh"
+              refreshing={refreshing}
+              onRefresh={() => void onRefresh()}
+            />
+          ) : undefined
+        }
         ref={listRef}
         renderItem={({ item, index, data }) => {
           // A recycled cell can briefly belong to the previous data generation.
@@ -305,14 +319,16 @@ export function MessageList({
           if ('kind' in item)
             return loading ? <ActivityIndicator style={styles.center} /> : configuration
           return (
-            <Message
-              key={`${dataKey}:${inputOwner}:${item.id}`}
-              message={messages[index]!}
-              onLongPress={openMessageMenu}
-              pendingInputKeys={pendingInputKeys}
-              onRequestUserInputSubmit={onRequestUserInputSubmit}
-              onRequestUserInputSkip={onRequestUserInputSkip}
-            />
+            <GalleryViewportContext.Provider value={gallery}>
+              <Message
+                key={`${dataKey}:${inputOwner}:${item.id}`}
+                message={messages[index]!}
+                onLongPress={openMessageMenu}
+                pendingInputKeys={pendingInputKeys}
+                onRequestUserInputSubmit={onRequestUserInputSubmit}
+                onRequestUserInputSkip={onRequestUserInputSkip}
+              />
+            </GalleryViewportContext.Provider>
           )
         }}
         scrollEventThrottle={16}
@@ -870,10 +886,7 @@ function ThinkingIndicator({ preview }: { preview: string }) {
 const styles = StyleSheet.create({
   center: { flex: 1 },
   list: { flex: 1 },
-  content: {
-    paddingHorizontal: 18,
-    paddingBottom: 20,
-  },
+  content: { paddingHorizontal: 18, paddingBottom: 20 },
   configurationContent: { paddingBottom: 20 },
   messageSeparator: { height: 22 },
   olderMessagesLoader: { minHeight: 36, alignItems: 'center', justifyContent: 'center' },

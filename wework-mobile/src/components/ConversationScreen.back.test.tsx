@@ -191,6 +191,8 @@ describe('conversation keyboard layout and model navigation', () => {
     onBack: vi.fn(),
     onLoadApps: vi.fn(),
     onLoadMoreMessagesBefore: vi.fn(),
+    onRefreshConversation: vi.fn(),
+    refreshingConversation: false,
     conversationActions: {
       threadId: null,
       canPin: false,

@@ -637,7 +637,7 @@ describe('FileBrowserModal', () => {
     const cache = new RuntimeSessionCache(null, null)
     const owner = { ...target, deviceId: 'storage' }
     const acquire = vi.spyOn(MobileFileStore.prototype, 'acquire')
-    acquire.mockResolvedValue({ document, release: releasePreview })
+    acquire.mockResolvedValue({ document, release: releasePreview, invalidate: vi.fn() })
     let open!: () => void
     function Chat() {
       const actions = useMobileFilePreview()!

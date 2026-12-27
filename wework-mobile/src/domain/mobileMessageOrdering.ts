@@ -1,9 +1,15 @@
 import BTree from 'sorted-btree'
 import { rebindUploadPreviews } from './mobileUploadPreview'
-import { activeMessage, applyActivityDelta } from './messageActivity'
+import { activeMessage, applyActivityDelta, unboundLocalPrompt } from './messageActivity'
 import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
-import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
+import {
+  indexMessages,
+  ItemRows,
+  replaceStreamRow,
+  retainGeneratedImages,
+  sameMessageTurn,
+} from './transcriptRows'
 import {
   appendedDisplayId,
   displayItems,
@@ -38,6 +44,8 @@ import {
 } from './mobileProcessingBlocks'
 import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
+
+export { sameMessageTurn }
 
 interface TurnSlots {
   firstUser?: number
@@ -178,7 +186,20 @@ function openingSlot(state: ChatMessage[], turn: TurnSlots) {
 
 // A queued send or asynchronous answer may be acknowledged after its reply.
 export function insertStreamUser(state: ChatMessage[], user: ChatMessage) {
-  const reply = userMessageIndex(state).reply(user.id)
+  const users = userMessageIndex(state)
+  const index = users.position(user.id)
+  if (index !== undefined) {
+    // A buffered send can replay after its native item. Keep the native identity and order.
+    const current = state[index]!
+    if (Boolean(user.runtimeGuidance) !== Boolean(current.runtimeGuidance)) return state
+    const row = withUploadPreviews(user, current)
+    const questionReplies = row.questionReplies ?? user.questionReplies
+    if (row === current && questionReplies === current.questionReplies) return state
+    const next = state.slice()
+    next[index] = row.questionReplies === questionReplies ? row : { ...row, questionReplies }
+    return next
+  }
+  const reply = users.reply(user.id)
   if (reply === undefined) return [...state, user]
   const subtaskId = state[reply]!.subtaskId!
   const turn = streamPositions(state).turns.get(subtaskId)!
@@ -211,8 +232,13 @@ export function bindStreamUser(
   )
     return state
   const user = { ...state[userIndex], subtaskId: identity.subtaskId, turnId: identity.subtaskId }
-  const otherMessages = state.filter((_, index) => index !== userIndex)
-  return [...otherMessages.slice(0, target), user, ...otherMessages.slice(target)]
+  const next = state.slice()
+  if (target === userIndex) next[userIndex] = user
+  else {
+    next.splice(userIndex, 1)
+    next.splice(target, 0, user)
+  }
+  return next
 }
 
 function prependReplyItems(earlier: ChatMessage, live: ChatMessage, boundary: JoinedReply) {
@@ -289,7 +315,7 @@ export function uniqueMessages(
       previous.role === 'assistant' &&
       sameMessageTurn(row, previous)
     ) {
-      merged = recoverProcessingBlocks(previous, row, 'retained')
+      merged = recoverProcessingBlocks(previous, retainGeneratedImages(previous, row), 'retained')
       if (join) merged = prependReplyItems(previous, merged, join)
     }
     if (!join && !merged.attachments && previous.attachments)
@@ -461,23 +487,12 @@ function recoverProcessingBlocks(
 
 // Either the native page or the local send may arrive first. The page owns
 // the user and its turn. Only the matching phone preview can come from the send.
-export function withUploadPreviews(local: Pick<ChatMessage, 'attachments'>, user: ChatMessage) {
+function withUploadPreviews(local: Pick<ChatMessage, 'attachments'>, user: ChatMessage) {
   if (!local.attachments?.length || user.role !== 'user') return user
   const attachments = user.attachments
     ? rebindUploadPreviews(local.attachments, user.attachments)
     : local.attachments
   return attachments === user.attachments ? user : { ...user, attachments }
-}
-
-export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
-  return (
-    !!a.subtaskId &&
-    a.subtaskId === b.subtaskId &&
-    (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0) &&
-    (!a.taskId || !b.taskId || a.taskId === b.taskId) &&
-    (!a.threadId || !b.threadId || a.threadId === b.threadId) &&
-    (a.turnId ?? a.subtaskId) === (b.turnId ?? b.subtaskId)
-  )
 }
 
 function sameNativeSession(a: ChatMessage, b: ChatMessage) {
@@ -503,18 +518,20 @@ export function mergeLatestMessages(
     running,
     recovery,
     splitReply,
+    missingInputs,
     commandExits,
     beforeLive,
   }: {
     running?: boolean
     recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
     splitReply?: SplitReply
+    missingInputs?: ReadonlyMap<string, string>
     commandExits?: CommandExits
     beforeLive?: boolean
   }
 ): ChatMessage[] {
   const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state)
-  const canonical = uniqueMessages(snapshot).map(next => {
+  const page = uniqueMessages(snapshot).map(next => {
     const prior = merged.get(next.id)
     if (prior?.role === 'user' && next.role === 'user') return withUploadPreviews(prior, next)
     if (next.role !== 'assistant') return next
@@ -536,13 +553,49 @@ export function mergeLatestMessages(
   })
   if (splitReply) {
     const { offset, client, prompt } = splitReply
-    const reply = canonical[offset]!
+    const reply = page[offset]!
     if (!reply.runtimeClientUserMessageId)
-      canonical[offset] = { ...reply, runtimeClientUserMessageId: client }
-    if (prompt) canonical.unshift(prompt)
+      page[offset] = { ...reply, runtimeClientUserMessageId: client }
+    if (prompt) page.unshift(prompt)
   }
-  if (beforeLive) return canonical.length ? canonical.concat(state) : state
-  const canonicalIds = new Set(canonical.map(message => message.id))
+  if (!state.length) return page.length ? page : state
+  const canonicalIds = new Set(page.map(message => message.id))
+  let canonical = page
+  for (const [index, message] of page.entries()) {
+    // A reply can arrive before the native user or the first live event.
+    const turn = message.subtaskId
+    const id = (turn && missingInputs?.get(turn)) ?? message.runtimeClientUserMessageId
+    if (
+      message.role === 'assistant' &&
+      turn &&
+      id &&
+      !message.sessionOffset &&
+      !canonicalIds.has(id)
+    ) {
+      if (beforeLive && !merged.size) indexMessages(state, merged)
+      const user = merged.get(id)
+      if (
+        user?.role === 'user' &&
+        !user.sessionOffset &&
+        !user.runtimeGuidance &&
+        (sameMessageTurn(user, message) || unboundLocalPrompt(user))
+      ) {
+        if (canonical === page) canonical = page.slice(0, index)
+        const previous = canonical.at(-1)
+        const steer = previous?.runtimeGuidance && sameMessageTurn(previous, message)
+        const prompt = user.subtaskId ? user : { ...user, turnId: turn, subtaskId: turn }
+        if (steer) canonical.splice(canonical.length - 1, 0, prompt)
+        else canonical.push(prompt)
+        canonicalIds.add(id)
+      }
+    }
+    if (canonical !== page) canonical.push(message)
+  }
+  if (beforeLive) {
+    if (!canonical.length) return state
+    const moved = canonical !== page || splitReply?.prompt
+    return canonical.concat(moved ? state.filter(row => !canonicalIds.has(row.id)) : state)
+  }
   const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)
   indexMessages(canonical, merged)
   let canonicalIndex = 0
@@ -772,11 +825,9 @@ export function updateStreamAssistant(
       createdAt: Date.now(),
     })
     const position = boundary < 0 ? state.length : boundary + 1
-    return applyActivityDelta(
-      state,
-      [...state.slice(0, position), message, ...state.slice(position)],
-      activeMessage(message)
-    )
+    const next = state.slice()
+    next.splice(position, 0, message)
+    return applyActivityDelta(state, next, activeMessage(message))
   }
 
   const previous = state[index]!

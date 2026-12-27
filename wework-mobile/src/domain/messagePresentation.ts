@@ -41,10 +41,8 @@ import {
   isPatchApplyToolName,
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
-import {
-  getGeneratedImages,
-  type GeneratedImageArtifact,
-} from '../../../packages/chat-core/src/generated-images'
+import type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
+import { collectToolImages } from '../../../packages/collaboration/src/conversation/assistantImageGallery'
 export type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
 import type {
   ChatFileChangeItem,
@@ -731,25 +729,30 @@ export function processingSegmentTitle(stats: ProcessingActivityStats): string {
   return `调用 ${toolCount} 个工具`
 }
 
-const imageGroups = new WeakMap<object, GeneratedImageArtifact[]>()
+const imageGroups = new WeakMap<
+  object,
+  { images: GeneratedImageArtifact[]; identities: BTree<string, boolean> }
+>()
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
   if (!blocks?.length) return []
   const key = presentationKey(blocks, 'images')
   const cached = imageGroups.get(key)
-  if (cached) return cached
+  if (cached) return cached.images
   const changes = takeTimelineEdits(key)
   const previous = changes && imageGroups.get(changes.base)
   const root = rootProcessingBlocks(blocks)!
-  const images =
-    previous && changes
-      ? appendHistory(
-          previous,
-          getGeneratedImages(root.slice(root.length - changes.appended), 'Generated image')
-        )
-      : getGeneratedImages(root, 'Generated image')
-  imageGroups.set(key, images)
+  const added = previous && changes ? root.slice(root.length - changes.appended) : root
+  // Fork the identity index with the immutable snapshot. Later appends can
+  // match earlier workspace paths and aliases without rereading old tools.
+  const identities = previous?.identities.clone() ?? new BTree<string, boolean>()
+  const incoming = collectToolImages(added, 'Generated image', {
+    has: key => identities.has(key),
+    add: key => identities.set(key, true),
+  })
+  const images = previous ? appendHistory(previous.images, incoming) : incoming
+  imageGroups.set(key, { images, identities })
   return images
 }
 

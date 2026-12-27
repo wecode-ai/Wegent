@@ -1271,6 +1271,11 @@
       "id": "focusedTaskWindow",
       "module": "sidebar",
       "text": "Double-click a conversation in the sidebar to open a focused window. Click Full workspace in its title bar to show the sidebar and tabs."
+    },
+    {
+      "id": "appConnectionCredentials",
+      "module": "settings",
+      "text": "In Settings → Integrations → External systems → App connections, add credentials for an app your administrator published. After it syncs, name the app and task in a new chat."
     }
   ]
 }

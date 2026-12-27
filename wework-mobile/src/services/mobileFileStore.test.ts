@@ -806,6 +806,26 @@ describe('MobileFileStore', () => {
     lease.release()
   })
 
+  it('shares concurrent tool and Markdown image reads until the last reader leaves', async () => {
+    const { store, api } = setup()
+    const loadImage = createMarkdownImageLoader(store)
+    const owner = { deviceId: 'device', path: '/repo', taskId: 'task' }
+    const first = new AbortController()
+    const inline = loadImage('plot.png', owner, '', first.signal)
+    const gallery = loadImage(
+      workspace('/repo/plot.png', { target: owner }),
+      owner,
+      '',
+      options().signal
+    )
+    first.abort()
+    await expect(inline).rejects.toMatchObject({ name: 'AbortError' })
+    const lease = await gallery
+    expect(api.readWorkspaceFileChunk).toHaveBeenCalledOnce()
+    expect(lease.document.size).toBe(3)
+    lease.release()
+  })
+
   it('shares a completed inline image with the file preview and cancels obsolete reads', async () => {
     const { store, api } = setup()
     const loadImage = createMarkdownImageLoader(store)

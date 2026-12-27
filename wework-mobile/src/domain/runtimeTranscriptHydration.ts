@@ -114,10 +114,12 @@ export function hydrateRuntimeTranscript(
   const resetPagination = loaded && disjoint
   const disjointRecovery = recovering && disjoint
   const snapshotTurns = new Set<string>()
+  const questions = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {
     const turn = activeTurn(message)
     if (!turn) continue
+    if (message.role === 'user' && !message.runtimeGuidance) questions.add(turn)
     if (message.role === 'user' && !snapshotTurns.has(turn)) unanswered.add(turn)
     if (message.role === 'assistant') unanswered.delete(turn)
     snapshotTurns.add(turn)
@@ -141,11 +143,36 @@ export function hydrateRuntimeTranscript(
   let confirmedClient: ChatMessage['runtimeClientUserMessageId']
   const prompts = new Map<string, ChatMessage>()
   const openingTurn = splitOpening ? first.subtaskId : undefined
+  const missingInputs = new Map<string, string>()
+  let liveReply: ChatMessage | undefined
   const keep = (message: ChatMessage, index: number, turn: string | undefined) => {
     if (turn && replaced?.has(turn)) return false
+    if (unboundLocalPrompt(message) || snapshotIds.has(message.id) || message === liveReply)
+      return true
+    // A receipt can bind the turn before history includes either the prompt or its reply.
+    if (turn && message.role === 'user' && !message.runtimeGuidance && !questions.has(turn)) {
+      const local = message.pendingDelivery !== undefined
+      const reply = previous[index + 1]
+      const paired = reply?.role === 'assistant' && sameMessageTurn(message, reply)
+      if (snapshotTurns.has(turn)) {
+        // Native pages can deliberately suppress a known opening. Split prompts
+        // already in native history require the confirmed identity below.
+        if (
+          !turns?.get(turn)?.clientUserMessageId &&
+          (local || (!turns && paired && snapshotIds.has(reply.id)))
+        ) {
+          missingInputs.set(turn, message.id)
+          return true
+        }
+      } else if (local && !disjointRecovery) {
+        if (!paired) return true
+        if (activeMessage(reply)) {
+          liveReply = reply
+          return true
+        }
+      }
+    }
     return (
-      unboundLocalPrompt(message) ||
-      snapshotIds.has(message.id) ||
       // A running page can publish the question before its already observed reply.
       (transcript.running === true &&
         message.role === 'assistant' &&
@@ -193,6 +220,7 @@ export function hydrateRuntimeTranscript(
     {
       type: 'merge-latest',
       historyPrefix,
+      missingInputs,
       messages: restored ? excludeSupersededMessages(restored, superseded) : incoming,
       superseded,
       splitReply: confirmedClient
