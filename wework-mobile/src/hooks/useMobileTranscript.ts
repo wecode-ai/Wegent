@@ -9,6 +9,7 @@ import {
   type TranscriptEventScope,
 } from '@/domain/mobileMessageFields'
 import { userMessageIndices } from '@/domain/editableGuidance'
+import type { CaptureReceipt } from '@/domain/followUpQueue'
 import {
   inputOwners,
   type MobileInputSettlement,
@@ -529,11 +530,11 @@ export function useMobileTranscript(
 
   // Retain the original thread generation, not the whole conversation. A task
   // can change threads and even return to the original ID while a send is in flight.
-  const captureReceipt = useCallback(
+  const captureReceipt = useCallback<CaptureReceipt>(
     (address: RuntimeTaskAddress) => {
       const key = runtimeTaskKey(address)
       const owner = entries.current.get(key)?.receiptOwner
-      return (action: ChatAction) => {
+      return action => {
         if (!owner) return false
         const current = entries.current.get(key)
         const followUp =
@@ -555,6 +556,25 @@ export function useMobileTranscript(
               )
           }
           return false
+        }
+        if (action.type === 'guidance-disconnected') {
+          // Only the original owner's applied steer can replace a lost HTTP receipt.
+          if (!current) return false
+          const { id, subtaskId, attachments } = action
+          const index = userMessageIndices.get(current.messages)?.position(id)
+          const applied = index === undefined ? undefined : current.messages[index]
+          if (
+            applied?.role !== 'user' ||
+            applied.id !== id ||
+            !applied.runtimeGuidance ||
+            applied.status !== 'completed' ||
+            !applied.subtaskId ||
+            (subtaskId && applied.subtaskId !== subtaskId)
+          )
+            return false
+          if (!attachments?.length || applied.attachments?.length) return true
+          dispatchToAddress(address, { type: 'follow-up', message: { ...applied, attachments } })
+          return true
         }
         dispatchToAddress(address, action)
         return true

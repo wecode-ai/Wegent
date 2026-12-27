@@ -21,6 +21,7 @@ import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import { LocalRuntime, type NativeLocalRuntime } from '@/services/localRuntime'
 import { LocalRuntimeApi } from '@/services/localRuntimeApi'
+import { RuntimeApiError } from '@/services/mobileAbort'
 import { MobileRuntimeCache } from '@/services/runtimeCache'
 import { takeMobileTaskOutcome } from '@/telemetry/taskOutcome'
 import type { Attachment, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
@@ -653,6 +654,82 @@ describe('creating a conversation on the only computer', () => {
     await act(complete)
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })
+
+  it.each(['direct', 'queued', 'other id', 'other turn', 'reopened', 'rejected', 'denied'])(
+    'settles guidance only on a matching applied event and a lost HTTP receipt (%s)',
+    async scenario => {
+      const { actions, address, complete } = await openRunning()
+      const queue = actions.queue!
+      const files = [attachment, { ...attachment, id: 17, filename: 'second.txt' }]
+      const payload = {
+        deviceId: address.deviceId,
+        taskId: address.taskId,
+        subtaskId: 'request',
+        clientUserMessageId: 'original-prompt',
+      }
+      await act(() =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, { name: 'response.created', payload })
+      )
+      const receipt = deferred<{ accepted: boolean }>()
+      mocks.guideTask.mockReturnValueOnce(receipt.promise)
+      const id = 'client-guidance'
+      mocks.randomUUID.mockReturnValueOnce(id)
+      const direct = scenario === 'direct'
+      if (!direct) await actions.submit('queue', 'now', files)
+      const sent = direct
+        ? actions.submit('guide', 'now', files)
+        : queue.expedite(queue.getSnapshot()[0]!.id, 'guide')
+      try {
+        expect(mocks.guideTask).toHaveBeenCalledExactlyOnceWith(address, 'now', id, {
+          attachmentIds: [42, 17],
+        })
+        if (scenario === 'reopened') {
+          const item = state.conversations[0]!
+          await denyOnReconnect()
+          await act(() => state.openConversation(item))
+        }
+        const clientGuidanceId = scenario === 'other id' ? 'another' : id
+        const subtaskId = scenario === 'other turn' ? 'another' : 'request'
+        await act(() =>
+          mocks.conversationSubscribe.mock.lastCall![1]({
+            name: 'response.guidance.applied',
+            payload: {
+              ...payload,
+              subtaskId,
+              data: { guidanceId: 'native', clientGuidanceId, message: 'now' },
+            },
+          })
+        )
+        expect(state.messages).toMatchObject([
+          { id: clientGuidanceId, subtaskId, runtimeGuidance: true, status: 'completed' },
+          { role: 'assistant', blocks: [{ status: 'done' }] },
+        ])
+        await act(async () => {
+          if (scenario === 'rejected') receipt.resolve({ accepted: false })
+          else if (scenario === 'denied') receipt.reject(new RuntimeApiError('denied', 403))
+          else receipt.reject(new TypeError('Network request failed'))
+          const status = await sent
+          if (direct) expect(status).toBe('已发送引导')
+        })
+        if (direct || scenario === 'queued') {
+          expect(queue.getSnapshot()).toEqual([])
+          expect(state.messages).toMatchObject([
+            { id, subtaskId: 'request', status: 'completed', attachments: files },
+            { role: 'assistant', blocks: [{ status: 'done' }] },
+          ])
+        } else {
+          expect(queue.getSnapshot()).toMatchObject([{ id, status: 'failed', attachments: files }])
+          expect(state.messages[0]?.attachments).toBeUndefined()
+        }
+      } finally {
+        receipt.resolve({ accepted: true })
+        await sent
+      }
+      await act(complete)
+      expect(mocks.guideTask).toHaveBeenCalledOnce()
+      expect(mocks.sendMessage).not.toHaveBeenCalled()
+    }
+  )
 
   it('only forces guidance for the executing persistent turn while the work list is idle', async () => {
     function QueueHarness() {

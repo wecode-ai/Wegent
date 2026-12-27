@@ -34,7 +34,7 @@ import {
   runtimeWorkForDevices,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
-import { isUndispatchedSend, MobileTransportError } from '@/services/mobileAbort'
+import { isReceiptDisconnect, isUndispatchedSend } from '@/services/mobileAbort'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import { useMobileRuntimeSession, type MobileLocalRuntimeOptions } from './useMobileRuntimeSession'
@@ -801,11 +801,7 @@ export function useMobileRuntime(
       // Both send routes can lose the HTTP receipt after the subscription
       // already bound this exact prompt to a live or replayed native turn.
       const confirmedAfterDisconnect = (address: RuntimeTaskAddress, cause: unknown) => {
-        if (
-          !(cause instanceof TypeError || cause instanceof MobileTransportError) ||
-          !subscription?.current()
-        )
-          return false
+        if (!isReceiptDisconnect(cause) || !subscription?.current()) return false
         const rows = readMessages(address)
         const index = userMessageIndices.get(rows)?.position(userMessageId)
         const prompt = index === undefined ? undefined : rows[index]

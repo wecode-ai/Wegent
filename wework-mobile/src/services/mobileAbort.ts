@@ -1,6 +1,11 @@
 /** Only local transport failures can keep an already scoped preview visible. */
 export class MobileTransportError extends Error {}
 
+// React Native fetch rejects a disconnected request with TypeError.
+export function isReceiptDisconnect(cause: unknown) {
+  return cause instanceof TypeError || cause instanceof MobileTransportError
+}
+
 /** The request failed preparation before entering the native or HTTP transport. */
 export class MobileRequestNotSentError extends Error {}
 

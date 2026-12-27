@@ -6,6 +6,7 @@ import {
   type RuntimeConversationQueuePort,
 } from '../../../packages/collaboration/src/execution/runtimeConversationQueue'
 import type { RuntimeApi } from '@/services/runtimeApi'
+import { isReceiptDisconnect } from '../services/mobileAbort'
 import type {
   Attachment,
   ChatMessage,
@@ -84,7 +85,10 @@ export class FollowUpRegistry {
   }
 }
 
-export type CaptureReceipt = (address: RuntimeTaskAddress) => (action: ChatAction) => boolean
+type Receipt =
+  | ChatAction
+  | ({ type: 'guidance-disconnected' } & Pick<ChatMessage, 'id' | 'subtaskId' | 'attachments'>)
+export type CaptureReceipt = (address: RuntimeTaskAddress) => (action: Receipt) => boolean
 export interface FollowUpHost {
   api: Pick<RuntimeApi, 'sendMessage' | 'guideTask'>
   lifecycle: RuntimeTaskLifecycleProjection
@@ -266,7 +270,20 @@ export class FollowUpQueue {
     if (mode === 'guide') {
       const subtaskId = lifecycle.activeSubtaskId(address)
       const revision = this.revision
-      const result = await api.guideTask(address, message.content, message.id, files)
+      let result
+      try {
+        result = await api.guideTask(address, message.content, message.id, files)
+      } catch (cause) {
+        if (!isReceiptDisconnect(cause) || !this.registry.active || this.suspended) throw cause
+        const confirmed = applyReceipt({
+          type: 'guidance-disconnected',
+          id: message.id,
+          subtaskId: subtaskId ?? lifecycle.activeSubtaskId(address),
+          attachments: message.attachments,
+        })
+        if (!confirmed) throw cause
+        return
+      }
       if (result.accepted === false || result.success === false)
         throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
       if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, subtaskId))

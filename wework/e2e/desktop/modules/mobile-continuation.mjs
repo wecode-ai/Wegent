@@ -130,6 +130,11 @@ export function mobileContinuation() {
           captureReceipt(target) {
             assert.deepEqual(target, address, 'A follow-up must target the active remote task')
             return action => {
+              assert.equal(
+                action.type,
+                'follow-up',
+                'Expected an accepted remote follow-up receipt'
+              )
               displayed = chatReducer(displayed, action)
               return true
             }
