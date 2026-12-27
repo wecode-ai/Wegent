@@ -1901,16 +1901,17 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       ],
     })
     const read = (
-      turns: ReturnType<typeof turn>[],
+      turns: Parameters<typeof projectMobileRuntimeTranscript>[0]['turns'],
       cursor: string | null,
-      supersededTurnIds: string[] = []
+      supersededTurnIds: string[] = [],
+      running = false
     ) =>
       getTranscript.mockResolvedValueOnce(
         projectMobileRuntimeTranscript({
           ...page('', cursor),
           threadId: 'root',
           hasMoreBefore: !!cursor,
-          running: false,
+          running,
           messages: [],
           turns,
           supersededTurnIds,
@@ -2026,8 +2027,8 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         const m = turn('M', 3)
         const b = turn('B', 5, output('draft', 4))
         const d = turn('D', 6)
-        const latest = (end: typeof b) =>
-          read(paged ? [m, end] : [a, m, end], paged ? 'before-M' : null)
+        const latest = (end: typeof b, running = false) =>
+          read(paged ? [m, end] : [a, m, end], paged ? 'before-M' : null, [], running)
         latest(b)
         await load()
         if (paged) {
@@ -2035,6 +2036,14 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           await act(() => state.loadMoreMessagesBefore())
         }
         expect(children()).toEqual(['draft'])
+        for (const reason of ['reconnect', 'refresh'] as const) {
+          latest({ ...d, status: 'inProgress' }, true)
+          await act(async () => {
+            await state.reloadTranscript(first, reason)
+          })
+          expect(state.messages.some(row => row.content === 'B')).toBe(true)
+          expect(children()).toEqual(['draft'])
+        }
         for (let i = 0; i < 2; i++) {
           latest(d)
           await act(async () => {
@@ -2045,6 +2054,84 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         }
       }
     )
+
+    it.each([false, true])('keeps the replacement question actionable (paged=%s)', async paged => {
+      const prompt = (id: string, position: number) => ({
+        id: 'u-' + id,
+        type: 'user_message' as const,
+        position,
+        message: {
+          id: 'wire-' + id,
+          role: 'user' as const,
+          clientUserMessageId: 'client-' + id,
+          content: 'question-' + id,
+        },
+      })
+      const a = turn('A', 3)
+      const b = turn('B', 6, { ...owner, position: 5 })
+      const start = { ...a, items: [prompt('A', 1), ...a.items] }
+      const cursor = paged ? 'prior' : null
+      read([start, { ...b, items: [prompt('B', 4), ...b.items] }], cursor)
+      await load()
+      if (paged) {
+        read([turn('previous', 0)], null)
+        await act(() => state.loadMoreMessagesBefore())
+      }
+      expect(collectMobileSubagents(state.messages)).toHaveLength(1)
+      if (paged) {
+        read([start], cursor, [], true)
+        await act(async () => {
+          await state.reloadTranscript(first, 'refresh')
+        })
+        expect(collectMobileSubagents(state.messages)).toHaveLength(1)
+      }
+      for (let i = 0; i < 2; i++) {
+        read(
+          [
+            start,
+            {
+              id: 'D',
+              status: 'inProgress',
+              items: [
+                prompt('D', 4),
+                {
+                  id: 'question',
+                  type: 'block',
+                  position: 5,
+                  block: {
+                    id: 'question',
+                    type: 'tool',
+                    tool_name: 'request_user_input',
+                    status: 'pending',
+                    render_payload: {
+                      kind: 'request_user_input',
+                      requestId: 0,
+                      interactionScope: 'turn',
+                      questions: [{ id: 'choice', question: 'Choose' }],
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+          cursor,
+          [],
+          true
+        )
+        await act(async () => {
+          await state.reloadTranscript(first, 'reconnect')
+        })
+        expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
+        expect(state.messages.map(row => row.content)).toEqual([
+          ...(paged ? ['previous'] : []),
+          'question-A',
+          'A',
+          'question-D',
+          '',
+        ])
+        expect(collectMobileSubagents(state.messages)).toEqual([])
+      }
+    })
 
     it('keeps local output before a later child-only page through reconnects', async () => {
       const childOnly = (value: string) => ({

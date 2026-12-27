@@ -8,7 +8,13 @@ import {
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
 import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
-import { latestPageSource, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
+import {
+  latestPageSource,
+  latestTranscriptPage,
+  reconcileRunningTail,
+  retainOmittedLinks,
+  type TranscriptEdges,
+} from './runtimeTranscript'
 import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
 import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
 import { activeMessage, recordMessageActivity, unboundLocalPrompt } from './messageActivity'
@@ -106,6 +112,10 @@ export function hydrateRuntimeTranscript(
     snapshotTurns.add(turn)
   }
   const idle = transcript.running === false
+  const replaced =
+    !idle && !resetPagination && edges && latest.preserved
+      ? reconcileRunningTail(edges, latest.edges, latest.preserved, superseded)
+      : undefined
   const completeHistory = idle && !transcript.beforeCursor && !transcript.hasMoreBefore
   // A bounded page can start inside the opening reply. Its prompt may be
   // on the preceding page, or its send receipt may still be in flight.
@@ -122,6 +132,7 @@ export function hydrateRuntimeTranscript(
   const prompts = new Map<string, ChatMessage>()
   const openingTurn = splitOpening ? first.subtaskId : undefined
   const keep = (message: ChatMessage, index: number, turn: string | undefined) => {
+    if (turn && replaced?.has(turn)) return false
     return (
       unboundLocalPrompt(message) ||
       snapshotIds.has(message.id) ||
@@ -162,6 +173,7 @@ export function hydrateRuntimeTranscript(
       message = refreshRetainedParent(message, updates, latest.edges, latest.preserved, superseded)
     retained.push(message)
   })
+  retainOmittedLinks(edges, latest.edges)
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
   const settledInputs = options.changedThread ? undefined : options.settledInputs
@@ -219,7 +231,7 @@ export function hydrateRuntimeTranscript(
       if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
       const { subtaskId, threadId } = identity
       if (
-        (subtaskId && superseded.has(subtaskId)) ||
+        (subtaskId && (superseded.has(subtaskId) || replaced?.has(subtaskId))) ||
         (threadId && currentThread && threadId !== currentThread) ||
         (options.changedThread &&
           !threadId &&

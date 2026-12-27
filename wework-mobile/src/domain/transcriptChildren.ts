@@ -24,6 +24,7 @@ interface Child {
 export interface PendingChildren {
   links: BTree<string, Child[]>
   parents: BTree<string, string>
+  hasFlat: boolean
 }
 
 function key(session: number | undefined, id: string) {
@@ -32,6 +33,7 @@ function key(session: number | undefined, id: string) {
 
 export function pendingChildren(turns: Turn[], later?: PendingChildren): PendingChildren {
   const page = new Map<string, Child[]>()
+  let hasFlat = later?.hasFlat ?? false
   let parents: BTree<string, string> = later?.parents ?? EmptyBTree
   function index(
     block: ProcessingBlock,
@@ -43,6 +45,7 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
     if (parentId && parentId !== block.id) {
       const parent = key(session, parentId)
       const child: Child = { turnId, block, embedded: nestedParent !== undefined }
+      if (!child.embedded) hasFlat = true
       if (block.type === 'subagent') {
         child.agent = key(session, block.id)
         parents = parents.with(child.agent, parent, true)
@@ -69,7 +72,7 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
   for (const [parent, children] of page) {
     links = links.with(parent, prependHistory(children, links.get(parent) ?? [], 0), true)
   }
-  return { links, parents }
+  return { links, parents, hasFlat }
 }
 
 // A verified overlap preserves the older cursor. The prefix leaving the
@@ -81,24 +84,37 @@ export function advanceChildHistory(
 ) {
   const { olderChildren, latestChildren } = previous
   const moved = new Set<string>()
-  if (!latestChildren?.links.size) return { olderChildren, moved }
   for (const id of previous.latest.keys()) {
     if (id === firstId) break
     if (id && !refreshed.has(id)) moved.add(id)
   }
-  if (!moved.size) return { olderChildren, moved }
-  let links: BTree<string, Child[]> = olderChildren?.links ?? EmptyBTree
-  let parents: BTree<string, string> = olderChildren?.parents ?? EmptyBTree
-  for (const [parent, children] of latestChildren.links.entries()) {
+  if (!moved.size || !latestChildren?.links.size) return { olderChildren, moved }
+  return { olderChildren: moveChildLinks(latestChildren, olderChildren, moved, 'append'), moved }
+}
+
+export function moveChildLinks(
+  source: PendingChildren,
+  target: PendingChildren | undefined,
+  turns: Pick<ReadonlySet<string>, 'has'>,
+  order: 'append' | 'prepend'
+) {
+  let links: BTree<string, Child[]> = target?.links ?? EmptyBTree
+  let parents: BTree<string, string> = target?.parents ?? EmptyBTree
+  let hasFlat = target?.hasFlat ?? false
+  for (const [parent, children] of source.links.entries()) {
     const prefix = children.filter(child => {
-      if (!moved.has(child.turnId)) return false
+      if (!turns.has(child.turnId)) return false
+      if (!child.embedded) hasFlat = true
       if (child.agent) parents = parents.with(child.agent, parent, true)
       return true
     })
-    if (prefix.length)
-      links = links.with(parent, appendHistory(links.get(parent) ?? [], prefix), true)
+    if (!prefix.length) continue
+    const current = links.get(parent) ?? []
+    const joined =
+      order === 'append' ? appendHistory(current, prefix) : prependHistory(prefix, current, 0)
+    links = links.with(parent, joined, true)
   }
-  return { olderChildren: { links, parents }, moved }
+  return { links, parents, hasFlat }
 }
 
 // Follow only reachable owners. Set iteration visits newly discovered
@@ -159,8 +175,8 @@ interface ParentSlot {
 export function parentUpdates(edges: TranscriptEdges | undefined, latest?: PendingChildren) {
   const previous = edges?.latestChildren
   const earlier = edges?.olderChildren
-  const watchRetained = !!(previous?.links.size || latest?.links.size)
-  if (!edges || (!watchRetained && !earlier?.links.size)) return
+  const watchRetained = !!(previous?.hasFlat || latest?.hasFlat)
+  if (!edges || (!previous?.links.size && !latest?.links.size && !earlier?.links.size)) return
   const ancestors = new Set<string>()
   const parents = edges.olderChildren?.parents
   if (parents?.size) {

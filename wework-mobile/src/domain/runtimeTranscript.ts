@@ -1,6 +1,7 @@
 import { projectRuntimePaneTranscript } from '../../../packages/chat-core/src/runtime-transcript-page'
 import { projectRuntimeConversationTurns } from '../../../packages/chat-core/src/runtime-turn-projection'
 import {
+  isTerminalTurnStatus,
   mergeRuntimeConversationTurn,
   mergeRuntimeConversationItems,
 } from '../../../packages/chat-core/src/runtime-turn-merge'
@@ -17,6 +18,7 @@ import { mobileAssistantViewId } from './mobileGuidance'
 import {
   advanceChildHistory,
   attachLaterChildren,
+  moveChildLinks,
   pendingChildren,
   type PendingChildren,
 } from './transcriptChildren'
@@ -26,6 +28,9 @@ export interface TranscriptEdges {
   latest: ReadonlyMap<string | null, Turn>
   latestChildren?: PendingChildren
   olderChildren?: PendingChildren
+  // Omitted turns are not page anchors. Keep only the evidence needed
+  // to reconcile their rows and child links on the next native read.
+  omitted?: Map<string, number | undefined>
 }
 // Native item positions belong to this read, never to the persisted disk preview.
 const pageTurns = new WeakMap<
@@ -192,7 +197,7 @@ export function latestTranscriptPage(
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
   let olderChildren = previous?.olderChildren
-  let preserved: ReadonlySet<string> | undefined =
+  let preserved: Set<string> | undefined =
     native && !page.beforeCursor && !page.hasMoreBefore ? new Set<string>() : undefined
   let verifiedOverlap = false
   let gap: 'new-turn' | 'missing-items' | undefined
@@ -225,6 +230,60 @@ export function latestTranscriptPage(
     olderChildren,
   }
   return { page, first, gap, edges, verifiedOverlap, preserved }
+}
+
+// A running page can lag the event stream. Absence alone cannot retract
+// a turn. A different prompt occupying the same native position can.
+export function reconcileRunningTail(
+  previous: TranscriptEdges,
+  page: TranscriptEdges,
+  preserved: Set<string>,
+  superseded: ReadonlySet<string>
+) {
+  const replaced = new Set<string>()
+  const omitted = new Map<string, number | undefined>()
+  function consider(id: string, position?: number) {
+    if (position === undefined && !previous.latestChildren?.links.size) return
+    if (!page.latest.has(id) && !preserved.has(id) && !superseded.has(id)) omitted.set(id, position)
+  }
+  for (const [id, turn] of previous.latest) {
+    if (!id || turn.sessionOffset || turn.orderOnly) continue
+    const settled = turn.clientUserMessageId && isTerminalTurnStatus(turn.status)
+    consider(id, settled ? turn.position : undefined)
+  }
+  for (const [id, position] of previous.omitted ?? []) consider(id, position)
+  if (!omitted.size) return replaced
+  const openings = new Set<number>()
+  for (const turn of page.latest.values()) {
+    if (
+      turn.id &&
+      !turn.sessionOffset &&
+      !turn.orderOnly &&
+      turn.clientUserMessageId &&
+      turn.position !== undefined &&
+      !superseded.has(turn.id) &&
+      previous.latest.get(turn.id)?.clientUserMessageId !== turn.clientUserMessageId
+    )
+      openings.add(turn.position)
+  }
+  for (const [id, position] of omitted) {
+    if (position !== undefined && openings.has(position)) {
+      replaced.add(id)
+      omitted.delete(id)
+    } else preserved.add(id)
+  }
+  if (omitted.size) page.omitted = omitted
+  return replaced
+}
+
+export function retainOmittedLinks(previous: TranscriptEdges | undefined, page: TranscriptEdges) {
+  if (page.omitted && previous?.latestChildren?.links.size)
+    page.latestChildren = moveChildLinks(
+      previous.latestChildren,
+      page.latestChildren,
+      page.omitted,
+      'prepend'
+    )
 }
 
 // An older page can end inside the first loaded turn. Join native items before
