@@ -573,7 +573,11 @@ impl RuntimeWorkIndex {
         for (id, change) in changes.tasks {
             match change {
                 sqlite::TaskRowChange::CiRemovals(removals) => {
-                    removals.apply(self.tasks.get_mut(&id).expect("validated CI wait task"));
+                    removals.apply(
+                        self.tasks
+                            .ci_removal_mut(&id)
+                            .expect("validated CI wait task"),
+                    );
                 }
                 sqlite::TaskRowChange::Full(persisted) => {
                     let task = if let Some(mut task) = self.remove_task(&id) {

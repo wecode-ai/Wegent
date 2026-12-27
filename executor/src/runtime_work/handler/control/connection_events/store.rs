@@ -43,6 +43,32 @@ const PENDING_TASK_SQL: &str = concat!(
     "=1 AND id>?2 ORDER BY id LIMIT 1"
 );
 
+// Invalid history must not prevent building the index for other tasks. A
+// binary sentinel cannot collide with the text operation ID. Include it in
+// lookups so malformed rows for this task still fail the JSON check below.
+macro_rules! operation_key {
+    () => {
+        "CASE WHEN json_valid(value) THEN json_extract(value,'$.operation_id') ELSE X'' END"
+    };
+}
+
+// The raw predicate also keeps the original v1 expression index usable.
+macro_rules! matches_operation {
+    () => {
+        concat!(
+            operation_key!(),
+            " IN (?2, X'') AND json_extract(value,'$.operation_id')=?2"
+        )
+    };
+}
+
+const CANCELLED_OPERATION_SQL: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_task_operation
+     WHERE section='operations' AND task=?1 AND status='cancelled' AND ",
+    matches_operation!(),
+    ")"
+);
+
 // Build the cancellation lookup first so old stores can use it while the
 // remaining indexes are prepared.
 const TASK_OPERATION_INDEXES: &str = concat!("
@@ -57,7 +83,7 @@ const TASK_OPERATION_INDEXES: &str = concat!("
           AND status IN ('preparing','armed','pending')
           AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END;
     CREATE INDEX IF NOT EXISTS records_task_operation
-        ON records(section,task,status,json_extract(value,'$.operation_id'))
+        ON records(section,task,status,", operation_key!(), ")
         WHERE section='operations';
     CREATE INDEX IF NOT EXISTS records_task_active
         ON records(task,status,", local_ci_wakeup!(), ",id) WHERE section='operations' AND active=1;
@@ -325,7 +351,8 @@ fn prepare_task_query<'db>(
     db: &'db Connection,
     sql: &str,
 ) -> Result<rusqlite::CachedStatement<'db>, AppIpcError> {
-    const CI_INDEXES: [&str; 4] = [
+    const CI_INDEXES: [&str; 5] = [
+        "records_task_operation",
         "records_task_active",
         "records_ci_settlement",
         "records_task_binding",
@@ -776,13 +803,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(blocked);
         }
         let connection = open(&self.event_subscription_path())?;
-        let mut cancelled = connection
-            .prepare(
-                "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_task_operation
-             WHERE section='operations' AND task=?1 AND status='cancelled'
-               AND json_extract(value,'$.operation_id')=?2)",
-            )
-            .map_err(storage)?;
+        let mut cancelled = prepare_task_query(&connection, CANCELLED_OPERATION_SQL)?;
         for (index, turn) in inputs {
             let operation = turn
                 .request
@@ -809,11 +830,11 @@ fn query_resuming_goal_operations(
     operations: &[&str],
 ) -> Result<Vec<(String, Value)>, AppIpcError> {
     let mut statement = connection
-        .prepare(
+        .prepare(concat!(
             "SELECT id, value FROM records INDEXED BY records_task_operation \
-             WHERE section='operations' AND task=?1 AND status='resuming_goal' \
-               AND json_extract(value,'$.operation_id')=?2",
-        )
+             WHERE section='operations' AND task=?1 AND status='resuming_goal' AND ",
+            matches_operation!()
+        ))
         .map_err(storage)?;
     let mut seen = std::collections::HashSet::new();
     let mut matches = Vec::new();

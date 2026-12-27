@@ -179,7 +179,7 @@ impl RuntimeWorkStore {
         }
         // The index lock spans the generation check and commit. No cached
         // response or task state can observe an uncommitted removal.
-        let task = index.tasks.get_mut(task_id).expect("locked task");
+        let task = index.tasks.ci_removal_mut(task_id).expect("locked task");
         apply_removal(task, binding, id, key, &slots, revision);
         Ok(true)
     }

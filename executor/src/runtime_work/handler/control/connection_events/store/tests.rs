@@ -606,6 +606,65 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
 }
 
 #[test]
+fn queue_recovery_isolates_malformed_legacy_cancellations_before_and_after_indexing() {
+    use crate::runtime_work::handler::control::tests::EnvGuard;
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    let path = handler.event_subscription_path();
+    transact(&path, |state| {
+        for task in ["healthy", "damaged"] {
+            state["operations"][task] = json!({
+                "task_id": task, "status": "cancelled", "operation_id": "old"
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let db = open(&path).unwrap();
+    db.execute_batch(
+        "DROP INDEX records_task_operation;
+        UPDATE records SET value='{' WHERE section='operations' AND task='damaged';",
+    )
+    .unwrap();
+    let turn = |task: &str, operation: &str| {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "origin".into(),
+            json!({"type":"stand_in_task","sourceTaskId":"parent"}),
+        );
+        request
+            .extra
+            .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+        request
+            .extra
+            .insert("runtime_command_id".into(), json!(operation));
+        SpawnTurnRequest::new(task.into(), "codex".into(), request)
+    };
+    let verify = || {
+        assert_eq!(
+            handler
+                .cancelled_ci_inputs(&[turn("healthy", "new"), turn("healthy", "old")])
+                .unwrap(),
+            HashSet::from([1])
+        );
+        assert_eq!(
+            handler
+                .cancelled_ci_inputs(&[turn("damaged", "new")])
+                .unwrap_err()
+                .code,
+            "control_storage_failed"
+        );
+    };
+    verify();
+    assert!(needs_preparation(&path).unwrap());
+    prepare_existing(&path).unwrap();
+    assert!(!needs_preparation(&path).unwrap());
+    verify();
+}
+
+#[test]
 fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("events.sqlite");
@@ -682,11 +741,11 @@ fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
         "index migration must preserve rollback compatibility"
     );
     let mut query = connection
-        .prepare(
+        .prepare(concat!(
             "SELECT id FROM records \
-             WHERE section='operations' AND task=?1 AND status='resuming_goal' \
-               AND json_extract(value,'$.operation_id')=?2",
-        )
+             WHERE section='operations' AND task=?1 AND status='resuming_goal' AND ",
+            matches_operation!()
+        ))
         .unwrap();
     assert_eq!(
         query
@@ -700,6 +759,12 @@ fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
         "lookup must stay O(log n) via records_task_operation"
     );
     drop(query);
+    let mut cancelled = prepare_task_query(&connection, CANCELLED_OPERATION_SQL).unwrap();
+    assert!(!cancelled
+        .query_row(params!["task", "missing"], |row| row.get::<_, bool>(0))
+        .unwrap());
+    assert!(cancelled.get_status(StatementStatus::VmStep) < 100);
+    drop(cancelled);
     drop(connection);
 
     let projected = fail_resuming_goal_operations(&path, "task", &["op-1", "op-2"])

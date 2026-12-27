@@ -330,8 +330,7 @@ impl RuntimeWorkRpcHandler {
                 status_ok
                     && current.thread_id == link.thread_id
                     && current.runtime_handle[REPOSITORIES] == link.runtime_handle[REPOSITORIES]
-                    && current.runtime_handle["changeRequests"]
-                        == link.runtime_handle["changeRequests"]
+                    && current.matches_event_targets(link)
                     && current.workspace_path == link.workspace_path
                     && current.runtime_workspace_roots == link.runtime_workspace_roots
                     && current.runtime_handle["origin"] == link.runtime_handle["origin"]

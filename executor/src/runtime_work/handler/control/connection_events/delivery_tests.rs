@@ -347,6 +347,55 @@ fn delegated_ci_delivers_once_in_the_original_session_without_personal_control()
 const GITLAB_MR: &str = "https://git.example/group/sub/repo/-/merge_requests/1";
 const GITHUB_PR: &str = "https://github.com/org/repo/pull/1";
 
+#[test]
+fn event_targets_follow_owner_binding_changes_across_live_stores() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let database = root.path().join("runtime.sqlite");
+    let legacy = root.path().join("runtime/index.json");
+    let mut owner = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    owner.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    seed(&owner, "caller");
+    let mut link = seed(&owner, "target");
+    link.runtime_handle["origin"] = json!({"type":"stand_in_task","sourceTaskId":"caller",
+        "deviceId":owner.device_id, "initiatedBy":"stand_in"});
+    owner.store.upsert_task(link);
+    let mut peer = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    peer.store = RuntimeWorkStore::open_device(legacy, &database, false);
+    let source = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
+        "name":"Org/Repo","profile":"[\"https://github.com\",\"7\"]",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}]});
+    let id = workbench_control::conversation_id(&owner.device_id, "target");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for remove in [false, true, false, true] {
+        let before = peer
+            .store
+            .read_task("target", RuntimeTaskLink::event_identity_snapshot)
+            .unwrap();
+        assert_eq!(ci::check_repository(&before, &source).is_ok(), remove);
+        runtime
+            .block_on(owner.control_operation(
+                &context("caller"),
+                "bind_change_request",
+                json!({"conversation_id":id, "url":GITHUB_PR, "remove":remove}),
+            ))
+            .unwrap();
+        assert!(peer.check_current_ci_binding(&before).is_err());
+        for handler in [&owner, &peer] {
+            let after = handler
+                .store
+                .read_task("target", RuntimeTaskLink::event_identity_snapshot)
+                .unwrap();
+            handler.check_current_ci_binding(&after).unwrap();
+            assert_eq!(ci::check_repository(&after, &source).is_ok(), !remove);
+        }
+    }
+}
+
 #[tokio::test]
 async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
     for url in [

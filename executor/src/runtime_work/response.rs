@@ -100,15 +100,36 @@ pub(crate) struct ExecutionBackend {
 pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscriptions";
 type SubscriptionSlots = Arc<std::collections::HashMap<String, usize>>;
 
+#[derive(Debug, Default)]
+pub(super) struct ChangeRequestIndex {
+    pub github: OnceLock<std::collections::HashSet<String>>,
+    pub gitlab: OnceLock<std::collections::HashSet<String>>,
+}
+
+#[derive(Debug)]
+pub(super) struct EventTargets {
+    pub urls: Value,
+    pub index: ChangeRequestIndex,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskListEventHistory {
     shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
     projected: Option<Arc<Value>>,
     // Point removals and transcript-only edits preserve subscription positions.
     pub(super) slots: OnceLock<Option<SubscriptionSlots>>,
+    // Live entries are invalidated by IndexedTasks on any metadata edit.
+    // Only short-lived identity snapshots consume the frozen copy below.
+    targets: OnceLock<Arc<EventTargets>>,
+    pub(super) frozen_targets: Option<Arc<EventTargets>>,
 }
 
 impl TaskListEventHistory {
+    pub(super) fn invalidate_projection(&mut self) {
+        self.shared = OnceLock::new();
+        self.projected = None;
+    }
+
     fn project(&self, subscriptions: &[Value]) -> Self {
         // Only an in-flight response or a bounded wire cache owns the copy.
         let mut shared = self.shared.get_or_init(Default::default).lock().unwrap();
@@ -611,11 +632,37 @@ impl RuntimeTaskLink {
     // Event authorization checks the identity, not the public task projection.
     // Never copy the frozen completion set or sibling payloads for that check.
     pub(super) fn event_identity_snapshot(&self) -> Self {
-        self.execution_snapshot_without(&[
+        let mut identity = self.execution_snapshot_without(&[
             CONNECTION_EVENT_SUBSCRIPTIONS,
             "delegatedCiWait",
             "standInResult",
-        ])
+            "turnIdsBySubtask",
+            "changeRequests",
+        ]);
+        identity.task_list_connection_events.frozen_targets =
+            self.runtime_handle.get("changeRequests").map(|urls| {
+                Arc::clone(self.task_list_connection_events.targets.get_or_init(|| {
+                    Arc::new(EventTargets {
+                        urls: urls.clone(),
+                        index: Default::default(),
+                    })
+                }))
+            });
+        identity
+    }
+
+    pub(super) fn matches_event_targets(&self, snapshot: &Self) -> bool {
+        let current = &self.runtime_handle["changeRequests"];
+        match &snapshot.task_list_connection_events.frozen_targets {
+            Some(saved) => {
+                self.task_list_connection_events
+                    .targets
+                    .get()
+                    .is_some_and(|targets| Arc::ptr_eq(targets, saved))
+                    || current == &saved.urls
+            }
+            None => current == &snapshot.runtime_handle["changeRequests"],
+        }
     }
 
     fn execution_snapshot_without(&self, excluded: &[&str]) -> Self {
