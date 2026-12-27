@@ -3272,6 +3272,7 @@ async function configureDesktopRuntime(): Promise<void> {
     workbenchSettings: async (args, verify) => {
       if (
         args.scope === 'workspace_tabs' ||
+        args.scope === 'supervisor_control' ||
         args.scope === 'project_management' ||
         args.scope === 'notifications' ||
         args.scope === 'quick_phrase' ||

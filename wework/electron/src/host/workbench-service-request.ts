@@ -34,6 +34,7 @@ export function requestWorkbenchService(
       else reject(error ?? new Error('Workbench service unavailable'))
     }
     const timeout =
+      args.scope === 'supervisor_control' ||
       args.scope === 'project_management' ||
       args.scope === 'app_market' ||
       args.scope === 'app_lifecycle'

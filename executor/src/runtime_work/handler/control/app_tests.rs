@@ -282,6 +282,32 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             )
             .await;
             assert!(supervisor["supervisor"].is_null());
+            assert_eq!(handler.control_operation(&ctx,"run_conversation_supervisor_now",address.clone()).await.unwrap_err().code,"bad_request");
+            let original=handler.store.get_task("candidate").unwrap();
+            let binding=json!({"taskId":"candidate","runtime":original.runtime,"workspacePath":original.workspace_path,"threadId":original.thread_id,"expiresAt":now_ms()+60000});
+            let mut completed=original.clone();
+            completed.status="completed".into();
+            handler.validate_supervisor_target(&completed,&binding,false).unwrap();
+            let mut replacement=original.clone();
+            replacement.thread_id=Some("replacement".into());
+            let changed_origin=|origin:Value|{
+                let mut changed=original.clone();
+                changed.runtime_handle=json!({"origin":origin});
+                changed
+            };
+            for changed in [
+                replacement,
+                changed_origin(json!({"projectStore":"cloud"})),
+                changed_origin(json!({"type":"connection_work"})),
+                changed_origin(json!({"type":"issue_dispatch","projectStore":"local","loopItemId":"issue","humanAssignmentId":"human","cloudProjectId":"project"})),
+            ]{
+                handler.store.upsert_task(changed);
+                let stale=json!({"taskId":"candidate","expectedSupervisorTarget":binding});
+                assert_eq!(handler.set_task_supervisor(stale.clone()).await.unwrap_err().code,"permission_denied");
+                assert_eq!(handler.run_task_supervisor_now(stale).await.unwrap_err().code,"permission_denied");
+                assert!(handler.store.get_task("candidate").unwrap().supervisor.is_none());
+            }
+            handler.store.upsert_task(original);
             tool(
                 &runtime,
                 &context,

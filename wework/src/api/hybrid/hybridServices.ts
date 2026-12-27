@@ -1480,14 +1480,18 @@ export function createHybridWorkbenchServices(
     getRuntimeSupervisor(data) {
       return routeByAddress(data.address).getRuntimeSupervisor(data)
     },
-    setRuntimeSupervisor(data) {
-      return routeByAddress(data.address).setRuntimeSupervisor(data)
+    setRuntimeSupervisor(data, verifyTarget) {
+      if (verifyTarget && !isLocalDeviceId(data.address.deviceId))
+        throw new Error('Supervisor device changed')
+      return routeByAddress(data.address).setRuntimeSupervisor(data, verifyTarget)
     },
     clearRuntimeSupervisor(data) {
       return routeByAddress(data.address).clearRuntimeSupervisor(data)
     },
-    runRuntimeSupervisorNow(data) {
-      return routeByAddress(data.address).runRuntimeSupervisorNow(data)
+    runRuntimeSupervisorNow(data, verifyTarget) {
+      if (verifyTarget && !isLocalDeviceId(data.address.deviceId))
+        throw new Error('Supervisor device changed')
+      return routeByAddress(data.address).runRuntimeSupervisorNow(data, verifyTarget)
     },
     resolveRuntimeSupervisor(data) {
       return routeByAddress(data.address).resolveRuntimeSupervisor(data)
@@ -2098,6 +2102,13 @@ export function createHybridWorkbenchServices(
             deviceCatalogLoading: remoteState.loading || !remoteState.settled,
             deviceCatalogError: remoteState.error,
           }
+        }
+        if (listOptions?.waitForCatalogs === 'local') {
+          return { data: await localModels.readForSelection() }
+        }
+        if (listOptions?.waitForCatalogs === 'all') {
+          await Promise.all([localModels.readForSelection(), cloudModels.readForSelection()])
+          return { data: getLocalMergedModels(localModels.getModels(), cloudModels.getModels()) }
         }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.

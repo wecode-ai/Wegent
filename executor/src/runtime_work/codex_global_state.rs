@@ -1914,7 +1914,7 @@ impl CodexGlobalProjectIndex {
     // lock. This also covers derived membership from workspace roots and hints.
     fn update_order<G>(
         &self,
-        guard: impl FnOnce() -> Option<G>,
+        guard: impl Fn() -> Option<G>,
         edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
     ) -> Result<(), String> {
         let path = project_state_store::path();
@@ -1924,16 +1924,7 @@ impl CodexGlobalProjectIndex {
             .filter(|source| source.state_path == path)
             .and_then(|source| source.version.as_ref())
             .ok_or("Missing sidebar snapshot")?;
-        project_state_store::update_guarded(
-            &path,
-            Some(version),
-            || Err("Missing sidebar state".into()),
-            |payload| {
-                edit(payload)?;
-                Ok(((), true))
-            },
-            guard,
-        )
+        project_state_store::update_guarded(&path, version, edit, guard)
     }
 
     pub(crate) fn sort_existing_project_thread<G>(
@@ -1941,7 +1932,7 @@ impl CodexGlobalProjectIndex {
         project_key: &str,
         thread_id: &str,
         before: Option<&str>,
-        guard: impl FnOnce() -> Option<G>,
+        guard: impl Fn() -> Option<G>,
     ) -> Result<(), String> {
         self.update_order(guard, |payload| {
             validate_thread_order(payload, project_key)?;
@@ -1960,7 +1951,7 @@ impl CodexGlobalProjectIndex {
         &self,
         project_key: &str,
         thread_id: &str,
-        guard: impl FnOnce() -> Option<G>,
+        guard: impl Fn() -> Option<G>,
     ) -> Result<(), String> {
         self.update_order(guard, |payload| {
             validate_thread_order(payload, project_key)?;
@@ -1975,7 +1966,7 @@ impl CodexGlobalProjectIndex {
             if self.is_projectless_thread(thread_id) {
                 remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
             }
-            // The snapshot version was verified under the writer lock.
+            // Publication rechecks the snapshot under the writer lock.
             if self.has_manual_thread_order(project_key)
                 && !self.is_thread_in_manual_order(project_key, thread_id)
             {

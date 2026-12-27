@@ -26,6 +26,12 @@ sidebar_position: 9
 
 可写字段以当前设备返回的配置为准。协作派发、定时执行和助理代办不能代替本人更改这些设置。登录、系统授权和隐私同意仍由本人完成。如果保存超时，先让任务重新查询当前值。
 
+### 设置会话监督器
+
+在本人直接发起的个人任务中，用 `get_conversation_supervisor` 查看目标会话。对本机支持监督器且可写的会话，用 `set_conversation_supervisor` 指定 `conversation_id`、`model`、`mode` 和 `interval_seconds`（10、30、60 或 300 秒），可用 `instructions` 补充检查要求。模型可用唯一的可选名称或桌面端的完整模型键。选择 `suggest` 只提供建议，选择 `auto` 可能自动发送纠正消息。
+
+设置后，已有就绪会话会触发检查。要再次检查，等当前检查结束后调用 `run_conversation_supervisor_now`。`accepted` 表示已受理，可回读 `lastEvaluatedAt` 和 `lastError` 核实结果。用 `clear_conversation_supervisor` 停用监督器。
+
 ## 常用设置
 
 - **通用**：界面语言、启动时是否显示窗口、进入主界面时默认激活的顶部标签页、关闭窗口后是否后台运行，以及从 Codex 或 Claude Code 导入内容。

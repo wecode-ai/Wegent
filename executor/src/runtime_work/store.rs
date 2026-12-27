@@ -2191,15 +2191,15 @@ impl RuntimeWorkStore {
         Ok(index.tasks.get(local_task_id).map(read))
     }
 
-    // The project writer already holds its file lock. Never block on the task
-    // index in this order or perform storage refreshes inside the guard.
+    // Called on a blocking worker before acquiring the project writer lock.
+    // Keep bindings stable through replacement without refreshing storage.
     pub(super) fn guard_thread_bindings<'a>(
         &self,
         bindings: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Option<impl Drop + '_> {
         let index = self
             .index
-            .try_lock()
+            .lock()
             .map_err(|error| {
                 crate::logging::log_executor_event(
                     "Sidebar write could not acquire task index",

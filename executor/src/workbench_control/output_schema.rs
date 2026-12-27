@@ -270,9 +270,10 @@ pub(super) fn capability(name: &str) -> Value {
             "objective":string(),"status":string(),"tokenBudget":{"type":["integer","null"]}}}),
         ),
         "clear_conversation_goal" => action_with("cleared", json!({"type":"boolean"})),
-        "get_conversation_supervisor" | "clear_conversation_supervisor" => {
-            action_with("supervisor", supervisor())
-        }
+        "get_conversation_supervisor"
+        | "set_conversation_supervisor"
+        | "run_conversation_supervisor_now"
+        | "clear_conversation_supervisor" => action_with("supervisor", supervisor()),
         "present_interaction" => object(json!({"title":string()}), &["title"]),
         "list_automations" => object(json!({"items":array(automation())}), &["items"]),
         "get_automation" | "create_automation" | "update_automation" | "toggle_automation" => {

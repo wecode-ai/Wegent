@@ -28,13 +28,26 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn set_task_supervisor(&self, payload: Value) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        if let Some(expected) = payload.get("expectedSupervisorTarget") {
+            self.validate_supervisor_target(&link, expected, false)?;
+        }
         let existing = link.supervisor.clone();
         let supervisor = configured_supervisor(&payload, existing)?;
-        self.configure_supervisor_model(&link.local_task_id, &supervisor, &payload)?;
-        self.store.update_task(&link.local_task_id, |task| {
-            task.supervisor = Some(supervisor);
-            task.updated_at = now_ms();
-        });
+        let mut result = Ok(());
+        self.store
+            .update_task_without_snapshot(&link.local_task_id, |task| {
+                result = (|| {
+                    if let Some(expected) = payload.get("expectedSupervisorTarget") {
+                        self.validate_supervisor_target(task, expected, false)?;
+                    }
+                    self.configure_supervisor_model(&task.local_task_id, &supervisor, &payload)?;
+                    task.supervisor = Some(supervisor);
+                    task.updated_at = now_ms();
+                    Ok::<_, AppIpcError>(())
+                })();
+            })
+            .ok_or_else(|| AppIpcError::new("not_found", "Supervisor target no longer exists"))?;
+        result?;
         self.emit_supervisor_updated(&link.local_task_id);
         self.schedule_supervisor_evaluation(link.local_task_id.clone(), None, false);
         Ok(supervisor_response(
@@ -47,6 +60,9 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        if let Some(expected) = payload.get("expectedSupervisorTarget") {
+            self.validate_supervisor_target(&link, expected, true)?;
+        }
         if link.supervisor.is_none() {
             return Err(AppIpcError::new("bad_request", "supervisor is disabled"));
         }
