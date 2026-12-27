@@ -3,8 +3,10 @@ import {
   canUseForProjectCreation,
   canUseForRemoteProjectCreation,
   hasLocalRuntimeRoute,
+  isAppDevice,
   isCloudDevice,
   isRemoteDevice,
+  isRemoteTaskDevice,
   isClaudeCodeDevice,
   isUsableDevice,
   isWeWorkExecutorVersionCompatible,
@@ -12,11 +14,15 @@ import {
 import type { StandaloneWorkspaceDialogMode } from './StandaloneProjectDialogs'
 
 export function isLocalDevice(device: DeviceInfo): boolean {
-  return !isCloudDevice(device) && !isRemoteDevice(device)
+  return !isRemoteProjectDevice(device) && !isAppDevice(device)
 }
 
 export function isRemoteProjectDevice(device: DeviceInfo): boolean {
-  return isCloudDevice(device) || isRemoteDevice(device)
+  return (
+    isCloudDevice(device) ||
+    isRemoteDevice(device) ||
+    (isAppDevice(device) && isRemoteTaskDevice(device))
+  )
 }
 
 function getStandaloneDeviceLabel(device: DeviceInfo): string {

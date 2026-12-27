@@ -130,6 +130,15 @@ export function hasLocalRuntimeRoute(device: DeviceLike): boolean {
 }
 
 export function canUseForRemoteProjectCreation(device: DeviceLike): boolean {
+  if (isAppDevice(device)) {
+    return (
+      isRemoteTaskDevice(device) &&
+      !hasLocalRuntimeRoute(device) &&
+      isClaudeCodeDevice(device) &&
+      isUsableDevice(device) &&
+      isWeWorkExecutorVersionCompatible(device.executor_version)
+    )
+  }
   return (
     (isCloudDevice(device) || isRemoteDevice(device)) &&
     !hasLocalRuntimeRoute(device) &&

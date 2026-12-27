@@ -1538,3 +1538,43 @@ async fn batch_poll_waits_for_an_applied_set_reply_inside_the_lease_window() {
     lease.release().await;
     assert!(redis.owners.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn batch_revision_commit_verifies_lease_linearly_in_key_count() {
+    let redis = LeaseRedis::default();
+    let names: Vec<String> = (1..=4).map(|index| format!("plugin-{index}")).collect();
+    let lease = PluginWriteLease::acquire_names(Some(&redis), 23, names.clone())
+        .await
+        .unwrap();
+    redis.commands.lock().unwrap().clear();
+    let revisions: Vec<_> = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| scoped::PluginRevision {
+            id: (index + 1) as i64,
+            name,
+            revision: 0,
+        })
+        .collect();
+    let mut transaction = RevisionTransaction {
+        rows_affected: 1,
+        ..RevisionTransaction::default()
+    };
+    lease
+        .commit_plugin_revisions(&mut transaction, revisions)
+        .await
+        .unwrap();
+    assert_eq!(transaction.statements.len(), 4);
+    let gets = redis
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|command| command[0] == "GET")
+        .count();
+    assert_eq!(
+        gets, 8,
+        "batch commit should verify all leased keys before and after updates (2 * N), not O(N^2)"
+    );
+    lease.release().await;
+}

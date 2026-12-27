@@ -141,7 +141,7 @@ impl RuntimeWorkRpcHandler {
                         .is_ok_and(|path| root.starts_with(path))
             });
         }
-        CodexGlobalProjectIndex::load().contains_active_local_root(root)
+        CodexGlobalProjectIndex::load().contains_local_root(root)
     }
 }
 

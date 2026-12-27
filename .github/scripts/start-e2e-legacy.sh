@@ -31,7 +31,7 @@ for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERV
     WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID WEWORK_PLUGIN_CREDENTIAL_KEYS \
     WEWORK_FEEDBACK_PROJECT_ID PLUGIN_LOCAL_SYNC_ENABLED PLUGIN_LEGACY_UPLOAD_ENABLED NEVIS_BASE_URL NEVIS_MANAGER_ID NEVIS_IMAGE_ID \
     CLOUD_DEVICE_RESTART_BASE_URL CLOUD_DEVICE_RESTART_TOKEN KNOWLEDGE_RUNTIME_URL; do
-    if [[ -v "$key" ]]; then args+=(-e "$key"); fi
+    if [[ -n "${!key+x}" ]]; then args+=(-e "$key"); fi
 done
 entrypoint=$(cat "$(dirname "$0")/../../docker/backend-python-legacy/serve.py")
 if [[ ${E2E_MCP_CATALOG:-0} == 1 ]]; then

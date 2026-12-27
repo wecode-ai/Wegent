@@ -5,6 +5,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { until } from './plugin-regression-fixture.mjs'
+import {
+  verifyPeerAppProjectBrowsingAndCreation,
+  verifyRevokedPeerDirectoryAccess,
+} from './remote-peer-projects.mjs'
 import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR } from './shared.mjs'
 
@@ -233,7 +237,11 @@ async function openModelMenu(control, timeoutMs) {
 }
 
 async function closeModelMenu(control, trigger) {
-  if (Number(await control.command('getElementCount', testId('model-selector-menu'), { visible: true })) > 0) {
+  if (
+    Number(
+      await control.command('getElementCount', testId('model-selector-menu'), { visible: true })
+    ) > 0
+  ) {
     await control.command('press', trigger, { key: 'Escape' })
     await control.command('waitFor', testId('model-selector-menu'), { visible: false })
   }
@@ -495,7 +503,11 @@ export async function verifyRemoteAntigravityModelSync({
       },
       peerRoute
     )
-    assert.equal(outsideReadAck.ok, false, 'runtime.workspace.read must stay inside the task workspace')
+    assert.equal(
+      outsideReadAck.ok,
+      false,
+      'runtime.workspace.read must stay inside the task workspace'
+    )
     assert.equal(outsideReadAck.error?.code, 'workspace_access_denied')
 
     // 3. On Machine A's real Electron UI (with NO local Antigravity login), open Machine B's conversation
@@ -522,7 +534,10 @@ export async function verifyRemoteAntigravityModelSync({
     const openedEnvPopover =
       Number(await control.command('getElementCount', envPopover, { visible: true })) === 0
     if (openedEnvPopover) {
-      await control.command('clickWhenEnabled', envButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', envButton, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
     }
     await control.command('waitFor', envPopover, {
       text: PEER_GIT_BRANCH,
@@ -541,14 +556,21 @@ export async function verifyRemoteAntigravityModelSync({
       `Peer App conversation Environment panel must not fail with remote_control_disabled: ${envText}`
     )
     if (openedEnvPopover) {
-      await control.command('clickWhenEnabled', envButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', envButton, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', envPopover, { visible: false, timeoutMs: uiTimeoutMs })
     }
 
     // 4. Open Machine A's ModelSelector: must show Machine B's Antigravity models (NOT empty state!)
     const trigger = await openModelMenu(control, uiTimeoutMs)
-    const primaryOption = testId(`model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_PRIMARY])}`)
-    const secondaryOption = testId(`model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_SECONDARY])}`)
+    const primaryOption = testId(
+      `model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_PRIMARY])}`
+    )
+    const secondaryOption = testId(
+      `model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_SECONDARY])}`
+    )
     const advancedToggle = testId('model-advanced-toggle')
     if (
       Number(await control.command('getElementCount', primaryOption, { visible: true })) === 0 &&
@@ -669,6 +691,31 @@ export async function verifyRemoteAntigravityModelSync({
     assert.equal(promptEvents[1].modelId, PEER_MODEL_SECONDARY)
     assert.ok(promptEvents[1].promptText.includes(PEER_FOLLOWUP_PROMPT))
 
+    // 5b. Verify peer App directory browsing, project creation (existing + blank), workspace reads,
+    //     and starting a new conversation inside the peer-Mac project from Machine A's real UI.
+    const peerProjectEvidence = await verifyPeerAppProjectBrowsingAndCreation({
+      control,
+      rpc,
+      peer,
+      peerRoute,
+      peerProviderId: PEER_PROVIDER_ID,
+      peerModelPrimary: PEER_MODEL_PRIMARY,
+      openModelMenu,
+      closeModelMenu,
+      uiTimeoutMs,
+      workbenchReadyTimeoutMs,
+    })
+    // Return to Machine B's original conversation before step 6a removes its Antigravity provider.
+    await control.command('clickWhenEnabled', remoteTaskButton, { timeoutMs: uiTimeoutMs })
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} ${testId('message-assistant')}`,
+      {
+        text: `PEER_ACP_REPLY[${PEER_MODEL_SECONDARY}]`,
+        timeoutMs: workbenchReadyTimeoutMs,
+      }
+    )
+
     // 6a. Remove Antigravity on Machine B while keeping remoteTaskAccess enabled (live IPC, no restart):
     //     Opening the model selector refreshes the remote device catalog directly without a full workbench reload.
     //     Machine A must render the device-scoped empty state with retry instead of
@@ -748,6 +795,12 @@ export async function verifyRemoteAntigravityModelSync({
     )
     assert.equal(revokedWorkspaceRead.ok, false, 'Revoked peer must reject runtime.workspace.read')
     assert.equal(revokedWorkspaceRead.error?.code, 'remote_control_disabled')
+    await verifyRevokedPeerDirectoryAccess({
+      rpc,
+      peerRoute,
+      peerHomePath: peerProjectEvidence.peerHomePath,
+      existingProjectPath: peerProjectEvidence.existingProjectPath,
+    })
     // Live device:status broadcast from Machine B disables the composer without forcing a manual reload.
     await control.command(
       'waitFor',
