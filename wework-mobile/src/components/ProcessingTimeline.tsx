@@ -140,12 +140,18 @@ export function ProcessingTimeline({
         segment={group}
         live={live}
         position={position}
-        pendingInputKeys={pendingInputKeys}
+        pendingInputKeys={message.sessionOffset ? undefined : pendingInputKeys}
         onRequestUserInputSubmit={onRequestUserInputSubmit}
         onRequestUserInputSkip={onRequestUserInputSkip}
       />
     ),
-    [pendingInputKeys, onRequestUserInputSubmit, onRequestUserInputSkip, position]
+    [
+      message.sessionOffset,
+      pendingInputKeys,
+      onRequestUserInputSubmit,
+      onRequestUserInputSkip,
+      position,
+    ]
   )
   const messageId = message.id
   const { onSurface, onSurfaceVariant } = theme.colors

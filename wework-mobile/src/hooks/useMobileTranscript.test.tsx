@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MobileTransportError } from '@/services/mobileAbort'
 import { liveMessages, messageOrder } from '@/domain/transcriptRows'
-import { pendingMobileUserInput } from '@/domain/requestUserInput'
+import { isRequestUserInputBlock, pendingMobileUserInput } from '@/domain/requestUserInput'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
@@ -2210,6 +2210,100 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           send('response.output_text.delta', { item_id: 'reply-B', delta: 'New segment' }, 'next')
         })
         expect(liveMessages(state.messages).map(row => row.content)).toEqual(['New segment'])
+      }
+    )
+
+    it.each(['absent', 'earlier', 'delivered'])(
+      'separates matching question IDs across native segments (archived answer=%s)',
+      async archived => {
+        const question = (sessionOffset: number) => {
+          const time = 1_700_000_000_000 + sessionOffset * 500000
+          const old = !!sessionOffset
+          const item = {
+            id: 'item',
+            type: 'block' as const,
+            block: {
+              id: 'item',
+              type: 'tool' as const,
+              tool_name: 'request_user_input',
+              status: 'done' as const,
+              timestamp: time,
+              render_payload: {
+                kind: 'request_user_input',
+                itemId: 'item',
+                interactionScope: 'turn',
+                delivery: 'async',
+                questions: [
+                  { id: 'question', question: old ? 'Previous question' : 'Current question' },
+                ],
+              },
+            },
+          }
+          const reply = {
+            id: 'reply',
+            type: 'user_message' as const,
+            message: {
+              id: 'reply',
+              content: 'old answer',
+              createdAt: time + (archived === 'earlier' ? -5000 : 500),
+              role: 'user' as const,
+              questionReplies: [
+                {
+                  questionItemId: 'item',
+                  interactionScope: 'turn',
+                  questionId: 'question',
+                  answer: 'old answer',
+                },
+              ],
+            },
+          }
+          read(
+            [
+              { id: 'turn', sessionOffset, status: 'done', items: [item] },
+              ...(old && archived !== 'absent'
+                ? [{ id: 'reply', sessionOffset, status: 'done', items: [reply] }]
+                : []),
+            ],
+            old ? null : 'older'
+          )
+        }
+        const pending = () =>
+          Array.from(pendingMobileUserInput(state.readMessages(first)).values()).map(
+            input => input.questions?.[0]?.question
+          )
+        const answers = () =>
+          state.messages.flatMap(row =>
+            (row.blocks ?? []).flatMap(block =>
+              block.type === 'tool' && isRequestUserInputBlock(block)
+                ? [block.renderPayload.response?.answers.question?.answers[0]]
+                : []
+            )
+          )
+        question(0)
+        await load()
+        expect(pending()).toEqual(['Current question'])
+        question(-1)
+        await act(() => state.loadMoreMessagesBefore())
+        expect(pending()).toEqual(['Current question'])
+        const prior = archived === 'delivered' ? 'old answer' : undefined
+        expect(answers()).toEqual([prior, undefined])
+        await act(() =>
+          state.dispatchMessages({
+            type: 'user-input-response',
+            response: {
+              itemId: 'item',
+              interactionScope: 'turn',
+              answers: { question: { answers: ['new answer'] } },
+            },
+          })
+        )
+        expect(answers()).toEqual([prior, 'new answer'])
+        question(0)
+        await act(async () => {
+          await state.reloadTranscript(first, 'reconnect')
+        })
+        expect(answers()).toEqual([prior, 'new answer'])
+        expect(pending()).toEqual([])
       }
     )
 

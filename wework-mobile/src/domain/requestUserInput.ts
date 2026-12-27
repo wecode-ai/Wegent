@@ -1,5 +1,6 @@
 import { activeMessage, recordMessageActivity, unboundLocalPrompt } from './messageActivity'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
+import { runtimeTimestampToIso } from '../../../packages/chat-core/src/runtime-transcript'
 import {
   applyRequestUserInputResponseToBlock,
   hasImplementationPlanText,
@@ -30,32 +31,55 @@ export {
 }
 
 export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
-  const projected: WorkbenchMessage[] = messages.map(message => ({
-    ...message,
-    createdAt: String(message.createdAt),
-    status: message.pendingDelivery
-      ? 'pending'
-      : message.status === 'completed'
-        ? 'done'
-        : message.status,
-    blocks: message.blocks?.filter((block): block is ChatToolBlock => block.type === 'tool'),
-  }))
-  const resolved = resolveAsyncRequestUserInputAnswers(projected)
+  // Item IDs and question scopes are local to a native session. Only
+  // linked replies and question blocks participate in the shared resolver.
+  const sessions = new Map<number, { rows: WorkbenchMessage[]; indices: number[] }>()
   const users = new UserMessageIndex()
   let activeCount = 0
-  const next = messages.map((message, index) => {
+  messages.forEach((message, index) => {
     users.add(message, index)
     activeCount += activeMessage(message)
-    const toolBlocks = resolved[index]?.blocks
-    if (toolBlocks === projected[index]?.blocks) return message
-    return {
-      ...message,
-      blocks: message.blocks?.map(block => {
-        const updated = toolBlocks?.find(candidate => candidate.id === block.id)
-        return block.type === 'tool' && updated?.type === 'tool' ? updated : block
-      }),
+    if (
+      !message.questionReplies?.length &&
+      !message.blocks?.some(block => block.type === 'tool' && isRequestUserInputBlock(block))
+    )
+      return
+    const offset = message.sessionOffset ?? 0
+    let session = sessions.get(offset)
+    if (!session) {
+      session = { rows: [], indices: [] }
+      sessions.set(offset, session)
     }
+    session.indices.push(index)
+    session.rows.push({
+      ...message,
+      createdAt: runtimeTimestampToIso(message.createdAt),
+      status: message.pendingDelivery
+        ? 'pending'
+        : message.status === 'completed'
+          ? 'done'
+          : message.status,
+      blocks: message.blocks?.filter((block): block is ChatToolBlock => block.type === 'tool'),
+    })
   })
+  let next = messages
+  for (const { rows, indices } of sessions.values()) {
+    const resolved = resolveAsyncRequestUserInputAnswers(rows)
+    if (resolved === rows) continue
+    resolved.forEach((row, slot) => {
+      if (row.blocks === rows[slot]?.blocks) return
+      const index = indices[slot]!
+      const message = messages[index]!
+      let tool = 0
+      const blocks = message.blocks?.map(block => {
+        if (block.type !== 'tool') return block
+        const updated = row.blocks?.[tool++]
+        return updated?.type === 'tool' ? updated : block
+      })
+      if (next === messages) next = messages.slice()
+      next[index] = { ...message, blocks }
+    })
+  }
   recordMessageActivity(next, activeCount)
   userMessageIndices.set(next, users)
   return next
@@ -87,7 +111,7 @@ function collectPendingInput(messages: ChatMessage[]): Map<string, RequestUserIn
     const message = messages[i]!
     // A delayed receipt can belong before the visible reply. Only a known
     // later turn can close a question that has no explicit answer yet.
-    if (unboundLocalPrompt(message)) continue
+    if (message.sessionOffset || unboundLocalPrompt(message)) continue
     if (
       message.role === 'user' &&
       message.status === 'completed' &&
@@ -131,7 +155,7 @@ function updateSnapshotBlocks(
     for (const [index, block] of source.entries()) {
       const type = block.type
       const next =
-        type === 'tool'
+        type === 'tool' && !message.sessionOffset
           ? update(block)
           : updateAgent && type === 'subagent'
             ? updateAgent(block, index, source)
@@ -189,6 +213,7 @@ export function reconcileMobileSnapshot(
       if (!previousBlocks) {
         previousBlocks = new Map()
         for (const message of previous) {
+          if (message.sessionOffset) continue
           for (const prior of message.blocks ?? []) {
             if (prior.type === 'tool') previousBlocks.set(prior.id, prior)
           }

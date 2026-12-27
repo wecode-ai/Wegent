@@ -476,6 +476,14 @@ describe('ProcessingTimeline streaming ownership', () => {
       expect(input.props.active).toBe(active)
       expect(input.props.onRequestUserInputSubmit).toBe(submit)
       expect(input.props.onRequestUserInputSkip).toBe(skip)
+      if (active) {
+        await update({ ...reply, sessionOffset: -1 }, true, {
+          pendingInputKeys: new Set([requestUserInputPayloadKey(payload)!]),
+          onRequestUserInputSubmit: submit,
+          onRequestUserInputSkip: skip,
+        })
+        expect(renderer!.root.findByType('Input' as never).props.active).toBe(false)
+      }
     }
   })
 
