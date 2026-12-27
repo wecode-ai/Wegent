@@ -1944,13 +1944,7 @@ impl CodexGlobalProjectIndex {
         guard: impl FnOnce() -> Option<G>,
     ) -> Result<(), String> {
         self.update_order(guard, |payload| {
-            let order = sidebar_entry(payload, SIDEBAR_PROJECT_THREAD_ORDERS_KEY, project_key)?;
-            if order
-                .and_then(|item| item.get("threadIds"))
-                .is_some_and(|ids| !ids.is_array())
-            {
-                return Err("Invalid thread order".into());
-            }
+            validate_thread_order(payload, project_key)?;
             reorder_project_thread_payload(
                 payload,
                 project_key,
@@ -1958,6 +1952,44 @@ impl CodexGlobalProjectIndex {
                 before,
                 before.is_none(),
             );
+            Ok(())
+        })
+    }
+
+    pub(crate) fn move_project_thread<G>(
+        &self,
+        project_key: &str,
+        thread_id: &str,
+        guard: impl FnOnce() -> Option<G>,
+    ) -> Result<(), String> {
+        self.update_order(guard, |payload| {
+            validate_thread_order(payload, project_key)?;
+            sidebar_entry(payload, THREAD_PROJECT_ASSIGNMENTS_KEY, thread_id)?;
+            if payload
+                .get(PROJECTLESS_THREAD_IDS_KEY)
+                .is_some_and(|ids| !ids.is_array())
+            {
+                return Err("Invalid projectless threads".into());
+            }
+            set_thread_assignment(payload, thread_id, project_key);
+            if self.is_projectless_thread(thread_id) {
+                remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
+            }
+            // The snapshot version was verified under the writer lock.
+            if self.has_manual_thread_order(project_key)
+                && !self.is_thread_in_manual_order(project_key, thread_id)
+            {
+                if let Some(ids) = payload
+                    .get_mut(SIDEBAR_PROJECT_THREAD_ORDERS_KEY)
+                    .and_then(|orders| orders.get_mut(project_key))
+                    .and_then(|order| order.get_mut("threadIds"))
+                    .and_then(Value::as_array_mut)
+                {
+                    ids.push(json!(thread_id));
+                    return Ok(());
+                }
+            }
+            reorder_project_thread_payload(payload, project_key, thread_id, None, true);
             Ok(())
         })
     }
@@ -1985,6 +2017,17 @@ impl CodexGlobalProjectIndex {
             },
         )
     }
+}
+
+fn validate_thread_order(payload: &Map<String, Value>, project_key: &str) -> Result<(), String> {
+    let order = sidebar_entry(payload, SIDEBAR_PROJECT_THREAD_ORDERS_KEY, project_key)?;
+    if order
+        .and_then(|item| item.get("threadIds"))
+        .is_some_and(|ids| !ids.is_array())
+    {
+        return Err("Invalid thread order".into());
+    }
+    Ok(())
 }
 
 fn sidebar_entry<'a>(
@@ -2080,6 +2123,11 @@ fn assign_thread_to_project_payload(
     thread_id: &str,
     project_key: &str,
 ) {
+    set_thread_assignment(payload, thread_id, project_key);
+    remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
+}
+
+fn set_thread_assignment(payload: &mut Map<String, Value>, thread_id: &str, project_key: &str) {
     let assignments = payload
         .entry(THREAD_PROJECT_ASSIGNMENTS_KEY.to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -2093,7 +2141,6 @@ fn assign_thread_to_project_payload(
             *assignment = json!({"projectId": project_key});
         }
     }
-    remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
 }
 
 fn normalized_text_list(value: Option<&Value>) -> Vec<String> {

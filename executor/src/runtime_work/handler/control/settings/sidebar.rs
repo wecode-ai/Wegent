@@ -140,7 +140,7 @@ impl RuntimeWorkRpcHandler {
             return tokio::task::spawn_blocking(move || {
                 let index = CodexGlobalProjectIndex::load();
                 let item = handler.sidebar_task(target, &index, true)?;
-                let project = task_project(&index, item, destination, root_index)?;
+                let project = task_project(&handler, &index, item, destination, root_index)?;
                 Ok(json!({"schema":schema,"settings":{"project_id":project}}))
             })
             .await
@@ -202,12 +202,12 @@ impl RuntimeWorkRpcHandler {
 }
 
 fn task_project(
+    handler: &RuntimeWorkRpcHandler,
     index: &CodexGlobalProjectIndex,
     item: Task,
     destination: Option<String>,
     root_index: usize,
 ) -> Result<Option<String>, AppIpcError> {
-    use crate::runtime_work::codex_global_state::reorder_codex_global_project_thread;
     let workspace = item.workspace.as_deref().ok_or_else(invalid)?;
     if !std::path::Path::new(workspace).is_dir()
         || item
@@ -229,8 +229,13 @@ fn task_project(
     if item.project.as_ref() == Some(&key) || !std::path::Path::new(root).is_dir() {
         return Err(invalid());
     }
-    // Supplying an anchor here would also reassign the anchor.
-    reorder_codex_global_project_thread(&key, &item.id, None, true).map_err(save_error)?;
+    index
+        .move_project_thread(&key, &item.id, || {
+            handler
+                .store
+                .guard_thread_bindings(std::iter::once((item.local.as_str(), item.id.as_str())))
+        })
+        .map_err(save_error)?;
     let saved = CodexGlobalProjectIndex::load();
     if saved.sidebar_project_key_for_thread(&item.id) != Some(key.as_str()) {
         return Err(AppIpcError::new(

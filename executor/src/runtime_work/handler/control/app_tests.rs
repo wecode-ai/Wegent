@@ -214,6 +214,8 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             assert!(index.sort_existing_project_thread("settings-test","thread-anchor",Some("thread-moving"),||handler.store.guard_thread_bindings([("moving","thread-moving"),("anchor","thread-anchor")].into_iter())).is_err());
             assert_eq!(CodexGlobalProjectIndex::load().thread_sort_order("settings-test","thread-anchor",0),1);
             handler.store.update_task("anchor",|link|link.thread_id=Some("thread-anchor".into()));
+            assert!(index.move_project_thread("other","thread-moving",||None::<()>).is_err());
+            assert!(CodexGlobalProjectIndex::load().sidebar_project_key_for_thread("thread-moving").is_none());
             let transfer=|patch:Value| json!({"scope":"task_project","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":patch});
             for bad in [json!({"project_id":"settings-test"}),json!({"project_id":"missing"}),json!({"project_id":"other","root_index":1}),json!({"project_id":"other","before":null})] {
                 assert_eq!(handler.control_workbench_settings(&ctx,transfer(bad)).await.unwrap_err().code,"bad_request");
