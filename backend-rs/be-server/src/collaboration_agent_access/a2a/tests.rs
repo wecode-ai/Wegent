@@ -123,9 +123,9 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
          (91001,8,'KnowledgeBase','shared','default',TRUE,JSON_OBJECT(),NOW(),NOW())", ()
     ).await?;
     state.mysql.execute(
-        "INSERT INTO knowledge_documents(uuid,kind_id,attachment_id,name,file_extension,file_size,status,user_id,is_active,
+        "INSERT INTO knowledge_documents(kind_id,attachment_id,name,file_extension,file_size,status,user_id,is_active,
          index_status,index_generation,splitter_config,source_type,source_config,origin,folder_id,created_at,updated_at)
-         SELECT UUID(),91001,0,title,'txt',1,'enabled',creator,TRUE,'success',1,JSON_OBJECT(),source_kind,JSON_OBJECT(),'user',0,created,NOW()
+         SELECT 91001,0,title,'txt',1,'enabled',creator,TRUE,'success',1,JSON_OBJECT(),source_kind,JSON_OBJECT(),'user',0,created,NOW()
          FROM (SELECT 'First' AS title,8 AS creator,'text' AS source_kind,'2026-12-14 08:00:00' AS created
                UNION ALL SELECT 'Before',8,'text','2026-12-14 07:59:59'
                UNION ALL SELECT 'Next',8,'text','2026-12-21 08:00:00'
