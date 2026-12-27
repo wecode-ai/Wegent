@@ -302,9 +302,21 @@ describe('streaming assistant timeline', () => {
         id: 'draft',
         content: text,
       })
+      // A parallel command can stream or finish before the retry withdraws the note.
+      const status = text === 'First' ? 'streaming' : 'done'
+      emit('response.block.updated', {
+        block_id: 'd',
+        updates: status === 'streaming' ? { status, tool_output_delta: 'result' } : { status },
+      })
+      const pending = projectAssistantTimeline(state[0])
       emit('response.output_text.discarded', { item_ids: ['draft'] })
       const restored = projectAssistantTimeline(state[0])
-      expect(restored.blocks.at(-1)?.id).toBe('d')
+      expect(state[0].blocks!.at(-1)).toMatchObject({ id: 'd', status, toolOutput: 'result' })
+      expect(restored.blocks.at(-1)).toMatchObject({ id: 'd', status })
+      expect(restored.segments.at(-1)).toMatchObject({
+        blocks: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd', status }],
+      })
+      expect(pending.blocks.at(-1)).toMatchObject({ id: 'draft', content: text })
       expect(restored.segments.at(-2)).toMatchObject({ content: correction })
       expect(visible.segments.at(-1)).toMatchObject({ content: text })
       expect(reads).toBe(0)

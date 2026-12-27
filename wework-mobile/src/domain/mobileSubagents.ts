@@ -611,51 +611,46 @@ function retainLayout(
   const index = layout(previous)
   const block = next[changed]!
   const prior = previous[changed]!
-  const prefix = beforeNote.get(previous)
-  if (prefix && changed === next.length - 1 && block.type === 'text') beforeNote.set(next, prefix)
   const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(prior))
   const visible = roots.get(previous)
+  const length = visible?.length ?? next.length
   const position = index.visible?.get(block.id)
   const visibleChanged =
     toolEdit !== 'output' && block.type !== 'subagent' && (!index.visible || position !== undefined)
-  const edit =
-    toolEdit === 'tool' || block.type === 'text' || block.type === 'thinking'
-      ? { position: position ?? changed, length: visible?.length ?? next.length }
-      : undefined
-  layouts.set(
-    next,
-    delta || visibleChanged
-      ? {
-          ...index,
-          thinkingPositions:
-            visibleChanged && block.type === 'thinking'
-              ? updatePreviewPosition(index.thinkingPositions, changed, block.content)
-              : index.thinkingPositions,
-          parent:
-            visibleChanged && block.type !== 'thinking'
-              ? nextTimelineContent(index.parent, block, edit)
-              : index.parent,
-          thinking: visibleChanged
-            ? nextTimelineContent(index.thinking, block, edit)
-            : index.thinking,
-          images:
-            visibleChanged &&
-            toolEdit === 'tool' &&
-            block.type === 'tool' &&
-            block.toolName === 'image_generation' &&
-            prior.type === 'tool' &&
-            prior.renderPayload !== block.renderPayload
-              ? nextTimelineContent(index.images, block, edit)
-              : index.images,
-          collapseBlockers: index.collapseBlockers + delta,
-        }
-      : index
-  )
+  function revise(base: BlockLayout, length: number) {
+    const collapseBlockers = base.collapseBlockers + delta
+    if (!visibleChanged) return delta ? { ...base, collapseBlockers } : base
+    const edit =
+      toolEdit === 'tool' || block.type === 'text' || block.type === 'thinking'
+        ? { position: position ?? changed, length }
+        : undefined
+    const imageChanged =
+      toolEdit === 'tool' &&
+      block.type === 'tool' &&
+      block.toolName === 'image_generation' &&
+      prior.type === 'tool' &&
+      prior.renderPayload !== block.renderPayload
+    return {
+      ...base,
+      collapseBlockers,
+      thinkingPositions:
+        block.type === 'thinking'
+          ? updatePreviewPosition(base.thinkingPositions, changed, block.content)
+          : base.thinkingPositions,
+      parent:
+        block.type === 'thinking' ? base.parent : nextTimelineContent(base.parent, block, edit),
+      thinking: nextTimelineContent(base.thinking, block, edit),
+      images: imageChanged ? nextTimelineContent(base.images, block, edit) : base.images,
+    }
+  }
+  layouts.set(next, revise(index, length))
+  // The same parallel command is visible with or without the trailing note.
+  const prefix = beforeNote.get(previous)
+  if (prefix)
+    beforeNote.set(next, changed === next.length - 1 ? prefix : revise(prefix, length - 1))
   if (!visible) return
   if (visible === previous) roots.set(next, next)
-  else {
-    roots.set(next, position === undefined ? visible : editBlock(visible, position, block))
-  }
+  else roots.set(next, position === undefined ? visible : editBlock(visible, position, block))
 }
 
 interface SubagentDetail {
