@@ -1,4 +1,4 @@
-import type { CustomMcpConfig, CustomMcpService } from '@/providers'
+import type { CustomMcpConfig, CustomMcpService } from '../../../../src/providers/mcpContracts'
 
 export const transportFields = {
   stdio: ['command', 'args', 'env', 'env_vars', 'cwd'],
@@ -42,6 +42,14 @@ export interface McpRow {
 
 const invalidVariable = (name: string) => !name || name.includes('=') || name.includes('\0')
 
+function canParseUrl(value: string) {
+  try {
+    return Boolean(new URL(value).hostname)
+  } catch {
+    return false
+  }
+}
+
 function validate(row: McpRow): McpFormIssue | undefined {
   const { id: field, group, key, value } = row
   if (group === 'args' || (!key && !value)) return
@@ -57,7 +65,11 @@ function validate(row: McpRow): McpFormIssue | undefined {
 
 // A draft owns one transport. Index edited keys as they change so typing never
 // serializes the form or reads the other transport's credentials.
-export function createMcpDraft(transport: McpTransport, original: CustomMcpConfig = {}) {
+export function createMcpDraft(
+  transport: McpTransport,
+  original: CustomMcpConfig = {},
+  options: { emptyRows?: boolean } = {}
+) {
   const http = transport === 'http'
   const initial = {
     command: original.command ?? '',
@@ -113,7 +125,10 @@ export function createMcpDraft(transport: McpTransport, original: CustomMcpConfi
     } else if (values) {
       for (const [key, value] of Object.entries(values)) add(group, key, value)
     }
-    if (!rows.has(group)) add(group)
+    if (!rows.has(group)) {
+      if (options.emptyRows === false) rows.set(group, new Map())
+      else add(group)
+    }
   }
 
   function editRow(row: McpRow, part: 'key' | 'value', input: string) {
@@ -151,7 +166,7 @@ export function createMcpDraft(transport: McpTransport, original: CustomMcpConfi
       else issues.delete(field)
     }
     if (field === 'url') {
-      if (next && (!/^https?:\/\//i.test(next) || !URL.canParse(next)))
+      if (next && (!/^https?:\/\//i.test(next) || !canParseUrl(next)))
         issues.set(field, { field, code: 'invalid_url' })
       else issues.delete(field)
     }

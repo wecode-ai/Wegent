@@ -49,6 +49,7 @@ import { beginMobileDiagnostic } from '@/services/mobileDiagnostics'
 import { OutputCopyContext, type RecordOutputCopy } from '@/telemetry/outputCopyContext'
 import { mobileTelemetry } from '@/telemetry/mobileTelemetry'
 import { parseMobileScreen } from '@/telemetry/events'
+import { PhoneToolsScreen } from './src/components/PhoneToolsScreen'
 import { mobileStartupElapsedMs } from '@/telemetry/startup'
 import { useMobileTelemetryRuntime } from '@/telemetry/useMobileTelemetry'
 import { useMobileTaskTelemetry } from '@/telemetry/useMobileTaskTelemetry'
@@ -62,6 +63,7 @@ type RuntimeStackParamList = {
   modelPicker: undefined
   settings: undefined
   localExecution: undefined
+  localTools: { section: 'skills' | 'environment' | 'mcp' }
   localModels: undefined
   provider: { providerId: string }
   providerEditor: { providerId?: string } | undefined
@@ -508,7 +510,10 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                   auth={auth}
                   status={local.status}
                   localError={local.error}
+                  devices={runtime.devices}
+                  cloudConnected={runtime.cloudConnected}
                   onClose={navigation.goBack}
+                  onLocalSettings={section => navigation.navigate('localTools', { section })}
                   onModels={() => navigation.navigate('localModels')}
                   onExecution={() => navigation.navigate('localExecution')}
                   onBackend={() => navigation.navigate('backendLogin')}
@@ -516,12 +521,27 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                 />
               )}
             </RuntimeStack.Screen>
+            <RuntimeStack.Screen name="localTools">
+              {({ navigation, route }) => {
+                return (
+                  <PhoneToolsScreen
+                    section={route.params.section}
+                    runtime={local.runtime}
+                    status={local.status}
+                    onBack={navigation.goBack}
+                    onExecution={() => navigation.navigate('localExecution')}
+                  />
+                )
+              }}
+            </RuntimeStack.Screen>
             <RuntimeStack.Screen name="localModels">
               {({ navigation }) => (
                 <PhoneModelsScreen
                   runtime={local.runtime}
                   status={local.status}
                   onBack={navigation.goBack}
+                  onChanged={refreshLocal}
+                  onConnection={providerId => navigation.navigate('providerEditor', { providerId })}
                   onAdd={() => navigation.navigate('providerEditor')}
                   onEdit={id => navigation.navigate('provider', { providerId: id })}
                   onAddStandalone={() => navigation.navigate('standaloneModelEditor')}
@@ -598,6 +618,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
             <RuntimeStack.Screen name="codexAccount">
               {({ navigation }) => (
                 <CodexAccountScreen
+                  onExecution={() => navigation.navigate('localExecution')}
                   runtime={local.runtime}
                   status={local.status}
                   error={local.error}

@@ -10,7 +10,7 @@ import {
 } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
-interface Props {
+interface SwipeProps {
   open: boolean
   disabled: boolean
   selected?: boolean
@@ -18,15 +18,47 @@ interface Props {
   onClose: () => void
   onSwipeStart: () => void
   onPress: () => void
-  onArchive: () => void
   testID: string
   children: (onPress: () => void) => ReactElement
 }
 
-export function SwipeArchiveRow(props: Props) {
+export function SwipeArchiveRow({ onArchive, ...props }: SwipeProps & { onArchive: () => void }) {
+  const theme = useTheme()
+  return (
+    <SwipeActionRow
+      {...props}
+      width={88}
+      actions={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="归档"
+          disabled={props.disabled || !props.open}
+          accessibilityState={{ disabled: props.disabled || !props.open }}
+          onPress={() => {
+            if (!props.disabled && props.open) {
+              props.onClose()
+              onArchive()
+            }
+          }}
+          style={[styles.archive, { backgroundColor: theme.colors.error }]}
+          testID={props.testID + '-archive'}
+        >
+          <Ionicons name="archive-outline" size={20} color={theme.colors.onError} />
+          <Text variant="labelLarge" style={{ color: theme.colors.onError }}>
+            归档
+          </Text>
+        </Pressable>
+      }
+    />
+  )
+}
+
+export function SwipeActionRow(
+  props: SwipeProps & { actions: ReactElement; width: number; background?: string }
+) {
   const theme = useTheme()
   const { fontScale } = useWindowDimensions()
-  const width = Math.ceil(88 * Math.max(1, fontScale))
+  const width = Math.ceil(props.width * Math.max(1, fontScale))
   const offset = useRef(new Animated.Value(0)).current
   const start = useRef(0)
   useEffect(() => {
@@ -84,30 +116,14 @@ export function SwipeArchiveRow(props: Props) {
         importantForAccessibility={props.open ? 'auto' : 'no-hide-descendants'}
         pointerEvents={props.open ? 'auto' : 'none'}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="归档"
-          disabled={props.disabled || !props.open}
-          accessibilityState={{ disabled: props.disabled || !props.open }}
-          onPress={() => {
-            if (!props.disabled && props.open) {
-              props.onClose()
-              props.onArchive()
-            }
-          }}
-          style={[styles.archive, { backgroundColor: theme.colors.error }]}
-          testID={`${props.testID}-archive`}
-        >
-          <Ionicons name="archive-outline" size={20} color={theme.colors.onError} />
-          <Text variant="labelLarge" style={{ color: theme.colors.onError }}>
-            归档
-          </Text>
-        </Pressable>
+        {props.actions}
       </View>
       <Animated.View
         style={{
           transform: [{ translateX: offset }],
-          backgroundColor: props.selected ? theme.colors.surfaceVariant : theme.colors.background,
+          backgroundColor:
+            props.background ??
+            (props.selected ? theme.colors.surfaceVariant : theme.colors.background),
         }}
       >
         {props.children(() => {
