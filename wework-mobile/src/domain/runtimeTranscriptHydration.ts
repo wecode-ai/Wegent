@@ -7,8 +7,10 @@ import {
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
 import {
+  isActiveStatus,
   normalizeBlockStatus,
   isTerminalBlockStatus,
+  sameNativeSubagent,
   validChildToolSnapshot,
 } from './mobileProcessingBlocks'
 import { blockUpdates, chatReducer, type ChatAction } from './chatReducer'
@@ -268,7 +270,7 @@ export function hydrateRuntimeTranscript(
   recordPageOpenings(turnClients, transcript, superseded, 'latest')
   const pendingDiscards = new Map<string, RetryItems>()
   const replay: ScopedAction[] = []
-  const childStarts = new Map<string, ChildStart>()
+  const childrenInFlight = { pending: new Map<string, ChildStart>(), previous, messages }
   let openingClient: string | undefined
   for (const action of buffered) {
     // Only stream events carry a thread or turn we can match to the new history.
@@ -307,7 +309,7 @@ export function hydrateRuntimeTranscript(
       (!options.changedThread || threadId) &&
       (name === 'response.block.created' || name === 'response.block.updated')
     )
-      pairChildResults(childStarts, slot, messages, data, subtaskId, threadId ?? currentThread)
+      pairChildResults(childrenInFlight, slot, data, subtaskId, threadId ?? currentThread)
   }
   for (const { action, subtaskId, threadId } of replay) {
     if (action.type === 'stream') {
@@ -704,14 +706,20 @@ interface ChildStart {
   slot: ScopedAction
   block: Record<string, unknown>
   output?: string[]
+  snapshotOutput?: unknown
+}
+
+interface ChildReplay {
+  pending: Map<string, ChildStart>
+  previous: ChatMessage[]
+  messages: ChatMessage[]
 }
 
 // History can show an ended agent before its children. Fold each verified
 // result into its creation slot since siblings can finish out of order.
 function pairChildResults(
-  pending: Map<string, ChildStart>,
+  replay: ChildReplay,
   slot: ScopedAction,
-  messages: ChatMessage[],
   data: Record<string, unknown>,
   turn: string,
   thread?: string | null
@@ -720,6 +728,7 @@ function pairChildResults(
     return
   const updates = recordField(data, 'updates')
   if (updates.parentToolUseId != null || updates.parent_tool_use_id != null) return
+  const { pending, messages } = replay
   if (slot.action.event.name === 'response.block.created') {
     const block = recordField(data, 'block')
     const id = idField(block, 'id')
@@ -746,11 +755,25 @@ function pairChildResults(
     if (!pending.has(key)) pending.set(key, { slot, block })
     return
   }
-  if (!pending.size) return
+  const delta = updates.toolOutputDelta ?? updates.tool_output_delta
+  const output = data.block == null && updates.status === 'streaming' && typeof delta === 'string'
+  if (!pending.size && !output) return
   const id = idField(data, 'blockId') ?? idField(data, 'block_id')
   if (!id) return
   const key = JSON.stringify([thread, turn, id])
-  const start = pending.get(key)
+  let start = pending.get(key)
+  if (output) {
+    if (!start) {
+      start = openChildTool(replay, slot, turn, id)
+      if (!start) return
+      pending.set(key, start)
+    }
+    if (start.block.type === 'tool') {
+      start.output ??= []
+      start.output.push(delta)
+    }
+    return
+  }
   if (!start || start.slot.action.type !== 'stream') return
   if (start.block.type === 'tool') {
     const final = childToolResult(start, slot.action, data, updates)
@@ -769,6 +792,40 @@ function pairChildResults(
   pending.delete(key)
 }
 
+// A call may already be streaming when the read starts. Its earlier output
+// is the base for deltas, even if the incoming page includes some of them.
+function openChildTool(
+  { messages, previous }: ChildReplay,
+  slot: ScopedAction,
+  turn: string,
+  id: string
+): ChildStart | undefined {
+  const current = nativeSubagentTarget(messages, turn, id)
+  if (
+    current?.agent.status !== 'done' ||
+    current.block?.type !== 'tool' ||
+    !isActiveStatus(current.block.status)
+  )
+    return
+  const prior = nativeSubagentTarget(previous, turn, id)
+  if (
+    !prior ||
+    !sameNativeSubagent(prior.agent, current.agent) ||
+    !isActiveStatus(prior.agent.status) ||
+    prior.block?.type !== 'tool' ||
+    !isActiveStatus(prior.block.status) ||
+    prior.block.toolName !== current.block.toolName ||
+    prior.block.parentToolUseId !== current.agent.id
+  )
+    return
+  const { type, toolName, parentToolUseId, toolOutput } = prior.block
+  return {
+    slot,
+    block: { id, type, toolName, parentToolUseId, toolOutput },
+    snapshotOutput: current.block.toolOutput,
+  }
+}
+
 // A terminal tool snapshot omits output the executor already streamed.
 function childToolResult(
   start: ChildStart,
@@ -776,14 +833,7 @@ function childToolResult(
   data: Record<string, unknown>,
   updates: Record<string, unknown>
 ) {
-  if (data.block == null) {
-    const delta = updates.toolOutputDelta ?? updates.tool_output_delta
-    if (updates.status === 'streaming' && typeof delta === 'string') {
-      start.output ??= []
-      start.output.push(delta)
-    }
-    return
-  }
+  if (data.block == null) return
   const { block, output } = start
   const inline = recordField(data, 'block')
   const status = normalizeBlockStatus(
@@ -807,6 +857,8 @@ function childToolResult(
   )
     return action
   const toolOutput = String(block.toolOutput ?? block.tool_output ?? '') + output.join('')
+  if (start.snapshotOutput != null && !toolOutput.startsWith(String(start.snapshotOutput)))
+    return action
   const { name, payload } = action.event
   return {
     type: 'stream',

@@ -1688,28 +1688,40 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         type: 'tool',
         tool_name: 'bash',
       }
+      const existing = { ...command, id: 'earlier', tool_use_id: 'earlier' }
+      const output = (block_id: string, tool_output_delta: string) =>
+        dispatch('response.block.updated', {
+          block_id,
+          updates: { status: 'streaming', tool_output_delta },
+        })
+      const complete = (block: typeof command) =>
+        dispatch('response.block.updated', {
+          block_id: block.id,
+          block: { ...block, status: 'done' },
+          updates: { status: 'done' },
+        })
       const result = [
+        { id: existing.id, type: 'tool', status: 'done', toolOutput: 'Initial Final' },
         { id: thought, type: 'thinking', status: 'done', content: 'Plan' },
         { id: command.id, type: 'tool', status: 'done', toolOutput: 'Read files' },
         { id: child.id, type: 'text', status: 'done', content: 'Read files' },
       ]
+      await act(() => {
+        dispatch('response.block.created', { block: { ...existing, status: 'pending' } })
+        output(existing.id, 'Initial ')
+      })
       await act(async () => {
         const read = state.reloadTranscript(first, 'reconnect')
         create(thought, 'thinking')
         dispatch('response.block.created', { block: { ...command, status: 'pending' } })
-        for (const tool_output_delta of ['Read', ' files'])
-          dispatch('response.block.updated', {
-            block_id: command.id,
-            updates: { status: 'streaming', tool_output_delta },
-          })
+        output(command.id, 'Read')
+        output(existing.id, 'Final')
+        output(command.id, ' files')
         create(child.id)
         finish(child.id, 'Read files')
         finish(child.id, 'Stale')
-        dispatch('response.block.updated', {
-          block_id: command.id,
-          block: { ...command, status: 'done' },
-          updates: { status: 'done' },
-        })
+        complete(command)
+        complete(existing)
         finish(thought, 'Plan')
         expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject(result)
         create(pending)
