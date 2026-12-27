@@ -60,7 +60,8 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             let _sidebar_home = EnvGuard::set("CODEX_HOME", root.path().to_str().unwrap());
             let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
             let _claude_home = EnvGuard::set("WEGENT_CLAUDE_HOME", root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
+            let (event_tx, _) = tokio::sync::broadcast::channel(8);
+            let handler = RuntimeWorkRpcHandler::with_event_sender(DEVICE, "/bin/false", event_tx.clone());
             seed(&handler, "caller");
             let mut target = seed(&handler, "candidate");
             target.thread_id = None;
@@ -194,6 +195,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             for (task,key) in [("moving","settings-test"),("anchor","settings-test"),("foreign","other")] {
                 let mut link=seed(&handler,task);
                 link.runtime_project_key=Some(key.into());
+                link.workspace_path=root.path().to_string_lossy().into_owned();
                 handler.store.upsert_task(link);
             }
             let order=|anchor:&str| json!({"scope":"task_sidebar","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":{"before":workbench_control::conversation_id(DEVICE,anchor)}});
@@ -213,6 +215,32 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             assert!(index.sort_existing_project_thread("settings-test","thread-anchor",Some("thread-moving"),||handler.store.guard_thread_bindings([("moving","thread-moving"),("anchor","thread-anchor")].into_iter())).is_err());
             assert_eq!(CodexGlobalProjectIndex::load().thread_sort_order("settings-test","thread-anchor",0),1);
             handler.store.update_task("anchor",|link|link.thread_id=Some("thread-anchor".into()));
+            assert!(index.move_project_thread("other","thread-moving",||None::<()>).is_err());
+            assert!(CodexGlobalProjectIndex::load().sidebar_project_key_for_thread("thread-moving").is_none());
+            let transfer=|patch:Value| json!({"scope":"task_project","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":patch});
+            for bad in [json!({"project_id":"settings-test"}),json!({"project_id":"missing"}),json!({"project_id":"other","root_index":1}),json!({"project_id":"other","before":null})] {
+                assert_eq!(handler.control_workbench_settings(&ctx,transfer(bad)).await.unwrap_err().code,"bad_request");
+            }
+            let mut events=event_tx.subscribe();
+            handler.store.update_task("moving",|link|link.workspace_path=root.path().join("deleted").display().to_string());
+            let assignment=tool(&runtime,&context,"get_workbench_settings",json!({"scope":"task_project","target":workbench_control::conversation_id(DEVICE,"moving")})).await;
+            assert_eq!(assignment["settings"]["project_id"],"settings-test");
+            assert_eq!(handler.control_workbench_settings(&ctx,transfer(json!({"project_id":"other"}))).await.unwrap_err().code,"bad_request");
+            assert!(events.is_empty());
+            handler.store.update_task("moving",|link|link.workspace_path=root.path().display().to_string());
+            let changed=tool(&runtime,&context,"update_workbench_settings",transfer(json!({"project_id":"other"}))).await;
+            assert_eq!(changed["settings"]["project_id"],"other");
+            let event=events.try_recv().unwrap();
+            assert_eq!(event["event"],"runtime.work.changed");
+            assert_eq!(event["payload"]["deviceId"],DEVICE);
+            assert_eq!(event["payload"]["taskId"],"moving");
+            let index=CodexGlobalProjectIndex::load();
+            assert_eq!(index.sidebar_project_key_for_thread("thread-moving"),Some("other"));
+            assert!(index.sidebar_project_key_for_thread("thread-anchor").is_none());
+            assert!(index.sidebar_project_key_for_thread("thread-foreign").is_none());
+            let returned=tool(&runtime,&context,"update_workbench_settings",transfer(json!({"project_id":"settings-test"}))).await;
+            assert_eq!(returned["settings"]["project_id"],"settings-test");
+            let index=CodexGlobalProjectIndex::load();
             use crate::runtime_work::codex_global_state as sidebar;
             sidebar::reorder_codex_global_project_thread("other","thread-anchor",None,true).unwrap();
             assert!(index.sort_existing_project_thread("settings-test","thread-moving",Some("thread-anchor"),||Some(())).is_err());

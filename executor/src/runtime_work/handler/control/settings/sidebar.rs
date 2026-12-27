@@ -12,6 +12,7 @@ struct Task {
     local: String,
     id: String,
     project: Option<String>,
+    workspace: Option<String>,
 }
 
 struct Address {
@@ -60,6 +61,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         address: Address,
         index: &CodexGlobalProjectIndex,
+        moving: bool,
     ) -> Result<Task, AppIpcError> {
         let (mut task, path) =
             self.read_control_target(&json!({"conversation_id":address.key}), |link| {
@@ -74,6 +76,11 @@ impl RuntimeWorkRpcHandler {
                     local: link.local_task_id.clone(),
                     id: thread.unwrap_or(&link.local_task_id).to_owned(),
                     project: None,
+                    workspace: thread
+                        .filter(|_| {
+                            moving && crate::runtime_work::util::is_codex_runtime(&link.runtime)
+                        })
+                        .map(|_| link.workspace_path.clone()),
                 };
                 let Some(id) = thread.filter(|id| {
                     crate::runtime_work::util::is_codex_runtime(&link.runtime)
@@ -111,6 +118,34 @@ impl RuntimeWorkRpcHandler {
         key: String,
         patch: Option<&Value>,
     ) -> Result<Value, AppIpcError> {
+        if scope == "task_project" {
+            let schema = json!({"project_id":{"type":"string","minLength":1,"maxLength":256,"description":"Explicitly move this conversation to another project on its device. Does not change the working directory."},"root_index":{"type":"integer","minimum":0,"description":"Optional zero-based index into project_management roots for availability verification. Defaults to the first root."}});
+            validate_patch(&schema, patch)?;
+            let root_index =
+                usize::try_from(patch.and_then(|p| p["root_index"].as_u64()).unwrap_or(0))
+                    .map_err(|_| invalid())?;
+            let destination = patch
+                .map(|p| {
+                    p["project_id"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(invalid)
+                })
+                .transpose()?;
+            let target = self
+                .authorize_sidebar_task(context, key, patch.is_some())
+                .await?;
+            self.validate_control_origin(context, true)?;
+            let handler = self.clone();
+            return tokio::task::spawn_blocking(move || {
+                let index = CodexGlobalProjectIndex::load();
+                let item = handler.sidebar_task(target, &index, true)?;
+                let project = task_project(&handler, &index, item, destination, root_index)?;
+                Ok(json!({"schema":schema,"settings":{"project_id":project}}))
+            })
+            .await
+            .map_err(|_| AppIpcError::new("settings_unavailable", "Sidebar unavailable"))?;
+        }
         let task = scope == "task_sidebar";
         let mut schema = json!({"pinned":{"type":"boolean"},"before":{"type":["string","null"],"minLength":1,"maxLength":256,"description":if task {"Conversation ID in this project, or null for the end. Does not move tasks between projects."}else{"Project ID in the same pin group, or null for the end."}}});
         if !task {
@@ -143,9 +178,9 @@ impl RuntimeWorkRpcHandler {
             let handler = self.clone();
             tokio::task::spawn_blocking(move || {
                 let index = CodexGlobalProjectIndex::load();
-                let item = handler.sidebar_task(target, &index)?;
+                let item = handler.sidebar_task(target, &index, false)?;
                 let anchor = anchor
-                    .map(|a| handler.sidebar_task(a, &index))
+                    .map(|a| handler.sidebar_task(a, &index, false))
                     .transpose()?;
                 task_settings(&handler, &index, item, pin, before.is_some(), anchor)
             })
@@ -164,6 +199,54 @@ impl RuntimeWorkRpcHandler {
         }
         Ok(json!({"schema":schema,"settings":settings}))
     }
+}
+
+fn task_project(
+    handler: &RuntimeWorkRpcHandler,
+    index: &CodexGlobalProjectIndex,
+    item: Task,
+    destination: Option<String>,
+    root_index: usize,
+) -> Result<Option<String>, AppIpcError> {
+    let workspace = item.workspace.as_deref().ok_or_else(invalid)?;
+    if item
+        .project
+        .as_deref()
+        .and_then(|key| index.project_for_key(key))
+        .is_some_and(|p| p.remote_host_id.is_some())
+    {
+        return Err(invalid());
+    }
+    let Some(key) = destination else {
+        return Ok(item.project);
+    };
+    if !std::path::Path::new(workspace).is_dir() {
+        return Err(invalid());
+    }
+    let project = index
+        .project_for_key(&key)
+        .filter(|p| p.key == key && p.remote_host_id.is_none())
+        .ok_or_else(invalid)?;
+    let root = project.roots.get(root_index).ok_or_else(invalid)?;
+    if item.project.as_ref() == Some(&key) || !std::path::Path::new(root).is_dir() {
+        return Err(invalid());
+    }
+    index
+        .move_project_thread(&key, &item.id, || {
+            handler
+                .store
+                .guard_thread_bindings(std::iter::once((item.local.as_str(), item.id.as_str())))
+        })
+        .map_err(save_error)?;
+    let saved = CodexGlobalProjectIndex::load();
+    if saved.sidebar_project_key_for_thread(&item.id) != Some(key.as_str()) {
+        return Err(AppIpcError::new(
+            "codex_global_state_error",
+            "Could not verify task project",
+        ));
+    }
+    emit_runtime_work_changed(&handler.event_tx, &handler.device_id, &item.local);
+    Ok(Some(key))
 }
 
 fn task_settings(
