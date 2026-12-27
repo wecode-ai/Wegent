@@ -16,7 +16,9 @@ import {
   type RefObject,
 } from 'react'
 import {
+  FlatList,
   type GestureResponderEvent,
+  Image,
   Keyboard,
   Platform,
   Pressable,
@@ -27,6 +29,11 @@ import {
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { SharedValue } from 'react-native-reanimated'
 
+import {
+  isImageAttachment,
+  isTextAttachment,
+} from '../../../packages/collaboration/src/issue-detail/attachmentPresentation'
+import { pickedImageUri } from '@/domain/composerAttachment'
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
 import { buildThinkingPreview, fileChangeLabel } from '@/domain/messagePresentation'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
@@ -386,23 +393,35 @@ const Message = memo(
     const recordOutputCopy = useContext(OutputCopyContext)
 
     if (message.role === 'user') {
+      const attachmentsOnly = !message.content && !!message.attachments?.length
+      const manageMessage = (event: GestureResponderEvent) => onLongPress(message, event)
       return (
-        <View style={styles.userRow}>
-          <Pressable
-            accessibilityHint={message.runtimeGuidance ? '长按管理引导' : '长按可复制消息'}
-            delayLongPress={350}
-            onLongPress={event => onLongPress(message, event)}
-            onPress={Keyboard.dismiss}
-            style={({ pressed }) => [
-              styles.userBubble,
-              { backgroundColor: theme.colors.surfaceVariant },
-              pressed && styles.messagePressed,
-            ]}
-            testID={`message-${message.id}`}
-          >
-            <Text variant="bodyLarge">{message.content}</Text>
-          </Pressable>
-          <MessageAttachments fromUser messageId={message.id} attachments={message.attachments} />
+        <View
+          style={[styles.userRow, attachmentsOnly && styles.attachmentsOnly]}
+          testID={attachmentsOnly ? `message-${message.id}` : undefined}
+        >
+          {!attachmentsOnly && (
+            <Pressable
+              accessibilityHint={message.runtimeGuidance ? '长按管理引导' : '长按可复制消息'}
+              delayLongPress={350}
+              onLongPress={manageMessage}
+              onPress={Keyboard.dismiss}
+              style={({ pressed }) => [
+                styles.userBubble,
+                { backgroundColor: theme.colors.surfaceVariant },
+                pressed && styles.messagePressed,
+              ]}
+              testID={`message-${message.id}`}
+            >
+              <Text variant="bodyLarge">{message.content}</Text>
+            </Pressable>
+          )}
+          <MessageAttachments
+            fromUser
+            messageId={message.id}
+            attachments={message.attachments}
+            onLongPress={attachmentsOnly && message.runtimeGuidance ? manageMessage : undefined}
+          />
         </View>
       )
     }
@@ -457,46 +476,109 @@ const Message = memo(
     [...previous.pendingInputKeys].every(key => next.pendingInputKeys.has(key))
 )
 
+const attachmentSize = 48
+const attachmentGap = 6
+const attachmentStep = attachmentSize + attachmentGap
+
 function MessageAttachments({
   fromUser,
   messageId,
   attachments,
+  onLongPress,
 }: {
   messageId: string
   fromUser?: boolean
   attachments?: Attachment[]
+  onLongPress?: (event: GestureResponderEvent) => void
+}) {
+  if (!attachments?.length) return null
+  const tile = (attachment: Attachment, index: number) => (
+    <AttachmentTile
+      attachment={attachment}
+      messageId={messageId}
+      last={index === attachments.length - 1}
+      onLongPress={onLongPress}
+    />
+  )
+  return (
+    <View style={[styles.attachments, !fromUser && styles.assistantAttachments]}>
+      {attachments.length === 1 ? (
+        tile(attachments[0], 0)
+      ) : (
+        // Fill the space under the bubble without contributing to its intrinsic width.
+        <FlatList
+          horizontal
+          alwaysBounceHorizontal={false}
+          style={StyleSheet.absoluteFill}
+          contentContainerStyle={fromUser && styles.userAttachments}
+          data={attachments}
+          keyExtractor={item => `${item.id}:${item.filename}`}
+          getItemLayout={(_, index) => ({
+            length: index === attachments.length - 1 ? attachmentSize : attachmentStep,
+            offset: attachmentStep * index,
+            index,
+          })}
+          initialNumToRender={6}
+          windowSize={3}
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          renderItem={({ item, index }) => tile(item, index)}
+          testID={`message-attachments-${messageId}`}
+        />
+      )}
+    </View>
+  )
+}
+
+function AttachmentTile({
+  attachment,
+  messageId,
+  last,
+  onLongPress,
+}: {
+  attachment: Attachment
+  messageId: string
+  last: boolean
+  onLongPress?: (event: GestureResponderEvent) => void
 }) {
   const preview = useMobileFilePreview()
-  const theme = useTheme()
-  if (!attachments?.length) return null
+  const { colors } = useTheme()
+  const uri = pickedImageUri(attachment)
+  const [failedUri, setFailedUri] = useState<string>()
+  const icon = isImageAttachment(attachment)
+    ? 'image-outline'
+    : isTextAttachment(attachment)
+      ? 'document-text-outline'
+      : 'document-outline'
   return (
-    <View style={[styles.attachments, fromUser && styles.userAttachments]}>
-      {attachments.map(attachment => (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`预览 ${attachment.filename}`}
-          disabled={!preview}
-          key={`${attachment.id}:${attachment.filename}`}
-          onPress={() => preview?.openAttachment(attachment)}
-          style={[styles.attachment, { backgroundColor: theme.colors.surfaceVariant }]}
-          testID={`message-attachment-${messageId}-${attachment.id}`}
-        >
-          <Ionicons
-            color={theme.colors.onSurfaceVariant}
-            name={attachment.mime_type.startsWith('image/') ? 'image-outline' : 'document-outline'}
-            size={20}
-          />
-          <Text
-            numberOfLines={1}
-            ellipsizeMode="middle"
-            variant="bodyMedium"
-            style={{ flexShrink: 1 }}
-          >
-            {attachment.filename}
-          </Text>
-        </Pressable>
-      ))}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`预览 ${attachment.filename}`}
+      accessibilityHint={onLongPress ? '长按管理引导' : undefined}
+      delayLongPress={350}
+      disabled={!preview && !onLongPress}
+      onLongPress={onLongPress}
+      onPress={() => preview?.openAttachment(attachment)}
+      style={({ pressed }) => [
+        styles.attachment,
+        !last && styles.attachmentSpacing,
+        { backgroundColor: colors.surfaceVariant },
+        pressed && styles.messagePressed,
+      ]}
+      testID={`message-attachment-${messageId}-${attachment.id}`}
+    >
+      {uri && uri !== failedUri ? (
+        <Image
+          source={{ uri }}
+          resizeMode="cover"
+          resizeMethod="resize"
+          style={StyleSheet.absoluteFill}
+          onError={() => setFailedUri(uri)}
+        />
+      ) : (
+        <Ionicons color={colors.onSurfaceVariant} name={icon} size={22} />
+      )}
+    </Pressable>
   )
 }
 
@@ -614,21 +696,26 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   muted: { opacity: 0.52, textAlign: 'center' },
-  userRow: { alignItems: 'flex-end' },
-  attachments: { gap: 6, paddingTop: 8, maxWidth: '100%', alignItems: 'flex-start' },
-  userAttachments: { maxWidth: '76%', alignItems: 'flex-end' },
+  userRow: { alignSelf: 'flex-end', maxWidth: '76%', gap: 8 },
+  attachmentsOnly: { width: '100%' },
+  attachments: {
+    height: attachmentSize,
+    minWidth: attachmentSize,
+    alignItems: 'flex-end',
+    overflow: 'hidden',
+  },
+  assistantAttachments: { marginTop: 8, alignItems: 'flex-start' },
+  userAttachments: { flexGrow: 1, justifyContent: 'flex-end' },
+  attachmentSpacing: { marginEnd: attachmentGap },
   attachment: {
-    maxWidth: '100%',
-    minHeight: 44,
-    flexDirection: 'row',
+    width: attachmentSize,
+    height: attachmentSize,
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    justifyContent: 'center',
     borderRadius: 14,
+    overflow: 'hidden',
   },
   userBubble: {
-    maxWidth: '76%',
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderRadius: 20,
