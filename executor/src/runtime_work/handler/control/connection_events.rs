@@ -380,6 +380,9 @@ impl RuntimeWorkRpcHandler {
                 self.remove_queued_event_turn(task, operation).await?;
                 return Ok(());
             }
+            if record["status"] == "cancelled" && record["ci_queue_cleaned"] == operation {
+                return Ok(());
+            }
             self.remove_queued_ci_command(task, operation, record)
                 .await?;
             // Only acknowledge the cancelled command whose cleanup succeeded.
@@ -623,7 +626,9 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 state["operations"][id] = persisted;
-                Ok(delta)
+                // Full projection may read all sibling waits. Defer it until
+                // admission is unlocked, keeping the per-task projection lock.
+                Ok(delta.or_else(|| queued_cancel.is_some().then_some(TaskProjection::Reload)))
             },
             event_store::Scope::TaskProjection(task),
             TaskProjection::Full,
@@ -864,18 +869,20 @@ impl RuntimeWorkRpcHandler {
             if !ci::matches_task_scope(&record, &link) {
                 return Err(ci::denied());
             }
-            // Acceptance can mean the event is queued behind another task. Hold
-            // admission only until cancellation of this exact receipt commits.
-            let queued_cancel =
-                if record["ci_binding"].is_string() && record["status"] == "delivered" {
-                    let guard = self.turn_queue_operation.lock().await;
-                    if !self.owns_queued_ci_delivery(task, &id, &record)? {
-                        return Err(invalid("A completed CI delivery cannot be cancelled"));
-                    }
-                    Some((guard, record.clone()))
-                } else {
-                    None
-                };
+            // A pending receipt can already have started, and a delivered
+            // receipt can still be queued. Order cancellation with admission.
+            let queued_cancel = if record["ci_binding"].is_string()
+                && record["status"] != "cancelled"
+                && (record["status"] == "delivered" || !record["operation_id"].is_null())
+            {
+                let guard = self.turn_queue_operation.lock().await;
+                if !self.can_cancel_ci_command(task, &id, &record)? {
+                    return Err(invalid("This CI command can no longer be cancelled"));
+                }
+                Some((guard, record.clone()))
+            } else {
+                None
+            };
             if ci_only {
                 self.check_ci_identity(context, &link)?;
             }

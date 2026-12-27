@@ -251,6 +251,30 @@ pub(super) async fn close(
                 "subscription_cancelled"
             );
             assert_eq!(queue().len(), 1);
+            // Parking a different task also releases capacity and admits queued
+            // work. The cancelled command must stay unstarted until cleanup.
+            crate::runtime_work::handler::automatic_turns::tests::park_unrelated_automatic_turn(
+                handler,
+            )
+            .await;
+            let parked = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+            assert_eq!(parked.queued_turns.len(), 2);
+            assert_eq!(parked.queued_turns[0].local_task_id, "waiting-work");
+            assert_eq!(
+                parked.queued_turns[1].request.extra["runtime_command_id"],
+                operation
+            );
+            assert_eq!(
+                parked.commands[&command_journal::key("caller", &operation)].state,
+                command_journal::CommandState::Queued
+            );
+            assert_eq!(
+                handler.store.get_task("caller").unwrap().runtime_handle["executionRequest"]
+                    ["runtime_command_id"],
+                "original"
+            );
+            assert!(handler.remove_queued_turn("waiting-work").await.unwrap());
+            assert_eq!(queue().len(), 1);
         }
         for pass in 0..2 {
             let snapshot = read(

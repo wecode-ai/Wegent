@@ -3877,8 +3877,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn is_busy_for_message_sequence(&self, task: &str) -> bool {
+        // Multiple pending wakeups can observe the same queued task. Consult
+        // native storage only when memory cannot already establish liveness.
         self.is_active_local_task(task)
-            || self.native_task_holds_capacity(task)
             || self
                 .turn_scheduler
                 .lock()
@@ -3889,6 +3890,7 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("preparation map poisoned")
                 .contains_key(task)
+            || self.native_task_holds_capacity(task)
     }
 
     pub(super) fn is_busy_local_task(&self, local_task_id: &str) -> bool {
@@ -4289,6 +4291,32 @@ impl RuntimeWorkRpcHandler {
             return Err(error);
         }
         Ok(Some(RemovedTurn { delivery }))
+    }
+
+    // Parking inserts the waiting turn in the same commit as the new admissions.
+    // Keep that insertion even when every selected CI delivery was cancelled.
+    pub(super) async fn persist_parked_queue(
+        &self,
+        previous: &RuntimeTurnScheduler,
+        admitted: Vec<(i64, SpawnTurnRequest)>,
+    ) -> Result<Vec<SpawnTurnRequest>, AppIpcError> {
+        let (admitted_seqs, starting) = admitted.into_iter().unzip();
+        let mut delta = AdmittedQueueDelta {
+            admitted_seqs,
+            starting,
+            ..Default::default()
+        };
+        let cancelled = self.cancelled_ci_inputs(&delta.starting)?;
+        let queued = {
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            if !cancelled.is_empty() {
+                delta.exclude_cancelled(&mut scheduler, &cancelled);
+            }
+            scheduler.queued_turns.snapshot_with_seq()
+        };
+        self.persist_turn_queue(queued, Some(previous), &delta.starting)
+            .await?;
+        Ok(delta.starting)
     }
 
     async fn persist_admitted_queue_delta(

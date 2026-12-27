@@ -1132,6 +1132,17 @@ url = git@git.example:other/repo.git
     if cancel_during_resume {
         fs::write(&hold, "").unwrap();
     }
+    let interrupt_receipt = delegated && scoped && !gitlab;
+    if interrupt_receipt {
+        rusqlite::Connection::open(handler.event_subscription_path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER interrupt_receipt BEFORE UPDATE ON records
+                WHEN NEW.section='operations' AND NEW.status='delivered'
+                BEGIN SELECT RAISE(ABORT, 'interrupt command receipt'); END;",
+            )
+            .unwrap();
+    }
     if delegated {
         // A pending event must start the next turn without a maintenance pass.
         Box::pin(handler.dispatch_released_ci_waits("caller"))
@@ -1208,6 +1219,43 @@ url = git@git.example:other/repo.git
             link.runtime_handle["lastErrorCode"]
         );
     });
+    if interrupt_receipt {
+        let pending = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::ActiveOperations,
+            |state| {
+                let journal = handler.command_journal.lock().unwrap();
+                Ok(state["operations"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|record| {
+                        record["status"] == "pending"
+                            && record["operation_id"].as_str().is_some_and(|op| {
+                                journal
+                                    .get(&command_journal::key("caller", op))
+                                    .is_some_and(|command| {
+                                        command.state == command_journal::CommandState::Settled
+                                    })
+                            })
+                    })
+                    .expect("The completed command must still have a pending receipt")
+                    ["subscription_key"]
+                    .clone())
+            },
+        )
+        .unwrap();
+        let rejected = Box::pin(handler.cancel_connection_subscription_from_ui(
+            json!({"taskId":"caller", "subscriptionKey":pending}),
+        ))
+        .await
+        .unwrap_err();
+        assert_eq!(rejected.code, "invalid_event_subscription");
+        rusqlite::Connection::open(handler.event_subscription_path())
+            .unwrap()
+            .execute_batch("DROP TRIGGER interrupt_receipt")
+            .unwrap();
+    }
     if let Some(sql) = &sql {
         let interrupted = handler.store.get_task("caller").unwrap();
         assert_eq!(

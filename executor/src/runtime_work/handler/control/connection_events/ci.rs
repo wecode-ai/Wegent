@@ -166,7 +166,7 @@ pub(super) fn observed_waits<'a>(
 impl RuntimeWorkRpcHandler {
     // The caller holds turn_queue_operation through the event journal commit.
     // A reused receipt, native retry or recovery never owns an unstarted turn.
-    pub(super) fn owns_queued_ci_delivery(
+    pub(super) fn can_cancel_ci_command(
         &self,
         task: &str,
         id: &str,
@@ -191,7 +191,12 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("command journal poisoned");
         let Some(command) = journal.get(&command_journal::key(task, &operation)) else {
-            return Ok(false);
+            // The operation ID is durable before the send. Absence is valid
+            // only while acceptance has not been confirmed.
+            return Ok(matches!(
+                record["status"].as_str(),
+                Some("pending" | "needs_attention")
+            ) && record["delivery_rejected"] != true);
         };
         let extra = &command.turn.request.extra;
         Ok(command.is_unlaunched_ci()

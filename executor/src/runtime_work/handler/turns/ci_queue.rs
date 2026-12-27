@@ -85,45 +85,52 @@ impl RuntimeWorkRpcHandler {
         };
         if !busy && !self.store.is_deleted_archived_task_id(task) {
             self.store
-                .update_task_without_snapshot(task, |link| {
-                    if !ci::bound(record, link) || link.running || link.interaction_status.is_some()
-                    {
-                        return;
-                    }
-                    let result = &link.runtime_handle["standInResult"];
-                    let same_turn = result["generation"]
-                        == crate::runtime_work::stand_in_result::completion_generation(
-                            &link.runtime_handle,
+                .update_task_after_queue_change(
+                    task,
+                    || drop(guard),
+                    |link| {
+                        if !ci::bound(record, link)
+                            || link.running
+                            || link.interaction_status.is_some()
+                        {
+                            return;
+                        }
+                        let result = &link.runtime_handle["standInResult"];
+                        let same_turn = result["generation"]
+                            == crate::runtime_work::stand_in_result::completion_generation(
+                                &link.runtime_handle,
+                            );
+                        let settled_status = same_turn.then(|| result["status"].as_str()).flatten();
+                        let completed_on_turn = matches!(
+                            settled_status,
+                            Some("waiting_ci" | "done" | "cancelled" | "failed")
                         );
-                    let settled_status = same_turn.then(|| result["status"].as_str()).flatten();
-                    let completed_on_turn = matches!(
-                        settled_status,
-                        Some("waiting_ci" | "done" | "cancelled" | "failed")
-                    );
-                    let outcome = match settled_status {
-                        Some("waiting_ci" | "done") => "succeeded",
-                        Some("failed") => "failed",
-                        _ => "cancelled",
-                    };
-                    let native = native_execution_state(link);
-                    if link.status == "active"
-                        && native.is_none()
-                        && link.runtime == "codex"
-                        && completed_on_turn
-                    {
-                        // Codex queue liveness is not persisted. The bound result
-                        // proves that this precise turn already completed.
-                        crate::runtime_work::lifecycle::begin_native_request(link);
-                    } else if link.status != "queued"
-                        || !native.is_some_and(|state| state.awaits_admission())
-                    {
-                        return;
-                    }
-                    settle_native_execution(link, outcome);
-                })
+                        let outcome = match settled_status {
+                            Some("waiting_ci" | "done") => "succeeded",
+                            Some("failed") => "failed",
+                            _ => "cancelled",
+                        };
+                        let native = native_execution_state(link);
+                        if link.status == "active"
+                            && native.is_none()
+                            && link.runtime == "codex"
+                            && completed_on_turn
+                        {
+                            // Codex queue liveness is not persisted. The bound result
+                            // proves that this precise turn already completed.
+                            crate::runtime_work::lifecycle::begin_native_request(link);
+                        } else if link.status != "queued"
+                            || !native.is_some_and(|state| state.awaits_admission())
+                        {
+                            return;
+                        }
+                        settle_native_execution(link, outcome);
+                    },
+                )
                 .ok_or_else(ci::projection_error)?;
+        } else {
+            drop(guard);
         }
-        drop(guard);
         // Release other work deferred in the same admission batch.
         self.quota_wake.notify_one();
         emit_runtime_work_changed(&self.event_tx, &self.device_id, task);

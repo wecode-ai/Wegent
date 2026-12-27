@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) enum TaskProjection {
     Full(Value),
+    Reload,
     Remove { sibling: String },
     Unchanged,
 }
@@ -107,6 +108,9 @@ impl RuntimeWorkRpcHandler {
         let task = projection.task;
         let full = match update {
             TaskProjection::Full(full) => full,
+            TaskProjection::Reload => {
+                event_store::read_task_projection(&self.event_subscription_path(), projection)?
+            }
             TaskProjection::Unchanged => return Ok(true),
             TaskProjection::Remove { sibling } => {
                 let binding = record["ci_binding"]

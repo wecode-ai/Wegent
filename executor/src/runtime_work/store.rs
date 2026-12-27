@@ -2781,6 +2781,24 @@ impl RuntimeWorkStore {
         self.update_task_with_persistence(local_task_id, updater, true, |_| ())
     }
 
+    /// Transfer ordering from queue admission to the task index before
+    /// copying task metadata or writing the new lifecycle to disk.
+    pub(super) fn update_task_after_queue_change(
+        &self,
+        task: &str,
+        release_queue: impl FnOnce(),
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        self.update_task_indexed(
+            task,
+            |task, _| update(task),
+            true,
+            false,
+            release_queue,
+            |_| (),
+        )
+    }
+
     /// Bind a native turn to one saved prompt alongside the task metadata.
     /// The updater may be staged again after a peer write. The event snapshot
     /// only needs the opening prompt, never the rest of the transcript.
@@ -2834,7 +2852,14 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
-        self.update_task_indexed(local_task_id, |task, _| updater(task), true, true, |_| ())
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            true,
+            || (),
+            |_| (),
+        )
     }
 
     /// Platform Codex history belongs to the provider. Keep its local echo
@@ -3719,6 +3744,7 @@ impl RuntimeWorkStore {
             },
             true,
             false,
+            || (),
             snapshot,
         )
     }
@@ -3758,6 +3784,7 @@ impl RuntimeWorkStore {
             |task, _| updater(task),
             persist,
             false,
+            || (),
             snapshot,
         )
     }
@@ -3768,10 +3795,12 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink, &mut BackgroundCommands),
         persist: bool,
         may_bind_thread: bool,
+        on_locked: impl FnOnce(),
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
+        on_locked();
         let index_presentations = index.legacy_presentation_ids.is_some();
         let RuntimeWorkIndex {
             tasks,

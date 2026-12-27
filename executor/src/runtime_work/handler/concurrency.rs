@@ -1299,6 +1299,7 @@ impl RuntimeTurnScheduler {
         turns
     }
 
+    #[cfg(test)]
     pub(super) fn admit_seqs(&mut self, seqs: Vec<i64>) -> Vec<SpawnTurnRequest> {
         self.admit_seqs_with_seq(seqs)
             .into_iter()
@@ -1306,6 +1307,7 @@ impl RuntimeTurnScheduler {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
         let seqs = self.peek_available_seqs();
         if seqs.is_empty() {
