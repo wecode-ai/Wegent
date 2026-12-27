@@ -27,7 +27,6 @@ import {
 export interface TranscriptEdges {
   oldest?: Turn
   latest: ReadonlyMap<string | null, Turn>
-  splitOpening?: { turn: string; client: string }
   latestChildren?: PendingChildren
   olderChildren?: PendingChildren
   // Omitted turns are not page anchors. Keep only the evidence needed
@@ -47,13 +46,7 @@ const confirmedOpenings = new WeakSet<Turn>()
 // The first active turn on a page may still be partway through its session.
 export function firstActivePrompt(page: RuntimeTranscriptResponse) {
   const turn = pageTurns.get(page.messages)?.firstActive
-  if (
-    !page.threadId ||
-    !turn?.id ||
-    !turn.clientUserMessageId ||
-    turn.orderOnly ||
-    !confirmedOpenings.has(turn)
-  )
+  if (!page.threadId || !turn?.id || !turn.clientUserMessageId || !confirmedOpenings.has(turn))
     return
   return {
     threadId: page.threadId,
@@ -62,10 +55,24 @@ export function firstActivePrompt(page: RuntimeTranscriptResponse) {
   }
 }
 
-function openingClient(edges: TranscriptEdges | undefined, id: string) {
-  const turn = edges?.latest.get(id)
-  if (turn && confirmedOpenings.has(turn)) return turn.clientUserMessageId
-  if (edges?.splitOpening?.turn === id) return edges.splitOpening.client
+// A retained answer can outlive both edges of the latest page. Index only
+// the incoming native prompts, before replaying events against this segment.
+export function recordPageOpenings(
+  clients: Map<string, string>,
+  page: RuntimeTranscriptResponse,
+  superseded: ReadonlySet<string>,
+  source: 'latest' | 'older'
+) {
+  for (const turn of pageTurns.get(page.messages)?.turns ?? []) {
+    if (
+      turn.id &&
+      turn.clientUserMessageId &&
+      confirmedOpenings.has(turn) &&
+      !superseded.has(turn.id) &&
+      (source === 'latest' || !clients.has(turn.id))
+    )
+      clients.set(turn.id, turn.clientUserMessageId)
+  }
 }
 
 function explicitOpening(source: CoreTranscript['turns'][number]) {
@@ -89,13 +96,12 @@ type EventIdentity = NonNullable<ReturnType<typeof transcriptEventIdentity>>
 // Keep only starts explicitly admitted to this segment, never infer ownership
 // from the first threadless token to arrive.
 export function recordLiveOpening(
-  clients: Map<string, string> | undefined,
+  clients: Map<string, string>,
   { name }: RuntimeStreamEvent,
   { threadId, subtaskId, clientUserMessageId }: EventIdentity,
   currentThread?: string | null
 ) {
   if (
-    clients &&
     (name === 'response.created' || name === 'response.in_progress') &&
     threadId &&
     threadId === currentThread &&
@@ -111,14 +117,8 @@ export function recordLiveOpening(
 export function matchTurnOpening(
   { name }: RuntimeStreamEvent,
   identity: EventIdentity,
-  edges: TranscriptEdges | undefined,
-  {
-    openingReceipt: opening,
-    turnClients,
-  }: {
-    openingReceipt?: { turn?: string; client?: string }
-    turnClients?: ReadonlyMap<string, string>
-  }
+  turnClients: ReadonlyMap<string, string>,
+  opening?: { turn?: string; client?: string }
 ) {
   const { threadId, subtaskId, clientUserMessageId } = identity
   if (
@@ -132,9 +132,7 @@ export function matchTurnOpening(
   )
     return 'unknown'
   const client =
-    openingClient(edges, subtaskId) ??
-    (opening?.turn === subtaskId ? opening.client : undefined) ??
-    turnClients?.get(subtaskId)
+    turnClients.get(subtaskId) ?? (opening?.turn === subtaskId ? opening.client : undefined)
   if (!client) return 'unknown'
   return client === clientUserMessageId ? 'match' : 'mismatch'
 }
@@ -158,7 +156,9 @@ export function projectMobileRuntimeTranscript(
         if (
           turn?.clientUserMessageId &&
           !turn.sessionOffset &&
+          !turn.orderOnly &&
           !source.sessionOffset &&
+          !source.orderOnly &&
           !confirmedOpenings.has(turn) &&
           explicitOpening(source) === turn.clientUserMessageId
         )
@@ -236,10 +236,19 @@ function sameTurn(a: Turn | undefined, b: Turn | undefined) {
 
 // An edit replaces a native turn only in the active segment. Filter before
 // projecting ownership so late pages cannot reattach that turn's children.
-export function withoutSegmentReplacements(
+export function admitTranscriptPage(
   page: RuntimeTranscriptResponse,
-  replaced?: ReadonlySet<string>
+  segment: {
+    supersededTurnIds: Set<string>
+    turnClients: Map<string, string>
+    segmentReplacements?: ReadonlySet<string>
+  }
 ) {
+  for (const id of page.supersededTurnIds ?? []) {
+    segment.supersededTurnIds.add(id)
+    segment.turnClients.delete(id)
+  }
+  const replaced = segment.segmentReplacements
   if (!replaced?.size) return page
   const active = (offset: number | undefined, id: string | number | null | undefined) =>
     !offset && id != null && replaced.has(String(id))
@@ -343,15 +352,9 @@ export function latestTranscriptPage(
   let preserved: ReadonlySet<string> | undefined =
     native && !page.beforeCursor && !page.hasMoreBefore ? new Set<string>() : undefined
   let verifiedOverlap = false
-  let splitOpening: TranscriptEdges['splitOpening']
   let gap: 'new-turn' | 'missing-items' | undefined
   if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
     const known = previous.latest.get(first.id)
-    // The cursor can advance past the prompt without retaining any of its items.
-    if (!first.clientUserMessageId && sameTurn(first, known)) {
-      const client = openingClient(previous, first.id)
-      if (client) splitOpening = { turn: first.id, client }
-    }
     const prefixChildren: Turn['items'] = []
     const joined = restorePrefix(first, known, visible, prefixChildren)
     if (!joined) gap = known ? 'missing-items' : 'new-turn'
@@ -374,7 +377,6 @@ export function latestTranscriptPage(
   const oldest = previous?.oldest
   const edges: TranscriptEdges = {
     latest,
-    splitOpening,
     oldest: sameTurn(oldest, first) ? first : oldest,
     latestChildren,
     olderChildren,
@@ -483,8 +485,6 @@ export function olderTranscriptPage(
       ? prependPositionedBlocks(last, current, messages, live)
       : undefined
   const joined = directly?.joined ?? mergeRuntimeConversationTurn(current, last)
-  if (confirmedOpenings.has(last.clientUserMessageId ? last : current))
-    confirmedOpenings.add(joined)
   if (edges.oldest === last) edges.oldest = joined
   if (inLatest) edges.latest = new Map(edges.latest).set(last.id, joined)
   if (directly) return { edges, next: directly.next }

@@ -17,10 +17,11 @@ import {
 } from '@/domain/requestUserInput'
 import { confirmedSegmentOpening } from '@/domain/mobileSessionCursor'
 import {
+  admitTranscriptPage,
   matchTurnOpening,
   olderTranscriptPage,
   recordLiveOpening,
-  withoutSegmentReplacements,
+  recordPageOpenings,
   type TranscriptEdges,
 } from '@/domain/runtimeTranscript'
 import { createPreviewOverlay, previewRows, type PreviewOverlay } from '@/domain/transcriptRows'
@@ -539,7 +540,9 @@ export function useMobileTranscript(
         if (route === 'discard') return
         if (
           route === 'other-thread' ||
-          (identity && matchTurnOpening(action.event, identity, entry.edges, entry) === 'mismatch')
+          (identity &&
+            matchTurnOpening(action.event, identity, entry.turnClients, entry.openingReceipt) ===
+              'mismatch')
         ) {
           // The pending page may already belong to the next native session.
           if (entry.hydrationMessages) entry.buffered.push(action)
@@ -770,11 +773,10 @@ export function useMobileTranscript(
             entry.supersededTurnIds.clear()
             entry.segmentReplacements = undefined
           }
-          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const previous = changedThread ? [] : (entry.hydrationMessages ?? entry.messages)
           const hydrated = hydrateRuntimeTranscript(
             previous,
-            withoutSegmentReplacements(transcript, entry.segmentReplacements),
+            admitTranscriptPage(transcript, entry),
             buffered,
             entry.loaded,
             {
@@ -792,6 +794,7 @@ export function useMobileTranscript(
           for (const id of hydrated.replaced ?? []) {
             entry.segmentReplacements ??= new Set()
             entry.segmentReplacements.add(id)
+            entry.turnClients.delete(id)
           }
           entry.messages = hydrated.messages
           entry.edges = hydrated.edges
@@ -867,9 +870,9 @@ export function useMobileTranscript(
           entry.clearOlderFailure = undefined
           const superseded = entry.supersededTurnIds
           const previousSize = superseded.size
-          for (const id of transcript.supersededTurnIds ?? []) superseded.add(id)
+          const admitted = admitTranscriptPage(transcript, entry)
           const page = olderTranscriptPage(
-            withoutSegmentReplacements(transcript, entry.segmentReplacements),
+            admitted,
             entry.edges,
             superseded,
             entry.hydrationMessages ? undefined : entry.messages
@@ -893,6 +896,7 @@ export function useMobileTranscript(
               entry.hydrationMessages = prependHistory(entry.hydrationMessages)
             }
           }
+          recordPageOpenings(entry.turnClients, admitted, superseded, 'older')
           entry.edges = page.edges
           entry.beforeCursor = transcript.beforeCursor ?? null
           entry.touchedAt = Date.now()

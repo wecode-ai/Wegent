@@ -14,6 +14,7 @@ import {
   latestTranscriptPage,
   matchTurnOpening,
   recordLiveOpening,
+  recordPageOpenings,
   reconcileNativeTail,
   type TranscriptEdges,
 } from './runtimeTranscript'
@@ -230,6 +231,8 @@ export function hydrateRuntimeTranscript(
     recovering,
   }
   const currentThread = transcript.threadId ?? options.previousThreadId
+  const turnClients = options.turnClients ?? new Map<string, string>()
+  recordPageOpenings(turnClients, transcript, superseded, 'latest')
   const pendingDiscards = new Map<string, RetryItems>()
   let openingClient: string | undefined
   for (const action of buffered) {
@@ -241,7 +244,7 @@ export function hydrateRuntimeTranscript(
       const identity = transcriptEventIdentity(payload, data)
       if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
       const { subtaskId, threadId } = identity
-      const opening = matchTurnOpening(action.event, identity, latest.edges, options)
+      const opening = matchTurnOpening(action.event, identity, turnClients, options.openingReceipt)
       if (
         (subtaskId && (superseded.has(subtaskId) || replaced?.has(subtaskId))) ||
         (threadId && currentThread && threadId !== currentThread) ||
@@ -253,7 +256,7 @@ export function hydrateRuntimeTranscript(
             (name === 'response.block.updated' && nativeSubagentStatus(data))))
       )
         continue
-      if (threadId) recordLiveOpening(options.turnClients, action.event, identity, currentThread)
+      if (threadId) recordLiveOpening(turnClients, action.event, identity, currentThread)
       // A completed page supersedes the text, but the event can still be the
       // first proof of which local prompt opened this turn.
       if (splitOpening && !confirmedClient && subtaskId && subtaskId === first.subtaskId)

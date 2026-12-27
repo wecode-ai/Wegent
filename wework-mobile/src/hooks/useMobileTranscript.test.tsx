@@ -4428,31 +4428,46 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
 
   it('keeps threadless output with its opening client when native turns and items repeat', async () => {
     const { runtime, emit, Session } = localSession()
-    const history = (threadId: string, explicit = true) =>
+    const history = (
+      threadId: string,
+      {
+        explicit = true,
+        ids = ['turn'],
+        beforeCursor,
+        active = ids.at(-1),
+      }: {
+        explicit?: boolean
+        ids?: string[]
+        beforeCursor?: string
+        active?: string | null
+      } = {}
+    ) =>
       projectMobileRuntimeTranscript({
-        ...page(''),
+        ...page('', beforeCursor),
         threadId,
+        hasMoreBefore: Boolean(beforeCursor),
         running: true,
         messages: [],
-        turns: [
-          {
-            id: 'turn',
-            status: 'inProgress',
+        turns: ids.map(id => {
+          const suffix = id === 'turn' ? '' : '-' + id
+          return {
+            id,
+            status: id === active ? 'inProgress' : 'completed',
             items: [
               {
                 type: 'user_message',
-                id: 'native-user',
+                id: 'native-user' + suffix,
                 message: {
                   role: 'user',
-                  id: 'native-user',
-                  clientUserMessageId: explicit ? 'prompt-' + threadId : undefined,
-                  content: 'Question',
+                  id: 'native-user' + suffix,
+                  clientUserMessageId: explicit ? 'prompt-' + threadId + suffix : undefined,
+                  content: 'Question' + suffix,
                 },
               },
-              { type: 'assistant_text', id: 'text', content: 'Live' },
+              { type: 'assistant_text', id: 'text', content: 'Live' + suffix },
             ],
-          },
-        ],
+          }
+        }),
       })
     const send = (
       client: string,
@@ -4591,7 +4606,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         'Steer',
         'Continued',
       ])
-      getTranscript.mockResolvedValueOnce(history('E', false))
+      getTranscript.mockResolvedValueOnce(history('E', { explicit: false }))
       await act(async () => {
         await state.reloadTranscript(first, 'reconnect')
         send('E', 'response.output_text.delta', { item_id: 'text', delta: '?' })
@@ -4640,6 +4655,45 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         })
         expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live', 'New!'])
       }
+      // No start was observed for these turns. A rolling page moves the first
+      // answer out of the latest window without removing it from the screen.
+      const discard = () => send('G', 'response.output_text.discarded', { item_ids: ['text'] })
+      getTranscript.mockResolvedValueOnce(history('H', { ids: ['turn', 'two'], beforeCursor: 'a' }))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+        discard()
+      })
+      expect(state.messages[1]).toMatchObject({ content: 'Live', status: 'completed' })
+      getTranscript.mockResolvedValueOnce(
+        history('H', { ids: ['two', 'three'], beforeCursor: 'b' })
+      )
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        discard()
+        await read
+      })
+      expect(state.messages[1]).toMatchObject({ content: 'Live', status: 'completed' })
+      await act(discard)
+      expect(state.messages[1]).toMatchObject({ content: 'Live', status: 'completed' })
+      getTranscript.mockResolvedValueOnce(history('H', { ids: ['zero'], active: null }))
+      await act(() => state.loadMoreMessagesBefore())
+      expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'a' })
+      expect(state.messages[1]).toMatchObject({ content: 'Live-zero', status: 'completed' })
+      const before = state.messages.map(row => row.content)
+      await act(() => {
+        send(
+          'G-zero',
+          'response.guidance.applied',
+          { clientGuidanceId: 'late-zero', message: 'Earlier session' },
+          'zero'
+        )
+        send('G-zero', 'response.output_text.discarded', { item_ids: ['text'] }, 'zero')
+      })
+      expect(state.messages.map(row => row.content)).toEqual(before)
+      await act(() =>
+        send('H-zero', 'response.output_text.discarded', { item_ids: ['text'] }, 'zero')
+      )
+      expect(state.messages.some(row => row.content === 'Live-zero')).toBe(false)
     } finally {
       runtime.dispose()
     }
