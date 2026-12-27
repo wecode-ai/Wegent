@@ -77,6 +77,7 @@ describe('model controls without a desktop host', () => {
             field={{ value: '', getValue: model => model.name }}
             disabled={disabled}
             onOpenChange={onOpenChange}
+            onOpenModelSettings={vi.fn()}
             onSelectModel={onSelectModel}
           />
         )
@@ -392,6 +393,7 @@ describe('model controls without a desktop host', () => {
             selectedModelOptions={{ reasoning, ...(modelSelection && { modelSelection }) }}
             disabled={false}
             onSelectModel={vi.fn()}
+            onOpenModelSettings={vi.fn()}
             onSelectModelAndOptions={onSelectModelAndOptions}
             onSelectModelOption={vi.fn()}
           />
@@ -957,7 +959,7 @@ it.each(['editor', 'trigger'] as const)(
     }
     function Host() {
       const ref = useRef<HTMLDivElement>(null)
-      const [selected, setSelected] = useState(cloudDeepseekModel)
+      const [selected, setSelected] = useState<UnifiedModel | null>(cloudDeepseekModel)
       return (
         <DialogSurface
           onClose={onClose}
@@ -970,6 +972,7 @@ it.each(['editor', 'trigger'] as const)(
             models={[cloudDeepseekModel, otherModel]}
             selectedModel={selected}
             selectedModelOptions={{}}
+            disabled={false}
             onSelectModel={setSelected}
             onSelectModelOption={vi.fn()}
             onOpenModelSettings={vi.fn()}
