@@ -83,12 +83,11 @@ export function transcriptEventRoute(
 ) {
   if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return 'discard'
   const current = scope?.threadId ?? address.threadId
-  if (identity.threadId && current && identity.threadId !== current) {
-    if (identity.previousThreadId !== current) return 'other-thread'
-    // Only an inferred replacement expires with its native segment.
-    if (identity.subtaskId && scope?.segmentReplacements?.has(identity.subtaskId)) return 'current'
-  }
+  const changing = identity.threadId && current && identity.threadId !== current
+  if (changing && identity.previousThreadId !== current) return 'other-thread'
   if (identity.subtaskId && scope?.supersededTurnIds.has(identity.subtaskId)) return 'discard'
+  if (!changing && identity.subtaskId && scope?.segmentReplacements?.has(identity.subtaskId))
+    return 'discard'
   return 'current'
 }
 

@@ -2082,115 +2082,136 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       }
     )
 
-    it.each([false, true])('keeps the replacement question actionable (paged=%s)', async paged => {
-      const prompt = (id: string, position: number) => ({
-        id: 'u-' + id,
-        type: 'user_message' as const,
-        position,
-        message: {
-          id: 'wire-' + id,
-          role: 'user' as const,
-          clientUserMessageId: 'client-' + id,
-          content: 'question-' + id,
-        },
-      })
-      const a = turn('A', 3)
-      const b = turn('B', 6, { ...owner, position: 5 })
-      const start = { ...a, items: [prompt('A', 1), ...a.items] }
-      const cursor = paged ? 'prior' : null
-      const send = (name: string, data: Record<string, unknown>, threadId = 'root') =>
-        state.dispatchMessages({
-          type: 'stream',
-          event: { name, payload: { ...first, threadId, subtaskId: 'B', data } },
+    it.each(['complete', 'before', 'after'])(
+      'keeps the replacement question actionable (history=%s)',
+      async history => {
+        const paged = history !== 'complete'
+        const prompt = (id: string, position: number) => ({
+          id: 'u-' + id,
+          type: 'user_message' as const,
+          position,
+          message: {
+            id: 'wire-' + id,
+            role: 'user' as const,
+            clientUserMessageId: 'client-' + id,
+            content: 'question-' + id,
+          },
         })
-      read(
-        [
-          start,
-          { ...b, status: paged ? 'completed' : 'inProgress', items: [prompt('B', 4), ...b.items] },
-        ],
-        cursor,
-        [],
-        !paged
-      )
-      await load()
-      if (!paged) {
-        expect(state.messages.at(-1)?.status).toBe('streaming')
-        await act(() => send('response.completed', {}))
-        expect(state.messages.at(-1)?.status).toBe('completed')
-      }
-      if (paged) {
-        read([turn('previous', 0)], null)
-        await act(() => state.loadMoreMessagesBefore())
-      }
-      expect(collectMobileSubagents(state.messages)).toHaveLength(1)
-      if (paged) {
-        read([start], cursor, [], true)
-        await act(async () => {
-          await state.reloadTranscript(first, 'refresh')
-        })
-        expect(collectMobileSubagents(state.messages)).toHaveLength(1)
-      }
-      for (let i = 0; i < 2; i++) {
+        const a = turn('A', 3)
+        const b = turn('B', 6, { ...owner, position: 5 })
+        const start = { ...a, items: [prompt('A', 1), ...a.items] }
+        const cursor = paged ? 'prior' : null
+        const send = (name: string, data: Record<string, unknown>, threadId = 'root') =>
+          state.dispatchMessages({
+            type: 'stream',
+            event: { name, payload: { ...first, threadId, subtaskId: 'B', data } },
+          })
         read(
           [
             start,
             {
-              id: 'D',
-              status: 'inProgress',
-              items: [
-                prompt('D', 4),
-                {
-                  id: 'question',
-                  type: 'block',
-                  position: 5,
-                  block: {
-                    id: 'question',
-                    type: 'tool',
-                    tool_name: 'request_user_input',
-                    status: 'pending',
-                    render_payload: {
-                      kind: 'request_user_input',
-                      requestId: 0,
-                      interactionScope: 'turn',
-                      questions: [{ id: 'choice', question: 'Choose' }],
-                    },
-                  },
-                },
-              ],
+              ...b,
+              status: paged ? 'completed' : 'inProgress',
+              items: [prompt('B', 4), ...b.items],
             },
           ],
           cursor,
           [],
-          true
+          !paged
         )
-        await act(async () => {
-          await state.reloadTranscript(first, 'reconnect')
-        })
+        await load()
+        if (!paged) {
+          expect(state.messages.at(-1)?.status).toBe('streaming')
+          await act(() => send('response.completed', {}))
+          expect(state.messages.at(-1)?.status).toBe('completed')
+        }
+        const readPreviousSegment = async () => {
+          read(
+            [
+              {
+                id: 'B',
+                status: 'completed',
+                sessionOffset: -1,
+                items: [{ id: 'old-b', type: 'assistant_text', content: 'previous', position: 0 }],
+              },
+            ],
+            null
+          )
+          await act(() => state.loadMoreMessagesBefore())
+        }
+        if (history === 'before') await readPreviousSegment()
+        expect(collectMobileSubagents(state.messages)).toHaveLength(1)
+        if (paged) {
+          read([start], cursor, [], true)
+          await act(async () => {
+            await state.reloadTranscript(first, 'refresh')
+          })
+          expect(collectMobileSubagents(state.messages)).toHaveLength(1)
+        }
+        for (let i = 0; i < 2; i++) {
+          read(
+            [
+              start,
+              ...(i === 1 ? [b] : []),
+              {
+                id: 'D',
+                status: 'inProgress',
+                items: [
+                  prompt('D', 4),
+                  {
+                    id: 'question',
+                    type: 'block',
+                    position: 5,
+                    block: {
+                      id: 'question',
+                      type: 'tool',
+                      tool_name: 'request_user_input',
+                      status: 'pending',
+                      render_payload: {
+                        kind: 'request_user_input',
+                        requestId: 0,
+                        interactionScope: 'turn',
+                        questions: [{ id: 'choice', question: 'Choose' }],
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+            cursor,
+            [],
+            true
+          )
+          await act(async () => {
+            await state.reloadTranscript(first, 'reconnect')
+          })
+          await act(() => {
+            send('response.output_text.delta', { item_id: 'reply-B', delta: 'Stale' })
+            send('response.completed', {})
+          })
+          if (history === 'after' && i === 0) await readPreviousSegment()
+          expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
+          expect(state.messages.map(row => row.content)).toEqual([
+            ...(paged ? ['previous'] : []),
+            'question-A',
+            'A',
+            'question-D',
+            '',
+          ])
+          expect(collectMobileSubagents(state.messages)).toEqual([])
+        }
+        const task = {
+          taskId: first.taskId,
+          threadId: 'next',
+          runtimeHandle: { threadId: 'next', conversationSessions: [{ threadId: 'root' }] },
+        }
         await act(() => {
-          send('response.output_text.delta', { item_id: 'reply-B', delta: 'Stale' })
-          send('response.completed', {})
+          send('response.created', { task }, 'next')
+          send('response.output_text.delta', { item_id: 'reply-B', delta: 'New segment' }, 'next')
         })
-        expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
-        expect(state.messages.map(row => row.content)).toEqual([
-          ...(paged ? ['previous'] : []),
-          'question-A',
-          'A',
-          'question-D',
-          '',
-        ])
-        expect(collectMobileSubagents(state.messages)).toEqual([])
+        expect(liveMessages(state.messages).map(row => row.content)).toEqual(['New segment'])
       }
-      const task = {
-        taskId: first.taskId,
-        threadId: 'next',
-        runtimeHandle: { threadId: 'next', conversationSessions: [{ threadId: 'root' }] },
-      }
-      await act(() => {
-        send('response.created', { task }, 'next')
-        send('response.output_text.delta', { item_id: 'reply-B', delta: 'New segment' }, 'next')
-      })
-      expect(liveMessages(state.messages).map(row => row.content)).toEqual(['New segment'])
-    })
+    )
 
     it('keeps local output before a later child-only page through reconnects', async () => {
       const childOnly = (value: string) => ({

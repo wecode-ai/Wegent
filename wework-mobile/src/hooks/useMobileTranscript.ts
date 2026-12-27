@@ -9,7 +9,11 @@ import {
 } from '@/domain/mobileMessageFields'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { type MobileInputSettlement, resolveMobileUserInput } from '@/domain/requestUserInput'
-import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
+import {
+  olderTranscriptPage,
+  withoutSegmentReplacements,
+  type TranscriptEdges,
+} from '@/domain/runtimeTranscript'
 import { createPreviewOverlay, previewRows, type PreviewOverlay } from '@/domain/transcriptRows'
 import {
   excludeSupersededMessages,
@@ -73,13 +77,6 @@ interface ConversationSnapshot {
 
 type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
 
-function recordSupersededTurns(entry: ConversationSnapshot, ids?: string[]) {
-  for (const id of ids ?? []) {
-    entry.supersededTurnIds.add(id)
-    entry.segmentReplacements?.delete(id)
-  }
-}
-
 function changeReceiptOwner(entry: ConversationSnapshot, opening?: SegmentEvent) {
   entry.openingReceipt = opening
     ? {
@@ -105,7 +102,6 @@ function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: symbol, 
 // must stop owning live updates before the first event of the new segment.
 function closeSegment(entry: ConversationSnapshot, previous: string, identity: SegmentEvent) {
   changeReceiptOwner(entry, identity)
-  for (const id of entry.segmentReplacements ?? []) entry.supersededTurnIds.delete(id)
   entry.segmentReplacements = undefined
   const preview = previewRows(entry.messages).map(row => ({
     ...row,
@@ -675,19 +671,24 @@ export function useMobileTranscript(
             entry.supersededTurnIds.clear()
             entry.segmentReplacements = undefined
           }
-          recordSupersededTurns(entry, transcript.supersededTurnIds)
+          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const previous = changedThread ? [] : (entry.hydrationMessages ?? entry.messages)
-          const hydrated = hydrateRuntimeTranscript(previous, transcript, buffered, entry.loaded, {
-            superseded: entry.supersededTurnIds,
-            changedThread,
-            previousThreadId: previousThread,
-            settledInputs: entry.settledInputs,
-            recovering,
-            edges: entry.edges,
-          })
+          const hydrated = hydrateRuntimeTranscript(
+            previous,
+            withoutSegmentReplacements(transcript, entry.segmentReplacements),
+            buffered,
+            entry.loaded,
+            {
+              superseded: entry.supersededTurnIds,
+              changedThread,
+              previousThreadId: previousThread,
+              settledInputs: entry.settledInputs,
+              recovering,
+              edges: entry.edges,
+            }
+          )
           const firstPage = !entry.edges
           for (const id of hydrated.replaced ?? []) {
-            entry.supersededTurnIds.add(id)
             entry.segmentReplacements ??= new Set()
             entry.segmentReplacements.add(id)
           }
@@ -764,9 +765,9 @@ export function useMobileTranscript(
           receive?.(transcript)
           const superseded = entry.supersededTurnIds
           const previousSize = superseded.size
-          recordSupersededTurns(entry, transcript.supersededTurnIds)
+          for (const id of transcript.supersededTurnIds ?? []) superseded.add(id)
           const page = olderTranscriptPage(
-            transcript,
+            withoutSegmentReplacements(transcript, entry.segmentReplacements),
             entry.edges,
             superseded,
             entry.hydrationMessages ? undefined : entry.messages

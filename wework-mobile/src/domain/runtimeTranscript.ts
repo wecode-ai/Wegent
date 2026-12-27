@@ -111,6 +111,27 @@ function sameTurn(a: Turn | undefined, b: Turn | undefined) {
   return !!a?.id && a.id === b?.id && (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0)
 }
 
+// An edit replaces a native turn only in the active segment. Filter before
+// projecting ownership so late pages cannot reattach that turn's children.
+export function withoutSegmentReplacements(
+  page: RuntimeTranscriptResponse,
+  replaced?: ReadonlySet<string>
+) {
+  if (!replaced?.size) return page
+  const active = (offset: number | undefined, id: string | number | null | undefined) =>
+    !offset && id != null && replaced.has(String(id))
+  const native = pageTurns.get(page.messages)
+  if (native) {
+    if (!native.turns.some(turn => active(turn.sessionOffset, turn.id))) return page
+    const turns = native.turns.filter(turn => !active(turn.sessionOffset, turn.id))
+    return { ...page, messages: mobileRows(page, turns) }
+  }
+  const messages = page.messages.filter(
+    row => !active(row.sessionOffset, row.turnId ?? row.subtaskId)
+  )
+  return messages.length === page.messages.length ? page : { ...page, messages }
+}
+
 export interface JoinedReply {
   sourceId: string
   targetId: string
