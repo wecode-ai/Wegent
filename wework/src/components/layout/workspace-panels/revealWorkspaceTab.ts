@@ -1,12 +1,7 @@
+import { observeChildLayout } from '@wegent/collaboration/dom-events'
+
 export function observeWorkspaceTab(tab: HTMLDivElement | null) {
-  const viewport = tab?.parentElement
-  if (!tab || !viewport) return
-  const reveal = () => revealWorkspaceTab(viewport, tab)
-  if (typeof ResizeObserver === 'undefined') return reveal()
-  const observer = new ResizeObserver(reveal)
-  observer.observe(viewport)
-  observer.observe(tab)
-  return () => observer.disconnect()
+  if (tab) return observeChildLayout(tab, viewport => revealWorkspaceTab(viewport, tab))
 }
 
 export function revealWorkspaceTab(
