@@ -5,30 +5,40 @@ import { firstActivePrompt } from './runtimeTranscript'
 
 // RuntimeWorkRpcHandler::read_conversation_transcript wraps an intra-session
 // cursor with its native offset. A null offset identifies the adjacent thread.
-function startsAfterSession(page: RuntimeTranscriptResponse, previous: string) {
+function sessionBoundary(page: RuntimeTranscriptResponse, cursor: string | null | undefined) {
   const prefix = 'wework-session:v1:'
-  const cursor = page.beforeCursor
   if (
     page.hasMoreBefore !== true ||
     !('sessionThreadId' in page) ||
     page.sessionThreadId !== page.threadId ||
     typeof cursor !== 'string' ||
-    !cursor.startsWith(prefix)
+    !cursor.startsWith(prefix) ||
+    cursor.length - prefix.length > 16384
   )
-    return false
+    return
   try {
     const bytes = base64urlnopad.decode(cursor.slice(prefix.length))
     const boundary = parseRecord(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    return (
-      boundary?.task === page.taskId &&
-      boundary.thread === previous &&
-      boundary.native === null &&
-      boundary.ascending === false
-    )
+    if (boundary?.task === page.taskId && boundary.ascending === false) return boundary
   } catch {
-    // A malformed cursor cannot prove receipt ownership. The page still renders.
-    return false
+    // Malformed cursors prove neither receipt ownership nor history continuity.
+    return
   }
+}
+
+function startsAfterSession(page: RuntimeTranscriptResponse, previous: string) {
+  const boundary = sessionBoundary(page, page.beforeCursor)
+  return boundary?.thread === previous && boundary.native === null
+}
+
+export function continuesCurrentSession(page: RuntimeTranscriptResponse, cursor?: string | null) {
+  const boundary = sessionBoundary(page, cursor)
+  return Boolean(
+    page.threadId &&
+    boundary?.thread === page.threadId &&
+    typeof boundary.native === 'string' &&
+    boundary.native.length > 0
+  )
 }
 
 // Only a native opening with an explicit client ID can stand in for a lost start.

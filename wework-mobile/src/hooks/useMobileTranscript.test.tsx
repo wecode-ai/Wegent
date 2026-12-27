@@ -3801,6 +3801,88 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   })
 
+  it('keeps active pages across pruning and recovers an expired cursor by scoped task', async () => {
+    const team = { id: 11 }
+    const scope = {
+      ...first,
+      runtime: 'codex',
+      projectSession: { projectId: 'project', issueId: 'issue' },
+    }
+    const target = {
+      ...scope,
+      threadId: 'expired',
+      runtimeHandle: {
+        origin: { type: 'stand_in_identity' },
+        sessionId: 'expired',
+        wegentTeam: team,
+      },
+    }
+    const scopedRead = { ...scope, runtimeHandle: { wegentTeam: team } }
+    const session = {
+      threadId: 'current',
+      sessionThreadId: 'current',
+      running: false,
+      hasMoreBefore: true,
+    }
+    const cursor = (native: string) =>
+      'wework-session:v1:' +
+      Buffer.from(
+        JSON.stringify({ task: first.taskId, thread: 'current', native, ascending: false })
+      ).toString('base64url')
+    const history = (id: string, through: number | null) =>
+      projectMobileRuntimeTranscript({
+        ...page('', cursor(id)),
+        ...session,
+        historyPrunedThrough: through,
+        messages: [],
+        turns: [{ id, status: 'completed', items: [{ id, type: 'assistant_text', content: id }] }],
+      })
+    getTranscript.mockResolvedValueOnce(history('latest', null))
+    await load(target)
+    expect(getTranscript).toHaveBeenLastCalledWith(scopedRead)
+    getTranscript.mockResolvedValueOnce(history('previous', null))
+    await act(() => state.loadMoreMessagesBefore())
+    expect(getTranscript).toHaveBeenLastCalledWith(scopedRead, { beforeCursor: cursor('latest') })
+    for (const through of [10, 20]) {
+      getTranscript.mockResolvedValueOnce(history('latest', through))
+      await act(async () => {
+        await state.reloadTranscript(target, 'reconnect')
+      })
+      expect(state.messages.map(row => row.content)).toEqual(['previous', 'latest'])
+      expect(state.beforeCursor).toBe(cursor('previous'))
+    }
+
+    const pending = deferred<RuntimeTranscriptResponse>()
+    let read!: Promise<unknown>
+    getTranscript.mockReturnValueOnce(pending.promise)
+    await act(() => {
+      read = state.reloadTranscript(target)
+    })
+    getTranscript.mockRejectedValueOnce(
+      Object.assign(new Error('expired'), { code: 'history_cursor_invalid' })
+    )
+    await act(() => state.loadMoreMessagesBefore())
+    const retry = onError.mock.lastCall![3]
+    await act(async () => {
+      pending.resolve(history('stale', 20))
+      await read
+    })
+    expect(state.beforeCursor).toBeNull()
+    expect(state.messages.map(row => row.content)).toEqual(['previous', 'latest'])
+    getTranscript.mockResolvedValueOnce(history('latest', 20))
+    await act(async () => {
+      await retry()
+    })
+    expect(getTranscript).toHaveBeenLastCalledWith(scopedRead, { refresh: true })
+    expect(state.beforeCursor).toBe(cursor('latest'))
+    expect(state.messages.map(row => row.content)).toEqual(['latest'])
+    const reads = getTranscript.mock.calls.length
+    await act(async () => {
+      await retry()
+    })
+    expect(getTranscript.mock.calls).toHaveLength(reads)
+  })
+
   it('keeps a reused turn separate through native rotation, refresh and older pages', async () => {
     const history = (content: string, threadId: string, sessionOffset = 0) => {
       const active = threadId === 'b' && sessionOffset === 0

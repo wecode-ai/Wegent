@@ -4,6 +4,7 @@ import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { runtimeAddressThreadId } from '@/domain/conversationActions'
 import { hasActiveMessage } from '@/domain/messageActivity'
 import {
+  record,
   transcriptEventIdentity,
   transcriptEventRoute,
   type TranscriptEventScope,
@@ -54,6 +55,62 @@ const IDLE_TTL_MS = 5 * 60 * 1000
 function previewAddress(address: RuntimeTaskAddress, confirmedThread?: string | null) {
   const threadId = runtimeAddressThreadId(address) ?? confirmedThread
   return threadId && threadId !== address.threadId ? { ...address, threadId } : address
+}
+
+// Resolve rotating parent sessions by task, like the HTTP transcript endpoint.
+// A list item's old thread (including handle aliases) can already be reclaimed.
+// Keep the device, workspace, team and Issue scopes on both latest and older reads.
+function parentReadAddress(
+  address: RuntimeTaskAddress,
+  entry: ConversationSnapshot
+): RuntimeTaskAddress {
+  const {
+    deviceId,
+    taskId,
+    runtime,
+    runtimeHandle,
+    workspacePath,
+    workspaceKind,
+    worktreeId,
+    projectSession,
+    issueExecution,
+  } = address
+  if (runtime != null && runtime !== 'codex') return address
+  const origin = record(runtimeHandle?.origin)
+  const assistant =
+    origin.type === 'stand_in_identity' ||
+    origin.type === 'stand_in_coordinator' ||
+    (origin.type === 'issue_dispatch' && origin.initiatedBy === 'stand_in')
+  const selected = runtimeAddressThreadId(address)
+  const rotated =
+    selected &&
+    entry.threadId &&
+    selected !== entry.threadId &&
+    (entry.openingReceipt || entry.edges?.historyPrunedThrough !== undefined)
+  if (!assistant && !rotated) return address
+  return {
+    deviceId,
+    taskId,
+    runtime,
+    workspacePath,
+    workspaceKind,
+    worktreeId,
+    projectSession,
+    issueExecution,
+    ...(!assistant && { threadId: entry.threadId }),
+    ...(runtimeHandle?.wegentTeam != null && {
+      runtimeHandle: { wegentTeam: runtimeHandle.wegentTeam },
+    }),
+  }
+}
+
+function invalidHistoryCursor(cause: unknown) {
+  // Native RPC preserves the code. HTTP transcript packets carry only the detail.
+  return (
+    record(cause).code === 'history_cursor_invalid' ||
+    (cause instanceof Error &&
+      cause.message === 'Session cursor does not belong to this conversation')
+  )
 }
 
 function predatesPruning(entry: ConversationSnapshot, page: RuntimeTranscriptResponse) {
@@ -593,17 +650,20 @@ export function useMobileTranscript(
       entry.hydrationMessages ??= entry.messages
       const receive = observeRead?.(address)
       const { threadId: requestedThread, receiptOwner: owner } = entry
+      const invalidCursor = entry.edges?.invalidCursor
+      const target = parentReadAddress(address, entry)
       const latest =
         reason === 'manual'
-          ? reader.getTranscript(address, { refresh: true })
-          : reader.getTranscript(address)
+          ? reader.getTranscript(target, { refresh: true })
+          : reader.getTranscript(target)
       const request = latest
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
           if (requestedThread !== entry.threadId && transcript.threadId !== entry.threadId)
             return null
-          if (predatesPruning(entry, transcript)) return null
+          if ((!invalidCursor && entry.edges?.invalidCursor) || predatesPruning(entry, transcript))
+            return null
           receive?.(transcript)
           entry.clearRefreshFailure = undefined
           const previousThread = entry.threadId ?? runtimeAddressThreadId(address)
@@ -645,6 +705,7 @@ export function useMobileTranscript(
               settledInputs: entry.settledInputs,
               recovering,
               edges: entry.edges,
+              beforeCursor: entry.beforeCursor,
             }
           )
           const firstPage = !entry.edges
@@ -656,12 +717,13 @@ export function useMobileTranscript(
           entry.messages = hydrated.messages
           entry.edges = hydrated.edges
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
-          if (firstPage || changedThread || hydrated.resetPagination || reachedStart) {
+          const reset = firstPage || changedThread || hydrated.resetPagination || reachedStart
+          if (reset) {
             entry.edges.oldest = hydrated.firstTurn
             entry.edges.olderChildren = undefined
             entry.beforeCursor = transcript.beforeCursor ?? null
-            retirePagination(entry)
           }
+          if (reset || hydrated.pruned) retirePagination(entry)
           entry.previewRead = undefined
           entry.previewOverlay = undefined
           entry.loaded = true
@@ -741,7 +803,7 @@ export function useMobileTranscript(
         entry.paginationGeneration === generation
       const receive = observeRead?.(address, 'older')
       const request = reader
-        .getTranscript(address, { beforeCursor })
+        .getTranscript(parentReadAddress(address, entry), { beforeCursor })
         .then(transcript => {
           if (!isCurrentPage()) return
           if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
@@ -788,12 +850,19 @@ export function useMobileTranscript(
             failRead(address, entry, cause)
             return
           }
+          const expired = invalidHistoryCursor(cause)
+          if (expired) {
+            entry.beforeCursor = null
+            if (entry.edges) entry.edges.invalidCursor = true
+          }
           if (
             currentAddress.current &&
             runtimeTaskKey(currentAddress.current) === runtimeTaskKey(address)
           ) {
             const retry = async () => {
-              if (isCurrentPage() && entry.beforeCursor === beforeCursor) await readOlder(address)
+              if (!isCurrentPage()) return
+              if (expired) await reloadTranscript(address, 'manual')
+              else if (entry.beforeCursor === beforeCursor) await readOlder(address)
             }
             entry.clearOlderFailure =
               onError(
@@ -813,7 +882,7 @@ export function useMobileTranscript(
       publish(address, entry)
       return entry.older
     },
-    [currentAddress, failRead, entryFor, observeRead, onError, publish, reader]
+    [currentAddress, failRead, entryFor, observeRead, onError, publish, reader, reloadTranscript]
   )
 
   const loadMoreMessagesBefore = useCallback(async () => {

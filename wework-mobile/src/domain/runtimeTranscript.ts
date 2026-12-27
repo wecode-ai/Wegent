@@ -27,6 +27,7 @@ import {
 
 export interface TranscriptEdges {
   historyPrunedThrough?: number | null
+  invalidCursor?: true
   oldest?: Turn
   latest: ReadonlyMap<string | null, Turn>
   latestChildren?: PendingChildren

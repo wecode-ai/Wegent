@@ -14,6 +14,7 @@ import {
   validChildToolSnapshot,
 } from './mobileProcessingBlocks'
 import { blockUpdates, chatReducer, type ChatAction } from './chatReducer'
+import { continuesCurrentSession } from './mobileSessionCursor'
 import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
 import {
   latestPageSource,
@@ -70,6 +71,7 @@ export function hydrateRuntimeTranscript(
     recovering?: boolean
     settledInputs?: ReadonlyMap<string, MobileInputSettlement>
     edges?: TranscriptEdges
+    beforeCursor?: string | null
   } = {}
 ) {
   const superseded = options.superseded ?? new Set(transcript.supersededTurnIds)
@@ -122,7 +124,19 @@ export function hydrateRuntimeTranscript(
     edges !== undefined &&
     transcript.historyPrunedThrough != null &&
     transcript.historyPrunedThrough !== edges.historyPrunedThrough
-  const resetPagination = loaded && (disjoint || pruned)
+  // Only closed sessions expire. Keep the active prefix if even its oldest
+  // cursor still points inside the same native thread.
+  const resetPagination =
+    loaded &&
+    (disjoint ||
+      edges?.invalidCursor === true ||
+      (pruned &&
+        !(
+          latest.verifiedOverlap &&
+          edges.oldest &&
+          !edges.oldest.sessionOffset &&
+          continuesCurrentSession(transcript, options.beforeCursor)
+        )))
   const disjointRecovery = recovering && disjoint
   const snapshotTurns = new Set<string>()
   const questions = new Set<string>()
@@ -389,7 +403,14 @@ export function hydrateRuntimeTranscript(
   for (const [turn, pending] of pendingDiscards)
     messages = reconcileRetryOutput(messages, turn, pending)
   if (openingClient && first) messages = restoreSplitPrompt(messages, first, openingClient)
-  return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first, replaced }
+  return {
+    messages,
+    resetPagination,
+    pruned,
+    edges: latest.edges,
+    firstTurn: latest.first,
+    replaced,
+  }
 }
 
 // A split turn can start with guidance followed by its continuation.
