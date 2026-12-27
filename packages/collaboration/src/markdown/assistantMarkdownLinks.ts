@@ -11,6 +11,7 @@ export type MarkdownLinkTarget =
   | {
       kind: 'file'
       path: string
+      fragment?: string
       lineStart?: number
       lineEnd?: number
       isDirectory?: boolean
@@ -104,8 +105,8 @@ export function transformMarkdownUrl(url: string, key: string): string | undefin
   if (key !== 'href') return url
   const decodedPath = decodeMarkdownFilePath(url)
   if (UNSAFE_LINK_PROTOCOL.test(decodedPath.replace(URL_CONTROL_CHARACTERS, ''))) return undefined
-  // Keep encoded hashes distinct from line fragments until the file link is classified.
-  const fileHref = decodedPath.includes('#L') ? url : decodedPath
+  // Keep encoded hashes distinct from fragments until the file link is classified.
+  const fileHref = decodedPath.includes('#') ? url : decodedPath
   if (isWindowsDriveAbsolutePath(decodedPath)) return fileHref
 
   const protocol = decodedPath.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]
@@ -115,7 +116,7 @@ export function transformMarkdownUrl(url: string, key: string): string | undefin
 
 export function classifyMarkdownLink(
   href?: string,
-  purpose: 'reference' | 'open' = 'reference'
+  purpose: 'reference' | 'open' | 'document' = 'reference'
 ): MarkdownLinkTarget {
   const trimmedHref = href?.trim()
   const value =
@@ -135,7 +136,7 @@ export function classifyMarkdownLink(
     return { kind: 'internal', path: `/sites?${params.toString()}` }
   }
   if (/^(https?|mailto|tel):/i.test(value)) return { kind: 'external' }
-  if (value.startsWith('#')) return { kind: 'none' }
+  if (value.startsWith('#') && purpose !== 'document') return { kind: 'none' }
   if (/^wework-(device|project):/i.test(value)) return { kind: 'none' }
   if (value.startsWith('folder://')) {
     try {
@@ -150,14 +151,17 @@ export function classifyMarkdownLink(
   }
   const isFileUrl = value.startsWith('file://')
   // A source line link should navigate without promoting the file to a conversation output.
-  const lines = purpose === 'open' ? value.match(/#L([1-9]\d*)(?:-L?([1-9]\d*))?$/) : null
-  const destination = lines ? value.slice(0, lines.index) : value
+  const hash = purpose === 'reference' ? -1 : value.indexOf('#')
+  const destination = hash < 0 ? value : value.slice(0, hash)
+  const fragment = hash < 0 ? '' : decodeMarkdownFilePath(value.slice(hash + 1))
   const path = isFileUrl
     ? localPathFromMarkdownImageSrc(destination)
     : normalizeMarkdownDrivePath(decodeMarkdownFilePath(destination))
   if (!isFileUrl && /^[a-z][a-z0-9+.-]*:/i.test(value) && !isWindowsDriveAbsolutePath(path)) {
     return { kind: 'external' }
   }
+  const lines = fragment.match(/^L([1-9]\d*)(?:-L?([1-9]\d*))?$/)
+  if (fragment && !lines) return { kind: 'file', path, fragment }
   if (!lines) return { kind: 'file', ...splitMarkdownFileLineSuffix(path) }
 
   const lineStart = Number(lines[1])
