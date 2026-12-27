@@ -140,14 +140,11 @@ interface ParentSlot {
 
 // Record affected slots while indexing replay text. Unrelated tools and
 // parent rows must not be traversed again to refresh one child.
-export function parentUpdates(
-  edges: TranscriptEdges | undefined,
-  latest?: PendingChildren,
-  turns?: TranscriptEdges['latest']
-) {
+export function parentUpdates(edges: TranscriptEdges | undefined, latest?: PendingChildren) {
   const previous = edges?.latestChildren
   const earlier = edges?.olderChildren
-  if (!edges || (!previous?.links.size && !latest?.links.size && !earlier?.links.size)) return
+  const watchRetained = !!(previous?.links.size || latest?.links.size)
+  if (!edges || (!watchRetained && !earlier?.links.size)) return
   const ancestors = new Set<string>()
   const parents = edges.olderChildren?.parents
   if (parents?.size) {
@@ -162,36 +159,37 @@ export function parentUpdates(
     }
   }
   const targets = new Map<ChatMessage, ParentSlot[]>()
-  function observe(message: ChatMessage, id: string, index: number) {
-    if (!message.subtaskId) return
-    const owner = key(message.sessionOffset, id)
-    if (
-      !previous?.links.has(owner) &&
-      !latest?.links.has(owner) &&
-      !ancestors.has(owner) &&
-      !(turns?.has(message.subtaskId) && earlier?.links.has(owner))
+  function affected(owner: string, refreshed: boolean) {
+    return (
+      previous?.links.has(owner) ||
+      latest?.links.has(owner) ||
+      ancestors.has(owner) ||
+      (refreshed && earlier?.links.has(owner))
     )
-      return
+  }
+  function observe(message: ChatMessage, id: string, index: number, refreshed: boolean) {
+    const owner = key(message.sessionOffset, id)
+    if (!affected(owner, refreshed)) return
     const slots = targets.get(message) ?? []
     slots.push({ index, owner })
     targets.set(message, slots)
   }
-  return { observe, targets }
+  return { observe, targets, affected, watchRetained, edges }
 }
 
 // Remove links owned by the replaced page even when the parent is also in
 // that page. Otherwise live recovery can restore the withdrawn children.
 export function refreshRetainedParent(
   row: ChatMessage,
-  slots: ParentSlot[],
-  previous: TranscriptEdges | undefined,
-  latest: PendingChildren | undefined,
-  refreshed: ReadonlyMap<string | null, Turn>,
+  updates: NonNullable<ReturnType<typeof parentUpdates>>,
+  page: TranscriptEdges,
   superseded: ReadonlySet<string>
 ) {
-  if (!row.subtaskId || !row.blocks?.length) return row
-  const sources = [previous?.latestChildren]
-  if (refreshed.has(row.subtaskId)) sources.push(previous?.olderChildren)
+  const slots = updates.targets.get(row)
+  if (!slots || !row.subtaskId || !row.blocks?.length) return row
+  const refreshed = page.latest.has(row.subtaskId)
+  const sources = [updates.edges.latestChildren]
+  if (refreshed) sources.push(updates.edges.olderChildren)
   let blocks: ChatMessage['blocks']
   for (const { index, owner } of slots) {
     const block = row.blocks[index]!
@@ -203,17 +201,19 @@ export function refreshRetainedParent(
       const remove = new Set<string>()
       for (const source of sources) {
         for (const link of source?.links.get(parent) ?? []) {
-          if (refreshed.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
+          if (page.latest.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
         }
       }
       const children = reconcileChildren(agent.children, child => {
         if (remove.has(child.id)) return
-        return child.type === 'subagent' ? retain(child, key(row.sessionOffset, child.id)) : child
+        if (child.type !== 'subagent') return child
+        const nested = key(row.sessionOffset, child.id)
+        return updates.affected(nested, refreshed) ? retain(child, nested) : child
       })
       return children === agent.children ? agent : { ...agent, children }
     }
     const retained = retain(block, owner)
-    const children = linkedBlocks(owners, [latest], superseded)
+    const children = linkedBlocks(owners, [page.latestChildren], superseded)
     if (retained === block && !children.length) continue
     const [updated] = nestWorkbenchProcessingBlocks([retained, ...children])
     if (updated?.type !== 'subagent' || updated.id !== block.id) continue

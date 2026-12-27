@@ -58,16 +58,11 @@ export function hydrateRuntimeTranscript(
   const gaps = options.recovering || partial ? new Map<ChatMessage, InterruptedRow>() : undefined
   const edges = options.changedThread ? undefined : options.edges
   const { children, turns } = latestPageSource(transcript)
-  const updates = parentUpdates(edges, children, turns)
+  const updates = parentUpdates(edges, children)
   // Guidance can move a command between views. Collect exits for the
   // incoming native turns during the existing pass over observed items.
   const commandExits: CommandExits = new Map()
-  const observedText = indexAssistantText(
-    previous,
-    gaps,
-    updates?.observe,
-    turns && { turns, commandExits }
-  )
+  const observedText = indexAssistantText(previous, gaps, updates, turns && { turns, commandExits })
   const latest = latestTranscriptPage(transcript, edges, children, (turnId, id) =>
     observedText.has(textKey(turnId, id))
   )
@@ -163,16 +158,7 @@ export function hydrateRuntimeTranscript(
         prompts.set(message.id, message)
     }
     if (!keep(message, index, turn)) return
-    const slots = updates?.targets.get(message)
-    if (slots)
-      message = refreshRetainedParent(
-        message,
-        slots,
-        edges,
-        latest.edges.latestChildren,
-        latest.edges.latest,
-        superseded
-      )
+    if (updates) message = refreshRetainedParent(message, updates, latest.edges, superseded)
     retained.push(message)
   })
   // Local sends can already have receipts before the first successful page.
@@ -372,20 +358,22 @@ function textKey(turnId: string, itemId: string): string {
 function indexAssistantText(
   messages: ChatMessage[],
   recovery?: Map<ChatMessage, InterruptedRow>,
-  observeParent?: (row: ChatMessage, id: string, index: number) => void,
+  updates?: ReturnType<typeof parentUpdates>,
   page?: { turns: TranscriptEdges['latest']; commandExits: CommandExits }
 ) {
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
     const turn = activeTurn(message)
     if (message.role !== 'assistant' || !turn) continue
-    const exits = page?.turns.has(turn) ? page.commandExits : undefined
+    const refreshed = page?.turns.has(turn) === true
+    const exits = refreshed ? page?.commandExits : undefined
     let gaps: InterruptedRow | undefined
     let slot = -1
     for (const block of message.blocks ?? []) {
       slot++
       const type = block.type
-      if (type === 'subagent') observeParent?.(message, block.id, slot)
+      if (type === 'subagent' && (refreshed || updates?.watchRetained))
+        updates?.observe(message, block.id, slot, refreshed)
       if (
         exits &&
         type === 'tool' &&
