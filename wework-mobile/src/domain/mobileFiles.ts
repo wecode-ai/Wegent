@@ -10,6 +10,8 @@ import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
 export function isPhoneLocalFile(request: MobileFileRequest): boolean {
   switch (request.kind) {
+    case 'issue-attachment':
+      return false
     case 'local':
     case 'image':
       return true
@@ -48,6 +50,8 @@ export function mobileAttachmentRequest(
 
 export function mobileFileKey(request: MobileFileRequest): string {
   switch (request.kind) {
+    case 'issue-attachment':
+      return JSON.stringify([request.kind, request.issueId, request.id])
     case 'workspace':
       return JSON.stringify([
         'workspace',
@@ -118,6 +122,7 @@ export function resolveMobileFileLink(
 }
 
 export function mobileFileName(request: MobileFileRequest): string {
+  if (request.kind === 'issue-attachment') return request.name
   if (request.kind === 'attachment') return request.attachment.filename
   if (request.kind === 'local' || request.kind === 'image') return request.name
   if (request.kind === 'diff' || request.kind === 'git-diff')

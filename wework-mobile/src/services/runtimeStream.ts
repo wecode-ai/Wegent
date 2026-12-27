@@ -1,4 +1,8 @@
 import {
+  bindProjectChatClient,
+  type ProjectChatClient,
+} from '../../../packages/chat-core/src/project-chat'
+import {
   beginMobileDiagnostic,
   recordMobileDiagnostic,
   mobileSocketLogger,
@@ -63,6 +67,13 @@ let nextRequestId = 1
 
 export class RuntimeStream {
   private client: AuthenticatedSocketClient | null = null
+  private chat?: ProjectChatClient
+
+  projectChat() {
+    if (!this.client) throw new Error('请先连接云端')
+    return (this.chat ??= bindProjectChatClient(this.client))
+  }
+
   private backendIdentity: string | null = null
   private backendRevision = 0
   private readonly pendingRemote = new Set<(cause: Error) => void>()
@@ -122,6 +133,8 @@ export class RuntimeStream {
       this.listener = null
       this.reconnectListener = null
     }
+    this.chat?.dispose()
+    this.chat = undefined
     this.client?.dispose()
     this.client = null
     this.backendIdentity = identity
@@ -354,7 +367,10 @@ export class RuntimeStream {
     this.lifecycleListener = null
     this.reconnectListener = null
     this.lifecycleReconnectListener = null
+    this.chat?.dispose()
+    this.chat = undefined
     this.client?.dispose()
+    this.client = null
     this.localSubscriptions.forEach(unsubscribe => unsubscribe())
   }
 

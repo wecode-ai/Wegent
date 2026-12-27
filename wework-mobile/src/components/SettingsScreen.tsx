@@ -39,6 +39,7 @@ export function SettingsPage({
 }) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
+  const modal = close && Platform.OS !== 'ios'
   const Container = keyboard ? KeyboardAwareScrollView : ScrollView
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
@@ -51,21 +52,21 @@ export function SettingsPage({
         ]}
         testID={keyboard ? 'settings-form-scroll' : 'settings-page-scroll'}
       >
-        <View style={[styles.header, close && styles.closeHeader]}>
-          {!close && (
+        <View style={[styles.header, modal && styles.closeHeader]}>
+          {!modal && (
             <SettingsIcon
               name="chevron-back"
               label="返回"
               onPress={onBack}
-              testID="settings-back"
+              testID={close ? 'close-settings' : 'settings-back'}
             />
           )}
-          {!close && (
+          {!modal && (
             <Text variant="titleMedium" style={styles.title}>
               {title}
             </Text>
           )}
-          {close ? (
+          {modal ? (
             <SettingsIcon
               name="close"
               label="关闭设置"
