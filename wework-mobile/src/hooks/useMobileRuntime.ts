@@ -219,7 +219,7 @@ export function useMobileRuntime(
         ...(page === 'revoked' && { accessRevoked: true }),
         retry: retry ?? (() => transcriptRetry.current(address)),
       })
-      if (older) return () => clearFailure(id)
+      if (retry) return () => clearFailure(id, retry)
     },
     [clearFailure, local, reportFailure]
   )

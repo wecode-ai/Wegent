@@ -822,7 +822,7 @@ function openChildTool(
   return {
     slot,
     block: { id, type, toolName, parentToolUseId, toolOutput },
-    snapshotOutput: current.block.toolOutput,
+    snapshotOutput: current.block === prior.block ? undefined : current.block.toolOutput,
   }
 }
 

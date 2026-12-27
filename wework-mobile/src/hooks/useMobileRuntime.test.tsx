@@ -1976,6 +1976,103 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('keeps manual refresh retryable until its idle conversation expires', async () => {
+    const work = workFor('app-record-11')
+    const tasks = work.chats[0]!.tasks
+    tasks.push({ ...tasks[0]!, taskId: 'second', title: 'Second' })
+    work.totalTasks = 2
+    mocks.listWork.mockResolvedValue(work)
+    mocks.transcript.mockImplementation(async address => ({
+      taskId: address.taskId,
+      running: false,
+      messages: [{ id: 'saved', role: 'user', content: address.taskId }],
+    }))
+    await mount()
+    const first = state.conversations.find(item => item.address.taskId === 'task')!
+    const second = state.conversations.find(item => item.address.taskId === 'second')!
+    const now = vi.spyOn(Date, 'now')
+    try {
+      for (const elapsed of [30_000, 301_000]) {
+        await act(() => state.openConversation(first))
+        mocks.transcript.mockRejectedValueOnce(new Error('manual offline'))
+        await act(() => state.refreshConversation())
+        expect(state.failures[0]?.error).toBe('manual offline')
+        mocks.transcript.mockRejectedValueOnce(new Error('still offline'))
+        await act(() => state.retryFailure(state.failures[0]!))
+        expect(mocks.transcript).toHaveBeenLastCalledWith(first.address, { refresh: true })
+        const failure = state.failures[0]!
+        expect(failure.error).toBe('still offline')
+        now.mockReturnValue(Date.now() + elapsed)
+        await act(() => state.openConversation(second))
+        const reads = mocks.transcript.mock.calls.length
+        await act(() => state.retryFailure(failure))
+        if (elapsed === 30_000) {
+          expect(mocks.transcript).toHaveBeenCalledTimes(reads + 1)
+          expect(mocks.transcript).toHaveBeenLastCalledWith(first.address, { refresh: true })
+        } else expect(mocks.transcript).toHaveBeenCalledTimes(reads)
+        expect(state.failures).toEqual([])
+        expect(state.messages[0]?.content).toBe('second')
+      }
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it.each(['idle', 'pending', 'replaced'])(
+    'retires only the previous thread manual retry (%s)',
+    async mode => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      const { taskId } = item.address
+      mocks.transcript.mockResolvedValueOnce({ taskId, threadId: 'first', messages: [] })
+      await act(() => state.openConversation(item))
+      mocks.transcript.mockRejectedValueOnce(new Error('manual offline'))
+      await act(() => state.refreshConversation())
+      const failure = state.failures[0]!
+      expect(failure.error).toBe('manual offline')
+      const pending = mode === 'pending' ? deferred<never>() : undefined
+      let retry: Promise<unknown> | undefined
+      if (mode === 'replaced') {
+        mocks.transcript.mockRejectedValueOnce(new Error('reconnect offline'))
+        await act(() => mocks.conversationSubscribe.mock.lastCall![2]())
+        expect(state.failures[0]?.error).toBe('reconnect offline')
+      } else if (pending) {
+        mocks.transcript.mockReturnValueOnce(pending.promise)
+        await act(() => {
+          retry = state.retryFailure(failure)
+        })
+      }
+      const task = {
+        taskId,
+        threadId: 'second',
+        runtimeHandle: { threadId: 'second', conversationSessions: [{ threadId: 'first' }] },
+      }
+      try {
+        if (pending) expect(state.failures[0]?.retrying).toBe(true)
+        await act(() => {
+          mocks.conversationSubscribe.mock.lastCall![1]({
+            name: 'response.created',
+            payload: { taskId, subtaskId: 'next', data: { task } },
+          })
+        })
+      } finally {
+        if (pending) {
+          await act(async () => {
+            pending.reject(new Error('late failure'))
+            await retry
+          })
+        }
+      }
+      const reads = mocks.transcript.mock.calls.length
+      await act(() => state.retryFailure(failure))
+      expect(mocks.transcript).toHaveBeenCalledTimes(reads)
+      expect(state.failures.map(item => item.error)).toEqual(
+        mode === 'replaced' ? ['reconnect offline'] : []
+      )
+    }
+  )
+
   it.each(['complete', 'rotated'] as const)(
     'retires an older retry when the history is %s',
     async kind => {

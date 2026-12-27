@@ -60,8 +60,14 @@ export interface ConversationSnapshot {
     request: Promise<RuntimeTranscriptResponse | null>
   }
   refresh?: Promise<void>
+  clearRefreshFailure?: () => void
   older?: Promise<void>
   clearOlderFailure?: () => void
+}
+
+function retireRefresh(entry: ConversationSnapshot) {
+  entry.clearRefreshFailure?.()
+  entry.clearRefreshFailure = undefined
 }
 
 export function retirePagination(entry: ConversationSnapshot) {
@@ -73,7 +79,10 @@ export function retirePagination(entry: ConversationSnapshot) {
 
 export function removeSnapshot(entries: Map<string, ConversationSnapshot>, key: string) {
   const entry = entries.get(key)
-  if (entry) retirePagination(entry)
+  if (entry) {
+    retireRefresh(entry)
+    retirePagination(entry)
+  }
   entries.delete(key)
 }
 
@@ -83,6 +92,7 @@ export function changeReceiptOwner(
   entry: ConversationSnapshot,
   opening?: Pick<SegmentEvent, 'subtaskId' | 'previousThreadId'>
 ) {
+  retireRefresh(entry)
   entry.openingReceipt = opening
     ? {
         owner: entry.receiptOwner,

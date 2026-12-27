@@ -34,10 +34,12 @@ export function useRuntimeFailures() {
     [publish]
   )
   const clearFailure = useCallback(
-    (id: string) => {
+    (id: string, expectedRetry?: RuntimeFailureAction['retry']) => {
+      // A later failure can reuse the same menu ID with a different owner.
+      const current = entries.current.find(item => item.id === id)
+      if (expectedRetry && current?.retry !== expectedRetry) return
       pending.current.delete(id)
-      if (entries.current.some(item => item.id === id))
-        publish(entries.current.filter(item => item.id !== id))
+      if (current) publish(entries.current.filter(item => item.id !== id))
     },
     [publish]
   )

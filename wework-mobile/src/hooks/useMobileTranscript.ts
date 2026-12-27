@@ -204,7 +204,8 @@ export function useMobileTranscript(
         onError(error, address, 'revoked')
         return
       }
-      if (retry) onError(error, address, undefined, retry)
+      if (retry && entry)
+        entry.clearRefreshFailure = onError(error, address, undefined, retry) || undefined
       else onError(error, address)
       if (!entry || cause instanceof MobileTransportError) return
       entry.previewRead = undefined
@@ -597,6 +598,7 @@ export function useMobileTranscript(
           if (requestedThread !== entry.threadId && transcript.threadId !== entry.threadId)
             return null
           receive?.(transcript)
+          entry.clearRefreshFailure = undefined
           const previousThread = entry.threadId ?? runtimeAddressThreadId(address)
           const changedThread = Boolean(
             previousThread && transcript.threadId && previousThread !== transcript.threadId
