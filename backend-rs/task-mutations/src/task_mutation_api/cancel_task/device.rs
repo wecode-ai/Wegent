@@ -3,6 +3,7 @@
 
 //! Cancel only the current device turn. Always lock the task before the latest assistant.
 use super::*;
+use crate::device_cancellation_is_stale as stale;
 use wegent_task_store::{
     projection::task_column,
     task_store_edit::{MessageEditTables, task_for_update_statement},
@@ -14,24 +15,6 @@ enum Action {
     Finalized,
     Deliver(i64, i64),
     Recover(i64),
-}
-
-fn stale(updated: &Value, now: chrono::DateTime<Local>) -> bool {
-    let Some(raw) = updated.as_str() else {
-        return false;
-    };
-    let age = if let Ok(time) = chrono::DateTime::parse_from_rfc3339(raw) {
-        now.signed_duration_since(time)
-    } else if let Ok(time) = raw.parse::<NaiveDateTime>() {
-        now.naive_local() - time
-    } else {
-        return false;
-    };
-    let timeout = std::env::var("CANCELLING_STUCK_TIMEOUT_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1800);
-    age > chrono::Duration::seconds(timeout)
 }
 
 async fn lock_task(

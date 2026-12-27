@@ -23,6 +23,28 @@ fn sql_time(now: chrono::DateTime<chrono::Local>) -> String {
     model::iso(now.naive_local()).replace('T', " ")
 }
 
+fn verify_cancellation_state(expected: &Value, current: &Value) -> Result<()> {
+    let status = current["status"]["status"].as_str();
+    if status == Some("CANCELLING") {
+        anyhow::ensure!(
+            wegent_task_mutations::device_cancellation_is_stale(
+                &current["status"]["updatedAt"],
+                chrono::Local::now(),
+            ),
+            "subscription task cancellation is still in progress"
+        );
+    }
+    if expected["status"]["status"] == "CANCELLING"
+        && matches!(status, Some("RUNNING" | "PENDING" | "CANCELLING"))
+    {
+        anyhow::ensure!(
+            expected["status"] == current["status"],
+            "subscription task changed during cancellation recovery"
+        );
+    }
+    Ok(())
+}
+
 async fn task_update(table: &str, task: i64, mut value: Value) -> Result<Option<String>> {
     if matches!(
         value["status"]["status"].as_str(),
@@ -106,6 +128,7 @@ pub(super) async fn cancel_scoped_task(
         let value = task_column::<Json<Value>>(&row, "json").context("Task has no CRD")?.0;
         match scope {
             CancellationScope::Placement(expected, data) => {
+                verify_cancellation_state(expected, &value)?;
                 anyhow::ensure!(
                     session_start_message_id(expected) == session_start_message_id(&value),
                     "subscription placement changed before cancellation"
@@ -156,6 +179,19 @@ pub(super) async fn cancel_scoped_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_stale_cancellation_can_resume_without_cancelling_a_new_turn() {
+        let stale = json!({"status":{"status":"CANCELLING","updatedAt":"2000-01-01T00:00:00"}});
+        let fresh =
+            json!({"status":{"status":"CANCELLING","updatedAt":chrono::Local::now().to_rfc3339()}});
+        let running = json!({"status":{"status":"RUNNING"}});
+        let cancelled = json!({"status":{"status":"CANCELLED"}});
+        assert!(verify_cancellation_state(&stale, &stale).is_ok());
+        assert!(verify_cancellation_state(&stale, &fresh).is_err());
+        assert!(verify_cancellation_state(&stale, &running).is_err());
+        assert!(verify_cancellation_state(&stale, &cancelled).is_ok());
+    }
 
     #[test]
     fn an_older_subscription_execution_cannot_cancel_the_new_placement() {

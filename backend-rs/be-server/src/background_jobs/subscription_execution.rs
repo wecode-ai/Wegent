@@ -211,7 +211,7 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
         .0;
     if matches!(
         crd["status"]["status"].as_str(),
-        Some("RUNNING" | "PENDING")
+        Some("RUNNING" | "PENDING" | "CANCELLING")
     ) {
         if !cancel::cancel_scoped_task(
             app,
