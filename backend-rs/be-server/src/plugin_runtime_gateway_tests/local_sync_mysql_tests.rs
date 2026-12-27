@@ -30,7 +30,7 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
             return Err(brz_mysql::MysqlError::QueryTimedOut);
         }
         if ids == ["conflicting-alias"] && users == [81001] {
-            // Let the real install commit between alias discovery and the locked recheck.
+            // Let the real install commit between the preflight and the locked recheck.
             self.1.wait().await;
             self.1.wait().await;
         }
@@ -49,14 +49,14 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
                 if ids == ["during-reactivation"] && users == [81004] {
                     // Reactivate a legacy alias under a still-valid direct grant.
                     tx.execute("UPDATE kinds SET is_active=true WHERE user_id=81003 AND kind='InstalledPlugin' \
-                        AND namespace='default' AND name='second'",()).await?;
+                        AND namespace='default' AND name='one-skill-9e4d1c11c8' AND json->>'$.spec.releaseId'='4'",()).await?;
                 } else if users == [81001] {
                     tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
-                        (81003,'InstalledPlugin','default','just-installed',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+                        (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002,'releaseId',3)),1)",()).await?;
                 } else if ids == ["during-install"] && users == [81003] {
                     // An old alias can become active even during the supplemental lookup.
                     tx.execute("UPDATE kinds SET is_active=true WHERE user_id=81003 AND kind='InstalledPlugin' \
-                        AND namespace='default' AND name='former-member'",()).await?;
+                        AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
                 }
                 Ok(())
             }).await?;
@@ -474,50 +474,52 @@ async fn verify_plugin_sharing(
     }
     let private = read(&access).await?;
     assert_eq!(private["scope"], "private");
-    // A pre-existing direct share has no PluginAccessState. Its two aliases
-    // must be retired, without sweeping aliases outside the previous grant.
+    // The Python marketplace hashed "one-skill" before it hashed "personal/81002:one-skill".
+    // Both persisted names must be revoked even without a PluginAccessState.
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,user_id,status,requested_at,created_at,updated_at) VALUES ('Plugin',991002,'user','81004',81004,'approved',NOW(),NOW(),NOW())",()).await?;
     // This account has never synchronized. Its stale installation predates PluginSyncState.
     mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (81004,'stale-account','unused','',1,'user','password','{}','{}',NOW(),NOW())",()).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
-        (81004,'InstalledPlugin','default','previous',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('catalogItemId','991002'))),1),\
-        (81004,'InstalledPlugin','default','zero',JSON_OBJECT('spec',JSON_OBJECT('pluginId',0,'source',JSON_OBJECT('catalogItemId','991002'))),1)",()).await?;
-    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+        (81004,'InstalledPlugin','default','one-skill-9e4d1c11c8',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('catalogItemId','991002'))),1),\
+        (81004,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',0,'source',JSON_OBJECT('catalogItemId','991002'))),1)",()).await?;
     let previous = read(&access).await?;
     let first = json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}],
         "expectedAccessRevision":previous["accessRevision"]});
     let initial = save(first.clone(), 200).await?;
     assert_eq!(initial["revocationPendingCount"], 2);
-    let (aliases,):(i64,)=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=81004 AND kind='InstalledPlugin' AND namespace='default' AND name IN ('previous','zero') AND is_active=true",()).await?;
+    let (aliases,):(i64,)=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=81004 AND kind='InstalledPlugin' AND namespace='default' AND name IN ('one-skill-9e4d1c11c8','one-skill-f58497ad28') AND is_active=true",()).await?;
     assert_eq!(aliases, 0);
     let states:Vec<(Value,)> =mysql.fetch_all("SELECT json FROM kinds WHERE user_id=81004 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true",()).await?;
     assert_eq!(states.len(), 1);
     assert_eq!(states[0].0["spec"]["revision"], 1);
     let initial = read(&access).await?;
-    // A canonical install can also match the old direct grant. Retire it once,
-    // alongside the string-ID alias, without touching the owner's or another plugin's install.
+    // Revoke every installation ID, including two releases sharing the same name.
+    // Preserve the owner and a different plugin with a stale source reference.
     mysql.execute(
         "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
          (81003,'PluginSyncState','plugin-sync','account',JSON_OBJECT('spec',JSON_OBJECT('revision',1)),1),\
-         (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1),\
-         (81003,'InstalledPlugin','default','old-name',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002')),1),\
-         (81003,'InstalledPlugin','default','catalog-only',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('type','marketplace','catalogItemId','991002','pluginKey','one-skill'),'enabled',TRUE,'installState','installed')),1),\
+         (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002,'releaseId',1)),1),\
+         (81003,'InstalledPlugin','default','one-skill-9e4d1c11c8',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002','releaseId',1)),1),\
+         (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('releaseId',2,'source',JSON_OBJECT('type','marketplace','catalogItemId','991002','pluginKey','one-skill'),'enabled',TRUE,'installState','installed')),1),\
          (81003,'Device','default','offline',JSON_OBJECT('spec',JSON_OBJECT('deviceType','app','appDeviceId','offline')),1),\
-         (81003,'InstalledPlugin','default','another',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991003,'source',JSON_OBJECT('catalogItemId','991002'))),1),\
+         (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991003,'source',JSON_OBJECT('catalogItemId','991002'))),1),\
          (81002,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",
         (),
     ).await?;
     let revoke = json!({"scope":"private","expectedAccessRevision":initial["accessRevision"]});
-    let lease =
-        PluginWriteLease::acquire_names(runtime.redis.as_ref(), 81003, vec!["old-name".into()])
-            .await?;
+    let lease = PluginWriteLease::acquire_names(
+        runtime.redis.as_ref(),
+        81003,
+        vec!["one-skill-9e4d1c11c8".into()],
+    )
+    .await?;
     let busy = save(revoke.clone(), 503).await?;
     lease.release().await;
     assert_eq!(busy["detail"], "plugin_write_busy");
     assert_eq!(read(&access).await?, initial);
     let removed = save(revoke, 200).await?;
     let (active,): (bool,) = mysql.fetch_one(
-        "SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='catalog-only'",
+        "SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-f58497ad28' AND json->>'$.spec.releaseId'='2'",
         (),
     ).await?;
     assert!(
@@ -536,7 +538,7 @@ async fn verify_plugin_sharing(
     assert_eq!(sync["spec"]["revision"], 2);
     let (state,): (String,) = mysql.fetch_one(
         "SELECT d.state FROM plugin_device_installations d JOIN kinds k ON k.id=d.installed_kind_id AND k.user_id=d.user_id \
-         WHERE k.user_id=81003 AND k.kind='InstalledPlugin' AND k.namespace='default' AND k.name='catalog-only' \
+         WHERE k.user_id=81003 AND k.kind='InstalledPlugin' AND k.namespace='default' AND k.name='one-skill-f58497ad28' AND k.json->>'$.spec.releaseId'='2' \
          AND d.device_id=(SELECT CONCAT('app-record-',id) FROM kinds WHERE user_id=81003 AND kind='Device' AND namespace='default' AND name='offline')", (),
     ).await?;
     assert_eq!(state, "uninstalling");
@@ -549,9 +551,9 @@ async fn verify_plugin_sharing(
     .await?;
     assert_eq!(stale["detail"]["code"], "PLUGIN_ACCESS_CHANGED");
     assert_eq!(read(&access).await?["scope"], "private");
-    let survivors: Vec<(i64, String)> = mysql
+    let survivors: Vec<(i64, String, i64)> = mysql
         .fetch_all(
-            "SELECT user_id,name FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' \
+            "SELECT user_id,name,CAST(json->>'$.spec.pluginId' AS SIGNED) FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' \
              AND is_active=true AND user_id IN (81002,81003) ORDER BY user_id,name",
             (),
         )
@@ -559,8 +561,8 @@ async fn verify_plugin_sharing(
     assert_eq!(
         survivors,
         [
-            (81002, "one-skill-f58497ad28".into()),
-            (81003, "another".into())
+            (81002, "one-skill-f58497ad28".into(), 991002),
+            (81003, "one-skill-f58497ad28".into(), 991003)
         ]
     );
     let direct = save(
@@ -627,6 +629,7 @@ async fn verify_plugin_sharing(
     );
     assert_eq!(shared["allowCopy"], true);
     assert_eq!(shared["revocationPendingCount"], 0);
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','one-skill-9e4d1c11c8',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
     for (kind, id, status) in [
         ("namespace", "22", 403),
         ("namespace", "99", 422),
@@ -641,12 +644,12 @@ async fn verify_plugin_sharing(
     // The old group can include an alias whose user has since left. An
     // overlapping department grant must retain the other user's installation.
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81003','approved',NOW(),NOW(),NOW())",()).await?;
-    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81003,'InstalledPlugin','default','former-member',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+    mysql.execute("UPDATE kinds SET is_active=true WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
     let mixed = json!({"scope":"restricted","targets":[group,department]});
     assert_eq!(save(mixed.clone(), 200).await?["revocationPendingCount"], 0);
     mysql.execute("DELETE FROM resource_members WHERE resource_type='Namespace' AND resource_id=22 AND entity_type='user' AND entity_id='81003'",()).await?;
     assert_eq!(save(mixed, 200).await?["revocationPendingCount"], 1);
-    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='former-member'",()).await?;
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
     assert!(!active);
     let change_department = |id: &str| {
         json!({"scope":"restricted","targets":[
@@ -659,7 +662,7 @@ async fn verify_plugin_sharing(
         assert_eq!(failed["detail"], "plugin_write_unavailable");
         assert_eq!(read(&access).await?, original);
     }
-    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='legacy-alias'",()).await?;
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
     assert!(active);
 
     save(change_department("concurrent-edit"), 503).await?;
@@ -670,32 +673,51 @@ async fn verify_plugin_sharing(
     // The old group still allows another account to install before the edit commits.
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81003','approved',NOW(),NOW(),NOW())",()).await?;
     let mut during_install = change_department("during-install");
-    during_install["expectedAccessRevision"] = concurrent["accessRevision"].clone();
-    // Separate a single alias discovery from repeated inventory scans on the locked passes.
-    mysql
-        .execute(
-            "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) \
-             WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<512) \
-             SELECT 90000+n,'InstalledPlugin','default',CONCAT('unrelated-',n), \
-             JSON_OBJECT('spec',JSON_OBJECT('pluginId',90000+n)),1 FROM ids",
-            (),
-        )
-        .await?;
     let reads = "SELECT CAST(COUNT_FETCH AS SIGNED) FROM performance_schema.table_io_waits_summary_by_table \
                  WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='kinds'";
+    let seed_installations = async |active: bool| {
+        mysql
+            .execute(
+                "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) \
+             WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<512) \
+             SELECT 90000+n,'InstalledPlugin','default',CONCAT('unrelated-',n,'-',?), \
+             JSON_OBJECT('spec',JSON_OBJECT('pluginId',90000+n)),? FROM ids",
+                (active, active),
+            )
+            .await
+    };
+    // Re-saving the same group and department must not read unrelated installation history.
+    let unchanged = json!({"scope":"restricted","targets":concurrent["targets"],"allowCopy":true});
+    for history in [0, 512] {
+        if history > 0 {
+            seed_installations(false).await?;
+        }
+        let (before,): (i64,) = mysql.fetch_one(reads, ()).await?;
+        let saved = save(unchanged.clone(), 200).await?;
+        assert_eq!(saved["revocationPendingCount"], 0);
+        during_install["expectedAccessRevision"] = saved["accessRevision"].clone();
+        let (after,): (i64,) = mysql.fetch_one(reads, ()).await?;
+        let fetched = after - before;
+        eprintln!("[plugin-local-sync] {history} inactive installs: {fetched} kinds reads");
+        assert!(
+            (1..128).contains(&fetched),
+            "unexpected kinds reads: {fetched}"
+        );
+    }
+    seed_installations(true).await?;
     let (before,): (i64,) = mysql.fetch_one(reads, ()).await?;
     let concurrent = save(during_install, 200).await?;
     let (after,): (i64,) = mysql.fetch_one(reads, ()).await?;
     let fetched = after - before;
     eprintln!("[plugin-local-sync] Concurrent department change: {fetched} kinds reads");
     assert!(
-        (1..1024).contains(&fetched),
+        (1..128).contains(&fetched),
         "unexpected kinds reads: {fetched}"
     );
     assert_eq!(concurrent["revocationPendingCount"], 2);
-    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='just-installed'",()).await?;
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-f58497ad28' AND json->>'$.spec.releaseId'='3'",()).await?;
     assert!(!active);
-    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='former-member'",()).await?;
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
     assert!(!active);
     let retained = save(json!({"scope":"restricted","targets":[department]}), 200).await?;
     assert_eq!(retained["targets"], json!([department]));
@@ -704,15 +726,15 @@ async fn verify_plugin_sharing(
     assert_eq!(private["targets"], json!([]));
     assert_eq!(private["allowCopy"], false);
     assert_eq!(private["revocationPendingCount"], 1);
-    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='legacy-alias'",()).await?;
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
     assert!(!active);
 
     // The first lease proves the editor has selected both installations. Hold the
     // second until a competing write commits, just as a device receipt can do.
     let granted = save(json!({"scope":"restricted","targets":both["targets"]}), 200).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
-        (81001,'InstalledPlugin','default','first',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1),\
-        (81003,'InstalledPlugin','default','second',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002,'revision',1,'writeRevision',1)),1)",()).await?;
+        (81001,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1),\
+        (81003,'InstalledPlugin','default','one-skill-9e4d1c11c8',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002,'releaseId',4,'revision',1,'writeRevision',1)),1)",()).await?;
     let redis = runtime.redis.as_ref().expect("real Redis fixture");
     // The HTTP transaction occupies the fixture's only connection.
     let (schema,): (String,) = mysql.fetch_one("SELECT DATABASE()", ()).await?;
@@ -722,18 +744,22 @@ async fn verify_plugin_sharing(
     ))?;
     let revoke = json!({"scope":"private","expectedAccessRevision":granted["accessRevision"]});
     for (write_revision, status) in [(2, 503), (3, 200)] {
-        let lease =
-            PluginWriteLease::acquire_names(Some(redis), 81003, vec!["second".into()]).await?;
+        let lease = PluginWriteLease::acquire_names(
+            Some(redis),
+            81003,
+            vec!["one-skill-9e4d1c11c8".into()],
+        )
+        .await?;
         let writer = async {
             let update = tokio::time::timeout(Duration::from_secs(2), async {
                 let mut exists = brz_redis::cmd("EXISTS");
-                exists.arg("wegent:plugin-write:81001:first");
+                exists.arg("wegent:plugin-write:81001:one-skill-f58497ad28");
                 while redis.command::<i64>(exists.clone()).await? == 0 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 // First change both revisions, then only the device write revision.
                 let changed = peer.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',2,'$.spec.writeRevision',?) \
-                    WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='second' AND is_active=true",
+                    WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8' AND json->>'$.spec.releaseId'='4' AND is_active=true",
                     (write_revision,)).await?;
                 Ok::<_, anyhow::Error>(changed.rows_affected)
             }).await;
@@ -759,7 +785,7 @@ async fn verify_plugin_sharing(
     let (active, doc): (bool, Value) = mysql
         .fetch_one(
             "SELECT is_active,json FROM kinds \
-        WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='second'",
+        WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8' AND json->>'$.spec.releaseId'='4'",
             (),
         )
         .await?;
@@ -777,7 +803,7 @@ async fn verify_plugin_sharing(
     mysql
         .execute(
             "UPDATE kinds SET is_active=true WHERE user_id=81004 AND kind='InstalledPlugin' \
-        AND namespace='default' AND name='previous'",
+        AND namespace='default' AND name='one-skill-9e4d1c11c8'",
             (),
         )
         .await?;
@@ -786,8 +812,8 @@ async fn verify_plugin_sharing(
     let (remaining,): (i64,) = mysql
         .fetch_one(
             "SELECT COUNT(*) FROM kinds WHERE kind='InstalledPlugin' \
-        AND namespace='default' AND is_active=true AND ((user_id=81004 AND name='previous') \
-        OR (user_id=81003 AND name='second'))",
+        AND namespace='default' AND is_active=true AND ((user_id=81004 AND name='one-skill-9e4d1c11c8') \
+        OR (user_id=81003 AND name='one-skill-9e4d1c11c8' AND json->>'$.spec.releaseId'='4'))",
             (),
         )
         .await?;
@@ -804,10 +830,10 @@ async fn verify_plugin_sharing(
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',21,'user','81005','approved',NOW(),NOW(),NOW())",()).await?;
     save(json!({"scope":"restricted","targets":[group]}), 200).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES \
-        (81001,'InstalledPlugin','default','directory-check',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1,NOW(),NOW()),\
+        (81001,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1,NOW(),NOW()),\
         (81005,'PluginSyncState','plugin-sync','account',JSON_OBJECT('spec',JSON_OBJECT('revision',1)),1,NOW(),NOW()),\
         (81005,'InstalledPlugin','default','conflict',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991003','source',JSON_OBJECT('type','marketplace','catalogItemId','991002'))),0,NOW(),NOW())",()).await?;
-    let install = async {
+    let install = async || {
         install_window.wait().await;
         let reply = client
             .post(format!(
@@ -821,17 +847,30 @@ async fn verify_plugin_sharing(
         install_window.wait().await;
         Ok::<_, anyhow::Error>(())
     };
-    let (revoked, ()) = tokio::time::timeout(Duration::from_secs(8), async {
-        tokio::try_join!(save(change_department("conflicting-alias"), 200), install)
-    })
-    .await
-    .context("Installing a shared plugin during department resolution")??;
-    assert_eq!(revoked["revocationPendingCount"], 2);
-    let rows: Vec<(String,bool,Value)> = mysql.fetch_all("SELECT name,is_active,json FROM kinds WHERE user_id=81005 AND kind='InstalledPlugin' AND namespace='default' ORDER BY id",()).await?;
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].0, "conflict");
-    assert_eq!(rows[0].2["spec"]["pluginId"], "991003");
-    assert_eq!(rows[1].2["spec"]["pluginId"], 991002);
-    assert!(rows.iter().all(|row| !row.1));
+    let mut installed_id: Option<i64> = None;
+    for expected_name in ["one-skill-f58497ad28", "one-skill-9e4d1c11c8"] {
+        if let Some(id) = installed_id {
+            // Model an inactive Python installation: the column can retain the old
+            // slug hash even when the JSON already carries the namespaced name.
+            let changed = mysql.execute("UPDATE kinds SET name=? WHERE id=? AND user_id=81005 AND kind='InstalledPlugin' AND namespace='default' AND is_active=false", (expected_name, id)).await?;
+            assert_eq!(changed.rows_affected, 1);
+            save(json!({"scope":"restricted","targets":[group]}), 200).await?;
+            mysql.execute("UPDATE kinds SET is_active=true WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='one-skill-9e4d1c11c8'",()).await?;
+        }
+        let (revoked, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::try_join!(save(change_department("conflicting-alias"), 200), install())
+        })
+        .await
+        .context("Installing a shared plugin during department resolution")??;
+        assert_eq!(revoked["revocationPendingCount"], 2);
+        let rows: Vec<(i64,String,bool,Value)> = mysql.fetch_all("SELECT id,name,is_active,json FROM kinds WHERE user_id=81005 AND kind='InstalledPlugin' AND namespace='default' ORDER BY id",()).await?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, "conflict");
+        assert_eq!(rows[0].3["spec"]["pluginId"], "991003");
+        assert_eq!(rows[1].1, expected_name);
+        assert_eq!(rows[1].3["spec"]["pluginId"], 991002);
+        assert_eq!(*installed_id.get_or_insert(rows[1].0), rows[1].0);
+        assert!(rows.iter().all(|row| !row.2));
+    }
     Ok(())
 }

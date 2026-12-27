@@ -39,7 +39,6 @@ pub struct Snapshot {
     pub copy: bool,
     pub targets: Vec<Target>,
     pub revision: String,
-    pub broad: bool,
     fingerprint: String,
     state_id: Option<i64>,
     generation: i64,
@@ -85,16 +84,11 @@ pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
         ));
     }
     let mut targets = Vec::with_capacity(rows.len());
-    let mut broad = false;
     for grant in &rows {
         if grant.state_id != row.state_id {
             return Err(FastApiError::unhandled());
         }
         if let (Some(kind), Some(id)) = (&grant.entity_type, &grant.entity_id) {
-            broad |= kind != "user"
-                || !id
-                    .parse::<i32>()
-                    .is_ok_and(|n| n > 0 && n.to_string() == *id);
             targets.push(Target {
                 entity_type: kind.clone(),
                 entity_id: id.clone(),
@@ -110,7 +104,6 @@ pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
         targets,
         revision: format!("{}:{fingerprint}", row.generation),
         fingerprint,
-        broad,
         state_id: row.state_id,
         generation: row.generation,
     })
@@ -458,7 +451,7 @@ mod tests {
             tx.execute(sql, ()).await.unwrap();
         }
         let legacy = snapshot(&mut &mut *tx, 1, 9).await?;
-        assert!(legacy.state_id.is_none() && legacy.targets.is_empty() && !legacy.broad);
+        assert!(legacy.state_id.is_none() && legacy.targets.is_empty());
         check_access(tx, 9, 1).await?;
         tx.execute("INSERT INTO plugin_releases VALUES (20,9,1,'processing',JSON_OBJECT('pendingAccess',JSON_OBJECT('allowCopy',true)),'plugins/staging/20/fixture.zip')",()).await.unwrap();
         assert!(check_access(tx, 9, 1).await.is_err());
@@ -487,7 +480,6 @@ mod tests {
         let single = json!(validate(tx, resolvers, 1, &raw[1..2], false).await?);
         apply(tx, resolvers, 9, 1, &single).await?;
         let fresh = snapshot(&mut &mut *tx, 1, 9).await?;
-        assert!(!fresh.broad);
         assert_eq!(fresh.targets.len(), 1);
         assert!(check_access(tx, 9, 1).await.is_err());
         let result: (String, bool) = tx.fetch_one("SELECT m.entity_display_name,p.allow_copy FROM plugins p JOIN resource_members m ON m.resource_id=p.id WHERE p.id=9",()).await.unwrap();

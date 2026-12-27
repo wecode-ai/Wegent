@@ -89,7 +89,6 @@ struct Edit<'a> {
     plugin: i64,
     req: &'a Update,
     prior: Option<String>,
-    aliases: Option<revocation::AliasSnapshot>,
     membership: BTreeMap<i64, bool>,
     directory_deadline: Instant,
 }
@@ -161,11 +160,9 @@ impl Edit<'_> {
                 .iter()
                 .any(|t| t.entity_type == "org_department");
         let (current, access) = self.validate_access(tx, state, preflight).await?;
-        let name =
-            crate::plugins_installed::auto_update::kind_name(&current.namespace, &current.slug);
         let departments: Vec<_> = access.ids("org_department").map(str::to_owned).collect();
         let (mut rows, mut missing) =
-            revocation::candidates(tx, self, &name, &access, current.broad, preflight)
+            revocation::candidates(tx, self, &current, &access, preflight)
                 .await
                 .map_err(http_error)?;
         // End the read transaction before any directory I/O. A concurrent install
@@ -257,7 +254,6 @@ async fn update_marketplace_plugin_access(
             plugin: plugin_id,
             req: &req,
             prior: None,
-            aliases: None,
             membership: BTreeMap::new(),
             directory_deadline: Instant::now() + OPERATION_BUDGET,
         }
