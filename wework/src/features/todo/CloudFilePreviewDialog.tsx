@@ -1,3 +1,4 @@
+import { ZoomableImage } from '@/components/chat/image-preview/ZoomableImage'
 import { ImageNavigationButtons } from '@/components/chat/image-preview/ImageNavigationButtons'
 import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 import {
@@ -12,7 +13,7 @@ import {
 } from '@wegent/collaboration'
 import type { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import type { ComponentProps } from 'react'
+import { useState, type ComponentProps } from 'react'
 
 const CLOUD_FILE_PREVIEW_TEST_IDS: FilePreviewDialogTestIds = {
   dialog: 'cloud-file-preview-dialog',
@@ -48,6 +49,8 @@ export function CloudFilePreviewDialog({
   const kind = preview?.kind
   const text = preview?.text ?? ''
   const objectUrl = preview?.url
+  const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
+  const imageUrl = kind === 'image' && !failed ? objectUrl : null
 
   return (
     <FilePreviewDialog
@@ -59,6 +62,7 @@ export function CloudFilePreviewDialog({
       finalFocus={finalFocus}
       testIds={CLOUD_FILE_PREVIEW_TEST_IDS}
       bodyClassName="min-h-0 flex-1 overflow-auto bg-muted/20"
+      headerActions={imageUrl ? <div ref={setMenuContainer} /> : null}
       overlay={
         onNavigate ? (
           <ImageNavigationButtons onPrevious={() => onNavigate(-1)} onNext={() => onNavigate(1)} />
@@ -95,16 +99,16 @@ export function CloudFilePreviewDialog({
             {text}
           </pre>
         ) : kind === 'image' && objectUrl ? (
-          <div className="flex min-h-full items-center justify-center p-5">
-            <img
-              data-testid="cloud-file-preview-image"
-              src={objectUrl}
-              alt={filename}
-              onLoad={markLoaded}
-              onError={markFailed}
-              className="max-h-full max-w-full object-contain"
-            />
-          </div>
+          <ZoomableImage
+            key={objectUrl}
+            controls={menuContainer}
+            className="h-full p-5"
+            imageTestId="cloud-file-preview-image"
+            src={objectUrl}
+            alt={filename}
+            onLoad={markLoaded}
+            onError={markFailed}
+          />
         ) : kind === 'pdf' && objectUrl ? (
           <iframe
             data-testid="cloud-file-preview-pdf"

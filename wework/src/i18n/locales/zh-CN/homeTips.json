@@ -1276,6 +1276,11 @@
       "id": "appConnectionCredentials",
       "module": "settings",
       "text": "在「设置 → 集成 → 外部系统 → 应用连接」为管理员发布的应用添加凭据。同步后，在新对话里写明应用名和要做的事即可。"
+    },
+    {
+      "id": "imagePreviewZoom",
+      "module": "chat",
+      "text": "点击对话中的图片，用滚轮缩放，放大后拖动图片查看细节。选顶部比例菜单中的「适应窗口」可看全图。"
     }
   ]
 }

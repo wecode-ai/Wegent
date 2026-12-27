@@ -433,20 +433,12 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
   background: rgb(0 0 0 / 0.82);
   cursor: zoom-out;
 }
 
-.task-description-attachment-image-lightbox > img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  cursor: default;
-}
-
 .task-description-attachment-image-lightbox-close {
+  z-index: 1;
   position: absolute;
   top: 20px;
   right: 20px;
