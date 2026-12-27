@@ -25,6 +25,7 @@ import {
   startConnectorOAuthProvider,
 } from '../modules/connector-oauth-provider.mjs'
 import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
+import { startCredentialCatalog } from '../modules/connector-credentials.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { waitForConnectorNativeTurn } from '../modules/connector-native-turn.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -199,7 +200,7 @@ export async function installAndReconnectExpiredConnector(
   return { plugin: connectorPlugin, manage }
 }
 
-export function createDesktopScenario({
+export async function createDesktopScenario({
   captureScreenshot,
   resultDir,
   uiTimeoutMs,
@@ -236,8 +237,10 @@ export function createDesktopScenario({
     return text ? JSON.parse(text) : null
   }
 
+  const catalog = await startCredentialCatalog()
   return {
     requiresCloudEnvironment: true,
+    backendEnv: catalog.backendEnv,
 
     async prepareApp({ appEnvironment }) {
       externalBrowser = await prepareExternalBrowserFixture(resultDir, uiTimeoutMs)
@@ -797,7 +800,7 @@ export function createDesktopScenario({
       try {
         await externalBrowser?.dispose()
       } finally {
-        await provider?.close()
+        await Promise.all([provider?.close(), catalog.close()])
       }
     },
   }

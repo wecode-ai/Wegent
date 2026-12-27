@@ -108,9 +108,22 @@ When native search is available in a Wework Codex task, the runtime hides the bu
 
 `get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
 
+<a id="app-connections"></a>
+
+## Connect to an app published by your administrator
+
+Once your administrator publishes an app in Wegent Web, you can connect your account directly in Wework without opening Wegent Web.
+
+1. Make sure Wework is connected to the server that hosts the app. Open **Bottom-left account menu → Settings → Integrations → External systems → App connections**.
+2. Find the app, select **Add credentials**, fill in the requested fields, and select **Save**. Keep passwords and tokens out of chat. If you see **OAuth Authorization**, follow the steps in the next section.
+3. **Credentials saved** means the server has encrypted and stored your credentials. The provider checks them when the tool runs.
+4. After synchronization, select **New chat** and name the app and task. For example, if your administrator enabled WordPress post lookup, ask “Use WordPress to find the title of the private post with ID 4.” Replace 4 with a post ID you can access.
+
+If your credentials expire, select **Replace credentials** on the same row, fill in all fields again, and save. To remove only your own connection, select **Disconnect** and confirm.
+
 ## Conversation picker and app authorization
 
-Choose **OAuth Authorization** for a managed connector in **Cloud connection → App connections**, on a conversation authorization card, or in plugin details. Wework opens the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. After a desktop authorization succeeds, the result page tries to close after 3 seconds. If the tab stays open, follow the on-screen instructions to close it manually. Closing the browser tab before authorizing leaves Wework waiting until the authorization ends or its session expires. For an attempt started in **App connections**, choose **Cancel** on that connector's row. For an attempt started from a conversation card, choose **Cancel** on that card.
+Choose **OAuth Authorization** in [App connections](#app-connections), on a conversation authorization card, or in plugin details. Wework opens the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. After a desktop authorization succeeds, the result page tries to close after 3 seconds. If the tab stays open, follow the on-screen instructions to close it manually. Closing the browser tab before authorizing leaves Wework waiting until the authorization ends or its session expires. For an attempt started in **App connections**, choose **Cancel** on that connector's row. For an attempt started from a conversation card, choose **Cancel** on that card.
 
 The marketplace, plugin manager, and conversation picker share the installed inventory for the current account and device. The picker retains all installed, enabled plugins; scroll or search when the visible list has a fixed height. Plugins awaiting authorization remain selectable. Disabled plugins stay in the management list but are excluded from new conversation pickers.
 

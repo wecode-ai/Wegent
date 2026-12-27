@@ -87,6 +87,8 @@ export class ApiError extends Error {
 }
 
 export interface HttpClientOptions {
+  /** Never log or expose a server error body that may echo submitted secrets. */
+  sensitive?: boolean
   baseUrl: string
   getToken?: () => string | null
   redirectOnUnauthorized?: boolean
@@ -292,7 +294,9 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
     diagnostics: HttpResponseDiagnostics,
     expected = false
   ): Promise<ApiError> {
-    const error = await parseError(response)
+    const error = options.sensitive
+      ? new ApiError(`HTTP ${response.status}`, response.status)
+      : await parseError(response)
     const report = expected ? console.debug : console.warn
     report(
       `[Wework] HTTP ${diagnostics.logContext.method} ${diagnostics.logContext.endpoint} returned ${response.status}.`,
