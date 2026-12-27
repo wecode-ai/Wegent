@@ -422,6 +422,16 @@ export function previewRows(messages: readonly ChatMessage[]) {
   return rows.reverse()
 }
 
+export function sameNativeSession(a: ChatMessage, b: ChatMessage) {
+  return (
+    !!a.taskId &&
+    a.taskId === b.taskId &&
+    !!a.threadId?.trim() &&
+    a.threadId === b.threadId &&
+    (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0)
+  )
+}
+
 export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
   return (
     !!a.subtaskId &&

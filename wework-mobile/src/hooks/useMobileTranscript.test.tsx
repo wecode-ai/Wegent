@@ -1664,9 +1664,14 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     ).not.toContain(next.id)
   })
 
-  it.each([false, true])(
-    'keeps completed children in creation order when reconnect returns only the ended agent (running=%s)',
-    async running => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    'keeps children in creation order across reconnect (running=%s, historyFirst=%s)',
+    async (running, historyFirst) => {
       const { agent, child, history, dispatch, current } = nativeChildStream()
       getTranscript.mockResolvedValueOnce(history(true))
       await load()
@@ -1700,11 +1705,28 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           block: { ...block, status: 'done' },
           updates: { status: 'done' },
         })
+      const progress = [
+        { id: existing.id, type: 'tool', status: 'streaming', toolOutput: 'Initial Final' },
+        { id: thought, type: 'thinking', status: 'streaming', content: 'Read' },
+        { id: command.id, type: 'tool', status: 'streaming', toolOutput: 'Read files' },
+        { id: child.id, type: 'text', status: 'streaming', content: 'Read' },
+      ]
       const result = [
         { id: existing.id, type: 'tool', status: 'done', toolOutput: 'Initial Final' },
         { id: thought, type: 'thinking', status: 'done', content: 'Plan' },
         { id: command.id, type: 'tool', status: 'done', toolOutput: 'Read files' },
         { id: child.id, type: 'text', status: 'done', content: 'Read files' },
+      ]
+      const finishChildren = () => {
+        finish(child.id, 'Read files')
+        finish(child.id, 'Stale')
+        complete(command)
+        complete(existing)
+        finish(thought, 'Plan')
+      }
+      const beforeCompletion = [
+        ...(historyFirst ? progress : result),
+        { id: pending, type: 'text', status: 'streaming', content: 'Read' },
       ]
       await act(() => {
         dispatch('response.block.created', { block: { ...existing, status: 'pending' } })
@@ -1718,22 +1740,32 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         output(existing.id, 'Final')
         output(command.id, ' files')
         create(child.id)
-        finish(child.id, 'Read files')
-        finish(child.id, 'Stale')
-        complete(command)
-        complete(existing)
-        finish(thought, 'Plan')
-        expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject(result)
+        if (!historyFirst) finishChildren()
         create(pending)
         finish(pending, 'Wrong thread', 'other-thread')
         finish('subagent-worker:orphan', 'No creation')
+        expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject(
+          beforeCompletion
+        )
         await read
       })
-      expect(current()).toMatchObject({ status: 'done', children: result })
+      expect(current()).toMatchObject({ status: 'done', children: beforeCompletion })
+      expect(mobileSubagentActive(current())).toBe(false)
+      await act(() => {
+        if (historyFirst) finishChildren()
+        finish(pending, 'Finished')
+        finish(pending, 'Duplicate')
+        output(existing.id, ' stale')
+      })
+      const completed = [
+        ...result,
+        { id: pending, type: 'text', status: 'done', content: 'Finished' },
+      ]
+      expect(current()).toMatchObject({ status: 'done', children: completed })
       await act(async () => {
         await state.reloadTranscript(first, 'reconnect')
       })
-      expect(current().children).toMatchObject(result)
+      expect(current().children).toMatchObject(completed)
       expect(projectAssistantTimeline(state.messages[0]!).blocks).toEqual([])
     }
   )

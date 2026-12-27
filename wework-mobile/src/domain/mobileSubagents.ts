@@ -20,6 +20,7 @@ import {
   isTerminalBlockStatus,
   mergeToolSnapshot,
   normalizeBlock,
+  sameNativeSubagent,
 } from './mobileProcessingBlocks'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import { appendHistory } from '../../../packages/chat-core/src/runtime-history-pages'
@@ -490,6 +491,12 @@ function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
   const projection = agents.order.length ? { agents, children, projectedIds } : emptyProjection
   projections.set(source, projection)
   return projection
+}
+
+export function nativeAgentForRow(row: ChatMessage, agent: ChatSubagentBlock) {
+  if (!agent.agentThreadId || row.runtimeStatus === 'cancelled') return
+  const observed = projectAgents(row.blocks).agents?.byId.get(agent.agentThreadId)
+  return observed && sameNativeSubagent(observed, agent) ? observed : undefined
 }
 
 export function childBlockIds(blocks: ChatProcessingBlock[] | undefined) {

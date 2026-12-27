@@ -9,6 +9,7 @@ import {
   replaceStreamRow,
   retainGeneratedImages,
   sameMessageTurn,
+  sameNativeSession,
 } from './transcriptRows'
 import {
   appendedDisplayId,
@@ -23,6 +24,7 @@ import {
   blockPosition,
   childBlockIds,
   mobileSubagentSummary,
+  nativeAgentForRow,
   retainSubagentRows,
   topLevelBlock,
 } from './mobileSubagents'
@@ -434,12 +436,12 @@ function recoverProcessingBlocks(
   live: ChatMessage | undefined,
   next: ChatMessage,
   page: 'latest' | 'retained',
-  exits?: CommandExits
+  exits?: CommandExits,
+  inFlight?: ChatMessage[]
 ) {
   if (!next.blocks?.length) return next
   const commands = next.subtaskId && exits?.get(next.subtaskId)
   if (!live?.blocks?.length && !commands) return next
-  let observed: ReturnType<typeof mobileSubagentSummary> | undefined
   let blocks: ChatMessage['blocks']
   for (const [index, block] of next.blocks.entries()) {
     if (block.type === 'tool' && !block.parentToolUseId && isActiveStatus(block.status)) {
@@ -466,10 +468,20 @@ function recoverProcessingBlocks(
       (isTerminalBlockStatus(block.status) || !sameNativeSession(live, next))
     )
       continue
-    observed ??= mobileSubagentSummary([live])
-    const prior = observed.owners.latest(block.agentThreadId)
-    if (!prior || !sameNativeSubagent(prior, block)) continue
-    const children = block.children?.length ? undefined : prior.children
+    const prior = nativeAgentForRow(live, block)
+    if (!prior) continue
+    // A completed agent may still be waiting for the final child update.
+    // Keep progress already accepted by the live reducer without reopening the agent.
+    let children = block.children?.length ? undefined : prior.children
+    if (inFlight && next.subtaskId && block.status === 'done' && next.status !== 'failed') {
+      const { index } = streamAssistantTarget(inFlight, {
+        subtaskId: next.subtaskId,
+        itemId: block.id,
+      })
+      const row = inFlight[index]
+      if (row && sameNativeSession(row, next) && sameMessageTurn(row, next))
+        children = nativeAgentForRow(row, block)?.children ?? children
+    }
     const settled = isTerminalBlockStatus(prior.status) && isActiveStatus(block.status)
     if (!children?.length && !settled) continue
     blocks ??= next.blocks.slice()
@@ -497,16 +509,6 @@ function withUploadPreviews(local: Pick<ChatMessage, 'attachments'>, user: ChatM
   return attachments === user.attachments ? user : { ...user, attachments }
 }
 
-function sameNativeSession(a: ChatMessage, b: ChatMessage) {
-  return (
-    !!a.taskId &&
-    a.taskId === b.taskId &&
-    !!a.threadId?.trim() &&
-    a.threadId === b.threadId &&
-    (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0)
-  )
-}
-
 export interface SplitReply {
   offset: number
   client: string
@@ -522,6 +524,7 @@ export function mergeLatestMessages(
     splitReply,
     missingInputs,
     commandExits,
+    inFlightMessages,
     beforeLive,
   }: {
     running?: boolean
@@ -529,6 +532,7 @@ export function mergeLatestMessages(
     splitReply?: SplitReply
     missingInputs?: ReadonlyMap<string, string>
     commandExits?: CommandExits
+    inFlightMessages?: ChatMessage[]
     beforeLive?: boolean
   }
 ): ChatMessage[] {
@@ -542,7 +546,7 @@ export function mergeLatestMessages(
     // A late command exit is independent of the already completed reply.
     if (active && live && (live.status === 'completed' || live.status === 'failed'))
       return recoverProcessingBlocks(next, live, 'retained')
-    next = recoverProcessingBlocks(live, next, 'latest', commandExits)
+    next = recoverProcessingBlocks(live, next, 'latest', commandExits, inFlightMessages)
     if (!live) return next
     if (active) {
       // Across a gap only positioned text beyond a matching page can survive.

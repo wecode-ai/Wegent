@@ -622,6 +622,13 @@ export function useMobileTranscript(
             buffered,
             entry.loaded,
             {
+              inFlightMessages:
+                !changedThread &&
+                owner === entry.receiptOwner &&
+                buffered.length &&
+                entry.messages !== previous
+                  ? entry.messages
+                  : undefined,
               superseded: entry.supersededTurnIds,
               changedThread,
               previousThreadId: previousThread,

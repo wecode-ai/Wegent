@@ -105,6 +105,7 @@ export type ChatAction =
     }
   | {
       type: 'merge-latest'
+      inFlightMessages?: ChatMessage[]
       historyPrefix?: number
       missingInputs?: ReadonlyMap<string, string>
       messages: RuntimeTranscriptMessage[]

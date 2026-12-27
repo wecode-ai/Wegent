@@ -63,6 +63,7 @@ export function hydrateRuntimeTranscript(
   buffered: ChatAction[],
   loaded: boolean,
   options: {
+    inFlightMessages?: ChatMessage[]
     superseded?: ReadonlySet<string>
     changedThread?: boolean
     previousThreadId?: string | null
@@ -225,6 +226,7 @@ export function hydrateRuntimeTranscript(
     retained,
     {
       type: 'merge-latest',
+      inFlightMessages: options.inFlightMessages,
       historyPrefix,
       missingInputs,
       messages: restored ? excludeSupersededMessages(restored, superseded) : incoming,
