@@ -252,6 +252,7 @@ fn desktop_ci_refresh_requires_current_assignment_and_cloud_task_access() {
             verify_ci_refresh(RefreshCase::Unlink).await;
             verify_ci_refresh(RefreshCase::RevokedBeforeWakeup).await;
             verify_ci_refresh(RefreshCase::DisconnectedBeforeRevocation).await;
+            verify_ci_refresh(RefreshCase::InteractionBeforeRevocation).await;
         });
 }
 
@@ -260,6 +261,7 @@ enum RefreshCase {
     Unlink,
     RevokedBeforeWakeup,
     DisconnectedBeforeRevocation,
+    InteractionBeforeRevocation,
 }
 
 async fn verify_ci_refresh(case: RefreshCase) {
@@ -274,7 +276,8 @@ async fn verify_ci_refresh(case: RefreshCase) {
     });
     let counts = Arc::new(Mutex::new((0, 0)));
     let disconnected = matches!(case, RefreshCase::DisconnectedBeforeRevocation);
-    let deliver = disconnected || matches!(case, RefreshCase::RevokedBeforeWakeup);
+    let interacting = matches!(case, RefreshCase::InteractionBeforeRevocation);
+    let deliver = disconnected || interacting || matches!(case, RefreshCase::RevokedBeforeWakeup);
     let database = root.path().join("runtime.sqlite");
     if deliver {
         handler.store =
@@ -347,16 +350,70 @@ async fn verify_ci_refresh(case: RefreshCase) {
                 armed["subscription"]["observation_id"]
             );
         }
+        if interacting {
+            // Age only the activation. Collection must ignore the late event
+            // for this consumer and dispatch must generate its timeout.
+            let expired = handler.subscription_id("task", "same-head-b");
+            event_store::update(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &expired),
+                |state| {
+                    let row = &mut state["operations"][&expired];
+                    row["source"]["enabledAfter"] =
+                        json!((chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339());
+                    assert!(local_timeout_due(row, now_ms()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            handler.set_interaction_status("task", Some("waitingForUserInput"));
+            assert!(!handler.is_busy_for_message_sequence("task"));
+        }
         refresh().await.unwrap();
         assert_eq!(saved()["status"], "pending");
         let db = rusqlite::Connection::open(&database).unwrap();
-        if disconnected {
-            *handler.backend_connection.lock().unwrap() = None;
+        if disconnected || interacting {
             db.execute_batch(
                 "CREATE TABLE health_writes (task TEXT);
                  CREATE TRIGGER count_health_writes AFTER UPDATE OF metadata ON runtime_work_tasks
                  WHEN NEW.task_id='task' BEGIN INSERT INTO health_writes VALUES (NEW.task_id); END;"
             ).unwrap();
+        }
+        if interacting {
+            let checks = counts.lock().unwrap().0;
+            for _ in 0..2 {
+                Box::pin(handler.dispatch_conversation_connection_events(true, false))
+                    .await
+                    .unwrap();
+                let task = handler.store.get_task("task").unwrap();
+                let waits = task.runtime_handle["connectionEventSubscriptions"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(waits.len(), 3);
+                for item in waits {
+                    assert_eq!(item["status"], "pending");
+                    assert_eq!(
+                        item["wake_reason"] == "timeout",
+                        item["subscription_key"] == "same-head-b"
+                    );
+                    if item["wake_reason"] != "timeout" {
+                        assert!(item["observed_events"].as_u64().is_some_and(|n| n > 0));
+                    }
+                    assert!(item["operation_id"].is_null());
+                }
+                assert_eq!(counts.lock().unwrap().0, checks);
+                assert!(handler.command_journal.lock().unwrap().is_empty());
+                assert_eq!(
+                    db.query_row("SELECT count(*) FROM health_writes", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+            }
+            handler.set_interaction_status("task", None);
+        }
+        if disconnected {
+            *handler.backend_connection.lock().unwrap() = None;
             Box::pin(handler.dispatch_released_ci_waits("task"))
                 .await
                 .unwrap();
@@ -392,6 +449,7 @@ async fn verify_ci_refresh(case: RefreshCase) {
         ).unwrap();
         connect("hidden");
         let checks = counts.lock().unwrap().0;
+        // Replying must release all three wakeups without a maintenance pass.
         Box::pin(handler.dispatch_conversation_connection_events(disconnected, false))
             .await
             .unwrap();

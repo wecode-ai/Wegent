@@ -1170,9 +1170,7 @@ impl RuntimeWorkRpcHandler {
         if !local_ci_wakeup(record) || !self.is_busy_for_message_sequence(task) {
             return false;
         }
-        if !*project_observations && !self.ci_observation_current(task, id, record) {
-            *project_observations = true;
-        }
+        self.mark_ci_projection_if_stale(task, id, record, project_observations);
         true
     }
 
@@ -1476,11 +1474,24 @@ impl RuntimeWorkRpcHandler {
             }
         }
         drop(guard);
+        // A question can outlive the native turn. Publish a captured timeout
+        // without consuming its wakeup or clearing a previous access error.
+        let awaiting_input = link.interaction_status.is_some();
+        if awaiting_input
+            && local_ci_pending(&record)
+            && record["operation_id"].is_null()
+            && (record["wake_reason"] == "timeout" || record["pending_wakeup"] != true)
+        {
+            if let Some(project) = local_batch {
+                self.mark_ci_projection_if_stale(&task, id, &record, project);
+                return Ok(());
+            }
+        }
         // A retry after a temporary failure has already consumed pending_wakeup.
         // Don't clear its error on disk before authorization has succeeded.
         let claim_after_access = local_ci_pending(&record)
             && (record["pending_wakeup"] == true || record["operation_id"].is_null())
-            && link.interaction_status.is_none();
+            && !awaiting_input;
         if record["source"]["providerId"] != timer::ID
             && record["wake_reason"] != "timeout"
             && record["cloud_subscription"].is_null()
@@ -1505,7 +1516,9 @@ impl RuntimeWorkRpcHandler {
             if !matches!(record["status"].as_str(), Some("armed" | "pending")) {
                 return Ok(());
             }
-            let deferred = local_batch.filter(|_| observing_ci && record["status"] == "armed");
+            let blocked_ci = awaiting_input && local_ci_pending(&record);
+            let deferred =
+                local_batch.filter(|_| (observing_ci && record["status"] == "armed") || blocked_ci);
             let previous = deferred.as_ref().map(|_| record.clone());
             record["last_collected_at"] = observation["last_collected_at"].clone();
             record["resource_states"] = observation["resource_states"].clone();
@@ -1522,7 +1535,7 @@ impl RuntimeWorkRpcHandler {
                     .as_array()
                     .ok_or_else(|| invalid("Missing observation events"))?;
                 record["resource_events"] = json!(retained.iter().rev().filter(|entry| resource_delivery::active_observed_event(&record, entry)).take(64).map(|entry| { let event=&entry["event"]; json!({"key":entry["key"],"topicId":event["topicId"],"external":{"headSha":event["external"]["headSha"],"objectKind":event["external"]["objectKind"],"conclusion":event["external"]["payload"]["conclusion"],"status":event["external"]["payload"]["status"]}}) }).collect::<Vec<_>>());
-                if record["pending_wakeup"] == true {
+                if !blocked_ci && record["pending_wakeup"] == true {
                     record["pending_wakeup"] = json!(false);
                 }
             }
@@ -1533,7 +1546,7 @@ impl RuntimeWorkRpcHandler {
                 self.save_event_subscription(id, &record)?;
             }
         }
-        if record["status"] != "pending" || link.interaction_status.is_some() {
+        if record["status"] != "pending" || awaiting_input {
             return Ok(());
         }
         let ci_wait = record["ci_binding"].is_string();

@@ -34,26 +34,36 @@ impl RuntimeWorkRpcHandler {
                 },
             )?;
             *project = true;
-        } else if !*project && !self.ci_observation_current(task, id, &previous) {
-            *project = true;
+        } else {
+            self.mark_ci_projection_if_stale(task, id, &previous, project);
         }
         Ok(())
     }
 
     // A journal write may have survived an interrupted task write. Verify just
     // this wait against the live projection before scheduling a full repair.
-    pub(super) fn ci_observation_current(&self, task: &str, id: &str, record: &Value) -> bool {
+    pub(super) fn mark_ci_projection_if_stale(
+        &self,
+        task: &str,
+        id: &str,
+        record: &Value,
+        project: &mut bool,
+    ) {
+        if *project {
+            return;
+        }
         let (Some(binding), Some(key)) = (
             record["ci_binding"].as_str(),
             record["subscription_key"].as_str(),
         ) else {
-            return false;
+            *project = true;
+            return;
         };
         let visible = public_subscription(record);
-        self.store.read_loaded_task(task, |link| {
+        *project = self.store.read_loaded_task(task, |link| {
             link.runtime_handle["delegatedCiWait"][binding][id] == true
                 && link.projected_ci_subscription(key) == Some(&visible)
-        }) == Some(true)
+        }) != Some(true);
     }
 
     pub(super) fn cancellation_projection(
