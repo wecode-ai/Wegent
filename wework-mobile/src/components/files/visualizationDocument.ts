@@ -16,17 +16,13 @@ const OVERFLOW_HEIGHT = MAX_VISUALIZATION_HEIGHT + 1
 // Inside this sandbox, keypad scripts can update a field and then call focus()
 // in the same tap. By the time a focus event arrives the keyboard is opening.
 // Keep the write, and skip only that synchronous request to edit the field.
-const touchFocus = `<script>(()=>{
-  let press, releasedButton;
+const keypadFocus = `<script>(()=>{
+  let press;
   const capture = event => {
-    const button = event.target.closest?.('button,[role="button"],input[type="button"]');
-    // WebKit bug 282988: a touch pointerup can produce a mouse-typed click.
-    // Carry the release only into the next activation of that same button.
-    const tap = event.type === 'click' && event.detail > 0 && releasedButton?.deref() === button;
-    releasedButton = undefined;
-    if (!button || (event.pointerType === 'mouse' && !tap)) return;
-    if (event.type === 'click' && !event.pointerType && !event.detail) return;
-    if (event.type === 'pointerup' || event.type === 'touchend') releasedButton = new WeakRef(button);
+    // iOS can report a tap as a mouse click with no matching touch release.
+    // Zero-detail clicks retain keyboard and assistive activation behavior.
+    if (event.type === 'click' && !event.detail) return;
+    if (!event.target.closest?.('button,[role="button"],input[type="button"]')) return;
     press = { event: new WeakRef(event) };
   };
   for (const type of ['pointerdown','pointerup','touchstart','touchend','click']) {
@@ -118,7 +114,7 @@ export function visualizationDocument(
   const observer = inlineToken ? `<script>${visualizationResizeObserver(inlineToken)}</script>` : ''
   const frame = `<!doctype html><html><head><meta charset="utf-8">
     <style>${CODEX_VISUALIZATION_HOST_STYLES}</style>
-    ${touchFocus}</head><body>${fragment}${observer}</body></html>`
+    ${keypadFocus}</head><body>${fragment}${observer}</body></html>`
   return `<!doctype html><html><head><meta charset="utf-8">
     <meta name="viewport" content="${viewport},maximum-scale=5">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">

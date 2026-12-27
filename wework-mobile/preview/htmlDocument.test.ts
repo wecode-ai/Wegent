@@ -147,38 +147,27 @@ describe('mobile visualization focus', () => {
     }
   })
 
-  it.each(['inline', 'fullscreen'])('uses the original pointer for an iOS tap in %s', mode => {
+  it.each(['inline', 'fullscreen'])('handles mouse-reported iOS keypad taps in %s', mode => {
     const window = renderControls(mode === 'inline')
     const doc = window.document
     const field = doc.querySelector('input')!
     const key = doc.querySelector('span')!
-    const activate = (source: 'touch' | 'mouse') => {
-      for (const type of ['pointerdown', 'pointerup', 'click']) {
-        key.dispatchEvent(
-          new window.PointerEvent(type, {
-            bubbles: true,
-            pointerType: type === 'click' ? 'mouse' : source,
-            detail: type === 'click' ? 1 : 0,
-          })
-        )
-      }
-    }
+    const dispatch = (type: string, pointerType: string, detail = 0) =>
+      key.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerType, detail }))
     try {
-      activate('touch')
+      // The first tap in WKWebView can arrive without a matching touch release.
+      dispatch('click', 'mouse', 1)
       expect(field.value).toBe('8')
       expect(doc.activeElement?.id).not.toBe('expr')
-      activate('touch')
-      expect(field.value).toBe('88')
-      expect(doc.activeElement?.id).not.toBe('expr')
-      activate('mouse')
-      expect(doc.activeElement?.id).toBe('expr')
-      field.blur()
-      key.dispatchEvent(
-        new window.PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' })
-      )
-      key.dispatchEvent(
-        new window.PointerEvent('click', { bubbles: true, pointerType: 'mouse', detail: 0 })
-      )
+      for (const source of ['touch', 'mouse']) {
+        dispatch('pointerdown', source)
+        dispatch('pointerup', source)
+        dispatch('click', 'mouse', 1)
+        expect(doc.activeElement?.id).not.toBe('expr')
+      }
+      expect(field.value).toBe('888')
+      dispatch('pointerup', 'touch')
+      dispatch('click', 'mouse', 0)
       expect(doc.activeElement?.id).toBe('expr')
     } finally {
       window.close()
