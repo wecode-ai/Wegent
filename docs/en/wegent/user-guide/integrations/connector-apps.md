@@ -21,16 +21,37 @@ Fixed headers are never returned in plaintext by the administrator API or UI. Le
 
 ## Self-hosted Activepieces connectors
 
-All users and tasks can share one `piece-runtime` service. Administrators install connectors in Wegent and members connect their accounts and start tasks in Wework. You do not need to run Activepieces. Browsing the public catalog and downloading a new package require access to Activepieces and npm. Enabled tools load from local storage and contact their configured providers as needed.
+Administrators install and enable connectors in Wegent. Members can connect their accounts and start tasks in Wework without opening Wegent Web. All users and tasks can share one `piece-runtime` service.
+
+The **All** tab searches the entire versioned catalog file bundled with your deployment. Search and installation work without the Activepieces cloud API. When you install a new version, the installer downloads only that version from the public npm registry. You can reopen and configure saved versions offline under **Installed**. Remote tools still need access to their target services.
 
 ### Install a connector and use it in Wework
 
-1. In **System Administration → App Connections → Browse Activepieces**, search by app or package name, for example `WordPress`.
-2. Select **Install**. Wegent downloads the selected version from npm, checks its identity and integrity and keeps it locally. Reopen it under **Installed**. Members have no access until you enable tools.
-3. Enter the exact API host, such as `blog.example.com`. Select only the required tools and output fields. For example, choose **Get Post by ID** and keep `id, title`. Review the audience and HTTP method in advanced settings and select **Confirm and enable**.
-4. In Wework, members open **Settings → External systems**, find WordPress and add their own site URL, username and application password. In a new task, ask “Look up the title of WordPress post 4.” Each account can only read posts it has permission to access.
+1. As an administrator, open **System Administration → App Connections → Browse Activepieces**. Search by app or package name, for example `WordPress`.
+2. Check the version and select **Install**. Wegent verifies the package name, version and integrity. Members have no access until you enable the tools.
+3. Enter the API host that receives the request, such as `blog.example.com`. Select **Get Post by ID** and keep only `id` and `title`. Leave the host blank only for local tools.
+4. Confirm that you trust the release and destination. Under **More settings**, check who can use the tool and the HTTP method. Select **Confirm and enable**.
+5. As a member, open **Settings → Integrations → External systems → App connections** in Wework. Find WordPress and enter your own site URL, username and application password.
+6. Start a task and ask “Look up the title of WordPress post 4.” You can only read posts your account has permission to access.
 
-Search covers the public official directory. The package, authentication and read-only action requirements below determine which connectors can be enabled. The dialog explains incompatibilities. Before enabling a release, check that you trust its code and destination. Enter the host that receives the API request. Leave it blank only for local tools. Installed versions stay pinned until you choose to change them.
+An app in the catalog must meet the package format, authentication and read-only action requirements below before you can enable it. The dialog explains incompatibilities.
+
+### Refresh the local catalog
+
+Routine search and installation do not require the script. To discover new connectors and versions, use Node.js 22.15 or later in an isolated environment with access to npm. Start at the repository root. Run `npm ci --ignore-scripts` once to prepare the environment.
+
+```bash
+cd piece-runtime
+npm ci --ignore-scripts
+npm run update-directory -- --check
+npm run update-directory
+```
+
+The first update command previews the changes. The second writes `directory/activepieces.jsonl`. The script lists the Activepieces organization on npm, reuses unchanged pins, verifies new archives and loads their bundles in restricted child processes to extract tool and authentication metadata. Preview also inspects new packages. Use an isolated environment with restricted network access and no production credentials. Review the diff before distribution. Keep the installer's access to this directory read-only.
+
+Compose mounts the entire directory read-only. Atomically replace the deployed file with the reviewed copy. The next search sees the new catalog without a restart. Use the same catalog on every host. An unsuccessful refresh preserves the previous file. Installed versions and user grants remain unchanged. Restore the previous file to roll back the catalog.
+
+If `activepieces.jsonl.pending` already exists, confirm that all refresh jobs on every host have stopped before removing an abandoned staging file.
 
 ### Start and verify
 
@@ -47,7 +68,7 @@ Search covers the public official directory. The package, authentication and rea
 
 The example includes reviewed read-only actions. GitHub and GitLab can read specific issues and requests on GitHub.com and GitLab.com. Slack returns channel details, Notion reads page properties, Jira Cloud looks up issues and Google Sheets reads spreadsheet metadata. Self-managed GitLab endpoints, arbitrary API calls and write actions are currently unsupported.
 
-Compose creates a persistent `piece-marketplace` volume. The installer can write to it and the runtime mounts it read-only. Outside Compose, point the backend's `PIECE_INSTALLER_URL` to the private installer and mount the same storage as `PIECE_LIBRARY_DIR` on the installer and `PIECE_MARKETPLACE_DIR` on each runtime replica. All three services share `PIECE_RUNTIME_KEY`. Allow the installer to reach only `cloud.activepieces.com` and `registry.npmjs.org`. It receives no user credentials and never executes downloaded code. Tool calls run third-party code in a dedicated subprocess after activation. Apply container egress controls as well.
+Compose creates a persistent `piece-marketplace` volume. The installer can write to it and the runtime mounts it read-only. Outside Compose, point the backend's `PIECE_INSTALLER_URL` to the private installer and mount the same storage as `PIECE_LIBRARY_DIR` on the installer and `PIECE_MARKETPLACE_DIR` on each runtime replica. All three services share `PIECE_RUNTIME_KEY`. The installer needs access only to `registry.npmjs.org` for new downloads and receives no user credentials. Tool calls run third-party code in a dedicated subprocess after activation. Apply container egress controls as well.
 
 ### Optional offline import, upgrades and rollback
 

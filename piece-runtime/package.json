@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "update-directory": "node update-directory.mjs",
     "start": "node server.mjs",
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs"

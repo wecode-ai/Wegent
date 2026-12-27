@@ -6,21 +6,21 @@ import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { unpackTar } from 'modern-tar'
-import { identity } from './directory.mjs'
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from './load.mjs'
 
-const directory = 'https://cloud.activepieces.com/api/v1/pieces'
 const registry = 'https://registry.npmjs.org'
-const maxDirectoryEntries = 4096
 const maxMetadata = 4 * 1024 * 1024
 const maxArchive = 2 * MAX_BUNDLE_BYTES // Also contains translated strings and tar headers.
 const decompress = promisify(gunzip)
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 
+function validPackage(name) {
+  return typeof name === 'string' && /^@activepieces\/[a-z0-9][a-z0-9-]{0,82}$/.test(name)
+}
+
 export function validIdentity(name, version) {
   return (
-    typeof name === 'string' &&
-    /^@activepieces\/[a-z0-9][a-z0-9-]{0,82}$/.test(name) &&
+    validPackage(name) &&
     typeof version === 'string' &&
     version.length <= 32 &&
     /^\d+\.\d+\.\d+$/.test(version)
@@ -38,17 +38,6 @@ function text(value, limit) {
 
 export function validListing(name, description) {
   return text(name, 128) && !!name.trim() && text(description, 512)
-}
-
-function official(piece) {
-  return (
-    piece?.pieceType === 'OFFICIAL' &&
-    piece.packageType === 'REGISTRY' &&
-    piece.platformId == null &&
-    !piece.deprecated &&
-    validListing(piece.displayName, piece.description ?? '') &&
-    validIdentity(piece.name, piece.version)
-  )
 }
 
 async function read(url, limit, signal) {
@@ -80,32 +69,6 @@ async function read(url, limit, signal) {
 
 async function readJson(url, limit, signal) {
   return JSON.parse(utf8.decode(await read(url, limit, signal)))
-}
-
-export async function fetchDirectory() {
-  // A cold installation needs both requests within the backend's 30 s deadline.
-  const pieces = await readJson(
-    directory + '?audience=all',
-    maxMetadata,
-    AbortSignal.timeout(10000)
-  )
-  assert.ok(
-    Array.isArray(pieces) && pieces.length <= maxDirectoryEntries,
-    'Invalid Activepieces directory'
-  )
-  const entries = new Map()
-  for (const piece of pieces) {
-    if (!official(piece)) continue
-    const entry = {
-      package: piece.name,
-      version: piece.version,
-      name: piece.displayName,
-      description: piece.description ?? '',
-    }
-    entries.set(identity(entry), entry)
-  }
-  assert.ok(entries.size > 0, 'Missing Activepieces directory entries')
-  return Array.from(entries.values())
 }
 
 function unsupported() {
@@ -153,35 +116,55 @@ async function bundle(archive, name, version) {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length)
 }
 
-export async function downloadPiece({ package: name, version }) {
-  assert.ok(validIdentity(name, version), 'Invalid package identity')
-  const stop = new AbortController()
-  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(16000)])
-  const detail = directory + '/' + name + '?audience=all&version=' + version + '&locale=en'
-  const npm = registry + '/' + name.replace('/', '%2f') + '/' + version
+function tarballUrl(name, version) {
+  return registry + '/' + name + '/-/' + name.split('/')[1] + '-' + version + '.tgz'
+}
+
+export function validIntegrity(value) {
+  return typeof value === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(value)
+}
+
+// Discovery is used only by the offline directory maintenance command.
+export async function npmPackages() {
+  const names = await readJson(
+    registry + '/-/org/activepieces/package',
+    maxMetadata,
+    AbortSignal.timeout(10000)
+  )
+  assert.ok(names && typeof names === 'object' && !Array.isArray(names), 'Invalid npm organization')
+  const list = Object.keys(names)
+  assert.ok(list.length > 0 && list.length <= 4096, 'Invalid npm package count')
+  return list
+}
+
+export async function npmRelease(name) {
+  assert.ok(validPackage(name), 'Invalid package identity')
+  const url = registry + '/' + name.replace('/', '%2f') + '/latest'
+  const pkg = await readJson(url, MAX_MANIFEST_BYTES, AbortSignal.timeout(10000))
+  assert.ok(
+    pkg?.name === name && validIdentity(name, pkg.version),
+    'Unexpected npm package or version'
+  )
+  const { version, dist } = pkg
+  assert.ok(dist?.tarball === tarballUrl(name, version), 'Unexpected tarball URL')
+  assert.ok(validIntegrity(dist.integrity), 'Missing npm package integrity')
+  if (dist.unpackedSize > maxArchive) return null
   try {
-    const [metadata, pkg] = await Promise.all([
-      readJson(detail, maxMetadata, signal),
-      readJson(npm, MAX_MANIFEST_BYTES, signal),
-    ])
-    assert.ok(
-      official(metadata) &&
-        metadata.name === name &&
-        metadata.version === version &&
-        metadata.actions &&
-        typeof metadata.actions === 'object' &&
-        !Array.isArray(metadata.actions),
-      'Unexpected Activepieces metadata'
-    )
     verifyPackage(pkg, name, version)
-    const tarball = registry + '/' + name + '/-/' + name.split('/')[1] + '-' + version + '.tgz'
-    assert.ok(pkg.dist?.tarball === tarball, 'Unexpected tarball URL')
-    if (pkg.dist.unpackedSize > maxArchive) unsupported()
-    const archive = await read(tarball, maxArchive, signal)
-    const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
-    assert.ok(pkg.dist.integrity === integrity, 'Invalid npm package integrity')
-    return { bytes: await bundle(archive, name, version), metadata }
-  } finally {
-    stop.abort()
+  } catch (error) {
+    if (error.code === 'unsupported_bundle') return null
+    throw error
   }
+  return { package: name, version, integrity: dist.integrity }
+}
+
+// Installation makes a single pinned request. No metadata, package scripts
+// or registry redirects can select a different origin or version.
+export async function downloadPiece({ package: name, version, integrity }) {
+  assert.ok(validIdentity(name, version), 'Invalid package identity')
+  assert.ok(validIntegrity(integrity), 'Missing npm package integrity')
+  const archive = await read(tarballUrl(name, version), maxArchive, AbortSignal.timeout(16000))
+  const digest = 'sha512-' + createHash('sha512').update(archive).digest('base64')
+  assert.ok(integrity === digest, 'Invalid npm package integrity')
+  return bundle(archive, name, version)
 }

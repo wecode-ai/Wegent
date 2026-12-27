@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFile, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,41 +11,34 @@ import { gzipSync } from 'node:zlib'
 import { packTar } from 'modern-tar'
 import { listReleases } from '../library.mjs'
 import { createMarketplace } from '../marketplace.mjs'
-import { downloadPiece, fetchDirectory } from '../registry.mjs'
+import { describe } from '../metadata.mjs'
+import { downloadPiece, npmPackages, npmRelease } from '../registry.mjs'
+import { validateRows } from '../snapshot.mjs'
 
-const piece = {
-  name: '@activepieces/piece-example',
-  displayName: 'Example',
-  version: '1.2.3',
-  pieceType: 'OFFICIAL',
-  packageType: 'REGISTRY',
-  actions: {},
-}
+const piece = { name: '@activepieces/piece-example', displayName: 'Example', version: '1.2.3' }
 const entry = { package: piece.name, version: piece.version, name: 'Example', description: '' }
 
-test('directory keeps distinct official releases, including names without the piece- prefix', async t => {
-  const rows = [
-    piece,
-    piece,
-    { ...piece, version: '1.2.2' },
-    { ...piece, name: '@activepieces/example' },
-    { ...piece, name: '@unknown/piece-example' },
-    { ...piece, name: '@activepieces/../example' },
-    { ...piece, version: 'latest' },
-    { ...piece, packageType: 'ARCHIVE' },
-    { ...piece, pieceType: 'CUSTOM' },
-    { ...piece, deprecated: true },
-    { ...piece, displayName: ' ' },
-    { ...piece, description: 'x'.repeat(513) },
-  ]
-  t.mock.method(globalThis, 'fetch', async () => Response.json(rows))
-  assert.deepEqual(await fetchDirectory(), [
-    entry,
-    { ...entry, version: '1.2.2' },
-    { ...entry, package: '@activepieces/example' },
+test('the local directory rejects ambiguous, unpinned or out-of-scope entries', () => {
+  const row = {
+    ...entry,
+    integrity: 'sha512-' + Buffer.alloc(64).toString('base64'),
+    auth: [],
+    actions: [],
+  }
+  const other = { ...row, package: '@activepieces/example' }
+  assert.deepEqual(validateRows([row, other]), [row, other])
+  for (const invalid of [
+    { ...row, version: '1.2.2' },
+    { ...other, package: '@unknown/piece-example' },
+    { ...other, package: '@activepieces/../example' },
+    { ...other, version: 'latest' },
+    { ...other, integrity: '' },
+    { ...other, name: ' ' },
+    { ...other, description: 'x'.repeat(513) },
+    { ...other, actions: null },
   ])
-  rows.splice(0, 4)
-  await assert.rejects(fetchDirectory(), /Missing Activepieces directory entries/)
+    assert.throws(() => validateRows([row, invalid]))
+  assert.throws(() => validateRows([]))
 })
 
 test('directory caps decoded response bytes even without a content length', async t => {
@@ -57,7 +50,7 @@ test('directory caps decoded response bytes even without a content length', asyn
     },
   })
   t.mock.method(globalThis, 'fetch', async () => new Response(stream))
-  await assert.rejects(fetchDirectory(), /Registry response too large/)
+  await assert.rejects(npmPackages(), /Registry response too large/)
 })
 
 const manifest = { name: piece.name, version: piece.version, main: './src/index.js' }
@@ -67,24 +60,13 @@ const main = file('package/src/index.js', source)
 const tarball = 'https://registry.npmjs.org/@activepieces/piece-example/-/piece-example-1.2.3.tgz'
 
 async function mockRegistry(t) {
-  const responses = { metadata: piece, pkg: manifest }
+  const responses = { pkg: manifest }
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(options.redirect, 'error')
-    if (url === 'https://cloud.activepieces.com/api/v1/pieces?audience=all')
-      return Response.json([piece])
+    assert.equal(options.credentials, 'omit')
     if (url === tarball) return new Response(responses.archive)
-    if (url === 'https://registry.npmjs.org/@activepieces%2fpiece-example/1.2.3') {
-      return Response.json({ ...responses.pkg, dist: responses.dist })
-    }
-    const detail = new URL(url)
-    assert.equal(
-      detail.origin + detail.pathname,
-      'https://cloud.activepieces.com/api/v1/pieces/' + piece.name
-    )
-    assert.equal(detail.searchParams.get('version'), '1.2.3')
-    assert.equal(detail.searchParams.get('audience'), 'all')
-    assert.equal(detail.searchParams.get('locale'), 'en')
-    return Response.json(responses.metadata)
+    assert.equal(url, 'https://registry.npmjs.org/@activepieces%2fpiece-example/latest')
+    return Response.json({ ...responses.pkg, dist: responses.dist })
   })
   responses.pack = async (pkg, ...files) => {
     const json = file('package/package.json', JSON.stringify(pkg))
@@ -105,16 +87,18 @@ test('concurrent installs persist offline without executing code or granting any
     displayName: 'Lookup',
     description: 'Get a record',
     props: {},
+    run() {},
     audience: 'both',
     classification: 'READ',
     aiMetadata: { idempotent: true },
     outputSchema: { fields: [{ key: 'title' }] },
   }
-  responses.metadata = {
-    ...piece,
-    actions: { lookup: read, update: { ...read, name: 'update', classification: 'WRITE' } },
-  }
-  const market = await createMarketplace(directory)
+  const actions = { lookup: read, update: { ...read, name: 'update', classification: 'WRITE' } }
+  const metadata = describe({ ...piece, actions }, { getAction: key => actions[key] })
+  const file = join(directory, 'activepieces.jsonl')
+  const row = { ...entry, ...metadata, integrity: responses.dist.integrity }
+  await writeFile(file, JSON.stringify(row))
+  const market = await createMarketplace(directory, file)
   const query = { query: 'XaMp', offset: 0, installed: false }
   const request = { package: piece.name, version: piece.version }
   assert.deepEqual(await market('search', query), {
@@ -124,8 +108,13 @@ test('concurrent installs persist offline without executing code or granting any
   const installedQuery = { ...query, installed: true }
   assert.deepEqual(await market('search', installedQuery), { total: 0, items: [] })
   await assert.rejects(market('install', { ...request, version: '1.2.2' }), { status: 409 })
+  assert.equal(globalThis.fetch.mock.callCount(), 0)
   const [first, other] = await Promise.all([market('install', request), market('install', request)])
   assert.deepEqual(other, first)
+  assert.deepEqual(
+    globalThis.fetch.mock.calls.map(call => call.arguments[0]),
+    [tarball]
+  )
   const installedResult = { total: 1, items: [{ ...entry, installed: true }] }
   assert.deepEqual(await market('search', installedQuery), installedResult)
   assert.deepEqual(
@@ -140,7 +129,16 @@ test('concurrent installs persist offline without executing code or granting any
   globalThis.fetch.mock.mockImplementation(() => {
     throw new Error('offline')
   })
-  const reopened = await createMarketplace(directory)
+  const reopened = await createMarketplace(directory, file)
+  assert.deepEqual(await reopened('search', query), installedResult)
+  const next = { ...row, version: '1.2.4', actions: [] }
+  await writeFile(file + '.next', JSON.stringify(next))
+  await rename(file + '.next', file)
+  assert.deepEqual(await reopened('search', query), {
+    total: 1,
+    items: [{ ...entry, version: next.version, installed: false }],
+  })
+  assert.equal((await reopened('install', next)).problem, 'no_actions')
   assert.deepEqual(await reopened('search', installedQuery), installedResult)
   assert.deepEqual(await reopened('install', request), first)
   const publish = changes =>
@@ -163,31 +161,39 @@ test('concurrent installs persist offline without executing code or granting any
   assert.deepEqual(await listReleases(directory), [release])
 })
 
-test('download binds both origins and the compressed archive to the requested release', async t => {
+test('the pinned npm archive must match the local integrity and the public origin', async t => {
   const responses = await mockRegistry(t)
   await assert.rejects(
     downloadPiece({ ...entry, package: '@activepieces/../a' }),
     /Invalid package identity/
   )
-  const result = await downloadPiece(entry)
-  assert.deepEqual(result, { bytes: Buffer.from(source), metadata: piece })
+  const pin = await npmRelease(entry.package)
+  assert.deepEqual(await downloadPiece(pin), Buffer.from(source))
   responses.dist.tarball = 'https://example.org/other.tgz'
-  await assert.rejects(downloadPiece(entry), /Unexpected tarball URL/)
+  await assert.rejects(npmRelease(entry.package), /Unexpected tarball URL/)
   responses.dist.tarball = tarball
   responses.archive[0] ^= 1
-  await assert.rejects(downloadPiece(entry), /Invalid npm package integrity/)
-  responses.metadata = { ...piece, version: '1.2.4' }
-  await assert.rejects(downloadPiece(entry), /Unexpected Activepieces metadata/)
-  responses.metadata = { ...piece, deprecated: true }
-  await assert.rejects(downloadPiece(entry), /Unexpected Activepieces metadata/)
+  await assert.rejects(downloadPiece(pin), /Invalid npm package integrity/)
+  responses.pkg = { ...manifest, name: '@activepieces/piece-other' }
+  await assert.rejects(npmRelease(entry.package), /Unexpected npm package/)
+  responses.pkg = { ...manifest, deprecated: 'deprecated' }
+  assert.equal(await npmRelease(entry.package), null)
 })
 
 test('verified archives still require unambiguous files and a matching standalone manifest', async t => {
   const responses = await mockRegistry(t)
   await responses.pack(manifest, main)
-  await assert.rejects(downloadPiece(entry), /duplicate package file/)
+  await assert.rejects(
+    downloadPiece({ ...entry, integrity: responses.dist.integrity }),
+    /duplicate package file/
+  )
   await responses.pack({ ...manifest, name: '@activepieces/piece-other' })
-  await assert.rejects(downloadPiece(entry), /Unexpected npm package/)
+  await assert.rejects(
+    downloadPiece({ ...entry, integrity: responses.dist.integrity }),
+    /Unexpected npm package/
+  )
   await responses.pack({ ...manifest, dependencies: { dependency: '1.0.0' } })
-  await assert.rejects(downloadPiece(entry), { code: 'unsupported_bundle' })
+  await assert.rejects(downloadPiece({ ...entry, integrity: responses.dist.integrity }), {
+    code: 'unsupported_bundle',
+  })
 })

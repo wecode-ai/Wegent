@@ -26,7 +26,7 @@ const MATH = 'ap-e2e-math'
 const GITHUB = 'ap-e2e-github'
 const CREDENTIALS = `/api/connector-apps/${GITHUB}/credentials`
 const TIMEOUT = 5000
-// The installer bounds public directory and package downloads at 15s and 16s.
+// Only installation needs network access to download the package from npm.
 const DOWNLOAD_TIMEOUT = 20_000
 
 interface Profile {
@@ -500,7 +500,7 @@ async function findMarketplaceJson(page: Page, installed: boolean) {
         const body = res.request().postDataJSON()
         return body.query === query && body.installed === installed
       },
-      { timeout: installed ? TIMEOUT : DOWNLOAD_TIMEOUT }
+      { timeout: TIMEOUT }
     ),
     installed
       ? dialog.getByTestId('marketplace-installed').click({ timeout: TIMEOUT })
@@ -508,7 +508,7 @@ async function findMarketplaceJson(page: Page, installed: boolean) {
   ])
   expect(
     result.status(),
-    installed ? 'list installed packages' : 'search the official catalog'
+    installed ? 'list installed packages' : 'search the offline catalog'
   ).toBe(200)
   const { items }: { items: { package: string; version: string; installed: boolean }[] } =
     await result.json()
@@ -525,7 +525,7 @@ async function findMarketplaceJson(page: Page, installed: boolean) {
 }
 
 // Run before the CLI story so the runtime cannot serve a matching release from its other library.
-test('an administrator installs JSON from the official catalog and a member runs it', async ({
+test('an administrator finds JSON offline, installs it from npm and a member runs it', async ({
   page,
   browser,
   request,
@@ -555,7 +555,7 @@ test('an administrator installs JSON from the official catalog and a member runs
         ),
         button.click({ timeout: TIMEOUT }),
       ])
-      expect(response.status(), 'download the official JSON package').toBe(200)
+      expect(response.status(), 'download the JSON package from npm').toBe(200)
       const detail = await response.json()
       expect(detail).toMatchObject({ ...identity, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
       await expect(dialog.getByTestId(`marketplace-tool-${tool}`)).toBeVisible({ timeout: TIMEOUT })

@@ -47,7 +47,7 @@ function packagedFile(dir, file, limit) {
   return readFile(path, limit)
 }
 
-function inspectBundle(bytes) {
+export function inspectBundle(bytes) {
   const scripts = ['inspect-worker', 'metadata', 'load', 'policies', 'release-policy', 'transport']
   const { status, stdout } = spawnSync(
     process.execPath,

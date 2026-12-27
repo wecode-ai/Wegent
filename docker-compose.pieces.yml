@@ -60,6 +60,7 @@ services:
       PIECE_LIBRARY_DIR: /var/lib/wegent/marketplace
     volumes:
       - piece-marketplace:/var/lib/wegent/marketplace
+      - ./piece-runtime/directory:/app/directory:ro
     networks:
       - piece-network
 

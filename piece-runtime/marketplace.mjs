@@ -9,12 +9,11 @@ import { identity, indexDirectory } from './directory.mjs'
 import { compileReview, createCatalog, publishRelease } from './import.mjs'
 import { readBounded, readVerified } from './library.mjs'
 import { MAX_BUNDLE_BYTES } from './load.mjs'
-import { describe } from './metadata.mjs'
+import { bundledDirectory, directoryPath } from './snapshot.mjs'
 import { checkIdentity, names } from './release-policy.mjs'
-import { downloadPiece, fetchDirectory, validIdentity, validListing } from './registry.mjs'
+import { downloadPiece, validIdentity, validListing } from './registry.mjs'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
-const directoryTTL = 5 * 60_000
 const maxCatalog = 768 * 1024
 
 export class MarketplaceError extends Error {
@@ -39,15 +38,19 @@ function requireValid(condition, status = 422) {
   if (!condition) throw new MarketplaceError(status)
 }
 
-// Installation never imports or runs downloaded JS. Both the CLI inspector
-// and the official API feed the same projection and read-only review compiler.
-function prepare(entry, { metadata, bytes }) {
-  const { version } = entry
+// Only persist the small public listing. The verified bundle and the
+// selected snapshot's inspection result are bound to the same npm digest.
+function listing({ package: name, version, name: label, description }) {
+  return { package: name, version, name: label, description }
+}
+
+function prepare(entry) {
+  const { version, name, description, auth, actions } = entry
   const piece = entry.package.slice('@activepieces/piece-'.length)
   if (!entry.package.startsWith('@activepieces/piece-')) return { problem: 'unsupported_bundle' }
   checkIdentity(piece, version)
-  const review = { piece, version, bundleSha256: sha256(bytes), tools: [] }
-  const catalog = createCatalog(review, describe(metadata))
+  const review = { piece, version, tools: [] }
+  const catalog = createCatalog(review, { name, description, auth, actions })
   catalog.auth = catalog.auth.filter(choice => !choice.unsupported)
   if (!catalog.actions.length) return { problem: 'no_actions' }
   if (!catalog.auth.length) {
@@ -160,20 +163,6 @@ async function load(path, id) {
   return { entry, catalog, bytes, installedAt }
 }
 
-function snapshot() {
-  let current
-  return (key, build) => {
-    if (!current || current.key !== key) {
-      const promise = build().catch(error => {
-        if (current?.promise === promise) current = undefined
-        throw error
-      })
-      current = { key, promise }
-    }
-    return current.promise
-  }
-}
-
 // Only publish jobs run the CLI's blocking fsync and hard-link transaction.
 // The installer caps these jobs independently of downloads and search.
 function publishInWorker(library, path, id, request) {
@@ -264,26 +253,22 @@ async function search(index, root, { query, offset, installed }) {
       if (installed) return { ...entry, installed: true }
       try {
         const info = await lstat(join(root, sha256(identity(entry))))
-        return { ...entry, installed: info.isDirectory() }
+        return { ...listing(entry), installed: info.isDirectory() }
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
-        return { ...entry, installed: false }
+        return { ...listing(entry), installed: false }
       }
     })
   )
   return { total: page.total, items }
 }
 
-export async function createMarketplace(library) {
+export async function createMarketplace(library, snapshotPath = directoryPath) {
   const root = join(library, '.installed')
   await mkdir(root, { recursive: true })
-  const remote = snapshot()
+  const directory = bundledDirectory(snapshotPath)
   const local = localDirectory(root)
   const pending = new Map()
-  const official = () =>
-    remote(Math.floor(Date.now() / directoryTTL), async () =>
-      indexDirectory(await fetchDirectory())
-    )
 
   async function install(request, path, id) {
     try {
@@ -291,18 +276,20 @@ export async function createMarketplace(library) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
-    const entry = (await official()).byId.get(identity(request))
+    const entry = (await directory()).byId.get(identity(request))
     requireValid(entry, 409)
-    let pkg
+    if (entry.problem) return detail({ entry, problem: entry.problem })
+    const { catalog, problem } = prepare(entry)
+    if (problem) return detail({ entry, problem })
+    let bytes
     try {
-      pkg = await downloadPiece(entry)
+      bytes = await downloadPiece(entry)
     } catch (error) {
       if (error.code === 'unsupported_bundle') return detail({ entry, problem: error.code })
       throw error
     }
-    const { catalog, problem } = prepare(entry, pkg)
-    if (problem) return detail({ entry, problem })
-    await persist(root, path, entry, catalog, pkg.bytes)
+    catalog.review.bundleSha256 = sha256(bytes)
+    await persist(root, path, listing(entry), catalog, bytes)
     const saved = await load(path, id)
     await local.added(id, saved)
     return detail(saved)
@@ -315,7 +302,7 @@ export async function createMarketplace(library) {
       requireValid(
         Number.isSafeInteger(offset) && offset >= 0 && typeof request.installed === 'boolean'
       )
-      return search(request.installed ? await local.get() : await official(), root, request)
+      return search(request.installed ? await local.get() : await directory(), root, request)
     }
     requireValid(validIdentity(request.package, request.version))
     const id = sha256(identity(request))

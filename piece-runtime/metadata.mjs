@@ -30,13 +30,8 @@ export function describe(metadata, module) {
   const actions = []
   for (const key of Object.keys(metadata.actions)) {
     if (!identifier(key)) continue
-    const action = module ? module.getAction(key) : metadata.actions[key]
-    if (
-      !approvedAction(action) ||
-      action.name !== key ||
-      (module && typeof action.run !== 'function')
-    )
-      continue
+    const action = module.getAction(key)
+    if (!approvedAction(action) || action.name !== key || typeof action.run !== 'function') continue
     const { name, displayName, description, props, requireAuth, outputSchema } = action
     if (Object.values(props).some(prop => prop.required && !supportedInput(prop))) continue
     actions.push({
