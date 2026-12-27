@@ -38,6 +38,8 @@ type Prose = ReturnType<typeof runtimeProsePart> & {
   right?: Prose
 }
 const orders = new WeakMap<Items, Order>()
+// New child blocks can move an immutable paragraph without changing its text.
+const paragraphs = new WeakMap<DisplayItem, ReturnType<typeof projectProse>>()
 const edit = createIndexedEditor<DisplayItem>()
 const editSegment = createIndexedEditor<Timeline['segments'][number]>()
 
@@ -132,7 +134,12 @@ function indexProse(
   if (first === last) {
     const item = items[first]
     if (item.type !== 'assistant_text') throw new Error('Invalid assistant text position')
-    return { first, last, ...projectProse(item.content, previous, appended) }
+    let paragraph = paragraphs.get(item)
+    if (!paragraph) {
+      paragraph = projectProse(item.content, previous, appended)
+      paragraphs.set(item, paragraph)
+    }
+    return { first, last, ...paragraph }
   }
   const mid = Math.floor((start + end) / 2)
   const left = indexProse(items, indices, start, mid, previous?.left, changed, appended)

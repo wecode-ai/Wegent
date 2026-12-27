@@ -1004,6 +1004,50 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     check()
   })
 
+  it('recovers only a running page proven to belong to the latest retry', async () => {
+    const readRetry = async (pageText: string, attempts: string[][]) => {
+      getTranscript.mockResolvedValueOnce(splitPage('replacement', true, pageText))
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        for (const chunks of attempts) {
+          dispatchTurnEvent('response.output_text.discarded', { item_ids: ['text'] })
+          let offset = 0
+          for (const delta of chunks) {
+            dispatchTurnEvent('response.output_text.delta', {
+              item_id: 'text',
+              item_offset_chars: offset,
+              delta,
+            })
+            offset += Array.from(delta).length
+          }
+        }
+        await read
+      })
+    }
+    const reply = () => projectAssistantTimeline(state.messages.at(-1)!).content
+    getTranscript.mockResolvedValueOnce(splitPage('replacement', true, 'Old unfinished'))
+    await load()
+    await readRetry('New 🙂answer', [['New ']])
+    expect(reply()).toBe('New 🙂answer')
+    await act(() =>
+      dispatchTurnEvent('response.output_text.delta', {
+        item_id: 'text',
+        item_offset_chars: 11,
+        delta: '!',
+      })
+    )
+    expect(reply()).toBe('New 🙂answer!')
+    await readRetry('New final answer', [
+      ['New ', 'draft'],
+      ['New ', 'final'],
+    ])
+    expect(reply()).toBe('New final answer')
+    await readRetry('New final answer extended', [['New final']])
+    expect(reply()).toBe('New final')
+    await readRetry('Other withdrawn', [['Other'], ['Other']])
+    expect(reply()).toBe('Other')
+  })
+
   it('replays unpositioned replacement text after a retry reuses a discarded item ID', async () => {
     const current = (content: string) =>
       projectMobileRuntimeTranscript({

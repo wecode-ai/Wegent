@@ -419,7 +419,8 @@ describe('Mobile subagent PC projection parity', () => {
       agentType: 'Explorer',
       children: [{ id: 'child-text', content: 'Inspecting' }],
     })
-    const reply = 'Parent'.repeat(1024)
+    // A marker-shaped example stays visible and makes repeated parsing measurable.
+    const reply = 'Parent'.repeat(1024) + pluginResults.PLUGIN_WORKSPACE_RESULT_MARKER + '{}'
     apply('response.output_text.delta', { itemId: 'parent-text', delta: reply + '\r' })
     expect(collectMobileSubagents(state)).toBe(initial)
     apply('response.block.updated', { block_id: 'parent-plan', updates: { content_delta: ' A' } })
@@ -441,23 +442,36 @@ describe('Mobile subagent PC projection parity', () => {
       expect(parent()).toBe(reply)
       apply('response.output_text.delta', { itemId: 'parent-text', delta: '\nDone' })
       expect(parent()).toBe(reply + '\nDone')
+      expect(collectMobileSubagents(state)[0]?.children?.[0]).toHaveProperty(
+        'content',
+        'Inspecting files'
+      )
+      expect(initial[0]?.children?.[0]).toHaveProperty('content', 'Inspecting')
+      apply('response.block.updated', {
+        block_id: 'parent-plan',
+        updates: { parent_tool_use_id: 'agent-block', content_delta: ' B' },
+      })
+      expect(collectMobileSubagents(state)[0]?.children).toContainEqual(
+        expect.objectContaining({ id: 'parent-plan', content: 'Plan A B' })
+      )
+      apply('response.completed', {})
+      for (const id of ['late-1', 'late-2']) {
+        apply('response.block.created', {
+          block: {
+            id,
+            type: 'text',
+            parent_tool_use_id: rawAgent.id,
+            content: id,
+            status: 'streaming',
+          },
+        })
+        expect(collectMobileSubagents(state)[0]?.children?.at(-1)?.id).toBe(id)
+        expect(parent()).toBe(reply + '\nDone')
+      }
       expect(scans.mock.calls.filter(([text]) => text.length >= reply.length)).toHaveLength(0)
     } finally {
       scans.mockRestore()
     }
-    expect(collectMobileSubagents(state)[0]?.children?.[0]).toHaveProperty(
-      'content',
-      'Inspecting files'
-    )
-    expect(initial[0]?.children?.[0]).toHaveProperty('content', 'Inspecting')
-    apply('response.block.updated', {
-      block_id: 'parent-plan',
-      updates: { parent_tool_use_id: 'agent-block', content_delta: ' B' },
-    })
-    expect(collectMobileSubagents(state)[0]?.children).toContainEqual(
-      expect.objectContaining({ id: 'parent-plan', content: 'Plan A B' })
-    )
-    apply('response.completed', {})
     const running = collectMobileSubagents(state)
     expect(running[0]?.status).toBe('streaming')
     expect(mobileSubagentSummary(state).active).toBe(2)

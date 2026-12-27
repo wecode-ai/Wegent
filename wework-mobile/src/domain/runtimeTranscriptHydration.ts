@@ -218,13 +218,12 @@ export function hydrateRuntimeTranscript(
       runningCommands.set(turn, commands)
     }
   }
-  const snapshotText = indexAssistantText(snapshot)
-  if (recovering) {
-    // Legacy events have no position. Only an unchanged item proves that
-    // the pre-disconnect cursor still identifies its next character.
-    for (const [key, item] of snapshotText) {
-      if (observedText.get(key)?.content !== item.content) observedText.delete(key)
-    }
+  const replayText: ReplayText = {
+    before: observedText,
+    page: indexAssistantText(snapshot),
+    cursors: new Map(),
+    retries: new Map(),
+    recovering,
   }
   const currentThread = transcript.threadId ?? options.previousThreadId
   const pendingDiscards = new Map<string, RetryItems>()
@@ -265,11 +264,7 @@ export function hydrateRuntimeTranscript(
           continue
         }
         // A live retry can reuse an item ID without emitting a new offset.
-        for (const id of ids) {
-          const key = textKey(subtaskId, id)
-          observedText.delete(key)
-          snapshotText.delete(key)
-        }
+        for (const id of ids) resetRetryCursor(replayText, textKey(subtaskId, id))
         messages = reconcileRetryOutput(messages, subtaskId, withdrawOutput(ids))
         continue
       }
@@ -289,7 +284,7 @@ export function hydrateRuntimeTranscript(
         continue
       }
       if (subtaskId && isTextDelta(name)) {
-        const replay = positionBufferedTextDelta(action, subtaskId, observedText, snapshotText)
+        const replay = positionBufferedTextDelta(action, subtaskId, replayText)
         if (replay) messages = chatReducer(messages, replay, settledInputs)
         continue
       }
@@ -432,21 +427,83 @@ function recordRetryText(
   pending.set(id, appendTextDelta(prior ?? { content: '' }, chunk.content, offset, mode))
 }
 
+interface ReplayText {
+  before: ReadonlyMap<string, { content: string }>
+  page: Map<string, { content: string }>
+  cursors: Map<string, { content: string } | null>
+  retries: Map<string, { divergence: number; checked: boolean }>
+  recovering: boolean
+}
+
+// Native retries reuse the item ID and restart at zero. The page must differ
+// from every withdrawn attempt at a position actually observed in both.
+function resetRetryCursor(text: ReplayText, key: string) {
+  const prior = text.cursors.get(key) ?? text.before.get(key)
+  const page = text.page.get(key)
+  text.cursors.set(key, { content: '' })
+  if (
+    prior &&
+    !hasTextGap(prior) &&
+    page &&
+    'type' in page &&
+    page.type === 'assistant_text' &&
+    prior.content !== page.content
+  ) {
+    const end = Math.min(prior.content.length, page.content.length)
+    let index = 0
+    while (index < end && prior.content[index] === page.content[index]) index++
+    if (index < end) {
+      const divergence = Math.max(index, text.retries.get(key)?.divergence ?? 0)
+      text.retries.set(key, { divergence, checked: false })
+      return
+    }
+  }
+  text.page.delete(key)
+  text.retries.delete(key)
+}
+
 function positionBufferedTextDelta(
   action: Extract<ChatAction, { type: 'stream' }>,
   subtaskId: string,
-  observedText: Map<string, { content: string }>,
-  snapshotText: ReadonlyMap<string, { content: string }>
+  text: ReplayText
 ): ChatAction | undefined {
   const { name, payload } = action.event
   const data = eventResult(payload)
   const { itemId, offset, mode } = textDeltaTarget(payload, data, subtaskId)
   const key = textKey(subtaskId, itemId)
-  const observed = observedText.get(key)
+  const page = text.page.get(key)
+  let observed = text.cursors.get(key)
+  if (observed === undefined) {
+    const before = text.before.get(key)
+    // Only an unchanged page item proves a legacy cursor survived a disconnect.
+    if (text.recovering && page && before?.content !== page.content) text.cursors.set(key, null)
+    else observed = before
+  }
   const delta = stringField(data, 'delta') ?? ''
-  if (observed !== undefined || offset === 0)
-    observedText.set(key, appendTextDelta(observed ?? { content: '' }, delta, offset, mode))
-  if (offset !== undefined || !snapshotText.has(key)) return action
+  if (observed || offset === 0) {
+    const next = appendTextDelta(observed ?? { content: '' }, delta, offset, mode)
+    text.cursors.set(key, next)
+    const retry = text.retries.get(key)
+    if (retry && !retry.checked && next.content.length > retry.divergence && !hasTextGap(next)) {
+      // Compare the assembled prefix only once. Keep the event cursor separate
+      // from the longer page so later buffered deltas still deduplicate.
+      retry.checked = true
+      if (
+        page &&
+        page.content.length > next.content.length &&
+        page.content.startsWith(next.content) &&
+        (idField(data, 'itemId') ?? idField(data, 'item_id')) === itemId
+      )
+        return {
+          type: 'stream',
+          event: {
+            name,
+            payload: { ...payload, data: { ...data, delta: page.content, item_offset_chars: 0 } },
+          },
+        }
+    }
+  }
+  if (offset !== undefined || !page) return action
   if (!observed) return undefined
   return {
     type: 'stream',
