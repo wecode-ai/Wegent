@@ -607,29 +607,54 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
 
 #[test]
 fn queue_recovery_isolates_malformed_legacy_cancellations_before_and_after_indexing() {
-    use crate::runtime_work::handler::control::tests::EnvGuard;
     let _lock = crate::test_env::lock();
+    for limit in [1, 2] {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(recover_mixed_ci_queue(limit));
+    }
+}
+
+async fn recover_mixed_ci_queue(limit: usize) {
+    use crate::runtime_work::handler::{
+        control::tests::EnvGuard,
+        tests::native_history_test_support::install_native_model_discovery,
+        turns::read_runtime_turn_state, RuntimeSettings,
+    };
     let root = tempfile::tempdir().unwrap();
     let _env = EnvGuard::home(root.path().to_str().unwrap());
-    let handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    install_native_model_discovery(&mut handler, root.path());
+    handler
+        .startup_recovery_deferred
+        .store(true, Ordering::Release);
     let path = handler.event_subscription_path();
     transact(&path, |state| {
         for task in ["healthy", "damaged"] {
             state["operations"][task] = json!({
                 "task_id": task, "status": "cancelled", "operation_id": "old"
             });
+            state["operations"][format!("new-{task}")] = json!({
+                "task_id": task, "status": "pending", "operation_id": "new",
+                "source":{"name":"Repository"}, "events":[{"id":"terminal","text":"Checks failed"}],
+                "resource_event_keys":["a".repeat(64)]
+            });
         }
         Ok(())
     })
     .unwrap();
-    let db = open(&path).unwrap();
-    db.execute_batch(
-        "DROP INDEX records_task_operation;
-        UPDATE records SET value='{' WHERE section='operations' AND task='damaged';",
-    )
-    .unwrap();
     let turn = |task: &str, operation: &str| {
-        let mut request = ExecutionRequest::default();
+        let mut request = ExecutionRequest {
+            subtask_id: format!("{task}-input"),
+            prompt: json!(task),
+            ..Default::default()
+        };
+        request.extra.insert("user_id".into(), json!(0));
+        request
+            .extra
+            .insert("runtime_command_input".into(), json!({"prompt":task}));
         request.extra.insert(
             "origin".into(),
             json!({"type":"stand_in_task","sourceTaskId":"parent"}),
@@ -642,26 +667,67 @@ fn queue_recovery_isolates_malformed_legacy_cancellations_before_and_after_index
             .insert("runtime_command_id".into(), json!(operation));
         SpawnTurnRequest::new(task.into(), "codex".into(), request)
     };
-    let verify = || {
-        assert_eq!(
-            handler
-                .cancelled_ci_inputs(&[turn("healthy", "new"), turn("healthy", "old")])
-                .unwrap(),
-            HashSet::from([1])
-        );
-        assert_eq!(
-            handler
-                .cancelled_ci_inputs(&[turn("damaged", "new")])
-                .unwrap_err()
-                .code,
-            "control_storage_failed"
-        );
-    };
-    verify();
+    for task in ["damaged", "healthy"] {
+        handler.queue_turn(turn(task, "new")).await.unwrap();
+    }
+    // The two commands were valid when queued. Damage only the unrelated
+    // older receipt before recovery, never the command being admitted.
+    open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP INDEX records_task_operation;
+         UPDATE records SET value='{' WHERE section='operations' AND id='damaged';",
+        )
+        .unwrap();
     assert!(needs_preparation(&path).unwrap());
+    if limit == 2 {
+        prepare_existing(&path).unwrap();
+    }
+    handler
+        .check_ci_queue(|check| {
+            check(&turn("healthy", "new"))?;
+            assert_eq!(
+                check(&turn("healthy", "old")).unwrap_err().code,
+                "subscription_cancelled"
+            );
+            assert_eq!(
+                check(&turn("damaged", "new")).unwrap_err().code,
+                "control_storage_failed"
+            );
+            Ok(())
+        })
+        .unwrap();
+    let mut reopened = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    reopened.restore_startup_semaphore = Arc::new(tokio::sync::Semaphore::new(0));
+    reopened.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(limit);
+    assert_eq!(
+        reopened
+            .force_start_queued_turn("damaged")
+            .await
+            .unwrap_err()
+            .code,
+        "control_storage_failed"
+    );
+    let queue = || {
+        read_runtime_turn_state(&reopened.turn_queue_path)
+            .unwrap()
+            .queued_turns
+    };
+    assert_eq!(queue().len(), 2);
+    assert_eq!(needs_preparation(&path).unwrap(), limit == 1);
+    assert!(reopened.drain_queued_turns().await.unwrap());
+    let remaining = queue();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].local_task_id, "damaged");
+    let next = reopened.drain_queued_turns().await;
+    if limit == 1 {
+        assert!(!next.unwrap());
+    } else {
+        assert_eq!(next.unwrap_err().code, "control_storage_failed");
+    }
+    assert_eq!(queue().len(), 1);
     prepare_existing(&path).unwrap();
     assert!(!needs_preparation(&path).unwrap());
-    verify();
 }
 
 #[test]

@@ -1121,10 +1121,14 @@ url = git@git.example:other/repo.git
         assert!(!restored.queue_restore_failed);
         assert!(!restored.drain_queued_turns().await.unwrap());
         assert!(!restored.is_busy_local_task("caller"));
-        assert_eq!(
-            restored.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
-            "cancelled"
-        );
+        let child = restored.store.get_task("caller").unwrap();
+        assert_eq!(child.runtime_handle["standInResult"]["status"], "cancelled");
+        let report = restored.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(report["taskId"], "parent");
+        assert!(report["message"]
+            .as_str()
+            .unwrap()
+            .contains("status=cancelled"));
         return;
     }
     let cancel_during_resume = matches!(action, DeliveryAction::CancelResume);
@@ -1540,6 +1544,44 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
         let next = row["subscription_key"].as_str().unwrap().to_owned();
         assert!(!keys.contains(&next));
         keys.push(next);
+        if expected == "cancelled" {
+            // A question can arrive between durable admission and native
+            // launch, including after redispatch of the same CI command.
+            for _ in 0..2 {
+                let guard = handler.turn_queue_operation.lock().await;
+                let (previous, turn, queued) = {
+                    let mut scheduler = handler.turn_scheduler.lock().unwrap();
+                    scheduler.refresh_automatic_waits(&handler.store, None);
+                    let previous = scheduler.clone();
+                    let turn = scheduler.force_start("caller").unwrap();
+                    (previous, turn, scheduler.queued_turns.snapshot_with_seq())
+                };
+                handler
+                    .persist_turn_queue(queued, Some(&previous), std::slice::from_ref(&turn))
+                    .await
+                    .unwrap();
+                handler.reserve_turn_preparation(&turn);
+                drop(guard);
+                let admitted = handler.store.get_task("caller").unwrap();
+                assert_eq!(
+                    admitted.runtime_handle["executionRequest"]["runtime_command_id"],
+                    operation
+                );
+                assert_ne!(
+                    admitted.runtime_handle["standInResult"]["generation"]["commandId"],
+                    operation
+                );
+                handler.set_interaction_status("caller", Some("waitingForApproval"));
+                assert!(!Box::pin(handler.launch_turn_with_restore_permit(turn, None)).await);
+                let parked = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+                assert_eq!(
+                    parked.commands[&command].state,
+                    command_journal::CommandState::Queued
+                );
+                assert!(parked.commands[&command].native.is_none());
+                handler.set_interaction_status("caller", None);
+            }
+        }
         for key in &keys {
             let result = Box::pin(handler.cancel_connection_subscription_from_ui(
                 json!({"taskId":"caller","subscriptionKey":key}),
@@ -1547,6 +1589,22 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
             .await
             .unwrap();
             assert_eq!(result["subscription"]["status"], "cancelled");
+            if row["subscription_key"] != *key {
+                let current = handler.store.get_task("caller").unwrap();
+                assert_eq!(
+                    current.runtime_handle["standInResult"]["status"],
+                    "waiting_ci"
+                );
+                assert_eq!(
+                    current.runtime_handle["executionRequest"]["runtime_command_id"],
+                    operation
+                );
+                assert!(handler
+                    .turn_scheduler
+                    .lock()
+                    .unwrap()
+                    .has_queued_task("caller"));
+            }
         }
         let turns = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
         assert!(turns.queued_turns.is_empty());

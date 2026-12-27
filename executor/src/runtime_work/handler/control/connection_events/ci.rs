@@ -134,6 +134,62 @@ pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool 
     wait_ids(link).is_some()
 }
 
+// Admission replaces executionRequest. Keep proof of the displaced result
+// without treating the first delivery itself as a completed native turn.
+pub(in crate::runtime_work::handler) fn remember_wait_owner(
+    link: &mut RuntimeTaskLink,
+    request: &ExecutionRequest,
+) {
+    let handle = &link.runtime_handle;
+    let result = &handle["standInResult"];
+    if result["status"] != "waiting_ci" {
+        return;
+    }
+    let command = request
+        .extra
+        .get("runtime_command_id")
+        .and_then(Value::as_str)
+        .filter(|id| {
+            !id.is_empty()
+                && is_ci_input(request)
+                && (result["generation"]
+                    == crate::runtime_work::stand_in_result::completion_generation(handle)
+                    || (result["ciAdmission"] == *id
+                        && handle["executionRequest"]["runtime_command_id"] == *id))
+        });
+    let result = &mut link.runtime_handle["standInResult"];
+    if let Some(id) = command {
+        result["ciAdmission"] = json!(id);
+    } else if let Some(fields) = result.as_object_mut() {
+        fields.remove("ciAdmission");
+    }
+}
+
+// Called only after the queue has durably retired a never-started CI input.
+// A later command, turn, or delegation must keep its own completion identity.
+pub(in crate::runtime_work::handler) fn restore_parked_wait(
+    link: &mut RuntimeTaskLink,
+    operation: &str,
+) -> bool {
+    let handle = &link.runtime_handle;
+    let result = &handle["standInResult"];
+    if result["status"] != "waiting_ci"
+        || result["ciAdmission"] != operation
+        || handle["executionRequest"]["runtime_command_id"] != operation
+        || handle["delegatedCiClosedCommand"] != operation
+        || result["generation"]["nativeTurnId"] != handle["lastTurnId"]
+    {
+        return false;
+    }
+    let generation = crate::runtime_work::stand_in_result::completion_generation(handle);
+    let result = &mut link.runtime_handle["standInResult"];
+    result["generation"] = generation;
+    if let Some(fields) = result.as_object_mut() {
+        fields.remove("ciAdmission");
+    }
+    true
+}
+
 pub(super) fn observed_waits<'a>(
     link: &'a RuntimeTaskLink,
     record: &Value,

@@ -788,23 +788,22 @@ pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<
     Ok(())
 }
 
+type CheckQueuedInput<'a> = dyn FnMut(&SpawnTurnRequest) -> Result<(), AppIpcError> + 'a;
+
 impl RuntimeWorkRpcHandler {
-    pub(in crate::runtime_work::handler) fn cancelled_ci_inputs(
+    // Keep one read snapshot for the admission batch, including any replacement
+    // candidates selected after a cancelled or unreadable command.
+    pub(in crate::runtime_work::handler) fn check_ci_queue(
         &self,
-        turns: &[SpawnTurnRequest],
-    ) -> Result<HashSet<usize>, AppIpcError> {
-        let mut blocked = HashSet::new();
-        let mut inputs = turns
-            .iter()
-            .enumerate()
-            .filter(|(_, turn)| ci::is_ci_input(&turn.request))
-            .peekable();
-        if inputs.peek().is_none() {
-            return Ok(blocked);
-        }
-        let connection = open(&self.event_subscription_path())?;
-        let mut cancelled = prepare_task_query(&connection, CANCELLED_OPERATION_SQL)?;
-        for (index, turn) in inputs {
+        inspect: impl FnOnce(&mut CheckQueuedInput<'_>) -> Result<(), AppIpcError>,
+    ) -> Result<(), AppIpcError> {
+        let mut connection = open(&self.event_subscription_path())?;
+        let snapshot = connection.transaction().map_err(storage)?;
+        let mut cancelled = prepare_task_query(&snapshot, CANCELLED_OPERATION_SQL)?;
+        inspect(&mut |turn| {
+            if !ci::is_ci_input(&turn.request) {
+                return Ok(());
+            }
             let operation = turn
                 .request
                 .extra
@@ -817,10 +816,15 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map_err(storage)?
             {
-                blocked.insert(index);
+                return Err(AppIpcError::new(
+                    "subscription_cancelled",
+                    "The queued CI wait was cancelled before admission",
+                ));
             }
-        }
-        Ok(blocked)
+            Ok(())
+        })?;
+        drop(cancelled);
+        snapshot.commit().map_err(storage)
     }
 }
 

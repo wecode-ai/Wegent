@@ -36,6 +36,8 @@ fn project_admitted_turn(link: &mut RuntimeTaskLink, turn: &SpawnTurnRequest) {
             }
         }
     }
+    // A CI input can park again before its first native turn.
+    super::control::connection_events::ci::remember_wait_owner(link, &turn.request);
     // Admission owns capacity before preparation or the native RPC starts.
     crate::runtime_work::lifecycle::begin_native_request(link);
     store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
@@ -77,6 +79,7 @@ pub(super) enum ForceStartOutcome {
 
 #[derive(Default)]
 struct AdmittedQueueDelta {
+    forced: bool,
     admitted_seqs: Vec<i64>,
     starting: Vec<SpawnTurnRequest>,
     before_entries: HashMap<String, (i64, SpawnTurnRequest)>,
@@ -97,6 +100,7 @@ impl AdmittedQueueDelta {
             let remaining = scheduler.queued_turns.snapshot_with_seq();
             let (admitted_seqs, starting) = admitted.into_iter().unzip();
             return Self {
+                forced: false,
                 admitted_seqs,
                 starting,
                 before_entries: HashMap::new(),
@@ -145,6 +149,7 @@ impl AdmittedQueueDelta {
             }
         }
         Self {
+            forced: false,
             admitted_seqs,
             starting,
             before_entries,
@@ -176,6 +181,7 @@ impl AdmittedQueueDelta {
                 })?;
             let remaining = scheduler.queued_turns.snapshot_with_seq();
             return Ok(Some(Self {
+                forced: true,
                 admitted_seqs: vec![seq],
                 starting: vec![turn],
                 before_entries: HashMap::new(),
@@ -219,6 +225,7 @@ impl AdmittedQueueDelta {
             remaining_quota_waits.insert(turn.local_task_id.clone(), next_wait);
         }
         Ok(Some(Self {
+            forced: true,
             admitted_seqs: vec![seq],
             starting: vec![turn],
             before_entries,
@@ -228,21 +235,16 @@ impl AdmittedQueueDelta {
         }))
     }
 
-    // Keep the original reservations and queue order for unrelated work. Reuse
-    // the normal delta builder so a later storage failure can still roll back.
-    fn exclude_cancelled(
+    // Rebuild from the original order, including eligible tasks beyond the
+    // initial capacity cutoff. Storage failures can still roll this batch back.
+    fn reselect(
         &mut self,
         scheduler: &mut RuntimeTurnScheduler,
-        cancelled: &HashSet<usize>,
+        eligible: impl FnMut(i64, &SpawnTurnRequest) -> bool,
     ) {
-        let seqs = self
-            .admitted_seqs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, seq)| (!cancelled.contains(&index)).then_some(*seq))
-            .collect();
         let reconciled = self.full_replace.is_none();
         std::mem::take(self).rollback(scheduler);
+        let seqs = scheduler.peek_available_seqs_where(eligible);
         *self = Self::capture_seqs(scheduler, seqs, reconciled);
     }
 
@@ -4293,6 +4295,63 @@ impl RuntimeWorkRpcHandler {
         Ok(Some(RemovedTurn { delivery }))
     }
 
+    // Recovery may admit work before event maintenance. Validate before
+    // replacing the task's completion generation. Don't reserve a corrupt
+    // command's slot or allow an explicit force-start to run another task.
+    fn screen_ci_admissions(
+        &self,
+        delta: &mut AdmittedQueueDelta,
+        parking: bool,
+    ) -> Result<(), AppIpcError> {
+        use super::control::connection_events::ci;
+        if !delta
+            .starting
+            .iter()
+            .any(|turn| ci::is_ci_input(&turn.request))
+        {
+            return Ok(());
+        }
+        self.check_ci_queue(|check| {
+            let mut rejected = None;
+            let mut checked = HashMap::new();
+            let mut eligible = |seq, turn: &SpawnTurnRequest| {
+                *checked.entry(seq).or_insert_with(|| match check(turn) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        if error.code != "subscription_cancelled" {
+                            log_executor_event(
+                                "queued CI command blocked by unreadable event state",
+                                &[
+                                    ("local_task_id", turn.local_task_id.clone()),
+                                    ("code", error.code.clone()),
+                                ],
+                            );
+                        }
+                        rejected.get_or_insert(error);
+                        false
+                    }
+                })
+            };
+            if delta
+                .admitted_seqs
+                .iter()
+                .copied()
+                .zip(&delta.starting)
+                .all(|(seq, turn)| eligible(seq, turn))
+            {
+                return Ok(());
+            }
+            if !delta.forced {
+                let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+                delta.reselect(&mut scheduler, eligible);
+                if parking || !delta.starting.is_empty() {
+                    return Ok(());
+                }
+            }
+            Err(rejected.expect("a queue candidate failed validation"))
+        })
+    }
+
     // Parking inserts the waiting turn in the same commit as the new admissions.
     // Keep that insertion even when every selected CI delivery was cancelled.
     pub(super) async fn persist_parked_queue(
@@ -4306,12 +4365,9 @@ impl RuntimeWorkRpcHandler {
             starting,
             ..Default::default()
         };
-        let cancelled = self.cancelled_ci_inputs(&delta.starting)?;
+        self.screen_ci_admissions(&mut delta, true)?;
         let queued = {
-            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            if !cancelled.is_empty() {
-                delta.exclude_cancelled(&mut scheduler, &cancelled);
-            }
+            let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             scheduler.queued_turns.snapshot_with_seq()
         };
         self.persist_turn_queue(queued, Some(previous), &delta.starting)
@@ -4323,19 +4379,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         delta: &mut AdmittedQueueDelta,
     ) -> Result<(), AppIpcError> {
-        // Recovery can reach admission before subscription maintenance. Reject
-        // the reservation before it replaces the previous completion generation.
-        let cancelled = self.cancelled_ci_inputs(&delta.starting)?;
-        if !cancelled.is_empty() {
-            if cancelled.len() == delta.starting.len() {
-                return Err(AppIpcError::new(
-                    "subscription_cancelled",
-                    "The queued CI wait was cancelled before admission",
-                ));
-            }
-            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            delta.exclude_cancelled(&mut scheduler, &cancelled);
-        }
+        self.screen_ci_admissions(delta, false)?;
         if let Some((previous, remaining_slot)) = delta.full_replace.as_mut() {
             let remaining = remaining_slot.take().unwrap_or_default();
             return self
@@ -5772,7 +5816,7 @@ mod tests {
             assert_eq!(seqs.len(), 3);
             let mut delta =
                 AdmittedQueueDelta::capture_seqs(&mut scheduler, seqs.clone(), reconciled);
-            delta.exclude_cancelled(&mut scheduler, &HashSet::from([1]));
+            delta.reselect(&mut scheduler, |seq, _| seq != seqs[1]);
             assert_eq!(
                 delta
                     .starting

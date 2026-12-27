@@ -1201,6 +1201,13 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn peek_available_seqs(&self) -> Vec<i64> {
+        self.peek_available_seqs_where(|_, _| true)
+    }
+
+    pub(super) fn peek_available_seqs_where(
+        &self,
+        mut eligible: impl FnMut(i64, &SpawnTurnRequest) -> bool,
+    ) -> Vec<i64> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
         use std::ops::Bound::{Excluded, Unbounded};
@@ -1274,6 +1281,11 @@ impl RuntimeTurnScheduler {
                 {
                     heap.push(Reverse((next_task_seq, kind, false)));
                 }
+                continue;
+            }
+            // A quarantined command keeps its place at the head of this task.
+            // Other tasks may use the slot, even with a concurrency limit of one.
+            if !eligible(seq, turn) {
                 continue;
             }
             active_by_kind[kind] += 1;

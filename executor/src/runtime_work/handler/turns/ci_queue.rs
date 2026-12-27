@@ -1,7 +1,9 @@
 //! Removing a queued event does not cancel the task waiting on its siblings.
 use super::*;
 use crate::runtime_work::handler::control::connection_events::ci;
-use crate::runtime_work::lifecycle::{native_execution_state, settle_native_execution};
+use crate::runtime_work::lifecycle::{
+    native_execution_state, settle_native_execution, NativeExecutionPhase,
+};
 use command_journal::CommandState;
 
 impl RuntimeWorkRpcHandler {
@@ -33,7 +35,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         operation: &str,
         record: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<bool, AppIpcError> {
         let guard = self.turn_queue_operation.lock().await;
         if self.queue_restore_failed || self.queue_isolation.tasks.contains(task) {
             return Err(ci::projection_error());
@@ -44,13 +46,13 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("command journal poisoned");
             let Some(command) = journal.get(&command_journal::key(task, operation)) else {
-                return Ok(());
+                return Ok(false);
             };
             match command.state {
                 CommandState::Queued => Some(command.turn.request.subtask_id.clone()),
                 // Recovery can resume between the queue commit and task projection.
                 CommandState::Cancelled => None,
-                _ => return Ok(()),
+                _ => return Ok(false),
             }
         };
         if let Some(subtask) = subtask {
@@ -78,21 +80,41 @@ impl RuntimeWorkRpcHandler {
                     .await?;
             }
         }
-        let busy = {
+        let (active, queued, wake) = {
             let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            scheduler.active_task_ids.contains_key(task)
-                || scheduler.queued_turns.contains_task(task)
+            let queued = scheduler.queued_turns.contains_task(task);
+            (
+                scheduler.active_task_ids.contains_key(task),
+                queued,
+                queued && scheduler.has_schedulable_kind(),
+            )
         };
-        if !busy && !self.store.is_deleted_archived_task_id(task) {
+        let mut restored = false;
+        if !active && !self.store.is_deleted_archived_task_id(task) {
+            let discarded = self.ci_command_discarded(task, operation);
             self.store
                 .update_task_after_queue_change(
                     task,
                     || drop(guard),
                     |link| {
-                        if !ci::bound(record, link)
-                            || link.running
-                            || link.interaction_status.is_some()
+                        if !ci::bound(record, link) {
+                            return;
+                        }
+                        let native = native_execution_state(link);
+                        restored = discarded && ci::restore_parked_wait(link, operation);
+                        if restored
+                            && native.as_ref().is_some_and(|state| {
+                                state.phase == NativeExecutionPhase::Starting
+                                    && state.process_generation.is_none()
+                                    && state.request_turn_id.is_none()
+                            })
                         {
+                            // Parking before native launch can leave Starting in memory.
+                            // The displaced turn had already completed successfully.
+                            settle_native_execution(link, "succeeded");
+                            return;
+                        }
+                        if queued || link.running || link.interaction_status.is_some() {
                             return;
                         }
                         let result = &link.runtime_handle["standInResult"];
@@ -110,7 +132,6 @@ impl RuntimeWorkRpcHandler {
                             Some("failed") => "failed",
                             _ => "cancelled",
                         };
-                        let native = native_execution_state(link);
                         if link.status == "active"
                             && native.is_none()
                             && link.runtime == "codex"
@@ -131,11 +152,12 @@ impl RuntimeWorkRpcHandler {
         } else {
             drop(guard);
         }
-        // Release other work deferred in the same admission batch.
-        self.quota_wake.notify_one();
+        if wake {
+            self.quota_wake.notify_one();
+        }
         emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
         self.wake_message_sequence(task);
-        Ok(())
+        Ok(restored)
     }
 
     // Queue keys include a per-subtask ordinal. Only this group can be renumbered.

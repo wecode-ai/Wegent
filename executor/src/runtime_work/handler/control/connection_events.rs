@@ -383,10 +383,11 @@ impl RuntimeWorkRpcHandler {
             if record["status"] == "cancelled" && record["ci_queue_cleaned"] == operation {
                 return Ok(());
             }
-            self.remove_queued_ci_command(task, operation, record)
+            let restored = self
+                .remove_queued_ci_command(task, operation, record)
                 .await?;
             // Only acknowledge the cancelled command whose cleanup succeeded.
-            event_store::update(
+            let settlement = event_store::update(
                 &self.event_subscription_path(),
                 event_store::Scope::Row("operations", id),
                 |state| {
@@ -399,9 +400,17 @@ impl RuntimeWorkRpcHandler {
                         return Err(ci::projection_error());
                     }
                     current["ci_queue_cleaned"] = json!(operation);
-                    Ok(())
+                    Ok((restored
+                        && current["ci_settlement_pending"] == true
+                        && current["ci_settlement_owner"] == id)
+                        .then(|| current.clone()))
                 },
             )?;
+            // The original settlement attempt preceded recovery of the parked
+            // input. Replay its exact journal receipt now, as on restart.
+            if let Some(receipt) = settlement {
+                self.save_event_subscription(id, &receipt)?;
+            }
         }
         Ok(())
     }

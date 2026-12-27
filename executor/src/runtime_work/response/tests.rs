@@ -707,7 +707,7 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
             "delegatedCiClosedCommand":"command",
             "delegatedCiRepositories":{"repo":true},
             "standInResult":{"status":"waiting_ci","generation":1,
-                "ciWaits":{"id":true},"ciWaitsSeq":42,"ciOutcome":{"status":"cancelled"}},
+                "ciWaits":{"id":true},"ciWaitsSeq":42,"ciOutcome":{"status":"cancelled"},"ciAdmission":"command"},
             "connectionEventSubscriptions":[
             armed,
             {"subscription_key":"done","status":"delivered","source":source,

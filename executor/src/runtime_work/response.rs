@@ -1449,7 +1449,7 @@ fn private_ci_field(key: &str) -> bool {
 }
 
 fn private_ci_result_field(key: &str) -> bool {
-    matches!(key, "ciWaits" | "ciWaitsSeq" | "ciOutcome")
+    matches!(key, "ciWaits" | "ciWaitsSeq" | "ciOutcome" | "ciAdmission")
 }
 
 fn project_runtime_handle_list(
