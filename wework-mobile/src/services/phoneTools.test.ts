@@ -8,7 +8,7 @@ import {
   toggleSkill,
 } from './phoneSkills'
 import { parseServers, phoneMcp } from './phoneMcp'
-import { environmentStore, parseVariables } from './phoneEnvironment'
+import { EnvironmentRefreshRequired, environmentStore, parseVariables } from './phoneEnvironment'
 import type { LocalRuntime } from './localRuntime'
 
 const secrets = vi.hoisted(() => new Map<string, string>())
@@ -33,7 +33,7 @@ function fixture() {
   const guard = vi.fn()
   const runtime = {
     request,
-    status: { deviceId: 'phone' },
+    status: { deviceId: 'phone', generation: 1 },
     accountScope: 'phone-scope',
     createRequestGuard: () => guard,
   } as unknown as LocalRuntime
@@ -91,6 +91,81 @@ it('retains the original keychain record if a concurrent Codex change rejects th
     store.save(first, [{ ...first.entries[0], value: 'new', shell: true }])
   ).rejects.toThrow(/配置已变化/)
   expect(JSON.parse([...secrets.values()][0])[0]).toMatchObject({ value: 'kept', shell: false })
+})
+
+it.each(['late write', 'refresh failure'])(
+  'keeps a shell grant revocable after %s',
+  async failure => {
+    const { runtime, request } = fixture()
+    const variables = parseVariables('TOKEN=sample')
+    let values: Record<string, string> = {}
+    let write: Record<string, string> | undefined
+    let version = 1
+    let failRead = false
+    request.mockImplementation(async (_, { method, params }) => {
+      if (method === 'config/read') {
+        if (failRead) throw new Error('refresh failed')
+        return {
+          layers: [
+            {
+              name: { type: 'user' },
+              version: String(version),
+              config: { shell_environment_policy: { set: values } },
+            },
+          ],
+        }
+      }
+      expect(params.expectedVersion).toBe(String(version))
+      if (params.value.TOKEN && failure === 'late write') {
+        write = params.value
+        throw new Error('runtime_timeout')
+      }
+      values = params.value
+      version++
+      failRead = Boolean(values.TOKEN)
+    })
+    const store = environmentStore(runtime)
+    const privateSnapshot = await store.save(await store.read(), variables)
+    await expect(store.save(privateSnapshot, [{ ...variables[0], shell: true }])).rejects.toThrow(
+      EnvironmentRefreshRequired
+    )
+    failRead = false
+    await expect(store.save(privateSnapshot, [])).rejects.toThrow(EnvironmentRefreshRequired)
+    if (failure === 'late write') {
+      await expect(environmentStore(runtime).read()).rejects.toThrow(EnvironmentRefreshRequired)
+      values = write!
+      version++
+    }
+    const reopened = environmentStore(runtime)
+    const recovered = await reopened.read()
+    expect(recovered.entries[0]).toMatchObject({ name: 'TOKEN', shell: true })
+    await reopened.save(recovered, [])
+    expect(values).toEqual({})
+    expect((await reopened.read()).entries).toEqual([])
+  }
+)
+
+it('recovers a pending revocation which never reached the previous executor', async () => {
+  const { runtime, request } = fixture()
+  const store = environmentStore(runtime)
+  const rows = [{ ...parseVariables('TOKEN=sample')[0], shell: true }]
+  secrets.set('wework.mobile.environment.phone-scope', JSON.stringify(rows))
+  request.mockImplementation(async (_, { method }) => {
+    if (method === 'config/value/write') throw new Error('runtime_timeout')
+    return {
+      layers: [
+        {
+          name: { type: 'user' },
+          version: 'original',
+          config: { shell_environment_policy: { set: { TOKEN: 'sample' } } },
+        },
+      ],
+    }
+  })
+  await expect(store.save(await store.read(), [])).rejects.toThrow(EnvironmentRefreshRequired)
+  await expect(store.read()).rejects.toThrow(EnvironmentRefreshRequired)
+  runtime.status.generation++
+  expect((await environmentStore(runtime).read()).entries).toEqual(rows)
 })
 
 it('normalizes both server transports without silently overwriting conflicts or dropping policy', async () => {
