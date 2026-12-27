@@ -1,3 +1,4 @@
+import { Listbox } from '@ui-sdk/react/listbox'
 import { Button as ControlButton } from '../markdown/Button'
 import { createModelSelectorPopover } from './modelSelectorPopover'
 import { controlOption } from './recipes'
@@ -430,6 +431,7 @@ export function ModelSelector({
           choiceKey={choiceKey(model)}
           selected={Boolean(selected)}
           field={field}
+          buttonTestId={buttonTestId}
           getModelOptionId={getModelOptionId}
           translate={t}
           selectedModelOptions={selectedModelOptions}
@@ -444,7 +446,7 @@ export function ModelSelector({
   function focusAdvancedChoice() {
     return (
       advancedPanelRef.current?.querySelector<HTMLElement>(
-        '[role="checkbox"]:not([disabled]), [role="radio"][aria-checked="true"]',
+        '[role="listbox"], [role="checkbox"]:not([disabled]), [role="radio"][aria-checked="true"]',
       ) ??
       advancedPanelRef.current?.querySelector<HTMLElement>(
         '[role="radio"]:not([disabled])',
@@ -482,7 +484,11 @@ export function ModelSelector({
   const defaultChoice = defaultOption && (
     <ControlButton
       variant="unstyled"
-      data-testid={defaultOption.testId ?? 'model-option-inherit'}
+      data-testid={
+        defaultOption.testId ??
+        (buttonTestId && buttonTestId + '-option-' + defaultOption.value) ??
+        'model-option-inherit'
+      }
       data-value={defaultOption.value}
       aria-pressed={defaultSelected}
       className={cn(
@@ -500,6 +506,7 @@ export function ModelSelector({
     </ControlButton>
   )
 
+  const ChoiceGroup = field ? Listbox<string> : RadioGroup
   const desktopSources = (
     <ModelSelectorDesktopSources
       translate={t}
@@ -856,7 +863,12 @@ export function ModelSelector({
                           )}
                         </div>
                       ) : (
-                        <RadioGroup
+                        <ChoiceGroup
+                          data-testid={
+                            field && buttonTestId
+                              ? buttonTestId + '-menu'
+                              : undefined
+                          }
                           value={
                             modelSelectionMode === 'model' && selectedModel
                               ? 'model:' + choiceKey(selectedModel)
@@ -889,13 +901,13 @@ export function ModelSelector({
                               if (preset) selectPowerPreset(preset)
                             }
                           }}
-                          aria-label={t(
-                            'workbench.model_picker_title',
-                            '选择模型',
-                          )}
+                          aria-label={
+                            buttonLabelOverride ??
+                            t('workbench.model_picker_title', '选择模型')
+                          }
                         >
                           {desktopSources}
-                        </RadioGroup>
+                        </ChoiceGroup>
                       )}
                     </div>
                   </div>

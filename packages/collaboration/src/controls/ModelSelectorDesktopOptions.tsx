@@ -1,3 +1,4 @@
+import { ListboxItem } from '@ui-sdk/react/listbox'
 import { Check, Cloud } from 'lucide-react'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import type { CollaborationTranslate } from '../i18n'
@@ -16,6 +17,7 @@ import styles from './ModelSelector.module.css'
 export function DesktopModelOption({
   model,
   choiceKey,
+  buttonTestId,
   selected,
   field,
   getModelOptionId,
@@ -30,6 +32,7 @@ export function DesktopModelOption({
 > & {
   model: UnifiedModel
   choiceKey: string
+  buttonTestId?: string
   selected: boolean
   translate: CollaborationTranslate
   showVariants: boolean
@@ -45,14 +48,18 @@ export function DesktopModelOption({
   const disabledMessage = modelDisabled
     ? modelCompatibilityDisabledMessage(model.compatibilityDisabledReason, resolveControlLabel)
     : undefined
+  const Option = field ? ListboxItem<string> : Radio
   return (
-    <Radio
+    <Option
+      {...(field ? { render: <button type="button" />, disabled: modelDisabled } : {})}
       value={'model:' + choiceKey}
       aria-disabled={modelDisabled || undefined}
       type="button"
       data-value={field?.getValue(model)}
       data-testid={
-        field?.optionTestId?.(model) ?? `model-option-${getModelOptionId?.(model) ?? model.name}`
+        field?.optionTestId?.(model) ??
+        (field && buttonTestId ? buttonTestId + '-option-' + field.getValue(model) : undefined) ??
+        `model-option-${getModelOptionId?.(model) ?? model.name}`
       }
       data-model-provider-id={modelProviderId(model)}
       title={disabledMessage}
@@ -98,7 +105,7 @@ export function DesktopModelOption({
         </span>
       ) : null}
       {selected && <Check className="h-4 w-4 shrink-0 text-text-secondary" />}
-    </Radio>
+    </Option>
   )
 }
 
