@@ -284,7 +284,7 @@ fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
         .unwrap()
         .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
             Value::Null,
-            false,
+            DeliveryAction::Run,
         )));
 }
 
@@ -297,7 +297,7 @@ fn cancelled_event_during_resume_releases_the_conversation_before_turn_start() {
         .unwrap()
         .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
             Value::Null,
-            true,
+            DeliveryAction::CancelResume,
         )));
 }
 
@@ -315,7 +315,8 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
         .build()
         .unwrap()
         .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            origin, false,
+            origin,
+            DeliveryAction::Run,
         )));
 }
 
@@ -341,7 +342,7 @@ fn assignment_wait_survives_a_comment_but_not_reassignment() {
 
 #[test]
 fn delegated_ci_delivers_once_in_the_original_session_without_personal_control() {
-    verify_delegated_ci(None);
+    verify_delegated_ci(None, DeliveryAction::Run);
 }
 
 const GITLAB_MR: &str = "https://git.example/group/sub/repo/-/merge_requests/1";
@@ -518,15 +519,26 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
 
 #[test]
 fn gitlab_mr_without_workspace_delivers_only_the_delegated_target() {
-    verify_delegated_ci(Some(GITLAB_MR));
+    verify_delegated_ci(Some(GITLAB_MR), DeliveryAction::Run);
 }
 
 #[test]
 fn github_pr_without_workspace_delivers_only_the_delegated_target() {
-    verify_delegated_ci(Some(GITHUB_PR));
+    verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::Run);
 }
 
-fn verify_delegated_ci(target: Option<&str>) {
+#[test]
+fn delegated_ci_cancellation_retires_only_its_queued_delivery_before_admission() {
+    verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::CancelQueued);
+}
+
+enum DeliveryAction {
+    Run,
+    CancelResume,
+    CancelQueued,
+}
+
+fn verify_delegated_ci(target: Option<&str>, action: DeliveryAction) {
     let _lock = crate::test_env::lock();
     let mut origin = json!({"type":"stand_in_task","initiatedBy":"stand_in","userId":0,
         "deviceId":"control-test-device","sourceTaskId":"parent","standInId":"developer","askBeforeAct":true,
@@ -539,11 +551,11 @@ fn verify_delegated_ci(target: Option<&str>) {
         .build()
         .unwrap()
         .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            origin, false,
+            origin, action,
         )));
 }
 
-async fn verify_preexisting_pr_failure_delivery(origin: Value, cancel_during_resume: bool) {
+async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryAction) {
     use crate::runtime_work::handler::tests::install_native_history;
     use std::fs;
     let root = tempfile::tempdir().unwrap();
@@ -1094,6 +1106,28 @@ url = git@git.example:other/repo.git
         subscribed["subscription"]["observation_id"]
     );
 
+    if matches!(action, DeliveryAction::CancelQueued) {
+        Box::pin(verify_queued_ci_delivery(&handler)).await;
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
+        server.abort();
+        let queue_path = handler.turn_queue_path.clone();
+        drop(handler);
+        let restored = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        assert_eq!(queue_path, restored.turn_queue_path);
+        assert!(!restored.queue_restore_failed);
+        assert!(!restored.drain_queued_turns().await.unwrap());
+        assert!(!restored.is_busy_local_task("caller"));
+        assert_eq!(
+            restored.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
+            "cancelled"
+        );
+        return;
+    }
+    let cancel_during_resume = matches!(action, DeliveryAction::CancelResume);
     let hold = root.path().join("thread_resume.hold");
     if cancel_during_resume {
         fs::write(&hold, "").unwrap();
@@ -1250,6 +1284,20 @@ url = git@git.example:other/repo.git
         let finished = handler.store.get_task("caller").unwrap();
         assert!(finished.runtime_handle.get("delegatedCiWait").is_none());
         assert_eq!(finished.runtime_handle["standInResult"]["status"], "done");
+        if scoped && !gitlab {
+            for key in ["failed-pr", "checks-for-same-head"] {
+                let rejected = Box::pin(handler.cancel_connection_subscription_from_ui(
+                    json!({"taskId":"caller","subscriptionKey":key}),
+                ))
+                .await
+                .unwrap_err();
+                assert_eq!(rejected.code, "invalid_event_subscription");
+            }
+            assert_eq!(
+                handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
+                "done"
+            );
+        }
         assert_eq!(starts[0]["params"]["permissions"], "wework-source-read");
         assert_eq!(starts[0]["params"]["approvalsReviewer"], "user");
 
@@ -1398,6 +1446,79 @@ url = git@git.example:other/repo.git
         .await
         .unwrap();
     server.abort();
+}
+
+async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
+    use crate::runtime_work::handler::{
+        concurrency::RuntimeSettings, turns::read_runtime_turn_state,
+    };
+    {
+        let mut scheduler = handler.turn_scheduler.lock().unwrap();
+        scheduler.settings = RuntimeSettings::uniform(1);
+        scheduler
+            .active_task_ids
+            .insert("other".into(), RuntimeTaskKind::StandIn.into());
+    }
+    let mut keys = Vec::new();
+    for expected in ["waiting_ci", "cancelled"] {
+        Box::pin(handler.dispatch_released_ci_waits("caller"))
+            .await
+            .unwrap();
+        let turns = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        assert_eq!(turns.queued_turns.len(), 1);
+        let operation = turns.queued_turns[0].request.extra["runtime_command_id"]
+            .as_str()
+            .unwrap();
+        let command = command_journal::key("caller", operation);
+        assert_eq!(
+            turns.commands[&command].state,
+            command_journal::CommandState::Queued
+        );
+        let row = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Task("caller"),
+            |state| {
+                Ok(state["operations"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|entry| entry["operation_id"] == operation)
+                    .unwrap()
+                    .clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(row["status"], "delivered");
+        let next = row["subscription_key"].as_str().unwrap().to_owned();
+        assert!(!keys.contains(&next));
+        keys.push(next);
+        for key in &keys {
+            let result = Box::pin(handler.cancel_connection_subscription_from_ui(
+                json!({"taskId":"caller","subscriptionKey":key}),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(result["subscription"]["status"], "cancelled");
+        }
+        let turns = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        assert!(turns.queued_turns.is_empty());
+        assert_eq!(
+            turns.commands[&command].state,
+            command_journal::CommandState::Cancelled
+        );
+        assert!(turns.commands[&command].resource_event_keys.is_empty());
+        assert_eq!(
+            handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
+            expected
+        );
+    }
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .release_session("other");
+    assert!(!handler.drain_queued_turns().await.unwrap());
+    assert!(!handler.is_busy_local_task("caller"));
 }
 
 async fn cancel_resuming_event(
@@ -1946,7 +2067,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
             .build()
             .unwrap()
             .block_on(async {
-                Box::pin(verify_preexisting_pr_failure_delivery(origin.clone(), false)).await;
+                Box::pin(verify_preexisting_pr_failure_delivery(origin.clone(), DeliveryAction::Run)).await;
 
                 // Confirm personal and configuration operations remain denied.
                 let root = tempfile::tempdir().unwrap();

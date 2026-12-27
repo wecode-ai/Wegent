@@ -164,6 +164,47 @@ pub(super) fn observed_waits<'a>(
 }
 
 impl RuntimeWorkRpcHandler {
+    // The caller holds turn_queue_operation through the event journal commit.
+    // A reused receipt, native retry or recovery never owns an unstarted turn.
+    pub(super) fn owns_queued_ci_delivery(
+        &self,
+        task: &str,
+        id: &str,
+        record: &Value,
+    ) -> Result<bool, AppIpcError> {
+        if self.queue_restore_failed || self.queue_isolation.tasks.contains(task) {
+            return Err(projection_error());
+        }
+        let operation = super::super::execution::continuation_operation_id(
+            &self.device_id,
+            task,
+            &format!("connection-event:{id}"),
+        );
+        if record["operation_id"] != operation
+            || !record["reused_operation_id"].is_null()
+            || !record["native_guidance"].is_null()
+        {
+            return Ok(false);
+        }
+        let journal = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned");
+        let Some(command) = journal.get(&command_journal::key(task, &operation)) else {
+            return Ok(false);
+        };
+        let extra = &command.turn.request.extra;
+        Ok(command.is_unlaunched_ci()
+            && command.id == operation
+            && command.turn.local_task_id == task
+            && command.turn.platform_command.is_none()
+            && !command.resource_event_keys.is_empty()
+            && extra.get("runtime_command_id") == Some(&record["operation_id"])
+            && extra
+                .get("runtime_command_input")
+                .is_some_and(|input| input["resourceEventKeys"] == record["resource_event_keys"]))
+    }
+
     pub(super) fn task_ci_wait_seq_floor(
         &self,
         task: &str,

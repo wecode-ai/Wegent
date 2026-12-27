@@ -420,6 +420,16 @@ impl RuntimeWorkRpcHandler {
         record: &Value,
         superseded: &[&str],
     ) -> Result<(), AppIpcError> {
+        self.persist_event_subscription(id, record, superseded, None)
+    }
+
+    fn persist_event_subscription(
+        &self,
+        id: &str,
+        record: &Value,
+        superseded: &[&str],
+        queued_cancel: Option<(tokio::sync::MutexGuard<'_, ()>, Value)>,
+    ) -> Result<(), AppIpcError> {
         let mut persisted = record.clone();
         let task = record["task_id"].as_str().unwrap_or_default();
         mark_cloud_cancellation(&mut persisted);
@@ -547,7 +557,16 @@ impl RuntimeWorkRpcHandler {
                     {
                         persisted["ci_queue_cleaned"] = previous["ci_queue_cleaned"].clone();
                     }
-                    if status == "cancelled" && matches!(prior_status, Some("failed" | "done")) {
+                    if queued_cancel
+                        .as_ref()
+                        .is_some_and(|(_, expected)| previous != expected)
+                    {
+                        return Err(ci::projection_error());
+                    }
+                    if status == "cancelled"
+                        && (prior_status == Some("failed")
+                            || (prior_status == Some("done") && queued_cancel.is_none()))
+                    {
                         return Err(invalid("A completed CI delivery cannot be cancelled"));
                     }
                     // Every interrupted projection needs recovery. Preserve the
@@ -609,6 +628,8 @@ impl RuntimeWorkRpcHandler {
             event_store::Scope::TaskProjection(task),
             TaskProjection::Full,
         )?;
+        // Admission now sees the durable cancellation, even if queue cleanup is interrupted.
+        drop(queued_cancel);
         if let Some(task) = record["task_id"].as_str() {
             let persisted = self.apply_task_projection(&projection, projected, id, record)?;
             drop(projection);
@@ -843,11 +864,23 @@ impl RuntimeWorkRpcHandler {
             if !ci::matches_task_scope(&record, &link) {
                 return Err(ci::denied());
             }
+            // Acceptance can mean the event is queued behind another task. Hold
+            // admission only until cancellation of this exact receipt commits.
+            let queued_cancel =
+                if record["ci_binding"].is_string() && record["status"] == "delivered" {
+                    let guard = self.turn_queue_operation.lock().await;
+                    if !self.owns_queued_ci_delivery(task, &id, &record)? {
+                        return Err(invalid("A completed CI delivery cannot be cancelled"));
+                    }
+                    Some((guard, record.clone()))
+                } else {
+                    None
+                };
             if ci_only {
                 self.check_ci_identity(context, &link)?;
             }
             record["status"] = json!("cancelled");
-            self.save_event_subscription(&id, &record)?;
+            self.persist_event_subscription(&id, &record, &[], queued_cancel)?;
             self.remove_queued_event_continuation(&id, &record).await?;
             drop(goal_guard);
             // Local cancellation is durable even while the cloud is unavailable.

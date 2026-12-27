@@ -225,14 +225,17 @@ impl RuntimeCommand {
     }
 
     // A filtered worktree turn can disappear before the first queue write.
-    // Release only unconsumed CI events, retaining the command's own identity.
-    pub(super) fn release_unlaunched_ci_events(&mut self) {
-        if self.state == CommandState::Queued
+    pub(super) fn is_unlaunched_ci(&self) -> bool {
+        self.state == CommandState::Queued
             && self.native.is_none()
             && super::control::connection_events::ci::is_ci_input(&self.turn.request)
             && !self.turn.request.extra.contains_key(quota_recovery::MARKER)
             && !self.turn.request.extra.contains_key(INTERRUPTED_TURN)
-        {
+    }
+
+    // Release only unconsumed CI events, retaining the command's own identity.
+    pub(super) fn release_unlaunched_ci_events(&mut self) {
+        if self.is_unlaunched_ci() {
             self.resource_event_keys.clear();
         }
     }
