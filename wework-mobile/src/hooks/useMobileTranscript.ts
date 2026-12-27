@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { runtimeAddressThreadId } from '@/domain/conversationActions'
+import { hasActiveMessage } from '@/domain/messageActivity'
 import {
   transcriptEventIdentity,
   transcriptEventRoute,
@@ -229,9 +230,7 @@ export function useMobileTranscript(
           !entry.pending &&
           !entry.older &&
           Date.now() - entry.touchedAt > IDLE_TTL_MS &&
-          !entry.messages.some(
-            message => message.status === 'pending' || message.status === 'streaming'
-          )
+          !hasActiveMessage(entry.messages)
         )
           removeSnapshot(entries.current, candidate)
       }
