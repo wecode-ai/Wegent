@@ -12,6 +12,7 @@ import {
 import {
   collectMobileSubagents,
   mobileSubagentActive,
+  mobileSubagentPreviewSource,
   mobileSubagentSummary,
   rootProcessingBlocks,
 } from './mobileSubagents'
@@ -395,6 +396,40 @@ describe('Mobile subagent PC projection parity', () => {
     ])
     expect(initial.blocks.at(-1)?.status).toBe('streaming')
     expect(mobileSubagentSummary(state).active).toBe(1)
+  })
+
+  it('accepts the first final child text after the agent and then the parent reply finish', () => {
+    const child = {
+      id: 'agent-block:reply',
+      type: 'text',
+      parent_tool_use_id: rawAgent.id,
+      content: 'Draft',
+      status: 'streaming',
+    }
+    let state = history([rawAgent, child])
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'parent-turn', data } },
+      })
+    }
+    dispatch('response.block.updated', {
+      block_id: rawAgent.id,
+      updates: { status: 'done', agent_status: 'done' },
+    })
+    dispatch('response.completed', {})
+    for (const content of ['Complete child reply', 'Stale replay']) {
+      dispatch('response.block.updated', {
+        block_id: child.id,
+        updates: { content, status: 'done' },
+      })
+    }
+    const agent = collectMobileSubagents(state)[0]!
+    expect(mobileSubagentPreviewSource(agent).children).toMatchObject([
+      { content: 'Complete child reply', status: 'done' },
+    ])
+    expect(mobileSubagentActive(agent)).toBe(false)
+    expect(state[0]?.status).toBe('completed')
   })
 
   it('leaves child tools running and retains output omitted from the final command event', () => {

@@ -77,15 +77,15 @@ export function finalizeBlocks(
     if (isTerminalBlockStatus(block.status)) return block
     if (block.type === 'tool' && block.toolName === 'conversation_guidance')
       return { ...block, status: 'error', completedAt: Date.now() }
-    // Live child output is flat until the next transcript projection.
+    // Flat native children have their own final events. Even the agent's
+    // terminal notification can precede the last child snapshot.
     if (
       status === 'done' &&
       block.parentToolUseId &&
       (block.type === 'text' || block.type === 'thinking' || block.type === 'tool')
     ) {
       const parent = blocksById?.get(block.parentToolUseId)
-      if (parent?.type === 'subagent' && parent.agentThreadId && isActiveStatus(parent.status))
-        return block
+      if (parent?.type === 'subagent' && parent.agentThreadId) return block
     }
     if (block.type === 'subagent' || block.type === 'tool')
       return settleWorkbenchProcessingBlock(block, status) as typeof block
