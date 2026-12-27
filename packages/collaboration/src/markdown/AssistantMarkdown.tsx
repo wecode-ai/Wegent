@@ -1,3 +1,4 @@
+import GithubSlugger from 'github-slugger'
 import { math } from '@streamdown/math'
 import type { Element } from 'hast'
 import 'katex/dist/katex.min.css'
@@ -49,7 +50,7 @@ import { splitCodexInlineVisualizations } from './codex-directives'
 import { protectComposerReferenceLinks } from './composerReferenceMarkdown'
 import { diagramKind } from './diagramLayout'
 import { getRecognizedLink } from './link-preview'
-import { createMarkdownRehypePlugins } from './markdownTableSource'
+import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
 import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
@@ -63,12 +64,12 @@ const ASSISTANT_MARKDOWN_LINK_CLASS = [
   '[&_code]:!rounded-none [&_code]:!bg-transparent [&_code]:!px-0 [&_code]:!py-0 [&_code]:!font-[inherit] [&_code]:!text-inherit',
 ].join(' ')
 const CODEX_PLAN_TAG_PATTERN = /<\/?\s*proposed_plan\s*>/gi
-function markdownPluginsForSource(headings: boolean) {
-  const plain = [...createMarkdownRehypePlugins(headings)!, rehypeAssistantAnnotations]
-  return { plain, html: [defaultRehypePlugins.raw, ...plain] }
-}
-const prosePlugins = markdownPluginsForSource(false)
-const documentPlugins = markdownPluginsForSource(true)
+const tableMarkdownRehypePlugins = [
+  ...createTableMarkdownRehypePlugins()!,
+  rehypeAssistantAnnotations,
+]
+// Only source containing an opening angle bracket can produce raw HTML nodes.
+const htmlMarkdownRehypePlugins = [defaultRehypePlugins.raw, ...tableMarkdownRehypePlugins]
 const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingmermaid', 'mermaid'],
   ['weworkstreamingmmd', 'mmd'],
@@ -159,7 +160,23 @@ function sameListText(previous: ListItemProps, next: ListItemProps) {
 function sourceLineData(node: Element | undefined, enabled: boolean) {
   if (!enabled) return {}
   const line = node?.position?.start?.line
-  return { 'data-source-line': line, 'data-heading-slug': node?.data?.headingSlug }
+  return { 'data-source-line': line }
+}
+
+// A document may span several independent Markdown trees around visualizations.
+// React attaches their heading refs in document order during the same commit.
+function createHeadingRef(index: React.RefObject<Map<string, HTMLHeadingElement>>) {
+  const slugger = new GithubSlugger()
+  return (node: HTMLHeadingElement | null) => {
+    if (!node) return
+    const slug = slugger.slug(node.textContent ?? '')
+    const headings = index.current
+    headings.set(slug, node)
+    return () => {
+      headings.delete(slug)
+      if (!headings.size) slugger.reset()
+    }
+  }
 }
 
 export interface AssistantMarkdownProps {
@@ -168,7 +185,7 @@ export interface AssistantMarkdownProps {
   textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
-  headingRef?: React.RefCallback<HTMLHeadingElement>
+  headingIndex?: React.RefObject<Map<string, HTMLHeadingElement>>
   sourceLineAnchors?: boolean
   renderLink?: (href: string, text: string, children?: ReactNode) => ReactNode
   extraRemarkPlugins?: NonNullable<StreamdownProps['remarkPlugins']>
@@ -243,7 +260,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   isStreaming = false,
   preserveLineBreaks = false,
   variant = 'default',
-  headingRef,
+  headingIndex,
   sourceLineAnchors = false,
   onOpenFile,
   renderVisualization: renderVisualizationOverride,
@@ -316,7 +333,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     () => (isStreaming ? createStreamingBlockParser() : undefined),
     [isStreaming]
   )
-  const rehype = sourceLineAnchors ? documentPlugins : prosePlugins
+  const indexedContent = headingIndex ? displayContent : undefined
+  const headingRef = useMemo(
+    () => headingIndex && indexedContent ? createHeadingRef(headingIndex) : undefined,
+    [headingIndex, indexedContent]
+  )
   const headingClasses = MARKDOWN_HEADING_CLASSES[variant === 'user' ? 'default' : variant]
   const headings = useMemo(() => {
     const heading = (Tag: keyof typeof headingClasses) =>
@@ -522,7 +543,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}
-                  rehypePlugins={part.content.includes('<') ? rehype.html : rehype.plain}
+                  rehypePlugins={
+                    part.content.includes('<')
+                      ? htmlMarkdownRehypePlugins
+                      : tableMarkdownRehypePlugins
+                  }
                   remarkPlugins={remarkPlugins}
                 >
                   {variant === 'user'
@@ -646,7 +671,7 @@ function areAssistantMarkdownPropsEqual(
     previous.isStreaming === next.isStreaming &&
     previous.textBatched === next.textBatched &&
     previous.preserveLineBreaks === next.preserveLineBreaks &&
-    previous.headingRef === next.headingRef &&
+    previous.headingIndex === next.headingIndex &&
     previous.sourceLineAnchors === next.sourceLineAnchors &&
     previous.renderVisualization === next.renderVisualization &&
     previous.variant === next.variant &&

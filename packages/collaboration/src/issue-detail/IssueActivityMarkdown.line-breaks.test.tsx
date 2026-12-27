@@ -433,18 +433,23 @@ it.each([
 
 it('resolves local document fragments against GitHub heading slugs', async () => {
   const onOpenFile = vi.fn()
-  const content = '[jump](#功能演示-1)\n\n## 功能演示\n\n## **功能演示**'
+  const headingIndex = { current: new Map<string, HTMLHeadingElement>() }
+  const content = '[jump](#功能演示-1)\n\n## 功能演示\n\n::codex-inline-vis{file="chart.html"}\n\n## **功能演示**'
   await act(async () =>
     root.render(
       <AssistantMarkdown
         content={content}
         variant="document"
         sourceLineAnchors
+        headingIndex={headingIndex}
+        renderVisualization={() => <figure />}
         onOpenFile={onOpenFile}
       />
     )
   )
-  expect(container.querySelector('[data-heading-slug="功能演示-1"]')?.textContent).toBe('功能演示')
+  expect(container.querySelector('figure')).not.toBeNull()
+  expect(headingIndex.current.get('功能演示-1')).toBe(container.querySelectorAll('h2')[1])
+  expect(headingIndex.current.get('功能演示-1')?.textContent).toBe('功能演示')
   await act(async () =>
     container
       .querySelector<HTMLButtonElement>('button[data-testid="assistant-markdown-link"]')

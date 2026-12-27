@@ -134,7 +134,7 @@ export function WorkspaceStreamPreview({
                 truncated: false,
               },
               editedContent: pageText,
-              target: page || outside ? undefined : props.target,
+              target: (page || outside) && !props.target?.fragment ? undefined : props.target,
               onAddCodeComment: page ? undefined : props.onAddCodeComment,
             })}
       </div>

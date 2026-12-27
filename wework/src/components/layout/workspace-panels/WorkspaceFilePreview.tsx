@@ -451,20 +451,12 @@ function WorkspaceMarkdownPreview({
 }) {
   const scrollTarget = useRef<HTMLElement>(null)
   const headings = useRef(new Map<string, HTMLHeadingElement>())
-  const headingRef = useCallback((node: HTMLHeadingElement | null) => {
-    const slug = node?.dataset.headingSlug
-    if (!node || !slug) return
-    headings.current.set(slug, node)
-    return () => {
-      headings.current.delete(slug)
-    }
-  }, [])
-  const targetLineStart = location?.lineStart
-  const fragment = location?.fragment
+  const request = useMemo(() => ({ location, revision: file.revision }), [location, file.revision])
   const bindMarkdownPreview = useCallback(
     (container: HTMLElement | null) => {
       scrollTarget.current = null
-      if (!container || !location) return
+      if (!container || !request.location) return
+      const { fragment, lineStart: targetLineStart } = request.location
       const target = fragment
         ? headings.current.get(fragment)
         : Array.from(container.querySelectorAll<HTMLElement>('[data-source-line]'))
@@ -481,11 +473,10 @@ function WorkspaceMarkdownPreview({
         target.removeAttribute('data-source-line-target')
       }
     },
-    [location, fragment, targetLineStart]
+    [request]
   )
-  useScrollRequest(scrollTarget, null, location, {
-    enabled:
-      Boolean(fragment) || (Number.isInteger(targetLineStart) && Number(targetLineStart) >= 1),
+  useScrollRequest(scrollTarget, null, request, {
+    enabled: Boolean(location),
     block: 'center',
     behavior: 'smooth',
   })
@@ -500,7 +491,7 @@ function WorkspaceMarkdownPreview({
         <AssistantMarkdown
           content={file.content}
           variant="document"
-          headingRef={headingRef}
+          headingIndex={headings}
           sourceLineAnchors
           onOpenFile={onOpenFile}
         />
@@ -982,7 +973,13 @@ function PreviewContent({
   }
 
   if (!editing && isMarkdownFile(file.name) && previewMode === 'preview') {
-    return <WorkspaceMarkdownPreview file={file} target={target} onOpenFile={onOpenFile} />
+    return (
+      <WorkspaceMarkdownPreview
+        file={file}
+        target={loading ? undefined : target}
+        onOpenFile={onOpenFile}
+      />
+    )
   }
 
   return (
