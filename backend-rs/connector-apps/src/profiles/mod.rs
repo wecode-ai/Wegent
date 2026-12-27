@@ -382,9 +382,12 @@ pub(crate) fn runtime_client() -> Result<brz_http::Client, ()> {
     use brz_http::reqwest::{redirect, retry};
     use std::time::Duration;
     static CLIENT: LazyLock<Result<brz_http::Client, ()>> = LazyLock::new(|| {
+        // A runtime response can include the full upstream action latency.
+        let deadline = Duration::from_secs(30);
         brz_http::Client::builder()
             .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(30))
+            .read_timeout(deadline)
+            .timeout(deadline)
             .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(16)
             .configure(|client| {
@@ -410,6 +413,33 @@ pub(crate) fn runtime_key(app: &ConnectorApp, name: &str) -> Option<&'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn runtime_waits_for_an_upstream_action_before_the_first_byte() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/action", listener.local_addr().unwrap());
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            // Simulate provider latency beyond the HTTP library's default 400 ms read limit.
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let client = runtime_client().unwrap();
+        let request = client.get(url).unwrap().send();
+        let ((), response) = tokio::join!(server, request);
+        assert!(response.unwrap().status().is_success());
+    }
 
     #[test]
     fn invalid_or_ambiguous_profiles_cannot_disable_an_unrelated_app() {

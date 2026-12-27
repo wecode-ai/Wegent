@@ -1271,6 +1271,11 @@
       "id": "focusedTaskWindow",
       "module": "sidebar",
       "text": "双击侧栏里的会话，在精简窗口中继续对话。需要侧栏和标签页时，点标题栏的「完整版」。"
+    },
+    {
+      "id": "appConnectionCredentials",
+      "module": "settings",
+      "text": "在「设置 → 集成 → 外部系统 → 应用连接」为管理员发布的应用添加凭据。同步后，在新对话里写明应用名和要做的事即可。"
     }
   ]
 }
