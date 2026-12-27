@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState, type ReactNode } from 'react'
+import { useContext, useId, useMemo, useState, type ReactNode } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
@@ -174,17 +174,20 @@ export function StandInHandoff({
   const preview = useMemo(() => previewContent && handoffPreview(previewContent), [previewContent])
   const waiting = status === 'waiting'
   const taskLabel = t(waiting ? 'standIn.handoff.pending' : 'standIn.handoff.open')
+  const statusId = useId()
+  const statusLabel =
+    pending && busy
+      ? t(`standIn.handoff.${delivery}`)
+      : !current
+        ? t('standIn.handoff.updated')
+        : t(`standIn.report.${status}`)
   const metadata = (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-text-secondary">
       <span
-        role="status"
+        aria-hidden="true"
         className={pending || waiting ? 'font-medium text-text-primary' : undefined}
       >
-        {pending && busy
-          ? t(`standIn.handoff.${delivery}`)
-          : !current
-            ? t('standIn.handoff.updated')
-            : t(`standIn.report.${status}`)}
+        {statusLabel}
       </span>
       {createdAt && (
         <time dateTime={createdAt} className="tabular-nums">
@@ -200,8 +203,12 @@ export function StandInHandoff({
     <div className="space-y-2 text-sm" data-testid="stand-in-handoff" data-status={status}>
       <CollapsibleRoot>
         <div className="flex items-center gap-2">
+          <span id={statusId} className="sr-only" role="status">
+            {statusLabel}
+          </span>
           {original ? (
             <CollapsibleTrigger
+              aria-describedby={statusId}
               className="min-w-0 flex-1 cursor-pointer py-1 hover:bg-muted"
               data-testid="stand-in-handoff-details"
             >
