@@ -160,7 +160,13 @@ function projectTranscriptScopeKey({ projectId, itemId }: ProjectTranscriptScope
 
 export type ProjectChatVerifiedMessageKind = 'source' | 'page'
 
+interface VerifiedPageUpdate {
+  message: ProjectChatMessage
+  kind: ProjectChatVerifiedMessageKind
+}
+
 export interface ProjectChatSubscribeOptions {
+  onVerifiedPage?: (updates: VerifiedPageUpdate[]) => void
   onVerifiedMessage?: (message: ProjectChatMessage, kind: ProjectChatVerifiedMessageKind) => void
   waitForSourceRootId?: string
 }
@@ -301,6 +307,21 @@ export function createProjectChatClient(
     auth: { client_origin: options.clientOrigin ?? 'wework' },
     logger: console,
   })
+  const chat = bindProjectChatClient(client, options)
+  return {
+    ...chat,
+    dispose() {
+      chat.dispose()
+      client.dispose()
+    },
+  }
+}
+
+/** Bind project rooms to an existing authenticated runtime socket owned by the host. */
+export function bindProjectChatClient(
+  client: AuthenticatedSocketClient,
+  options: Pick<ProjectChatClientOptions, 'requestRunnerSelection'> = {}
+): ProjectChatClient {
   const transcriptObservers = new Map<string, Set<(event: ProjectTranscriptScope) => void>>()
   const onTranscriptChanged = (event: ProjectTranscriptScope) => {
     if (!event || [event.projectId, event.itemId].some(value => typeof value !== 'string' || !value))
@@ -527,6 +548,7 @@ export function createProjectChatClient(
         receivedDuringRead: Set<string>,
       ) => {
         const effective: ProjectChatMessage[] = []
+        const updates: VerifiedPageUpdate[] = []
         const supersededMessageIds: string[] = []
         for (const message of messages) {
           if (!inScope(message)) continue
@@ -577,7 +599,11 @@ export function createProjectChatClient(
           else resolvedSources.delete(key)
           latestMessages.set(key, current)
           effective.push(current)
-          if (notify) receiveVerifiedMessage(current, accepted ? 'page' : 'source')
+          if (notify) {
+            const kind = accepted ? 'page' : 'source'
+            if (options?.onVerifiedPage) updates.push({ message: current, kind })
+            else receiveVerifiedMessage(current, kind)
+          }
           // A page can supersede the read without including the public reply.
           // Keep resolving that same completion until a fresh viewer read supplies it.
           const pendingTrace = pendingCompletions.get(key)
@@ -593,6 +619,7 @@ export function createProjectChatClient(
             resolveSource(current, revision)
           }
         }
+        if (updates.length) options?.onVerifiedPage?.(updates)
         return { messages: effective, supersededMessageIds }
       }
       const reconnectHandler = () => {
@@ -862,7 +889,6 @@ export function createProjectChatClient(
     dispose() {
       client.socket.off(RUNTIME_TRANSCRIPT_CHANGED_EVENT, onTranscriptChanged)
       transcriptObservers.clear()
-      client.dispose()
     },
   }
 }

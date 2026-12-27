@@ -4,6 +4,17 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./issue-detail/issueMessageIndex": "./src/issue-detail/issueMessageIndex.ts",
+    "./issue-detail/localIssueMessage": {
+      "types": "./src/issue-detail/localIssueMessage.ts",
+      "import": "./src/issue-detail/localIssueMessage.ts"
+    },
+    "./issue-detail/issueDiscussionIndex": {
+      "types": "./src/issue-detail/issueDiscussionIndex.ts",
+      "import": "./src/issue-detail/issueDiscussionIndex.ts"
+    },
+    "./localCollaborationRecords": "./src/localCollaborationRecords.ts",
+    "./localProjectTags": "./src/localProjectTags.ts",
     "./runner-selection": "./src/runner-selection.ts",
     "./project-integrations/connector": "./src/project-integrations/connector.ts",
     "./project-integrations/protocol": "./src/project-integrations/protocol.ts",
