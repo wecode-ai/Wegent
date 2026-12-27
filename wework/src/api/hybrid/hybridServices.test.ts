@@ -617,6 +617,21 @@ test('remote device catalog registry stays bounded at 64 entries even with activ
   for (const unsubscribe of unsubscribers) unsubscribe()
 })
 
+test('a failed supervisor catalog lookup is retried by the next explicit lookup', async () => {
+  const cloudModel = { name: 'restored', type: 'public', config: { protocol: 'openai-responses' } }
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data: [cloudModel] }))
+  vi.stubGlobal('fetch', fetch)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { modelApi } = createServices()
+  const lookup = () => modelApi.listModels({ waitForCatalogs: 'all' })
+  await expect(lookup()).rejects.toMatchObject({ status: 503 })
+  await expect(lookup()).resolves.toEqual({ data: [localModel, cloudModel] })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
 test('local model identities remain available while name resolution waits for the cloud catalog', async () => {
   let release!: (response: Response) => void
   const pending = new Promise<Response>(resolve => {

@@ -1,4 +1,5 @@
 import { InvalidServiceInput, type ServiceRequest } from '@/desktop/workbenchService'
+import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import { getDefaultModelOptions } from '@/lib/model-ui'
 import {
   modelSelectionKey,
@@ -42,18 +43,20 @@ export async function controlSupervisor(
       expiresAt,
     },
   }
-  async function check() {
+  async function check(resolved?: string) {
     await verify()
     const latest = read()
-    if (
-      latest.services.runtimeWorkApi !== api ||
-      projectDeviceId(latest.state.devices) !== deviceId
-    )
+    const { devices } = latest.state
+    if (latest.services.runtimeWorkApi !== api || projectDeviceId(devices) !== deviceId)
       throw new InvalidServiceInput('Local supervisor target changed')
+    if (resolved !== undefined && resolved !== deviceId) {
+      const position = getWorkbenchDeviceAliasIndex(devices).get(resolved)
+      if (position == null || devices[position]?.device_id !== deviceId)
+        throw new InvalidServiceInput('Supervisor device changed')
+    }
   }
   if (patch.runNow === true) {
-    await check()
-    const response = await api.runRuntimeSupervisorNow(request)
+    const response = await api.runRuntimeSupervisorNow(request, check)
     return { schema: {}, settings: { ...response } }
   }
   const { mode, intervalSeconds, instructions, model } = patch
@@ -68,14 +71,17 @@ export async function controlSupervisor(
   const selected = await resolveSupervisorModel(services.modelApi, deviceId, model)
   if (!selected) throw new InvalidServiceInput('Select one available supervisor model')
   const modelSelection = supervisorModelSelection(selected, getDefaultModelOptions(selected))
-  await check()
-  const response = await api.setRuntimeSupervisor({
-    ...request,
-    mode,
-    intervalSeconds,
-    instructions: instructions ?? '',
-    modelSelection,
-  })
+  if (modelSelection.modelType === 'runtime') await check()
+  const response = await api.setRuntimeSupervisor(
+    {
+      ...request,
+      mode,
+      intervalSeconds,
+      instructions: instructions ?? '',
+      modelSelection,
+    },
+    check
+  )
   return { schema: {}, settings: { ...response } }
 }
 
