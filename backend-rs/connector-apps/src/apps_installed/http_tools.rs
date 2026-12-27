@@ -219,7 +219,10 @@ async fn execute(
         request = request.header("x-wegent-runtime-key", key);
     }
     for (name, value) in headers {
-        if runtime.is_none() || name.eq_ignore_ascii_case("authorization") {
+        if runtime.is_none()
+            || name.eq_ignore_ascii_case("authorization")
+            || name == "x-wegent-observation"
+        {
             request = request.header(name, value);
         }
     }

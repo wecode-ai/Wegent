@@ -557,6 +557,20 @@ The scheduled instructions should preserve your requested outcome and include th
 
 The conversation header shows the selected team and lead. **Automatic project event handling** lets the lead handle events on the selected device. Each team in a project can have only one active member and device binding at a time. Switching requires explicit takeover. Chat and memories are private. Only the content you explicitly publish appears on the selected Issue.
 
+<a id="assistant-connectors"></a>
+
+## Install a personal connector for one assistant
+
+1. In the sidebar, open **My assistants**, select an assistant and open **Assistant details → Manage assistant → Connections → Connector marketplace**. Save a new assistant first. Sign in to a Wegent deployment with the marketplace enabled.
+2. Search for an app, select **Choose tools**, pick the read-only tools for this assistant and select **Install for this assistant**. Entries without a personal installation option are listed for reference.
+3. Open **Installed**. If the app needs an account, enter your credentials in the form. Keep secrets out of chat. Tools that need no credentials are ready immediately.
+4. Tell the assistant what to do in a private chat. After installing the addition tool, try “Use Math to add 19 and 23.” Other accounts and assistants cannot use this installation.
+5. For alerts, find the app under **Installed**, select **Trigger the assistant on updates**, choose the query and enter any required inputs. Select **Add watch → Save watches**. For example, a MailerLite group list can trigger the assistant when a new group appears. Query-only tools have no watch controls.
+
+The execution device checks about every five minutes while online. The first check and the first check after a credential change establish a baseline. A watch compares the results returned by each query. It may miss transient changes between checks. It does not subscribe to provider webhooks or authorize other actions.
+
+**Connections** shows the installed versions for this assistant. Choose **Manage** to replace credentials or disconnect. To remove an app, delete its watches, save those changes, then choose **Remove**. Removal clears the credentials saved for this installation. To invalidate the token or key itself, revoke it at the issuing service.
+
 ## Connect GitHub and GitLab
 
 Roles can receive personal events or all subscribable repository events. The plugin provides capabilities; role instructions determine behavior. Cloud buffers repository Webhooks while the execution device is offline. External writes retain per-operation native approval. See [GitHub and GitLab connections](git-connections.md).

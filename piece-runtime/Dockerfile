@@ -21,8 +21,10 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
 
 FROM base AS installer
 COPY --from=builder /home/node/node_modules/modern-tar ./node_modules/modern-tar
+COPY --from=builder /home/node/catalog.json ./
+COPY catalog.mjs personal.mjs ./
 COPY directory.mjs import.mjs installer.mjs marketplace.mjs publish-worker.mjs registry.mjs snapshot.mjs ./
-COPY directory/activepieces.jsonl ./directory/
+COPY directory/activepieces.jsonl directory/personal.json ./directory/
 CMD ["node", "installer.mjs"]
 
 FROM base AS runtime

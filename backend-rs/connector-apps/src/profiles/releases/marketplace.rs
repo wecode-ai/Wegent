@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Admin-only bridge to the optional installer. A publication creates a
-//! reviewed release. Only the existing import flow can grant access to it.
+//! The shared installer transport keeps publishing restricted to administrators.
+//! Only the existing import flow can grant access to an administrative release.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,7 +40,7 @@ async fn publish(#[auth] admin: SessionUser, body: &[u8]) -> Result<Summary, Fas
     submit::<Publish>(&admin, body).await
 }
 
-trait Operation: DeserializeOwned + Serialize {
+pub(in crate::profiles) trait Operation: DeserializeOwned + Serialize {
     const PATH: &'static str;
     type Reply: DeserializeOwned;
 
@@ -61,6 +61,17 @@ fn parse<T: Operation>(body: &[u8]) -> Result<T, FastApiError> {
 async fn submit<T: Operation>(admin: &SessionUser, body: &[u8]) -> Result<T::Reply, FastApiError> {
     ensure_admin(admin)?;
     let request = parse::<T>(body)?;
+    send_validated(&request).await
+}
+
+pub(in crate::profiles) async fn send<T: Operation>(request: &T) -> Result<T::Reply, FastApiError> {
+    if !request.valid() {
+        return Err(failure(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    send_validated(request).await
+}
+
+async fn send_validated<T: Operation>(request: &T) -> Result<T::Reply, FastApiError> {
     // Invalid or missing installer settings must not disable an existing runtime.
     static INSTALLER: LazyLock<Option<String>> = LazyLock::new(|| {
         config::env_or_dotenv("PIECE_INSTALLER_URL").filter(|url| valid_url(url, true))
@@ -72,7 +83,7 @@ async fn submit<T: Operation>(admin: &SessionUser, body: &[u8]) -> Result<T::Rep
             "Connector installer is not configured",
         ));
     };
-    forward(base, &service.key, &request).await
+    forward(base, &service.key, request).await
 }
 
 async fn forward<T: Operation>(

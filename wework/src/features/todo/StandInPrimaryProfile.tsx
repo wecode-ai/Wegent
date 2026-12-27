@@ -45,6 +45,7 @@ import {
 } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import {
+  ASSISTANT_MARKET_VIEW,
   connectionConfigurationChanges,
   hasConnectionDraft,
   rebaseConnectionDraft,
@@ -251,7 +252,8 @@ function StandInPrimaryProfileEditor({
     tagDraft.getDirtySnapshot,
     tagDraft.getDirtySnapshot
   )
-  const scopeView = connections && connectionScopeTitle ? connectionView : null
+  const marketplace = connections && connectionView === ASSISTANT_MARKET_VIEW
+  const scopeView = marketplace || (connections && connectionScopeTitle) ? connectionView : null
   const profileDirty = teamPrompt.edited || !dequal(original, draft)
   const dirty = profileDirty || scheduleDirty || connectionDraftDirty
   const preserveLegacyInstructions =
@@ -361,9 +363,11 @@ function StandInPrimaryProfileEditor({
           ? t('standIn.saving')
           : loading
             ? t('standIn.loading')
-            : scopeView
-              ? t('standIn.personal.save_receive_scope')
-              : undefined
+            : marketplace
+              ? t('standIn.market.saveWatches')
+              : scopeView
+                ? t('standIn.personal.save_receive_scope')
+                : undefined
       }
       disabled={blocked}
       saveDisabled={
@@ -404,7 +408,7 @@ function StandInPrimaryProfileEditor({
       onClose={requestEscape}
       suspended={discard}
       calendarOpen={calendarOpen}
-      actions={actions}
+      actions={marketplace && !hasConnectionDraft(draft, original, scopeView) ? null : actions}
     >
       <StandInSettingsHeader
         path={[

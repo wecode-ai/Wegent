@@ -15,9 +15,11 @@
 !import.mjs
 !installer.mjs
 !marketplace.mjs
+!personal.mjs
 !snapshot.mjs
 !directory/
 !directory/activepieces.jsonl
+!directory/personal.json
 !protocol.mjs
 !registry.mjs
 !publish-worker.mjs

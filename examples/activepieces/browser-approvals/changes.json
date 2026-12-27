@@ -1,0 +1,7 @@
+{
+  "list_approvals": {
+    "path": "/items",
+    "id": "/id",
+    "version": "/updatedAt"
+  }
+}
