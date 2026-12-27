@@ -908,6 +908,26 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
+  it('keeps only fenced examples of UI directives when a retry overlaps a completed page', async () => {
+    const directive = '::git-stage{cwd="/workspace/project"}'
+    const answer = ['Final reply', '', '```text', directive, '```'].join('\n')
+    const raw = answer + '\n\n' + directive
+    getTranscript.mockResolvedValueOnce(splitPage('replacement', true, 'Old draft'))
+    await load()
+    getTranscript.mockResolvedValueOnce(splitPage('replacement', false, raw))
+    await act(async () => {
+      const read = state.reloadTranscript(first, 'reconnect')
+      dispatchTurnEvent('response.output_text.discarded', { item_ids: ['text'] })
+      dispatchTurnEvent('response.output_text.done', { item_id: 'text', text: raw })
+      dispatchTurnEvent('response.completed', { itemId: 'text', value: raw, valueOrigin: 'final' })
+      await read
+    })
+    expect(state.messages).toMatchObject([{ content: answer, status: 'completed' }])
+    expect(projectAssistantTimeline(state.messages[0]!).segments).toMatchObject([
+      { kind: 'content', content: answer },
+    ])
+  })
+
   it('restores the last retry of process text and prose even when their prefixes repeat', async () => {
     const process = (content: string, status: 'streaming' | 'done') => ({
       id: 'process',

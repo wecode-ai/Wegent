@@ -15,6 +15,7 @@ import {
   retainSubagentRows,
 } from './mobileSubagents'
 import { mobileAssistantViewId } from './mobileGuidance'
+import { stripCodexUiDirectives } from '../../../packages/chat-core/src/codex-directives'
 import { idField, recordField } from '../../../packages/chat-core/src/response-api-decoder'
 import {
   createResponseApiStreamState,
@@ -808,18 +809,29 @@ function reconcileRetryRow(row: ChatMessage, pending: RetryItems) {
         continue
       }
       if (
-        replacement &&
-        (item.type === 'assistant_text' || item.type === 'text') &&
-        'content' in item &&
-        typeof item.content === 'string' &&
-        item.content !== replacement.content &&
-        (replacement.complete ||
-          (!hasTextGap(replacement) && !item.content.startsWith(replacement.content)))
+        !replacement ||
+        (item.type !== 'assistant_text' && item.type !== 'text') ||
+        !('content' in item) ||
+        typeof item.content !== 'string'
       ) {
-        changed = true
-        if (item.type === 'assistant_text') proseChanged = true
-        result.push({ ...item, content: replacement.content, contentOriginalChars: undefined })
-      } else result.push(item)
+        result.push(item)
+        continue
+      }
+      // Match the history projection once per assembled reply, after offsets and fences settle.
+      const content =
+        item.type === 'assistant_text'
+          ? stripCodexUiDirectives(replacement.content)
+          : replacement.content
+      if (
+        item.content === content ||
+        (!replacement.complete && (hasTextGap(replacement) || item.content.startsWith(content)))
+      ) {
+        result.push(item)
+        continue
+      }
+      changed = true
+      if (item.type === 'assistant_text') proseChanged = true
+      result.push({ ...item, content, contentOriginalChars: undefined })
     }
     return result
   }
