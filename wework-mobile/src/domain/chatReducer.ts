@@ -86,6 +86,7 @@ import {
   normalizeBlockStatus,
   normalizeFileChanges,
   sameNativeSubagent,
+  validChildToolSnapshot,
 } from './mobileProcessingBlocks'
 
 export interface RuntimeStreamEvent {
@@ -866,6 +867,11 @@ function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEv
   const data = eventData(payload)
   const base = transcriptEventIdentity(payload, data)
   if (!base?.subtaskId) return null
+  if (
+    (name === 'response.block.created' || name === 'response.block.updated') &&
+    !validChildToolSnapshot(data)
+  )
+    return null
   const identity: StreamIdentity = {
     subtaskId: base.subtaskId,
     taskId: base.taskId,

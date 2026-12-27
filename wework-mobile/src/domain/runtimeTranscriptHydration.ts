@@ -6,7 +6,11 @@ import {
   recordField,
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
-import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
+import {
+  normalizeBlockStatus,
+  isTerminalBlockStatus,
+  validChildToolSnapshot,
+} from './mobileProcessingBlocks'
 import { blockUpdates, chatReducer, type ChatAction } from './chatReducer'
 import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
 import {
@@ -703,12 +707,11 @@ function updatesIndependentBlock(
   // its task, active session and native owner before applying the notification.
   if (!created && terminal && nativeSubagentStatus(data)?.terminal) return true
   const target = nativeSubagentTarget(messages, subtaskId, id, parent)
-  if (!target || !acceptsNativeBlockEvent(target, created ? 'created' : status)) return false
+  if (!target || !acceptsNativeBlockEvent(target, status, created)) return false
   const { block } = target
   if (inline.type === 'tool') {
+    if (!validChildToolSnapshot(data)) return false
     const name = inline.toolName ?? inline.tool_name
-    const toolId = inline.toolUseId ?? inline.tool_use_id
-    if (!name || typeof name !== 'string' || (toolId != null && toolId !== id)) return false
     // A tool can finish with just a snapshot. A known pending tool may also
     // receive its final output after the agent itself has completed.
     if (!created && !terminal) return false

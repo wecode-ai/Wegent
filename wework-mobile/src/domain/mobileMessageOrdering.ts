@@ -777,15 +777,15 @@ export function nativeSubagentBlock(
   return { agent, block }
 }
 
-// A child can finish after its agent. Only a still-open block can accept
-// that final result, and a repeated creation never restarts its stream.
+// Without prior deltas a child's first event can be its final snapshot.
+// Once the agent finishes, accept only terminal results and never reopen a child.
 export function acceptsNativeBlockEvent(
   { agent, block }: NonNullable<ReturnType<typeof nativeSubagentBlock>>,
-  event: 'created' | ChatBlockStatus | undefined
+  status: ChatBlockStatus | undefined,
+  created = false
 ) {
-  if (event === 'created') return !block && isActiveStatus(agent.status)
-  if (block && isTerminalBlockStatus(block.status)) return false
-  return isActiveStatus(agent.status) || (!!block && !!event && isTerminalBlockStatus(event))
+  if (block && (created || isTerminalBlockStatus(block.status))) return false
+  return isActiveStatus(agent.status) || (!!status && isTerminalBlockStatus(status))
 }
 
 export function acceptsChildCreation(
@@ -798,7 +798,7 @@ export function acceptsChildCreation(
   const parent = incoming.parentToolUseId
   const existing = row.blocks && blockPosition(row.blocks, incoming.id)
   const target = nativeSubagentBlock(row, incoming.id, existing ? undefined : parent)
-  if (target) return !replacesItemId && acceptsNativeBlockEvent(target, 'created')
+  if (target) return !replacesItemId && acceptsNativeBlockEvent(target, incoming.status, true)
   if (parent && row.runtimeStatus === 'cancelled') return false
   if (!existing || !row.blocks) return true
   // Keep the first child and its deltas while its parent is still loading.

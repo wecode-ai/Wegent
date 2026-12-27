@@ -13,6 +13,7 @@ import {
   processingSummary,
   rootProcessingBlocks,
   takeTimelineEdits,
+  tracksToolUpdates,
 } from './mobileSubagents'
 import {
   AppendablePositions,
@@ -42,7 +43,7 @@ import {
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
 import type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
-import { collectToolImages } from '../../../packages/collaboration/src/conversation/assistantImageGallery'
+import { projectImageRows } from './generatedImageRows'
 export type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
 import type {
   ChatFileChangeItem,
@@ -429,7 +430,7 @@ interface GroupLayout {
   groups: MessageDisplaySegment[]
   positions: AppendablePositions<{ group: number; index: number }, number>
   tail?: ToolSpan
-  activeTools: AppendablePositions<ToolSpan, number>
+  editableTools: AppendablePositions<ToolSpan, number>
 }
 interface ToolSpan {
   anchor: string
@@ -495,7 +496,7 @@ function retainToolGroup(
           hasFileChanges: layout.tail?.hasFileChanges ?? false,
           start: index,
         }
-    : layout.activeTools.get(index)
+    : layout.editableTools.get(index)
   if (!span || span.input) return
   const previous = layout.groups[span.group]?.rows ?? []
   const rows = updateToolRows(previous, index - span.start, append, block, span.hasFileChanges)
@@ -513,10 +514,10 @@ function retainToolGroup(
     ...layout,
     groups,
     tail: append ? span : layout.tail,
-    activeTools:
-      append && isActiveStatus(block.status)
-        ? layout.activeTools.append(index, span)
-        : layout.activeTools,
+    editableTools:
+      append && tracksToolUpdates(block)
+        ? layout.editableTools.append(index, span)
+        : layout.editableTools,
     turnEnded: isActiveStatus(block.status) ? false : layout.turnEnded,
   })
 }
@@ -586,9 +587,13 @@ export function buildMessageDisplaySegments(
     scope: { hasFileChanges: boolean }
   }> = []
   let hasActiveTool = false
+  let hasImages = false
 
   for (const block of source) {
-    if (block.type === 'tool' && isActiveStatus(block.status)) hasActiveTool = true
+    if (block.type === 'tool') {
+      if (isActiveStatus(block.status)) hasActiveTool = true
+      if (block.toolName === 'image_generation') hasImages = true
+    }
     const kind = isCollapsibleToolBlock(block) ? 'tool' : 'narrative'
     const previous = segments.at(-1)
     // A question owns its own card. Split before indexing rows so commands
@@ -608,7 +613,7 @@ export function buildMessageDisplaySegments(
   const groups: MessageDisplaySegment[] = []
   const positions = new Map<number, { group: number; index: number }>()
   let tail: ToolSpan | undefined
-  const activeTools = new Map<number, ToolSpan>()
+  const editableTools = new Map<number, ToolSpan>()
   let start = 0
   for (const segment of segments) {
     const slots = segment.kind === 'tool' && !finalContent ? ([] as number[]) : undefined
@@ -631,10 +636,9 @@ export function buildMessageDisplaySegments(
         start,
       }
       if (segment === segments.at(-1)) tail = span
-      if (hasActiveTool && rows.length)
+      if ((hasActiveTool || hasImages) && rows.length)
         segment.blocks.forEach((block, i) => {
-          if (block.type === 'tool' && isActiveStatus(block.status))
-            activeTools.set(start + i, span)
+          if (block.type === 'tool' && tracksToolUpdates(block)) editableTools.set(start + i, span)
         })
     }
     start += segment.blocks.length
@@ -651,7 +655,7 @@ export function buildMessageDisplaySegments(
       groups,
       positions: new AppendablePositions(positions),
       tail,
-      activeTools: new AppendablePositions(activeTools),
+      editableTools: new AppendablePositions(editableTools),
     })
   return groups
 }
@@ -729,10 +733,7 @@ export function processingSegmentTitle(stats: ProcessingActivityStats): string {
   return `调用 ${toolCount} 个工具`
 }
 
-const imageGroups = new WeakMap<
-  object,
-  { images: GeneratedImageArtifact[]; identities: BTree<string, boolean> }
->()
+const imageGroups = new WeakMap<object, ReturnType<typeof projectImageRows>>()
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
@@ -743,17 +744,9 @@ export function generatedImagesFromBlocks(
   const changes = takeTimelineEdits(key)
   const previous = changes && imageGroups.get(changes.base)
   const root = rootProcessingBlocks(blocks)!
-  const added = previous && changes ? root.slice(root.length - changes.appended) : root
-  // Fork the identity index with the immutable snapshot. Later appends can
-  // match earlier workspace paths and aliases without rereading old tools.
-  const identities = previous?.identities.clone() ?? new BTree<string, boolean>()
-  const incoming = collectToolImages(added, 'Generated image', {
-    has: key => identities.has(key),
-    add: key => identities.set(key, true),
-  })
-  const images = previous ? appendHistory(previous.images, incoming) : incoming
-  imageGroups.set(key, { images, identities })
-  return images
+  const gallery = projectImageRows(root, previous, changes)
+  imageGroups.set(key, gallery)
+  return gallery.images
 }
 
 // Shell jobs may be grouped as searches or file reads. Keep the original input.

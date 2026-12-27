@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ChatProcessingBlock, ChatToolBlock } from '@/types/runtime'
+import { chatReducer } from './chatReducer'
 import {
   buildMessageDisplayRows,
   buildMessageDisplaySegments,
@@ -40,6 +41,64 @@ function tool(
 }
 
 describe('messagePresentation', () => {
+  it('releases only the matching image aliases when a generated file changes', () => {
+    const payload = (path: string, savedPath?: string) => ({
+      kind: 'image_generation',
+      source: { type: 'workspace_file', deviceId: 'device', workspacePath: '/repo', path },
+      savedPath,
+    })
+    const image = (id: string, renderPayload: object) => ({
+      ...tool(id, 'image_generation', 'streaming'),
+      renderPayload,
+    })
+    const original = chatReducer([], {
+      type: 'replace',
+      messages: [
+        {
+          id: 'reply',
+          subtaskId: 'turn-1',
+          role: 'assistant',
+          content: '',
+          status: 'streaming',
+          blocks: [
+            { ...tool('command', 'exec_command') },
+            image('a', payload('a.png', 'b.png')),
+            image('b', payload('b.png', 'c.png')),
+            image('c', payload('c.png')),
+          ],
+        },
+      ],
+    })
+    const ids = (state: typeof original) =>
+      generatedImagesFromBlocks(state[0]!.blocks).map(item => item.id)
+    const change = (state: typeof original, id: string, render_payload: object) =>
+      chatReducer(state, {
+        type: 'stream',
+        event: {
+          name: 'response.block.updated',
+          payload: {
+            subtaskId: 'turn-1',
+            data: { block_id: id, updates: { status: 'done', render_payload } },
+          },
+        },
+      })
+    expect(ids(original)).toEqual(['a'])
+    let reads = 0
+    Object.defineProperty(original[0]!.blocks![0]!, 'type', {
+      get() {
+        reads++
+        return 'tool'
+      },
+    })
+    const cleared = { kind: 'image_generation', source: null }
+    const replaced = change(original, 'a', payload('new.png'))
+    expect(ids(replaced)).toEqual(['a', 'b'])
+    expect(ids(change(replaced, 'b', cleared))).toEqual(['a', 'c'])
+    expect(ids(change(original, 'a', cleared))).toEqual(['b'])
+    expect(ids(original)).toEqual(['a'])
+    expect(reads).toBe(0)
+  })
+
   it.each([8, 64, 512])('extends a rendered timeline without rereading %i tools', count => {
     const edit = createIndexedEditor<MessageDisplayRow>()
     const command = (id: string, status: ChatToolBlock['status'] = 'streaming') =>

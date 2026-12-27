@@ -114,6 +114,29 @@ export function isTerminalBlockStatus(status: ChatBlockStatus): boolean {
   return status === 'done' || status === 'error'
 }
 
+// The executor binds a new child tool to one call and one parent in the
+// inline snapshot. Its output update cannot assign a different owner.
+export function validChildToolSnapshot(data: Record<string, unknown>) {
+  const block = record(data.block)
+  if (block.type !== 'tool') return true
+  const parent = block.parentToolUseId ?? block.parent_tool_use_id
+  const updates = record(data.updates)
+  const owner = updates.parentToolUseId ?? updates.parent_tool_use_id
+  if (owner != null && owner !== parent) return false
+  if (parent == null) return true
+  const id = idValue(block.id)
+  const call = block.toolUseId ?? block.tool_use_id
+  const name = block.toolName ?? block.tool_name
+  return (
+    typeof parent === 'string' &&
+    !!parent &&
+    !!id &&
+    (call == null || call === id) &&
+    typeof name === 'string' &&
+    !!name
+  )
+}
+
 // History may be withdrawn before a row is displayed. Do not build its
 // layout just to discover that it cannot own nested output.
 const flatHistory = new WeakSet<ChatProcessingBlock[]>()

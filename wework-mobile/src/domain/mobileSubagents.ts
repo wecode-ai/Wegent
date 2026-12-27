@@ -321,10 +321,15 @@ export function appendStreamBlock(
   return next
 }
 
+// Images can receive a replacement or explicit removal after completion.
+export function tracksToolUpdates(block: ChatToolBlock) {
+  return isActiveStatus(block.status) || block.toolName === 'image_generation'
+}
+
 function canEditTool(source: ChatProcessingBlock[], prior: ChatToolBlock) {
   return (
     !prior.parentToolUseId &&
-    isActiveStatus(prior.status) &&
+    tracksToolUpdates(prior) &&
     independentBlock(source, prior) &&
     normalizeToolName(prior.toolName) !== 'contextcompaction'
   )
@@ -354,7 +359,8 @@ export function settleRootTool(
     return
   const merged = snapshot ? mergeToolSnapshot(prior, snapshot) : prior
   if (merged.type !== 'tool') return
-  const base = snapshot ? preserveProcessingBlockTiming(prior, merged) : prior
+  const base =
+    snapshot && isActiveStatus(prior.status) ? preserveProcessingBlockTiming(prior, merged) : merged
   if (base.type !== 'tool') return
   const block = mergeToolSnapshot(base, applyMobileBlockUpdate(base, updates))
   if (
@@ -594,12 +600,13 @@ function retainLayout(
             ? nextTimelineContent(index.thinking, block, edit)
             : index.thinking,
           images:
+            visibleChanged &&
             toolEdit === 'tool' &&
             block.type === 'tool' &&
             block.toolName === 'image_generation' &&
             prior.type === 'tool' &&
             prior.renderPayload !== block.renderPayload
-              ? undefined
+              ? nextTimelineContent(index.images, block, edit)
               : index.images,
           collapseBlockers: index.collapseBlockers + delta,
         }
