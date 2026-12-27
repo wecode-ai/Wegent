@@ -798,6 +798,19 @@ export function useMobileRuntime(
       let subscription: ReturnType<typeof subscribe> | undefined
       const atDraftAddress = () =>
         provisionalAddress && sameRuntimeAddress(currentAddressRef.current, provisionalAddress)
+      // Both send routes can lose the HTTP receipt after the subscription
+      // already bound this exact prompt to a live or replayed native turn.
+      const confirmedAfterDisconnect = (address: RuntimeTaskAddress, cause: unknown) => {
+        if (
+          !(cause instanceof TypeError || cause instanceof MobileTransportError) ||
+          !subscription?.current()
+        )
+          return false
+        const rows = readMessages(address)
+        const index = userMessageIndices.get(rows)?.position(userMessageId)
+        const prompt = index === undefined ? undefined : rows[index]
+        return prompt?.id === userMessageId && Boolean(prompt.turnId || prompt.subtaskId)
+      }
       const delivery = stageUserMessage({
         type: 'optimistic-user',
         id: userMessageId,
@@ -830,9 +843,13 @@ export function useMobileRuntime(
               : {}),
             initialGoal,
           })
-          const response = await sendReceipt
-          if (response.accepted === false) delivery.reject()
-          if (!response.accepted) throw new Error(response.error || '发送未被执行器接受')
+          try {
+            const response = await sendReceipt
+            if (response?.accepted === false) delivery.reject()
+            if (!response?.accepted) throw new Error(response?.error || '发送未被执行器接受')
+          } catch (cause) {
+            if (!delivery.retained() || !confirmedAfterDisconnect(address, cause)) throw cause
+          }
           delivery.accept()
           return true
         }
@@ -925,18 +942,7 @@ export function useMobileRuntime(
             workspacePath: response.workspacePath,
           }
         } catch (cause) {
-          // A live event or history can bind the opening prompt before the
-          // HTTP connection drops. Only that subscription can confirm it.
-          if (
-            !(cause instanceof TypeError || cause instanceof MobileTransportError) ||
-            !subscription.current()
-          )
-            throw cause
-          const rows = readMessages(provisionalAddress)
-          const index = userMessageIndices.get(rows)?.position(userMessageId)
-          const prompt = index === undefined ? undefined : rows[index]
-          if (!prompt || prompt.id !== userMessageId || !(prompt.turnId || prompt.subtaskId))
-            throw cause
+          if (!confirmedAfterDisconnect(provisionalAddress, cause)) throw cause
         }
         pendingCreation = false
         draftOwner.provisional = false

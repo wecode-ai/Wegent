@@ -1953,17 +1953,34 @@ describe('creating a conversation on the only computer', () => {
     )
   })
 
-  it.each(['live', 'history', 'unrelated', 'rejected'] as const)(
-    'keeps only a confirmed first message when creation settles after %s',
-    async source => {
+  it.each([
+    ['new', 'live'],
+    ['new', 'history'],
+    ['new', 'unrelated'],
+    ['new', 'rejected'],
+    ['existing', 'live'],
+    ['existing', 'history'],
+  ] as const)(
+    'keeps only a confirmed message when the %s conversation receives %s',
+    async (mode, source) => {
+      if (mode === 'existing') mocks.listWork.mockResolvedValue(workFor('app-record-11'))
       await mount()
+      if (mode === 'existing') {
+        mocks.transcript.mockResolvedValueOnce({ taskId: 'task', running: false, messages: [] })
+        await act(() => state.openConversation(state.conversations[0]!))
+      }
       const receipt = deferred<{ accepted: boolean }>()
-      mocks.create.mockReturnValueOnce(receipt.promise)
+      const operation = mode === 'new' ? mocks.create : mocks.sendMessage
+      operation.mockReturnValueOnce(receipt.promise)
       let send!: Promise<boolean>
       await act(() => {
         send = state.send('Question')
       })
-      const { deviceId, taskId, clientUserMessageId } = mocks.create.mock.lastCall![0]
+      const { deviceId, taskId } = state.currentAddress!
+      const clientUserMessageId =
+        mode === 'new'
+          ? mocks.create.mock.lastCall![0].clientUserMessageId
+          : mocks.sendMessage.mock.lastCall![2]
       const [, event, reconnect] = mocks.conversationSubscribe.mock.lastCall!
       const payload = {
         deviceId,
@@ -1979,7 +1996,7 @@ describe('creating a conversation on the only computer', () => {
       if (source === 'history') {
         mocks.transcript.mockResolvedValueOnce({
           taskId,
-          running: true,
+          running: mode === 'new',
           messages: [
             { id: clientUserMessageId, role: 'user', content: 'Question', subtaskId: 'turn' },
             {
@@ -1987,7 +2004,7 @@ describe('creating a conversation on the only computer', () => {
               role: 'assistant',
               content: 'Yes',
               subtaskId: 'turn',
-              status: 'streaming',
+              status: mode === 'new' ? 'streaming' : 'completed',
             },
           ],
         })
@@ -2018,7 +2035,7 @@ describe('creating a conversation on the only computer', () => {
         await act(() => emit('!', 3))
         expect(state.messages.at(-1)?.content).toBe('Yes!')
       }
-      expect(mocks.create).toHaveBeenCalledOnce()
+      expect(operation).toHaveBeenCalledOnce()
     }
   )
 
