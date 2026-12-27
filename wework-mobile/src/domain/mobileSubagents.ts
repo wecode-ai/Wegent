@@ -114,16 +114,17 @@ function nextTimelineContent(
   let blocks: BTree<string, ChatNarrativeBlock> = pending?.blocks ?? EmptyBTree
   let tools = pending?.tools
   let appended = pending?.appended ?? 0
-  if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking') {
-    blocks = blocks.with(block.id, block, true)
-  } else if (change === 'append') appended++
-  else if (change && block.type === 'tool') {
-    // An unseen append will read the final block directly from the current roots.
-    if (change.position < change.length - appended) {
+  // Appends are read from the latest snapshot, including edits that arrived
+  // in the same frame. Only index changes to previously displayed blocks.
+  if (change === 'append') appended++
+  else if (!change || change.position < change.length - appended) {
+    if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking') {
+      blocks = blocks.with(block.id, block, true)
+    } else if (change && block.type === 'tool') {
       const prior: BTree<number, ChatToolBlock> = tools ?? EmptyBTree
       tools = prior.with(change.position, block, true)
-    }
-  } else return key
+    } else return key
+  }
   timelineEdits.set(key, {
     base: pending?.base ?? previous,
     blocks,
@@ -236,36 +237,42 @@ export function sameBlockLayout(
   )
 }
 
-function independentRootTool(source: ChatProcessingBlock[], tool: ChatToolBlock) {
+function independentRoot(source: ChatProcessingBlock[], block: ChatToolBlock | ChatNarrativeBlock) {
   return (
-    !tool.parentToolUseId &&
-    !layout(source).reserved?.has(tool.id) &&
-    !projections.get(source)?.projectedIds?.has(tool.id) &&
-    !isRequestUserInputBlock(tool) &&
-    projectWorkbenchSubagentActivity([tool])[0] === tool
+    !block.parentToolUseId &&
+    !layout(source).reserved?.has(block.id) &&
+    !projections.get(source)?.projectedIds?.has(block.id) &&
+    (block.type === 'text' ||
+      (block.type === 'tool' &&
+        !isRequestUserInputBlock(block) &&
+        projectWorkbenchSubagentActivity([block])[0] === block))
   )
 }
 
 // An unrelated new root cannot move any earlier blocks, even when a sibling
 // agent has hidden children. Extend both the raw and the visible positions.
-export function appendRootTool(source: ChatProcessingBlock[], tool: ChatToolBlock) {
+export function appendRootBlock(
+  source: ChatProcessingBlock[],
+  block: ChatToolBlock | ChatNarrativeBlock
+) {
   const index = layout(source)
-  if (index.positions.get(tool.id) || !independentRootTool(source, tool)) return
+  if (index.positions.get(block.id) || !independentRoot(source, block)) return
   const position = source.length
-  const next = editBlock(source, position, tool)
+  const next = editBlock(source, position, block)
   const visible = roots.get(source)
   layouts.set(next, {
     ...index,
-    positions: index.positions.append(tool.id, { index: position }),
-    visible: visible && index.visible?.append(tool.id, visible.length),
+    positions: index.positions.append(block.id, { index: position }),
+    visible: visible && index.visible?.append(block.id, visible.length),
     firstTimed: index.firstTimed < 0 ? position : index.firstTimed,
     lastTimed: position,
-    collapseBlockers: index.collapseBlockers + Number(keepsTimelineOpen(tool)),
-    parent: nextTimelineContent(index.parent, tool, 'append'),
-    thinking: nextTimelineContent(index.thinking, tool, 'append'),
-    images: nextTimelineContent(index.images, tool, 'append'),
+    collapseBlockers: index.collapseBlockers + Number(keepsTimelineOpen(block)),
+    parent: nextTimelineContent(index.parent, block, 'append'),
+    thinking: nextTimelineContent(index.thinking, block, 'append'),
+    images: nextTimelineContent(index.images, block, 'append'),
   })
-  if (visible) roots.set(next, visible === source ? next : editBlock(visible, visible.length, tool))
+  if (visible)
+    roots.set(next, visible === source ? next : editBlock(visible, visible.length, block))
   const projection = position ? projections.get(source) : emptyProjection
   if (projection) projections.set(next, projection)
   return next
@@ -285,7 +292,7 @@ export function settleRootTool(
   if (
     prior.type !== 'tool' ||
     !isActiveStatus(prior.status) ||
-    !independentRootTool(source, prior) ||
+    !independentRoot(source, prior) ||
     normalizeToolName(prior.toolName) === 'contextcompaction' ||
     (snapshot &&
       (snapshot.id !== id ||
@@ -514,8 +521,8 @@ function retainLayout(
   const position = index.visible?.get(block.id)
   const visibleChanged =
     toolEdit !== 'output' && block.type !== 'subagent' && (!index.visible || position !== undefined)
-  const settlement =
-    toolEdit === 'settled'
+  const edit =
+    toolEdit === 'settled' || block.type === 'text'
       ? { position: position ?? changed, length: visible?.length ?? next.length }
       : undefined
   layouts.set(
@@ -529,13 +536,13 @@ function retainLayout(
               : index.thinkingPositions,
           parent:
             visibleChanged && block.type !== 'thinking'
-              ? nextTimelineContent(index.parent, block, settlement)
+              ? nextTimelineContent(index.parent, block, edit)
               : index.parent,
           thinking: visibleChanged
-            ? nextTimelineContent(index.thinking, block, settlement)
+            ? nextTimelineContent(index.thinking, block, edit)
             : index.thinking,
           images:
-            settlement &&
+            toolEdit === 'settled' &&
             block.type === 'tool' &&
             block.toolName === 'image_generation' &&
             prior.type === 'tool' &&

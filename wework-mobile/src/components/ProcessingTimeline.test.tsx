@@ -492,6 +492,7 @@ describe('ProcessingTimeline streaming ownership', () => {
       expect(interleaved).toBe(true)
       expect(segments).toHaveLength(count * 2 + 1)
       const reads = trackReads(segments.slice(0, -1), 'id')
+      const blockReads = trackReads(initial.blocks!, 'type')
       for (const id of ['a', 'b']) {
         send('response.block.created', { block: command(id, 'streaming') })
         await update(current())
@@ -509,18 +510,33 @@ describe('ProcessingTimeline streaming ownership', () => {
       expect(nodes('tool-running-toggle-a')).toHaveLength(0)
       await update(current())
       expect(nodes('tool-running-toggle-b')).toHaveLength(1)
+      send('response.block.created', {
+        block: {
+          id: 'progress',
+          type: 'text',
+          content: 'Check',
+          process_kind: 'assistant_message',
+          status: 'streaming',
+        },
+      })
+      send('response.block.updated', {
+        block_id: 'progress',
+        updates: { content_delta: ' files', content_offset: 5 },
+      })
+      await update(current())
+      expect(lastNote()).toBe('Check files')
+      send('response.block.updated', { block_id: 'a', updates: { status: 'done' } })
+      await update(current())
+      expect(nodes('tool-running-toggle-a')).toHaveLength(0)
+      expect(lastNote()).toBe('Check files')
+      expect(blockReads()).toBe(0)
       expect(reads()).toBe(0)
     }
   )
 
   it.each(['groups', 'rows'])('updates only changed processing %s', async mode => {
     const count = 128
-    const calls = Array.from({ length: count }, (_, index) => ({
-      id: `call-${index}`,
-      type: 'tool',
-      tool_name: 'exec_command',
-      status: 'done',
-    }))
+    const calls = Array.from({ length: count }, (_, index) => command(`call-${index}`, 'done'))
     const notes = calls.map((_, index) => ({
       id: `note-${index}`,
       type: 'text',
@@ -532,27 +548,18 @@ describe('ProcessingTimeline streaming ownership', () => {
       ...(mode === 'groups' ? calls.flatMap((call, index) => [call, notes[index]!]) : notes),
       progress,
     ]
-    let state = chatReducer([], {
-      type: 'replace',
-      messages: [
-        {
-          id: 'message',
-          role: 'assistant',
-          subtaskId: 'turn',
-          blocks,
-          content: '',
-        },
-      ],
-    })
-    const send = async (name: string, data: Record<string, unknown>) => {
-      state = chatReducer(state, {
-        type: 'stream',
-        event: { name, payload: { subtaskId: 'turn', data } },
+    const { send: dispatch, live } = stream(
+      chatReducer([], {
+        type: 'replace',
+        messages: [{ id: 'message', role: 'assistant', subtaskId: 'turn', blocks, content: '' }],
       })
-      await update(state[0]!)
+    )
+    const send = async (name: string, data: Record<string, unknown>) => {
+      dispatch(name, data)
+      await update(live())
     }
     await send('response.in_progress', {})
-    const first = state[0]!
+    const first = live()
     const projected = projectAssistantTimeline(first)
     const groups = buildMessageDisplaySegments(projected.blocks, '')
     const entries = mode === 'groups' ? groups : groups[0]!.rows
@@ -571,7 +578,7 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(renderer!.root.findAllByType('Markdown' as never).at(-1)!.props.children).toBe(
       'Checking'
     )
-    await update(state[0]!)
+    await update(live())
     expect(renderer!.root.findAllByType('Markdown' as never).at(-1)!.props.children).toBe(
       'Checking!?'
     )

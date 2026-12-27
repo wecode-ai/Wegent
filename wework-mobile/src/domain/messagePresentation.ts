@@ -314,13 +314,21 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     const updated = !cancelled && editTimeline(cached, changes, content)
     if (updated) {
       for (let i = root.length - edits.appended; i < root.length; i++) {
-        const tool = root[i]!
-        if (tool.type !== 'tool') throw new Error('Unexpected non-tool timeline append')
-        updated.positions = updated.positions.append(tool.id, updated.blocks.length)
+        const block = root[i]!
+        if (block.type === 'text') {
+          const text = block.content.trim()
+          if (!text) continue
+          updated.texts.set(text, (updated.texts.get(text) ?? 0) + 1)
+          if (text === content) {
+            updated.duplicate = text
+            continue
+          }
+        } else if (block.type !== 'tool') throw new Error('Unexpected timeline append')
+        updated.positions = updated.positions.append(block.id, updated.blocks.length)
         updated.blocks = editProcessingBlock(
           updated.blocks,
           updated.blocks.length,
-          visibleBlock(tool)
+          block.type === 'tool' ? visibleBlock(block) : block
         )
       }
       retainProcessingEdits(
@@ -391,9 +399,9 @@ interface GroupLayout {
   // Only active tools can switch to background when the turn ends.
   turnEnded?: boolean
   groups: MessageDisplaySegment[]
-  positions: Map<number, { group: number; index: number }>
+  positions: AppendablePositions<{ group: number; index: number }, number>
   tail?: ToolSpan
-  activeTools: Map<number, ToolSpan>
+  activeTools: AppendablePositions<ToolSpan, number>
 }
 interface ToolSpan {
   anchor: string
@@ -404,7 +412,7 @@ interface ToolSpan {
 }
 const groupLayouts = new WeakMap<ChatProcessingBlock[], GroupLayout>()
 const editGroup = createIndexedEditor<MessageDisplaySegment>({ stablePositions: true })
-const editRow = createIndexedEditor<MessageDisplayRow>()
+const editRow = createIndexedEditor<MessageDisplayRow>({ stablePositions: true })
 
 function adjacentGroup(row: MessageDisplayRow | undefined, key: string) {
   return row?.type === 'tool-group' && toolSummaries.get(row)?.key === key ? row : undefined
@@ -459,9 +467,7 @@ function retainToolGroup(
           hasFileChanges: layout.tail?.hasFileChanges ?? false,
           start: index,
         }
-    : layout.tail && index >= layout.tail.start
-      ? layout.tail
-      : layout.activeTools.get(index)
+    : layout.activeTools.get(index)
   if (!span || span.input) return
   const previous = layout.groups[span.group]?.rows ?? []
   const rows = updateToolRows(previous, index - span.start, append, block, span.hasFileChanges)
@@ -479,6 +485,10 @@ function retainToolGroup(
     ...layout,
     groups,
     tail: append ? span : layout.tail,
+    activeTools:
+      append && isActiveStatus(block.status)
+        ? layout.activeTools.append(index, span)
+        : layout.activeTools,
     turnEnded: isActiveStatus(block.status) ? false : layout.turnEnded,
   })
 }
@@ -494,10 +504,31 @@ function editProcessingBlock(
     if (layout) retainToolGroup(layout, next, index, block, index === blocks.length)
     return next
   }
-  const location = layout?.positions.get(index)
-  if (layout && location) {
+  if (!layout) return next
+  const row: MessageDisplayRow = { type: 'narrative', id: block.id, block }
+  if (index === blocks.length) {
+    const last = layout.groups.at(-1)
+    const previous = !layout.tail && last?.kind === 'narrative' ? last : undefined
+    const group = previous ?? {
+      id: 'narrative:' + block.id,
+      anchor: block.id,
+      kind: 'narrative' as const,
+      rows: [],
+    }
+    const position = { group: layout.groups.length - Number(!!previous), index: group.rows.length }
+    const rows = editRow(group.rows, position.index, row)
+    groupLayouts.set(next, {
+      ...layout,
+      groups: editGroup(layout.groups, position.group, { ...group, rows }),
+      positions: layout.positions.append(index, position),
+      tail: undefined,
+    })
+    return next
+  }
+  const location = layout.positions.get(index)
+  if (location) {
     const group = layout.groups[location.group]!
-    const rows = editRow(group.rows, location.index, { type: 'narrative', id: block.id, block })
+    const rows = editRow(group.rows, location.index, row)
     groupLayouts.set(next, {
       ...layout,
       groups: editGroup(layout.groups, location.group, { ...group, rows }),
@@ -572,7 +603,7 @@ export function buildMessageDisplaySegments(
         start,
       }
       if (segment === segments.at(-1)) tail = span
-      else if (hasActiveTool && rows.length)
+      if (hasActiveTool && rows.length)
         segment.blocks.forEach((block, i) => {
           if (block.type === 'tool' && isActiveStatus(block.status))
             activeTools.set(start + i, span)
@@ -590,9 +621,9 @@ export function buildMessageDisplaySegments(
       showThinkingBlocks,
       turnEnded: hasActiveTool ? turnEnded : undefined,
       groups,
-      positions,
+      positions: new AppendablePositions(positions),
       tail,
-      activeTools,
+      activeTools: new AppendablePositions(activeTools),
     })
   return groups
 }

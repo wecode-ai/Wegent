@@ -2,7 +2,7 @@ import { userMessageIndex, userMessageIndices } from './editableGuidance'
 import type { JoinedReply } from './runtimeTranscript'
 import { withoutSupersededChildren } from './transcriptChildren'
 import {
-  appendRootTool,
+  appendRootBlock,
   blockPosition,
   replaceBlockContents,
   rootProcessingBlocks,
@@ -597,12 +597,12 @@ function createBlock(
   const slot = order.positions.get(incoming.id)
   const source = message.blocks ?? []
   const appended =
-    incoming.type === 'tool' &&
+    (incoming.type === 'tool' || incoming.type === 'text') &&
     !slot &&
     !replacesItemId &&
     message.runtimeStatus !== 'cancelled' &&
     (message.status === 'pending' || message.status === 'streaming')
-      ? appendRootTool(source, incoming)
+      ? appendRootBlock(source, incoming)
       : undefined
   const index = appended ? -1 : source.findIndex(block => block.id === incoming.id)
   const existing = source[index]

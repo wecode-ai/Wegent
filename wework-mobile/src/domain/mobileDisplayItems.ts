@@ -221,23 +221,23 @@ export function retainProcessingEdits(
       segments = editSegment(segments, segment, { ...previous, blocks })
     }
   }
-  // Only ordinary, unanchored tools extend an existing visible layout.
+  // New root process notes and ordinary tools extend the same processing run.
   for (let i = before.length; i < after.length; i++) {
-    const tool = after[i]!
-    if (tool.type !== 'tool') return
+    const block = after[i]!
+    if (block.type !== 'tool' && block.type !== 'text') return
     const last = segments.at(-1)
     const index = last?.kind === 'processing' ? last.blocks.length : 0
     if (last?.kind === 'processing') {
-      const blocks = editBlock(last.blocks, last.blocks.length, tool)
+      const blocks = editBlock(last.blocks, last.blocks.length, block)
       segments = editSegment(segments, segments.length - 1, { ...last, blocks })
     } else {
       segments = editSegment(segments, segments.length, {
-        id: tool.id,
+        id: block.id,
         kind: 'processing',
-        blocks: [tool],
+        blocks: [block],
       })
     }
-    locations = locations.append(tool.id, [{ segment: segments.length - 1, index }])
+    locations = locations.append(block.id, [{ segment: segments.length - 1, index }])
   }
   order.timelines.set(after, {
     ...timeline,

@@ -12,17 +12,17 @@ const rows = new WeakMap<ChatMessage[], TranscriptRows>()
 
 // Keep the initial page's linear-time index. Only new IDs need a persistent
 // tree so a forked stream never changes the positions of an older snapshot.
-export class AppendablePositions<T> {
+export class AppendablePositions<T, K extends string | number = string> {
   constructor(
-    private readonly initial: Pick<ReadonlyMap<string, T>, 'get'>,
-    private readonly tail: BTree<string, T> = EmptyBTree
+    private readonly initial: Pick<ReadonlyMap<K, T>, 'get'>,
+    private readonly tail: BTree<K, T> = EmptyBTree
   ) {}
 
-  get(id: string) {
+  get(id: K) {
     return this.initial.get(id) ?? this.tail.get(id)
   }
 
-  append(id: string, position: T) {
+  append(id: K, position: T) {
     return new AppendablePositions(this.initial, this.tail.with(id, position))
   }
 }
