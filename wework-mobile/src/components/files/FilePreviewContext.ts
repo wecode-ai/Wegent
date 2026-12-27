@@ -1,7 +1,7 @@
 import type { MobileFileLease } from '@/services/mobileFileStore'
 import { createContext, useContext } from 'react'
 import type { Attachment, TurnFileChangesSummary } from '../../../../packages/chat-core/src/runtime'
-import type { CodexInlineVisualization } from '../../../../packages/chat-core/src/codex-directives'
+import type { MobileVisualizationLocation } from '@/services/mobileVisualization'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
 import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/workspaceGit'
@@ -16,7 +16,8 @@ export interface MobileFilePreviewActions {
     signal?: AbortSignal
   ) => Promise<MobileWorkspaceChanges>
   openFile: (request: MobileFileRequest) => void
-  openVisualization: (part: CodexInlineVisualization, changes?: TurnFileChangesSummary) => void
+  visualizationResource: (path: string) => MobileVisualizationLocation['resource']
+  openVisualization: (location: MobileVisualizationLocation) => void
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
   openAttachment: (attachment: Attachment) => void

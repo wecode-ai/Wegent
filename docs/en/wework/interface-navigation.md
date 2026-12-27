@@ -18,8 +18,8 @@ When a suggestion appears in the empty mobile composer, press Space or tap **Acc
 
 Mobile files: **Conversation → top-right More → Files / Changes (更多 → 文件 / 更改)**,
 available when an accessible workspace is selected. Reply file links, attachments, and expanded change
-paths also open previews. For interactive prototypes and charts, tap **交互预览** or **宽屏交互预览**
-in the assistant reply to open a full-screen preview. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.
+paths also open previews. Interact with prototypes and charts directly in the reply. Tap the expand icon
+at the top right of the preview to open it in full screen. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.
 
 Mobile project and conversation management: **Wework ▾ → New project / Archived conversations**; project row **… → Pin, Rename, Archive all chats, Remove**; conversation row **swipe left → Archive** and **long-press → Pin, Rename, Copy ID, Archive**. Removing a project preserves files and conversations. Permanent deletion requires confirmation in Archived conversations. See [Wework Mobile](./mobile.md).
 

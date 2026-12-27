@@ -2,7 +2,7 @@ import { getMarkdownAttachmentId } from '../../../packages/collaboration/src/mar
 import { mobileAttachmentRequest, resolveMobileFileLink } from '@/domain/mobileFiles'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileStore } from './mobileFileStore'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import { createMarkdownReadQueue } from './markdownReadQueue'
 
 export function resolveMarkdownResource(
   href: string,
@@ -17,35 +17,18 @@ export function resolveMarkdownResource(
   return resolved.request
 }
 
-// Bound automatic device reads across all mounted messages, leaving manual previews independent.
-export function createMarkdownImageLoader(store: MobileFileStore) {
-  const waiting = new Set<() => void>()
-  let active = 0
-  return async (
+export function createMarkdownImageLoader(
+  store: MobileFileStore,
+  enqueue = createMarkdownReadQueue()
+) {
+  return (
     href: string,
     owner: MobileWorkspaceFileTarget | null,
     apiBaseUrl: string,
     signal: AbortSignal
-  ) => {
-    throwIfAborted(signal)
-    const request = resolveMarkdownResource(href, owner, apiBaseUrl)
-    if (active >= 2) {
-      await new Promise<void>((resolve, reject) => {
-        const cancel = () => {
-          waiting.delete(resume)
-          reject(mobileAbortError())
-        }
-        const resume = () => {
-          waiting.delete(resume)
-          signal.removeEventListener('abort', cancel)
-          resolve()
-        }
-        signal.addEventListener('abort', cancel, { once: true })
-        waiting.add(resume)
-      })
-    } else active++
-    try {
-      throwIfAborted(signal)
+  ) =>
+    enqueue(signal, async () => {
+      const request = resolveMarkdownResource(href, owner, apiBaseUrl)
       const lease = await store.acquire(request, { signal, complete: true })
       if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
         store.invalidate(request, lease.document.uri)
@@ -53,10 +36,5 @@ export function createMarkdownImageLoader(store: MobileFileStore) {
         throw new Error('无法预览此图片')
       }
       return lease
-    } finally {
-      const next = waiting.values().next().value
-      if (next) next()
-      else active--
-    }
-  }
+    })
 }
