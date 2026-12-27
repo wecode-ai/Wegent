@@ -654,7 +654,7 @@ impl RuntimeWorkRpcHandler {
                 if let Some((status, expected)) = receipt {
                     if persisted
                         && expected["ci_settlement_owner"].is_string()
-                        && !self.settle_delegated_ci_wait(task, &expected, status)?
+                        && !self.settle_delegated_ci_wait(task, &expected, status, None)?
                     {
                         // Keep the journal entry active for the maintenance pass.
                         return Ok(());

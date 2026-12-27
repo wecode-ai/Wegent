@@ -537,11 +537,17 @@ fn role_stop_retires_a_queued_ci_command_after_an_interrupted_receipt() {
     verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::StopRole);
 }
 
+#[test]
+fn role_stop_preserves_a_late_async_question_after_queued_ci_cancellation() {
+    verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::StopWithQuestion);
+}
+
 enum DeliveryAction {
     Run,
     CancelResume,
     CancelQueued,
     StopRole,
+    StopWithQuestion,
 }
 
 fn verify_delegated_ci(target: Option<&str>, action: DeliveryAction) {
@@ -1038,7 +1044,10 @@ url = git@git.example:other/repo.git
         let (cancel, _cancellation) = tokio::sync::oneshot::channel();
         let (_stop, stopped) = tokio::sync::oneshot::channel();
         let turn = handler.start_local_task_execution("caller".into(), cancel, stopped);
-        if matches!(action, DeliveryAction::StopRole) {
+        if matches!(
+            action,
+            DeliveryAction::StopRole | DeliveryAction::StopWithQuestion
+        ) {
             handler.apply_native_lifecycle(
                 "caller",
                 &execution,
@@ -1080,7 +1089,10 @@ url = git@git.example:other/repo.git
             .lock()
             .unwrap()
             .has_queued_task("caller"));
-        if matches!(action, DeliveryAction::StopRole) {
+        if matches!(
+            action,
+            DeliveryAction::StopRole | DeliveryAction::StopWithQuestion
+        ) {
             // A stop must not acknowledge an unconfirmed native start. Deliver
             // the original turn's terminal notification before releasing CI.
             handler.apply_native_lifecycle(
@@ -1141,13 +1153,17 @@ url = git@git.example:other/repo.git
 
     if matches!(
         action,
-        DeliveryAction::CancelQueued | DeliveryAction::StopRole
+        DeliveryAction::CancelQueued | DeliveryAction::StopRole | DeliveryAction::StopWithQuestion
     ) {
-        Box::pin(verify_queued_ci_delivery(
-            &handler,
-            matches!(action, DeliveryAction::StopRole),
-        ))
-        .await;
+        if matches!(action, DeliveryAction::StopWithQuestion) {
+            assert!(handler.register_thread_event_route(
+                thread,
+                "caller".into(),
+                execution.clone(),
+                false
+            ));
+        }
+        Box::pin(verify_queued_ci_delivery(&handler, &action)).await;
         handler
             .codex_app_server
             .request("test/stop", json!({}))
@@ -1163,6 +1179,14 @@ url = git@git.example:other/repo.git
         assert!(!restored.is_busy_local_task("caller"));
         let child = restored.store.get_task("caller").unwrap();
         assert_eq!(child.runtime_handle["standInResult"]["status"], "cancelled");
+        if matches!(action, DeliveryAction::StopWithQuestion) {
+            assert_eq!(
+                child.interaction_status.as_deref(),
+                Some(INTERACTION_AWAITING_USER_REPLY)
+            );
+            assert!(restored.stand_in_result_delivery(&child).is_none());
+            return;
+        }
         let report = restored.stand_in_result_delivery(&child).unwrap();
         assert_eq!(report["taskId"], "parent");
         assert!(report["message"]
@@ -1544,7 +1568,24 @@ fn interrupt_delivery_receipt(handler: &RuntimeWorkRpcHandler) {
         .unwrap();
 }
 
-async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: bool) {
+async fn stop_queued_role(handler: &RuntimeWorkRpcHandler) {
+    let stop = handler
+        .request_role_cancellation(
+            json!({"userId":0,"taskId":"parent","root":"caller","branchTaskId":"caller"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stop["taskIds"], json!(["caller"]));
+    Box::pin(handler.flush_local_role_cancellations())
+        .await
+        .unwrap();
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let role = store.stand_in_role_request("caller", 0).unwrap().unwrap();
+    assert_eq!(role["resultStatus"], "cancelled");
+    assert_eq!(role["resultReceipt"], "local-stop-confirmed");
+}
+
+async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, action: &DeliveryAction) {
     use crate::runtime_work::handler::{
         concurrency::RuntimeSettings, turns::read_runtime_turn_state,
     };
@@ -1555,6 +1596,8 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
             .active_task_ids
             .insert("other".into(), RuntimeTaskKind::StandIn.into());
     }
+    let stop_role = matches!(action, DeliveryAction::StopRole);
+    let stop_with_question = matches!(action, DeliveryAction::StopWithQuestion);
     if stop_role {
         interrupt_delivery_receipt(handler);
     }
@@ -1594,16 +1637,7 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
                 .unwrap()
                 .execute_batch("DROP TRIGGER interrupt_receipt")
                 .unwrap();
-            let stop = handler
-                .request_role_cancellation(
-                    json!({"userId":0,"taskId":"parent","root":"caller","branchTaskId":"caller"}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(stop["taskIds"], json!(["caller"]));
-            Box::pin(handler.flush_local_role_cancellations())
-                .await
-                .unwrap();
+            Box::pin(stop_queued_role(handler)).await;
             let retired = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
             assert!(retired.queued_turns.is_empty());
             assert_eq!(
@@ -1619,10 +1653,6 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
                 Ok(())
             })
             .unwrap();
-            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-            let role = store.stand_in_role_request("caller", 0).unwrap().unwrap();
-            assert_eq!(role["resultStatus"], "cancelled");
-            assert_eq!(role["resultReceipt"], "local-stop-confirmed");
             break;
         }
         assert_eq!(row["status"], "delivered");
@@ -1633,6 +1663,9 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
             // A question can arrive between durable admission and native
             // launch, including after redispatch of the same CI command.
             for prepared in [false, true] {
+                if stop_with_question && !prepared {
+                    continue;
+                }
                 let guard = handler.turn_queue_operation.lock().await;
                 let (previous, turn, queued) = {
                     let mut scheduler = handler.turn_scheduler.lock().unwrap();
@@ -1661,7 +1694,19 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
                     let (_stop, stopped) = tokio::sync::oneshot::channel();
                     let execution =
                         handler.start_local_task_execution("caller".into(), cancel, stopped);
-                    handler.set_interaction_status("caller", Some("waitingForApproval"));
+                    if stop_with_question {
+                        // The original turn has already completed. Its question
+                        // arrives before the automatic input reaches the model.
+                        handler.route_codex_notification(json!({
+                            "method":"item/completed",
+                            "params":{"threadId":admitted.thread_id,"turnId":"original",
+                                "item":{"id":"question","type":"agentMessage",
+                                    "questions":[{"title":"Continue?","options":["Yes","No"]}]}}
+                        }));
+                        assert!(handler.current_async_question_seq("caller") > 0);
+                    } else {
+                        handler.set_interaction_status("caller", Some("waitingForApproval"));
+                    }
                     let admit = handler
                         .automatic_input_admission("caller", &turn.request)
                         .unwrap();
@@ -1693,6 +1738,9 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
             }
         }
         for key in &keys {
+            if stop_with_question && row["subscription_key"] != *key {
+                continue;
+            }
             let result = Box::pin(handler.cancel_connection_subscription_from_ui(
                 json!({"taskId":"caller","subscriptionKey":key}),
             ))
@@ -1762,19 +1810,50 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler, stop_role: b
         assert!(turns.commands[&command].resource_event_keys.is_empty());
         if expected == "cancelled" {
             let waiting = handler.store.get_task("caller").unwrap();
-            assert_eq!(
-                waiting.interaction_status.as_deref(),
-                Some("waitingForApproval")
-            );
+            let interaction = if stop_with_question {
+                INTERACTION_AWAITING_USER_REPLY
+            } else {
+                "waitingForApproval"
+            };
+            assert_eq!(waiting.interaction_status.as_deref(), Some(interaction));
             assert!(!waiting.running);
             assert_eq!(waiting.status, "done");
             assert!(waiting.runtime_handle.get("queuePosition").is_none());
             assert!(handler.stand_in_result_delivery(&waiting).is_none());
-            handler.set_interaction_status("caller", None);
+            let stopped_result = if stop_with_question {
+                assert_eq!(
+                    waiting.runtime_handle["standInResult"]["status"],
+                    "waiting_ci"
+                );
+                Box::pin(stop_queued_role(handler)).await;
+                let stopped = handler.store.get_task("caller").unwrap();
+                assert_eq!(
+                    stopped.runtime_handle["standInResult"]["status"],
+                    "cancelled"
+                );
+                assert!(handler.stand_in_result_delivery(&stopped).is_none());
+                Some(stopped.runtime_handle["standInResult"].clone())
+            } else {
+                handler.set_interaction_status("caller", None);
+                None
+            };
             Box::pin(handler.dispatch_subscription_operations(true, false))
                 .await
                 .unwrap();
             let settled = handler.store.get_task("caller").unwrap();
+            if let Some(stopped_result) = stopped_result {
+                assert_eq!(settled.runtime_handle["standInResult"], stopped_result);
+                assert_eq!(settled.interaction_status, waiting.interaction_status);
+                assert_eq!(
+                    settled.runtime_handle["pendingAsyncQuestions"],
+                    waiting.runtime_handle["pendingAsyncQuestions"]
+                );
+                assert_eq!(
+                    settled.runtime_handle["standInResult"]["generation"],
+                    waiting.runtime_handle["standInResult"]["generation"]
+                );
+                assert!(handler.stand_in_result_delivery(&settled).is_none());
+            }
             assert_eq!(
                 crate::runtime_work::handler::stand_in_role_delegation::role_assignment_status(
                     &settled

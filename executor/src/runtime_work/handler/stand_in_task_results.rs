@@ -128,12 +128,21 @@ impl StandInCompletion {
         launched: bool,
         outcome: Outcome,
     ) -> Self {
+        if link.interaction_status.is_some() {
+            return Self::default();
+        }
+        Self::record_terminal(link, status, launched, outcome)
+    }
+
+    fn record_terminal(
+        link: &mut RuntimeTaskLink,
+        status: &str,
+        launched: bool,
+        outcome: Outcome,
+    ) -> Self {
         let mut completion = Self::default();
         let request = &link.runtime_handle["executionRequest"];
-        if has_result_recipient(link)
-            && link.interaction_status.is_none()
-            && matches!(status, "done" | "failed" | "cancelled")
-        {
+        if has_result_recipient(link) && matches!(status, "done" | "failed" | "cancelled") {
             let generation = completion_generation(&link.runtime_handle);
             let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
             let is_issue_parent =
@@ -254,6 +263,7 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         record: &Value,
         status: &str,
+        stopping_generation: Option<&Value>,
     ) -> Result<bool, AppIpcError> {
         let mut completion = StandInCompletion::default();
         let mut acknowledge = false;
@@ -288,7 +298,21 @@ impl RuntimeWorkRpcHandler {
                         Outcome::Unknown
                     };
                     // The original turn already acknowledged any child results.
-                    completion = StandInCompletion::record(link, status, false, outcome);
+                    if status == "cancelled"
+                        && link.runtime == "codex"
+                        && !link.running
+                        && link.status == "done"
+                        && link.interaction_status.as_deref()
+                            == Some(INTERACTION_AWAITING_USER_REPLY)
+                        && stopping_generation
+                            == Some(&link.runtime_handle["standInResult"]["generation"])
+                    {
+                        // Stop only this delegated attempt. Preserve the question
+                        // and leave parent delivery gated until the user replies.
+                        StandInCompletion::record_terminal(link, status, false, outcome);
+                    } else {
+                        completion = StandInCompletion::record(link, status, false, outcome);
+                    }
                     acknowledge = link.runtime_handle["standInResult"]["status"] == status;
                     if status == "failed" && acknowledge {
                         link.runtime_handle["standInResult"]["ciDeliveryRejected"] = json!(true);

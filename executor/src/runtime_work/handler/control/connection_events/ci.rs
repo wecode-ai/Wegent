@@ -689,6 +689,22 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let mut cancelled = Vec::new();
         {
+            // A late async question can outlive the turn. Serialize an explicit
+            // role stop with the owner's reply, without nesting a blocking lock.
+            let stop_guard =
+                if link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY) {
+                    let guard = self.task_send_gate(task).try_lock_owned().map_err(|_| {
+                        AppIpcError::new(
+                            "task_busy",
+                            "Role conversation is processing another message",
+                        )
+                    })?;
+                    self.check_role_stop_attempt(task, Some(roles::role_attempt(link)))?;
+                    self.check_current_ci_binding(link)?;
+                    Some(guard)
+                } else {
+                    None
+                };
             let projection = event_store::lock_projection(task);
             let mut committed = None;
             let projected = event_store::update_and_read(
@@ -740,7 +756,10 @@ impl RuntimeWorkRpcHandler {
                     "cancelled",
                 )
             });
-            if !self.settle_delegated_ci_wait(task, &receipt, status)? {
+            let stopping = stop_guard
+                .as_ref()
+                .map(|_| &link.runtime_handle["standInResult"]["generation"]);
+            if !self.settle_delegated_ci_wait(task, &receipt, status, stopping)? {
                 return Err(projection_error());
             }
         }
