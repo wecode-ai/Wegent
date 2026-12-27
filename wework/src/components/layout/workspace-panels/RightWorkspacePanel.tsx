@@ -21,7 +21,6 @@ import {
   RefreshCw,
   SquareTerminal,
 } from 'lucide-react'
-import { revealWorkspaceTab } from './revealWorkspaceTab'
 import type { RightWorkspaceTerminalTab } from './RightWorkspacePanel.types'
 import { createRightWorkspaceExtensionCatalog } from './rightWorkspacePanelState'
 
@@ -263,13 +262,6 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   const platform = getPlatform()
   const renderTabsInTitlebar =
     renderTabsInAppTitlebar && isDesktopRuntime() && platform !== 'win' && visible && showTabs
-  const bindTabsViewport = useCallback(
-    (viewport: HTMLDivElement | null) => {
-      if (!visible || !showTabs || activeView === 'launcher') return
-      revealWorkspaceTab(viewport)
-    },
-    [activeView, visible, showTabs]
-  )
   const harnessSessionsById = useMemo(
     () => new Map(harnessSessions.map(session => [session.sessionId, session] as const)),
     [harnessSessions]
@@ -380,7 +372,6 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         )}
       >
         <div
-          ref={bindTabsViewport}
           data-testid="right-workspace-tabs-viewport"
           className="flex min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden scrollbar-none"
         >
