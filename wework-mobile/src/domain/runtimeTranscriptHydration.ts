@@ -149,6 +149,7 @@ export function hydrateRuntimeTranscript(
     )
   }
   const retained: ChatMessage[] = []
+  let historyPrefix = 0
   previous.forEach((message, index) => {
     const turn = activeTurn(message)
     // Find the first replaced row during retention, not in a second history scan.
@@ -169,6 +170,7 @@ export function hydrateRuntimeTranscript(
     if (!keep(message, index, turn)) return
     if (updates)
       message = refreshRetainedParent(message, updates, latest.edges, latest.preserved, superseded)
+    if (historyPrefix === retained.length && message.sessionOffset) historyPrefix++
     retained.push(message)
   })
   // Local sends can already have receipts before the first successful page.
@@ -178,6 +180,7 @@ export function hydrateRuntimeTranscript(
     retained,
     {
       type: 'merge-latest',
+      historyPrefix,
       messages: restored ? excludeSupersededMessages(restored, superseded) : incoming,
       superseded,
       splitReply: confirmedClient

@@ -39,7 +39,7 @@ import { rootProcessingBlocks } from '@/domain/mobileSubagents'
 import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
 import { mobileFileKey } from '@/domain/mobileFiles'
 import { isAttachmentFallbackMessage } from '@/domain/runtimeUserMessage'
-import { pendingMobileUserInput } from '@/domain/requestUserInput'
+import { inputOwners, pendingMobileUserInput } from '@/domain/requestUserInput'
 import { mobileTokens } from '@/mobileTokens'
 import type { Attachment, ChatMessage } from '@/types/runtime'
 import { OutputCopyContext } from '@/telemetry/outputCopyContext'
@@ -100,6 +100,7 @@ export function MessageList({
   topInset,
 }: MessageListProps) {
   const live = liveMessages(messages)
+  const inputOwner = inputOwners.get(live)
   const order = messageOrder(messages)
   const listData = configuration ? configurationItems : order
   const pending = pendingMobileUserInput(live)
@@ -305,7 +306,7 @@ export function MessageList({
             return loading ? <ActivityIndicator style={styles.center} /> : configuration
           return (
             <Message
-              key={`${dataKey}:${item.id}`}
+              key={`${dataKey}:${inputOwner}:${item.id}`}
               message={messages[index]!}
               onLongPress={openMessageMenu}
               pendingInputKeys={pendingInputKeys}

@@ -15,6 +15,9 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { requestUserInputPayloadKey } from '@/domain/requestUserInput'
+import { useMobileTranscript } from '@/hooks/useMobileTranscript'
+import { useMobileUserInput } from '@/hooks/useMobileUserInput'
+import type { RuntimeApi } from '@/services/runtimeApi'
 import type { ChatMessage } from '@/types/runtime'
 import { MessageList } from './MessageList'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
@@ -42,6 +45,9 @@ interface ListBoundaryProps {
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
 vi.mock('react-native', () => ({
+  Modal: () => null,
+  ActivityIndicator: 'ActivityIndicator',
+  TextInput: 'TextInput',
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: 'ios' },
   StyleSheet: {
@@ -90,7 +96,14 @@ vi.mock('react-native-paper', () => ({
 }))
 vi.mock('./AssistantMarkdown', () => ({ AssistantMarkdown: 'AssistantMarkdown' }))
 vi.mock('./MessageContextMenu', () => ({ MessageContextMenu: 'MessageContextMenu' }))
-vi.mock('./RequestUserInputCard', () => ({ RequestUserInputCard: 'RequestUserInputCard' }))
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'reply' }))
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}))
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardAwareScrollView: 'KeyboardAwareScrollView',
+}))
+vi.mock('./ModelControlSurface', () => ({ ModelControlSurface: 'ModelControlSurface' }))
 vi.mock('./ProcessingTimeline', async importOriginal => {
   const actual = await importOriginal<typeof import('./ProcessingTimeline')>()
   return {
@@ -547,6 +560,144 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(list().extraData.configuration).toBe(updated)
     expect(renderer!.root.findAllByProps({ testID: 'initial-configuration' })).toHaveLength(0)
     expect(renderer!.root.findAllByProps({ testID: 'updated-configuration' })).toHaveLength(1)
+  })
+
+  it('isolates answers, skips and drafts when a reconnect reuses the question IDs', async () => {
+    const address = { current: { deviceId: 'device', taskId: 'task' } }
+    const replies = Array.from({ length: 3 }, () => Promise.withResolvers<{ accepted: boolean }>())
+    const respondToUserInput = vi
+      .fn()
+      .mockReturnValueOnce(replies[0]!.promise)
+      .mockReturnValueOnce(replies[2]!.promise)
+    const cancelTask = vi.fn().mockReturnValueOnce(replies[1]!.promise)
+    const getTranscript = vi.fn()
+    const api = { getTranscript, respondToUserInput, cancelTask } as unknown as RuntimeApi
+    let chat!: ReturnType<typeof useMobileTranscript>
+    function Conversation() {
+      chat = useMobileTranscript(api, address, cause => {
+        throw new Error(cause)
+      })
+      const input = useMobileUserInput({
+        api,
+        currentAddress: address,
+        messages: chat.messages,
+        readMessages: chat.readMessages,
+        captureReceipt: chat.captureReceipt,
+        isRunning: () => true,
+        modelSelection: null,
+        captureTurnStart: () => vi.fn(),
+      })
+      return (
+        <MessageList
+          dataKey="task"
+          listRef={listRef}
+          keyboardOffset={0}
+          contentInsetEndAdjustment={contentInsetEndAdjustment}
+          beforeCursor={null}
+          messages={chat.messages}
+          loading={false}
+          historyLoaded
+          loadingMoreBefore={false}
+          running
+          onLoadMoreBefore={loadMoreBefore}
+          topInset={0}
+          onRequestUserInputSubmit={input.respondToUserInput}
+          onRequestUserInputSkip={input.skipUserInput}
+        />
+      )
+    }
+    async function reconnect(threadId: string) {
+      getTranscript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          taskId: 'task',
+          workspacePath: '/work',
+          runtime: 'codex',
+          threadId,
+          running: true,
+          messages: [],
+          turns: [
+            {
+              id: 'turn',
+              status: 'inProgress',
+              items: [
+                {
+                  id: 'item',
+                  type: 'block',
+                  block: {
+                    id: 'item',
+                    type: 'tool',
+                    tool_name: 'request_user_input',
+                    status: 'pending',
+                    timestamp: 100,
+                    render_payload: {
+                      kind: 'request_user_input',
+                      requestId: 0,
+                      interactionScope: 'turn',
+                      questions: [
+                        {
+                          id: 'choice',
+                          question: 'Pick for ' + threadId,
+                          options: [{ label: 'One' }, { label: 'Two' }],
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      )
+      await act(async () => {
+        await chat.reloadTranscript(address.current, 'reconnect')
+      })
+    }
+    const control = (name: string) =>
+      renderer!.root.findByProps({ testID: 'request-user-input-inline-' + name }).props
+    const press = async (name: string) => {
+      await act(() => {
+        control(name).onPress()
+      })
+    }
+    await act(() => {
+      renderer = create(<Conversation />)
+    })
+    await act(() => {
+      chat.activate(address.current)
+    })
+    try {
+      await reconnect('a')
+      await press('option-choice-1')
+      await reconnect('a')
+      expect(control('option-choice-1').accessibilityState.checked).toBe(true)
+      const prior = list().extraData
+      await press('submit')
+      expect(control('submit').disabled).toBe(true)
+      await reconnect('b')
+      expect(control('submit').disabled).toBe(false)
+      expect(control('option-choice-0').accessibilityState.checked).toBe(true)
+      await expect(
+        prior.onRequestUserInputSkip({ requestId: 0, interactionScope: 'turn' })
+      ).rejects.toThrow('会话已切换')
+      expect(cancelTask).not.toHaveBeenCalled()
+      await press('skip')
+      expect(cancelTask).toHaveBeenCalledTimes(1)
+      await reconnect('a')
+      await press('submit')
+      expect(respondToUserInput).toHaveBeenCalledTimes(2)
+      await reconnect('b')
+      for (const receipt of replies.reverse()) {
+        await act(async () => {
+          receipt.resolve({ accepted: true })
+          await receipt.promise
+        })
+        expect(control('submit').disabled).toBe(false)
+      }
+    } finally {
+      await act(async () => {
+        for (const receipt of replies) receipt.resolve({ accepted: true })
+      })
+    }
   })
 
   it('passes pending input identities and handlers through list extraData', async () => {

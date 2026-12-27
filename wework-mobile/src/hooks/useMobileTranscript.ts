@@ -8,7 +8,11 @@ import {
   type TranscriptEventScope,
 } from '@/domain/mobileMessageFields'
 import { userMessageIndices } from '@/domain/editableGuidance'
-import { type MobileInputSettlement, resolveMobileUserInput } from '@/domain/requestUserInput'
+import {
+  inputOwners,
+  type MobileInputSettlement,
+  resolveMobileUserInput,
+} from '@/domain/requestUserInput'
 import {
   olderTranscriptPage,
   withoutSegmentReplacements,
@@ -32,6 +36,7 @@ import { runtimeTranscriptKey as runtimeTaskKey } from '@/domain/runtimeTaskLife
 // The PC bounds apply to live snapshots. Disk previews are presentation-only.
 const MAX_CONVERSATIONS = 50
 const IDLE_TTL_MS = 5 * 60 * 1000
+let nextReceiptOwner = 0
 
 function accessDenied(cause: unknown) {
   if (!cause || typeof cause !== 'object') return false
@@ -47,9 +52,9 @@ function accessDenied(cause: unknown) {
 
 interface ConversationSnapshot {
   deviceId: string
-  receiptOwner: symbol
+  receiptOwner: number
   openingReceipt?: {
-    owner: symbol
+    owner: number
     client?: string
     turn?: string
     prompts: BTree<string, ChatMessage>
@@ -85,11 +90,11 @@ function changeReceiptOwner(entry: ConversationSnapshot, opening?: SegmentEvent)
         prompts: userMessageIndices.get(entry.messages)?.unbound ?? EmptyBTree,
       }
     : undefined
-  entry.receiptOwner = Symbol()
+  entry.receiptOwner = ++nextReceiptOwner
   entry.settledInputs.clear()
 }
 
-function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: symbol, client?: string) {
+function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: number, client?: string) {
   return (
     entry?.receiptOwner === owner ||
     (client !== undefined &&
@@ -198,7 +203,7 @@ export function useMobileTranscript(
     if (!entry) {
       entry = {
         deviceId: address.deviceId,
-        receiptOwner: Symbol(),
+        receiptOwner: ++nextReceiptOwner,
         messages: [],
         beforeCursor: null,
         loaded: false,
@@ -224,6 +229,7 @@ export function useMobileTranscript(
       if (entries.current.get(key) !== entry) return
       if (!currentAddress.current || runtimeTaskKey(currentAddress.current) !== key) return
       messagesRef.current = entry.messages
+      inputOwners.set(entry.messages, entry.receiptOwner)
       // Keep the preview outside the reducer, cursor, pending inputs and send state.
       setMessages(entry.previewOverlay?.rows(entry.messages) ?? entry.messages)
       setHistoryLoaded(entry.loaded)

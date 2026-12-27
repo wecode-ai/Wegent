@@ -32,6 +32,7 @@ describe('mobile user-input delivery matches PC cloud-device routing', () => {
     hook = useMobileUserInput({
       api: api as unknown as RuntimeApi,
       currentAddress,
+      messages,
       readMessages: () => messages,
       captureReceipt: address => action => {
         dispatch(address, action)

@@ -332,6 +332,7 @@ export function useMobileRuntime(
 
   const userInput = useMobileUserInput({
     api,
+    messages,
     currentAddress: currentAddressRef,
     readMessages,
     captureReceipt,

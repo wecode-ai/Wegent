@@ -97,6 +97,7 @@ export type ChatAction =
     }
   | {
       type: 'merge-latest'
+      historyPrefix?: number
       messages: RuntimeTranscriptMessage[]
       superseded?: ReadonlySet<string>
       splitReply?: SplitReply
@@ -188,7 +189,8 @@ export function chatReducer(
     settledInputs,
     removed?.size
       ? (block, index, source) => withoutSupersededChildren(block, index, source, removed)
-      : undefined
+      : undefined,
+    action.type === 'merge-latest' ? action.historyPrefix : undefined
   )
   const next = resolveMobileUserInput(reconciled)
   return action.type === 'user-input-response' || action.type === 'user-input-cancelled'

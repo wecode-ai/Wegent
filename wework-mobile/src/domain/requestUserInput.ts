@@ -86,6 +86,9 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
 }
 
 const pendingBySnapshot = new WeakMap<ChatMessage[], ReadonlyMap<string, RequestUserInputPayload>>()
+// Live snapshots share a receipt owner until the native session changes.
+// Keep this local identity out of persisted messages and runtime payloads.
+export const inputOwners = new WeakMap<ChatMessage[], number>()
 
 export function retainPendingMobileUserInput(previous: ChatMessage[], next: ChatMessage[]) {
   const users = userMessageIndices.get(previous)
@@ -202,7 +205,8 @@ export function reconcileMobileSnapshot(
   previous: ChatMessage[],
   snapshot: ChatMessage[],
   settledInputs?: ReadonlyMap<string, MobileInputSettlement>,
-  updateAgent?: UpdateAgent
+  updateAgent?: UpdateAgent,
+  historyPrefix?: number
 ): ChatMessage[] {
   let previousBlocks: Map<string, ChatToolBlock> | undefined
   return updateSnapshotBlocks(
@@ -213,7 +217,7 @@ export function reconcileMobileSnapshot(
       // only when the new page contains a question, preserving the last owner.
       if (!previousBlocks) {
         previousBlocks = new Map()
-        const start = userMessageIndices.get(previous)?.historyPrefix ?? 0
+        const start = historyPrefix ?? userMessageIndices.get(previous)?.historyPrefix ?? 0
         for (let i = start; i < previous.length; i++) {
           const message = previous[i]!
           if (message.sessionOffset) continue
