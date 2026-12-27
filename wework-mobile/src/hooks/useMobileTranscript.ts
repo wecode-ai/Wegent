@@ -17,8 +17,9 @@ import {
 } from '@/domain/requestUserInput'
 import { confirmedSegmentOpening } from '@/domain/mobileSessionCursor'
 import {
-  conflictsWithOpening,
+  matchTurnOpening,
   olderTranscriptPage,
+  recordLiveOpening,
   withoutSegmentReplacements,
   type TranscriptEdges,
 } from '@/domain/runtimeTranscript'
@@ -62,6 +63,7 @@ function accessDenied(cause: unknown) {
 interface ConversationSnapshot {
   deviceId: string
   receiptOwner: number
+  turnClients: Map<string, string>
   openingReceipt?: {
     owner: number
     previousThreadId?: string
@@ -119,6 +121,7 @@ function changeReceiptOwner(
       }
     : undefined
   entry.receiptOwner = ++nextReceiptOwner
+  entry.turnClients.clear()
   entry.settledInputs.clear()
 }
 
@@ -265,6 +268,7 @@ export function useMobileTranscript(
       entry = {
         deviceId: address.deviceId,
         receiptOwner: ++nextReceiptOwner,
+        turnClients: new Map(),
         messages: [],
         beforeCursor: null,
         loaded: false,
@@ -535,8 +539,7 @@ export function useMobileTranscript(
         if (route === 'discard') return
         if (
           route === 'other-thread' ||
-          (identity &&
-            conflictsWithOpening(action.event, identity, entry.edges, entry.openingReceipt))
+          (identity && matchTurnOpening(action.event, identity, entry.edges, entry) === 'mismatch')
         ) {
           // The pending page may already belong to the next native session.
           if (entry.hydrationMessages) entry.buffered.push(action)
@@ -550,7 +553,15 @@ export function useMobileTranscript(
           closeSegment(entry, identity.previousThreadId, identity)
           bindThread(entry, identity.threadId)
         }
-        if (identity?.clientUserMessageId) admitOpeningPrompt(entry, identity)
+        if (identity?.threadId && identity.clientUserMessageId) {
+          recordLiveOpening(
+            entry.turnClients,
+            action.event,
+            identity,
+            entry.threadId ?? runtimeAddressThreadId(address)
+          )
+          admitOpeningPrompt(entry, identity)
+        }
       }
       if (action.type === 'user-input-response') {
         const key = requestUserInputResponseKey(action.response)
@@ -771,6 +782,7 @@ export function useMobileTranscript(
               changedThread,
               previousThreadId: previousThread,
               openingReceipt: entry.openingReceipt,
+              turnClients: entry.turnClients,
               settledInputs: entry.settledInputs,
               recovering,
               edges: entry.edges,

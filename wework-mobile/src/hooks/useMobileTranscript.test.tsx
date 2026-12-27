@@ -4454,13 +4454,18 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           },
         ],
       })
-    const send = (client: string, event: string, data: Record<string, unknown>) =>
+    const send = (
+      client: string,
+      event: string,
+      data: Record<string, unknown>,
+      subtaskId = 'turn'
+    ) =>
       emit({
         event,
         payload: {
           ...first,
           runtime: 'codex',
-          subtaskId: 'turn',
+          subtaskId,
           clientUserMessageId: 'prompt-' + client,
           data,
         },
@@ -4592,6 +4597,49 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         send('E', 'response.output_text.delta', { item_id: 'text', delta: '?' })
       })
       expect(state.messages.at(-1)?.content).toBe('Live?')
+      // The next reply is already streaming but the read still ends on the first turn.
+      for (const [previous, current, buffered] of [
+        ['E', 'F', false],
+        ['F', 'G', true],
+      ] as const) {
+        const next = (client: string, event: string, data: Record<string, unknown>) =>
+          send('next-' + client, event, data, 'next')
+        getTranscript.mockResolvedValueOnce(history(current))
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          if (!buffered) await read
+          next(current, 'response.created', { task: { taskId: first.taskId, threadId: current } })
+          next(current, 'response.output_text.delta', {
+            item_id: 'answer',
+            delta: 'New',
+            item_offset_chars: 0,
+          })
+          if (buffered) await read
+        })
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live', 'New'])
+        const pending = deferred<RuntimeTranscriptResponse>()
+        getTranscript.mockReturnValueOnce(pending.promise)
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          next(previous, 'response.output_text.done', { item_id: 'answer', text: 'Old' })
+          next(previous, 'response.guidance.applied', {
+            clientGuidanceId: 'stale-' + previous,
+            message: 'Old guidance',
+          })
+          pending.resolve(history(current))
+          await read
+        })
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live', 'New'])
+        await act(() => {
+          next(previous, 'response.output_text.discarded', { item_ids: ['answer'] })
+          next(current, 'response.output_text.delta', {
+            item_id: 'answer',
+            delta: '!',
+            item_offset_chars: 3,
+          })
+        })
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live', 'New!'])
+      }
     } finally {
       runtime.dispose()
     }

@@ -10,9 +10,10 @@ import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingB
 import { blockUpdates, chatReducer, type ChatAction } from './chatReducer'
 import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
 import {
-  conflictsWithOpening,
   latestPageSource,
   latestTranscriptPage,
+  matchTurnOpening,
+  recordLiveOpening,
   reconcileNativeTail,
   type TranscriptEdges,
 } from './runtimeTranscript'
@@ -58,6 +59,7 @@ export function hydrateRuntimeTranscript(
     changedThread?: boolean
     previousThreadId?: string | null
     openingReceipt?: { turn?: string; client?: string }
+    turnClients?: Map<string, string>
     recovering?: boolean
     settledInputs?: ReadonlyMap<string, MobileInputSettlement>
     edges?: TranscriptEdges
@@ -239,17 +241,19 @@ export function hydrateRuntimeTranscript(
       const identity = transcriptEventIdentity(payload, data)
       if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
       const { subtaskId, threadId } = identity
+      const opening = matchTurnOpening(action.event, identity, latest.edges, options)
       if (
         (subtaskId && (superseded.has(subtaskId) || replaced?.has(subtaskId))) ||
         (threadId && currentThread && threadId !== currentThread) ||
-        conflictsWithOpening(action.event, identity, latest.edges, options.openingReceipt) ||
+        opening === 'mismatch' ||
         (options.changedThread &&
           !threadId &&
           (!subtaskId ||
-            !snapshotTurns.has(subtaskId) ||
+            (!snapshotTurns.has(subtaskId) && opening !== 'match') ||
             (name === 'response.block.updated' && nativeSubagentStatus(data))))
       )
         continue
+      if (threadId) recordLiveOpening(options.turnClients, action.event, identity, currentThread)
       // A completed page supersedes the text, but the event can still be the
       // first proof of which local prompt opened this turn.
       if (splitOpening && !confirmedClient && subtaskId && subtaskId === first.subtaskId)

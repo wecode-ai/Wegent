@@ -83,13 +83,42 @@ function explicitOpening(source: CoreTranscript['turns'][number]) {
   }
 }
 
+type EventIdentity = NonNullable<ReturnType<typeof transcriptEventIdentity>>
+
+// A fresh page can still end before a later turn that has already started.
+// Keep only starts explicitly admitted to this segment, never infer ownership
+// from the first threadless token to arrive.
+export function recordLiveOpening(
+  clients: Map<string, string> | undefined,
+  { name }: RuntimeStreamEvent,
+  { threadId, subtaskId, clientUserMessageId }: EventIdentity,
+  currentThread?: string | null
+) {
+  if (
+    clients &&
+    (name === 'response.created' || name === 'response.in_progress') &&
+    threadId &&
+    threadId === currentThread &&
+    subtaskId &&
+    clientUserMessageId &&
+    !clients.has(subtaskId)
+  )
+    clients.set(subtaskId, clientUserMessageId)
+}
+
 // The envelope identifies the opening request even for guidance. Its separate
 // data.clientGuidanceId identifies the steer, never the owning conversation.
-export function conflictsWithOpening(
+export function matchTurnOpening(
   { name }: RuntimeStreamEvent,
-  identity: NonNullable<ReturnType<typeof transcriptEventIdentity>>,
-  edges?: TranscriptEdges,
-  opening?: { turn?: string; client?: string }
+  identity: EventIdentity,
+  edges: TranscriptEdges | undefined,
+  {
+    openingReceipt: opening,
+    turnClients,
+  }: {
+    openingReceipt?: { turn?: string; client?: string }
+    turnClients?: ReadonlyMap<string, string>
+  }
 ) {
   const { threadId, subtaskId, clientUserMessageId } = identity
   if (
@@ -101,10 +130,13 @@ export function conflictsWithOpening(
       name !== 'response.block.created' &&
       name !== 'response.block.updated')
   )
-    return false
+    return 'unknown'
   const client =
-    openingClient(edges, subtaskId) ?? (opening?.turn === subtaskId ? opening.client : undefined)
-  return !!client && client !== clientUserMessageId
+    openingClient(edges, subtaskId) ??
+    (opening?.turn === subtaskId ? opening.client : undefined) ??
+    turnClients?.get(subtaskId)
+  if (!client) return 'unknown'
+  return client === clientUserMessageId ? 'match' : 'mismatch'
 }
 
 /** Use the PC cloud-device projection before adapting native presentation. */
