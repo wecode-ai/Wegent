@@ -579,7 +579,7 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let sequence_gate = self.task_send_gate(&link.local_task_id);
         let _sequence_guard = sequence_gate.lock().await;
-        let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
+        let mutation = self.begin_goal_status_mutation(&link.local_task_id);
         let link = self
             .store
             .get_task(&link.local_task_id)
@@ -646,14 +646,24 @@ impl RuntimeWorkRpcHandler {
                 };
                 if let Some(check) = &control {
                     if let Err(error) = check.verify(self, &link.local_task_id, None) {
-                        self.rollback_goal_model_route(&thread_id, &link.local_task_id, prepared);
+                        self.rollback_goal_model_route(
+                            &thread_id,
+                            &link.local_task_id,
+                            prepared,
+                            Some(&mutation),
+                        );
                         return Err(error);
                     }
                 }
                 if let Err(error) =
                     self.invalidate_portable_codex_provenance(&link.local_task_id, None)
                 {
-                    self.rollback_goal_model_route(&thread_id, &link.local_task_id, prepared);
+                    self.rollback_goal_model_route(
+                        &thread_id,
+                        &link.local_task_id,
+                        prepared,
+                        Some(&mutation),
+                    );
                     return Ok(Err(error.message));
                 }
                 drop(prepared);

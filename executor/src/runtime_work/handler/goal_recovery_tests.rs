@@ -450,7 +450,13 @@ fn goal_activation_binds_and_retains_the_route_until_the_goal_stops() {
                     .await
                     .unwrap()
                     .expect("second activation must prepare a route");
-                handler.rollback_goal_model_route("thread-1", "task-1", Some(replacement));
+                let mutation = handler.begin_goal_status_mutation("task-1");
+                handler.rollback_goal_model_route(
+                    "thread-1",
+                    "task-1",
+                    Some(replacement),
+                    Some(&mutation),
+                );
                 assert!(local_model_proxy::thread_has_bound_route("thread-1"));
             }
             // Passive history refreshes must not drop the Goal's inference lease.
@@ -528,6 +534,16 @@ fn timed_out_goal_resume_or_activation_retains_its_route_until_native_state_conf
             assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
                 .goal_model_route
                 .is_some());
+            if method == "thread_resume" && !compact {
+                assert!(
+                    handler.thread_event_routing.lock().unwrap().routes[thread]
+                        .goal_model_route
+                        .as_ref()
+                        .unwrap()
+                        .is_inference_only(),
+                    "An ambiguous resume must not retain the failed action's control context"
+                );
+            }
             fs::remove_file(root.join(format!("{method}.{pending}"))).unwrap();
             if compact {
                 fs::write(root.join("test_fence.json"), "{}").unwrap();

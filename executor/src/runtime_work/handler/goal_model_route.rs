@@ -13,6 +13,27 @@ pub(super) struct PreparedGoalRoute {
     previous: Option<ModelActionRegistration>,
 }
 
+struct PendingGoalResume<'a> {
+    handler: &'a RuntimeWorkRpcHandler,
+    thread_id: &'a str,
+    task_id: &'a str,
+    prepared: Option<PreparedGoalRoute>,
+}
+
+impl Drop for PendingGoalResume<'_> {
+    fn drop(&mut self) {
+        // A failed or cancelled resume may still deliver native activation later.
+        if let Some(prepared) = self.prepared.take() {
+            self.handler.rollback_goal_model_route(
+                self.thread_id,
+                self.task_id,
+                Some(prepared),
+                None,
+            );
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn model_gateway_credentials(
         &self,
@@ -95,7 +116,12 @@ impl RuntimeWorkRpcHandler {
         // Apply the execution profile while the Goal is still stopped. Otherwise
         // recovery reloads the passive history profile after activation and can
         // unload the native continuation that the mutation already started.
-        let mut prepared = None;
+        let mut pending = PendingGoalResume {
+            handler: self,
+            thread_id,
+            task_id: &link.local_task_id,
+            prepared: None,
+        };
         let thread_path = runtime_thread_path_from_link(link);
         self.codex_app_server
             .resume_thread_for_model_action(
@@ -104,13 +130,13 @@ impl RuntimeWorkRpcHandler {
                 thread_id,
                 thread_path.as_deref(),
                 |registration| {
-                    prepared =
+                    pending.prepared =
                         self.retain_goal_model_route(thread_id, &link.local_task_id, registration);
                 },
             )
             .await
             .map_err(|error| AppIpcError::new("model_route_failed", error))?;
-        Ok(prepared)
+        Ok(pending.prepared.take())
     }
 
     pub(super) fn retain_goal_model_route(
@@ -141,13 +167,15 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         task_id: &str,
         prepared: Option<PreparedGoalRoute>,
+        completed_resume: Option<&goal_status::GoalStatusMutation>,
     ) {
         let Some(prepared) = prepared else { return };
-        // A cold resume can deliver a native activation before the RPC returns.
-        // Read the task before locking routing, as in notification dispatch.
+        // Serialize the decision and swap with native status updates. A resume
+        // without a receipt needs inference until native status settles.
+        let status_guard = completed_resume.map(goal_status::GoalStatusMutation::lock_status);
         let keep_inference = prepared.previous.is_none()
             && self.store.read_loaded_task(task_id, |link| {
-                link.goal_status.as_deref() == Some("active")
+                (completed_resume.is_none() || link.goal_status.as_deref() == Some("active"))
                     && codex_thread_id_from_link(link).as_deref() == Some(thread_id)
             }) == Some(true);
         let mut routing = self
@@ -172,6 +200,7 @@ impl RuntimeWorkRpcHandler {
             };
             let rejected = std::mem::replace(&mut route.goal_model_route, restored);
             drop(routing);
+            drop(status_guard);
             drop(rejected);
         }
     }
