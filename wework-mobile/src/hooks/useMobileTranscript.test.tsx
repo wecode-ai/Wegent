@@ -936,7 +936,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       content,
       status,
     })
-    const history = (running: boolean, note = running ? 'Checking old' : 'Checking new') =>
+    const history = (
+      running: boolean,
+      note = running ? 'Checking old' : 'Checking new',
+      type: 'text' | 'plan' = 'text'
+    ) =>
       projectMobileRuntimeTranscript({
         ...page(''),
         threadId: 'root',
@@ -950,7 +954,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
               {
                 id: 'process',
                 type: 'block',
-                block: process(note, running ? 'streaming' : 'done'),
+                block: { ...process(note, running ? 'streaming' : 'done'), type },
               },
               { id: 'text', type: 'assistant_text', content: 'Hello old' },
               ...(!running
@@ -960,6 +964,35 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           },
         ],
       })
+    it.each(['text', 'plan'] as const)(
+      'keeps live %s ahead of an older page until reconnect',
+      async type => {
+        const append = (content_offset: number, content_delta: string) =>
+          dispatchTurnEvent('response.block.updated', {
+            block_id: 'process',
+            updates: { content_offset, content_delta, status: 'streaming' },
+          })
+        const visible = () => projectAssistantTimeline(state.messages.at(-1)!).blocks
+        getTranscript.mockResolvedValue(history(true, 'Check', type))
+        await load()
+        for (const duringRead of [true, false]) {
+          await act(() => append(5, 'ing🙂'))
+          await act(async () => {
+            state.activate(first, { resubscribing: false })
+            const read = state.reloadTranscript(first, 'subscribe')
+            if (duringRead) append(9, ' files')
+            await read
+          })
+          if (!duringRead) await act(() => append(9, ' files'))
+          expect(visible()).toMatchObject([{ type, content: 'Checking🙂 files' }])
+          await act(async () => {
+            await state.reloadTranscript(first, 'reconnect')
+          })
+          expect(visible()).toMatchObject([{ type, content: 'Check' }])
+        }
+      }
+    )
+
     it('restores the positioned process suffix once a retry differs from its withdrawn text', async () => {
       getTranscript.mockResolvedValueOnce(history(true))
       await load()

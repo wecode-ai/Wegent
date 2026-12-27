@@ -6,7 +6,7 @@ import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
 import { displayItems, sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
-import { hasTextGap, recoverInterruptedText } from './mobileMessageFields'
+import { hasTextGap, hasTextOrigin, recoverInterruptedText } from './mobileMessageFields'
 import { fileChangesFromBlocks } from './mobileFileChanges'
 import {
   blockPosition,
@@ -324,17 +324,28 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovery?: I
     }
     const local = existing.get(block.id)
     if (
-      block.type === 'text' &&
-      local?.type === 'text' &&
+      (block.type === 'text' || block.type === 'plan') &&
+      local?.type === block.type &&
       !block.parentToolUseId &&
       !local.parentToolUseId &&
       isActiveStatus(block.status)
     ) {
-      const restored = recoverInterruptedText(local, block)
+      const restored = block.type === 'text' ? recoverInterruptedText(local, block) : undefined
       if (restored && restored !== block) {
         recoveredBlock = true
         return restored
       }
+      // A continuous read can trail the next native delta's character offset.
+      // A reconnect, replacement or truncated tail cannot prove that prefix.
+      if (
+        !recovery &&
+        !restored &&
+        local.content.length > block.content.length &&
+        hasTextOrigin(local) &&
+        hasTextOrigin(block) &&
+        local.content.startsWith(block.content)
+      )
+        return local
     }
     if (recovery) return block
     return local?.type === block.type &&
