@@ -2,24 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-Base service for unified resource sharing.
-
-Provides common functionality for share links and resource members management.
-Resource-specific services should extend this base class.
-"""
-
-import logging
 import secrets
-import urllib.parse
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, NamedTuple, Optional
 
 from fastapi import HTTPException
+from sqlalchemy import tuple_
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.models.namespace import Namespace
 from app.models.resource_member import (
     APPROVED_MEMBER_STATUS_VALUES,
@@ -30,24 +21,14 @@ from app.models.resource_member import (
 )
 from app.models.share_link import ResourceType, ShareLink
 from app.models.user import User
-from app.schemas.base_role import BaseRole, get_highest_role, has_permission
+from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.share import (
     BatchResourceMemberResponse,
     FailedMemberResponse,
-    JoinByLinkResponse,
     MemberListResponse,
-)
-from app.schemas.share import MemberStatus as SchemaMemberStatus
-from app.schemas.share import (
-    MyPermissionSourcesResponse,
     PendingRequestListResponse,
     PendingRequestResponse,
-    PermissionSourceInfo,
     ResourceMemberResponse,
-    ReviewRequestResponse,
-    ShareInfoResponse,
-    ShareLinkConfig,
-    ShareLinkResponse,
 )
 from app.services.external_entity_resolver import get_entity_resolver
 from app.services.share.token_access import (
@@ -57,30 +38,49 @@ from app.services.share.token_access import (
 )
 from shared.telemetry.decorators import trace_sync
 
-# SchemaMemberRole is an alias to BaseRole for backward compatibility
-# All role-related code should use BaseRole as the single source of truth
-SchemaMemberRole = BaseRole
+MemberInput = tuple[int, BaseRole, str | None, str | None, str | None]
 
-logger = logging.getLogger(__name__)
+
+_DisplayNames = dict[tuple[str, str], str | None]
+
+
+def _load_display_names(
+    db: Session, requested: dict[str, set[str]], names: _DisplayNames
+) -> None:
+    """Remember missing names as well as hits for this operation only."""
+    for kind, ids in requested.items():
+        missing = [eid for eid in ids if (kind, eid) not in names]
+        if not missing:
+            continue
+        resolver = get_entity_resolver(kind)
+        found = resolver.batch_get_display_names(db, missing) if resolver else {}
+        for eid in missing:
+            names[kind, eid] = found.get(eid)
+
+
+class _MemberGrant(NamedTuple):
+    entity_type: str
+    entity_id: str
+    role: BaseRole
+    display_name: str | None = None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.entity_type, self.entity_id
+
+    def failure(self, error: str) -> FailedMemberResponse:
+        if self.entity_type == "user":
+            return FailedMemberResponse(user_id=int(self.entity_id), error=error)
+        return FailedMemberResponse(
+            user_id=0,
+            entity_type=self.entity_type,
+            entity_id=self.entity_id,
+            error=error,
+        )
 
 
 class UnifiedShareService(ABC):
-    """
-    Base class for unified resource sharing.
-
-    Provides common functionality:
-    - Opaque share-token issuance and hashed lookup
-    - Share link CRUD operations
-    - Resource member CRUD operations
-    - Permission checking
-
-    Subclasses must implement:
-    - _get_resource(): Fetch and validate the resource
-    - _get_resource_name(): Get resource display name
-    - _get_resource_owner_id(): Get resource owner user ID
-    - _get_share_url_base(): Get base URL for share links
-    - _on_member_approved(): Hook called when member is approved
-    """
+    """Share membership operations using the resource's own access policy."""
 
     def __init__(self, resource_type: ResourceType):
         """Initialize the share service for a specific resource type."""
@@ -94,18 +94,9 @@ class UnifiedShareService(ABC):
         return [self.resource_type.value]
 
     @property
-    def _revocable_resource_type_variants(self) -> list[str]:
-        """Link types revoked together, independently of issuance and joining."""
-        return self._resource_type_variants
-
-    @property
     def _approved_status_variants(self) -> list[str]:
         """Return approved status values to query, handling legacy case formats."""
         return list(APPROVED_MEMBER_STATUS_VALUES)
-
-    # =========================================================================
-    # Abstract methods (must be implemented by subclasses)
-    # =========================================================================
 
     @abstractmethod
     def _get_resource(
@@ -125,49 +116,92 @@ class UnifiedShareService(ABC):
         pass
 
     @abstractmethod
-    def _get_resource_name(self, resource: object) -> str:
-        """Get display name for the resource."""
-        pass
-
-    @abstractmethod
     def _get_resource_owner_id(self, resource: object) -> int:
         """Get owner user ID for the resource."""
         pass
 
     @abstractmethod
-    def _get_share_url_base(self) -> str:
-        """Get base URL for share links."""
-        pass
+    def check_permission(
+        self, db: Session, resource_id: int, user_id: int, required_role: BaseRole
+    ) -> bool:
+        """Evaluate the effective role with the resource's access policy."""
 
-    @abstractmethod
-    def _on_member_approved(
-        self, db: Session, member: ResourceMember, resource: object
-    ) -> Optional[int]:
-        """
-        Hook called when a member is approved.
+    def _require_manager(
+        self, db: Session, resource_id: int, user_id: int, detail: str
+    ) -> int:
+        resource = self._get_resource(db, resource_id, user_id)
+        if not resource:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        owner_id = self._get_resource_owner_id(resource)
+        if owner_id != user_id and not self.check_permission(
+            db, resource_id, user_id, BaseRole.Maintainer
+        ):
+            raise HTTPException(status_code=403, detail=detail)
+        return owner_id
 
-        For Task resources, this should implement copy logic.
-        For other resources, this can be a no-op.
+    def _member_link(self, db: Session, resource_id: int, user_id: int) -> ShareLink:
+        """Use one active tracking link for both individual and batch grants."""
+        link = (
+            db.query(ShareLink)
+            .filter(
+                ShareLink.resource_type.in_(self._resource_type_variants),
+                ShareLink.resource_id == resource_id,
+                ShareLink.is_active.is_(True),
+            )
+            .first()
+        )
+        if link is None:
+            token = secrets.token_urlsafe(32)
+            link = ShareLink(
+                resource_type=self.resource_type.value,
+                resource_id=resource_id,
+                share_token=token,
+                token_hash=hash_share_token(token),
+                require_approval=True,
+                default_role=ResourceRole.Reporter.value,
+                expires_at=datetime.utcnow() + timedelta(days=365 * 100),
+                created_by_user_id=user_id,
+                is_active=True,
+            )
+            db.add(link)
+            db.flush()
+        return link
 
-        Args:
-            db: Database session
-            member: The approved member record
-            resource: The resource being shared
-
-        Returns:
-            Copied resource ID (for Task type) or None
-        """
-        pass
-
-    def _generate_share_token(self, user_id: int, resource_id: int) -> str:
-        """Generate a 256-bit opaque share token."""
-        return secrets.token_urlsafe(32)
-
-    def _hash_share_token(self, share_token: str) -> str:
-        """
-        Return the SHA-256 digest used for token lookup.
-        """
-        return hash_share_token(share_token)
+    def _grant_member(
+        self,
+        db: Session,
+        existing: ResourceMember | None,
+        *,
+        resource_id: int,
+        current_user_id: int,
+        link_id: int,
+        grant: _MemberGrant,
+    ) -> ResourceMember:
+        """Create or approve a binding, preserving its original invitation link."""
+        now = datetime.utcnow()
+        if existing is None:
+            member = ResourceMember.create(
+                resource_type=self.resource_type.value,
+                resource_id=resource_id,
+                entity_type=grant.entity_type,
+                entity_id=grant.entity_id,
+                share_link_id=link_id,
+                entity_display_name=grant.display_name,
+            )
+            db.add(member)
+        else:
+            member = existing
+            if not member.share_link_id:
+                member.share_link_id = link_id
+            if grant.display_name is not None:
+                member.entity_display_name = grant.display_name
+            member.updated_at = now
+        member.set_role(grant.role.value)
+        member.status = MemberStatus.APPROVED.value
+        member.invited_by_user_id = current_user_id
+        member.reviewed_by_user_id = current_user_id
+        member.reviewed_at = now
+        return member
 
     def _find_share_link(self, db: Session, share_token: str) -> Optional[ShareLink]:
         """Find an active share link by its token hash."""
@@ -181,261 +215,6 @@ class UnifiedShareService(ABC):
         )
         return share_link
 
-    def _generate_share_url(self, share_link: ShareLink) -> str:
-        """Generate full share URL."""
-        base_url = self._get_share_url_base()
-        return f"{base_url}?token={share_link.share_token}"
-
-    # =========================================================================
-    # Share Link Operations
-    # =========================================================================
-
-    def create_share_link(
-        self,
-        db: Session,
-        resource_id: int,
-        user_id: int,
-        config: ShareLinkConfig,
-    ) -> ShareLinkResponse:
-        """Create or update a share link for a resource."""
-        logger.info(
-            f"[create_share_link] START: resource_type={self.resource_type.value}, "
-            f"resource_id={resource_id}, user_id={user_id}"
-        )
-
-        # Validate resource exists and user is owner
-        resource = self._get_resource(db, resource_id, user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        logger.info(
-            f"[create_share_link] Owner check: owner_id={owner_id}, user_id={user_id}"
-        )
-
-        if owner_id != user_id:
-            raise HTTPException(
-                status_code=403, detail="Only resource owner can create share link"
-            )
-
-        # Check for existing active share link
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        # We need to check both formats to handle legacy data
-        resource_type_variants = self._resource_type_variants
-
-        # _resource_type_variants already handles KnowledgeBase -> KNOWLEDGE_BASE
-
-        existing_link = (
-            db.query(ShareLink)
-            .filter(
-                ShareLink.resource_type.in_(resource_type_variants),
-                ShareLink.resource_id == resource_id,
-                ShareLink.is_active.is_(True),
-                ShareLink.token_version == ShareLink.OPAQUE_TOKEN_VERSION,
-            )
-            .first()
-        )
-
-        logger.info(
-            f"[create_share_link] Existing link check: "
-            f"found={existing_link is not None}, "
-            f"existing_link_id={existing_link.id if existing_link else None}"
-        )
-
-        if existing_link:
-            # Update existing link
-            logger.info(
-                f"[create_share_link] UPDATING existing link: id={existing_link.id}"
-            )
-            existing_link.require_approval = config.require_approval
-            existing_link.default_role = config.default_role.value
-            if config.expires_in_hours:
-                existing_link.expires_at = datetime.utcnow() + timedelta(
-                    hours=config.expires_in_hours
-                )
-            else:
-                # Set to far future instead of None to avoid NOT NULL constraint
-                existing_link.expires_at = datetime.utcnow() + timedelta(days=365 * 100)
-            existing_link.updated_at = datetime.utcnow()
-            db.commit()
-            db.refresh(existing_link)
-
-            return self._share_link_to_response(existing_link)
-
-        # Generate new share token
-        logger.info("[create_share_link] No existing link found, generating new token")
-        share_token = self._generate_share_token(user_id, resource_id)
-        token_hash = self._hash_share_token(share_token)
-        logger.info(
-            "[create_share_link] Generated share token hash prefix: %s",
-            token_hash[:12],
-        )
-
-        duplicate_check = (
-            db.query(ShareLink).filter(ShareLink.token_hash == token_hash).first()
-        )
-        if duplicate_check:
-            logger.error(
-                f"[create_share_link] CRITICAL: Generated token already exists! "
-                f"duplicate_link_id={duplicate_check.id}, "
-                f"duplicate_resource_type={duplicate_check.resource_type}, "
-                f"duplicate_resource_id={duplicate_check.resource_id}, "
-                f"duplicate_is_active={duplicate_check.is_active}, "
-                "token_hash_prefix=%s",
-                token_hash[:12],
-            )
-        else:
-            logger.info(
-                f"[create_share_link] Token uniqueness check passed: no duplicate found"
-            )
-
-        # Calculate expiration
-        # Use far future instead of None to avoid NOT NULL constraint
-        if config.expires_in_hours:
-            expires_at = datetime.utcnow() + timedelta(hours=config.expires_in_hours)
-        else:
-            expires_at = datetime.utcnow() + timedelta(days=365 * 100)
-
-        # Create new share link
-        logger.info("[create_share_link] Creating new ShareLink record")
-        share_link = ShareLink(
-            resource_type=self.resource_type.value,
-            resource_id=resource_id,
-            share_token=share_token,
-            token_hash=token_hash,
-            token_version=ShareLink.OPAQUE_TOKEN_VERSION,
-            require_approval=config.require_approval,
-            default_role=config.default_role.value,
-            expires_at=expires_at,
-            created_by_user_id=user_id,
-            is_active=True,
-        )
-
-        db.add(share_link)
-
-        try:
-            db.commit()
-            logger.info(
-                f"[create_share_link] Successfully committed new share_link: id={share_link.id}"
-            )
-        except Exception as e:
-            logger.error(
-                "[create_share_link] FAILED to commit share_link: %s",
-                type(e).__name__,
-            )
-            logger.error(
-                "Share link details that failed: "
-                "resource_type=%s, resource_id=%s, token_hash_prefix=%s, "
-                "created_by_user_id=%s",
-                self.resource_type.value,
-                resource_id,
-                token_hash[:12],
-                user_id,
-            )
-            db.rollback()
-            raise HTTPException(
-                status_code=500, detail="Internal server error"
-            ) from None
-
-        db.refresh(share_link)
-
-        logger.info(
-            f"[create_share_link] END: Successfully created share_link id={share_link.id}"
-        )
-        return self._share_link_to_response(share_link)
-
-    def get_share_link(
-        self, db: Session, resource_id: int, user_id: int
-    ) -> Optional[ShareLinkResponse]:
-        """Get active share link for a resource."""
-        # Validate resource access
-        resource = self._get_resource(db, resource_id, user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        resource_type_variants = self._resource_type_variants
-
-        share_link = (
-            db.query(ShareLink)
-            .filter(
-                ShareLink.resource_type.in_(resource_type_variants),
-                ShareLink.resource_id == resource_id,
-                ShareLink.is_active.is_(True),
-            )
-            .filter(
-                (ShareLink.token_version == ShareLink.LEGACY_TOKEN_VERSION)
-                | (self._get_resource_owner_id(resource) == user_id)
-            )
-            .order_by(ShareLink.token_version.desc(), ShareLink.id.desc())
-            .first()
-        )
-
-        if not share_link:
-            return None
-
-        return self._share_link_to_response(share_link)
-
-    def delete_share_link(self, db: Session, resource_id: int, user_id: int) -> bool:
-        """Deactivate share link for a resource."""
-        # Validate resource and ownership
-        resource = self._get_resource(db, resource_id, user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        if owner_id != user_id:
-            raise HTTPException(
-                status_code=403, detail="Only resource owner can delete share link"
-            )
-
-        # Note: Database may store resource_type in different formats
-        share_links = (
-            db.query(ShareLink)
-            .filter(
-                ShareLink.resource_type.in_(self._revocable_resource_type_variants),
-                ShareLink.resource_id == resource_id,
-                ShareLink.is_active.is_(True),
-            )
-            .all()
-        )
-
-        if not share_links:
-            raise HTTPException(status_code=404, detail="Share link not found")
-
-        for share_link in share_links:
-            share_link.is_active = False
-            share_link.updated_at = datetime.utcnow()
-        db.commit()
-
-        return True
-
-    def _share_link_to_response(self, share_link: ShareLink) -> ShareLinkResponse:
-        """Convert ShareLink model to response schema."""
-        # Get default_role from the model
-        default_role = getattr(share_link, "default_role", None)
-        if not default_role:
-            default_role = ResourceRole.Reporter.value
-
-        return ShareLinkResponse(
-            id=share_link.id,
-            resource_type=share_link.resource_type,
-            resource_id=share_link.resource_id,
-            share_url=self._generate_share_url(share_link),
-            share_token=share_link.share_token,
-            require_approval=share_link.require_approval,
-            default_role=default_role,
-            expires_at=share_link.expires_at,
-            is_active=share_link.is_active,
-            created_by_user_id=share_link.created_by_user_id,
-            created_at=share_link.created_at,
-            updated_at=share_link.updated_at,
-        )
-
-    # =========================================================================
-    # Public Info (for share link preview)
-    # =========================================================================
-
     def _require_link_access(
         self, db: Session, link: ShareLink, viewer_id: Optional[int]
     ) -> None:
@@ -445,212 +224,6 @@ class UnifiedShareService(ABC):
             viewer_id,
             lambda uid: self._get_resource(db, link.resource_id, uid),
         )
-
-    def get_share_info(
-        self, db: Session, share_token: str, viewer_id: Optional[int] = None
-    ) -> ShareInfoResponse:
-        """Read opaque shares anonymously; legacy locators require resource access."""
-        share_link = self._find_share_link(db, share_token)
-        if not share_link:
-            raise HTTPException(status_code=400, detail="Invalid share token")
-
-        resource_id = share_link.resource_id
-        owner_id = share_link.created_by_user_id
-
-        # Validate resource type matches
-        if share_link.resource_type not in self._resource_type_variants:
-            raise HTTPException(status_code=400, detail="Invalid resource type")
-
-        self._require_link_access(db, share_link, viewer_id)
-        is_expired = share_link.is_expired
-
-        # Get resource (without user validation)
-        resource = self._get_resource(db, resource_id, owner_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        # Get owner info
-        owner = (
-            db.query(User).filter(User.id == owner_id, User.is_active.is_(True)).first()
-        )
-        owner_name = owner.user_name if owner else f"User_{owner_id}"
-
-        # Get default_role from the model
-        default_role = getattr(share_link, "default_role", None)
-        if not default_role:
-            default_role = ResourceRole.Reporter.value
-
-        return ShareInfoResponse(
-            resource_type=self.resource_type.value,
-            resource_id=resource_id,
-            resource_name=self._get_resource_name(resource),
-            owner_user_id=owner_id,
-            owner_user_name=owner_name,
-            require_approval=share_link.require_approval,
-            default_role=default_role,
-            is_expired=is_expired,
-        )
-
-    # =========================================================================
-    # Join Operations
-    # =========================================================================
-
-    def join_by_link(
-        self,
-        db: Session,
-        share_token: str,
-        user_id: int,
-        requested_role: Optional[SchemaMemberRole] = None,
-    ) -> JoinByLinkResponse:
-        """Handle join request via share link."""
-        share_link = self._find_share_link(db, share_token)
-        if not share_link:
-            raise HTTPException(status_code=400, detail="Invalid share token")
-
-        resource_id = share_link.resource_id
-        owner_id = share_link.created_by_user_id
-
-        # Validate resource type
-        if share_link.resource_type not in self._resource_type_variants:
-            raise HTTPException(status_code=400, detail="Invalid resource type")
-
-        self._require_link_access(db, share_link, user_id)
-        resource_type_variants = self._resource_type_variants
-        if share_link.is_expired:
-            raise HTTPException(status_code=400, detail="Share link has expired")
-
-        # Cannot join own resource
-        # Cannot join own resource
-        if owner_id == user_id:
-            raise HTTPException(status_code=400, detail="Cannot join your own resource")
-
-        # Get resource
-        resource = self._get_resource(db, resource_id, owner_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        # Check for existing member record
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        # We need to check both formats to handle legacy data and prevent duplicate records
-        existing_member = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.entity_type == "user",
-                ResourceMember.entity_id == str(user_id),
-            )
-            .first()
-        )
-
-        if existing_member:
-            # Note: Database may store status in different formats (e.g., "APPROVED" vs "approved")
-            if existing_member.status.lower() == MemberStatus.APPROVED.value.lower():
-                raise HTTPException(
-                    status_code=400, detail="Already have access to this resource"
-                )
-            elif existing_member.status.lower() == MemberStatus.PENDING.value.lower():
-                raise HTTPException(
-                    status_code=400, detail="Request already pending approval"
-                )
-            # If rejected, allow re-request by updating the record
-            is_pending = share_link.require_approval
-            existing_member.status = (
-                MemberStatus.PENDING.value
-                if is_pending
-                else MemberStatus.APPROVED.value
-            )
-            # Determine role from share link default_role or requested_role
-            default_role = getattr(share_link, "default_role", None)
-            if not default_role:
-                default_role = ResourceRole.Reporter.value
-
-            # Use requested role if provided and approval is required, otherwise use default
-            role = (
-                requested_role.value if is_pending and requested_role else default_role
-            )
-
-            # Security guard: Never grant Owner role via share link join
-            if role == ResourceRole.Owner.value:
-                role = ResourceRole.Reporter.value
-
-            existing_member.set_role(role)
-            existing_member.share_link_id = share_link.id
-            existing_member.requested_at = datetime.utcnow()
-            # For PENDING status, use 0 as placeholder; for APPROVED, use owner_id
-            existing_member.reviewed_by_user_id = 0 if is_pending else owner_id
-            existing_member.reviewed_at = datetime.utcnow()
-            existing_member.updated_at = datetime.utcnow()
-
-            member = existing_member
-        else:
-            # Determine initial status
-            is_pending = share_link.require_approval
-            initial_status = (
-                MemberStatus.PENDING.value
-                if is_pending
-                else MemberStatus.APPROVED.value
-            )
-
-            # Determine role from share link default_role or requested_role
-            default_role = getattr(share_link, "default_role", None)
-            if not default_role:
-                default_role = ResourceRole.Reporter.value
-
-            # Use requested role if provided and approval is required, otherwise use default
-            role = (
-                requested_role.value if is_pending and requested_role else default_role
-            )
-
-            # Security guard: Never grant Owner role via share link join
-            if role == ResourceRole.Owner.value:
-                role = ResourceRole.Reporter.value
-
-            # Create member record
-            # For PENDING status, use 0 as placeholder for reviewed_by_user_id
-            # For APPROVED (auto-approved), use owner_id
-            member = ResourceMember.create(
-                resource_type=self.resource_type.value,
-                resource_id=resource_id,
-                entity_type="user",
-                entity_id=str(user_id),
-                role=role,
-                status=initial_status,
-                invited_by_user_id=0,  # Via link
-                share_link_id=share_link.id,
-                reviewed_by_user_id=0 if is_pending else owner_id,
-                reviewed_at=datetime.utcnow(),
-            )
-
-            db.add(member)
-
-        db.commit()
-        db.refresh(member)
-
-        # If auto-approved, call the approval hook
-        copied_resource_id = None
-        if member.status == MemberStatus.APPROVED.value:
-            copied_resource_id = self._on_member_approved(db, member, resource)
-            if copied_resource_id:
-                member.copied_resource_id = copied_resource_id
-                db.commit()
-
-        return JoinByLinkResponse(
-            message=(
-                "Request submitted for approval"
-                if member.status == MemberStatus.PENDING.value
-                else "Successfully joined"
-            ),
-            status=SchemaMemberStatus(member.status),
-            member_id=member.id,
-            resource_type=self.resource_type.value,
-            resource_id=resource_id,
-            copied_resource_id=copied_resource_id,
-        )
-
-    # =========================================================================
-    # Member Operations
-    # =========================================================================
 
     def get_members(
         self, db: Session, resource_id: int, user_id: int
@@ -690,27 +263,23 @@ class UnifiedShareService(ABC):
             if not existing or member.status == MemberStatus.APPROVED.value:
                 member_by_key[key] = member
 
-        members = list(member_by_key.values())
+        responses = self._member_responses(db, list(member_by_key.values()))
+        return MemberListResponse(members=responses, total=len(responses))
 
-        # LOGGING: Log query parameters and results to verify resource_type matching
-        logger.info(
-            f"[get_members] Query params: resource_type_variants={resource_type_variants}, "
-            f"resource_id={resource_id}, status={MemberStatus.APPROVED.value}"
-        )
-        logger.info(
-            f"[get_members] Found {len(all_members)} raw members, {len(members)} after deduplication"
-        )
-        for member in members:
-            logger.info(
-                f"[get_members] Member detail: id={member.id}, resource_type={member.resource_type}, "
-                f"resource_id={member.resource_id}, user_id={member.user_id}"
-            )
-
-        # Batch-preload namespace display names for entity-type members
+    def _member_responses(
+        self,
+        db: Session,
+        members: list[ResourceMember],
+        names: _DisplayNames | None = None,
+    ) -> list[ResourceMemberResponse]:
+        if not members:
+            return []
         namespace_ids = set()
         # Collect external entity IDs by type for batch resolution
         external_entity_ids: dict[str, set[str]] = {}
         for m in members:
+            if m.entity_display_name:
+                continue
             if m.entity_type and m.entity_type != "user" and m.entity_id:
                 if m.entity_type == "namespace":
                     try:
@@ -731,16 +300,9 @@ class UnifiedShareService(ABC):
             )
             namespace_map = {ns.id: (ns.display_name or ns.name) for ns in namespaces}
 
-        # Batch resolve external entity display names
-        external_display_names: dict[str, dict[str, str]] = {}
-        if external_entity_ids:
-            for entity_type, entity_ids in external_entity_ids.items():
-                resolver = get_entity_resolver(entity_type)
-                if not resolver:
-                    continue
-                external_display_names[entity_type] = resolver.batch_get_display_names(
-                    db, list(entity_ids)
-                )
+        if names is None:
+            names = {}
+        _load_display_names(db, external_entity_ids, names)
 
         # Populate user names
         user_ids = set()
@@ -754,18 +316,16 @@ class UnifiedShareService(ABC):
         users = db.query(User).filter(User.id.in_(user_ids)).all()
         user_map = {u.id: u for u in users}
 
-        member_responses = [
+        return [
             self._member_to_response(
                 m,
                 user_map,
                 db=db,
                 namespace_map=namespace_map,
-                external_display_names=external_display_names,
+                external_display_names=names,
             )
             for m in members
         ]
-
-        return MemberListResponse(members=member_responses, total=len(member_responses))
 
     def add_member(
         self,
@@ -773,24 +333,15 @@ class UnifiedShareService(ABC):
         resource_id: int,
         current_user_id: int,
         target_user_id: int,
-        role: SchemaMemberRole,
+        role: BaseRole,
         entity_type: Optional[str] = None,
         entity_id: Optional[str] = None,
         entity_display_name: Optional[str] = None,
     ) -> ResourceMemberResponse:
         """Directly add a member to a resource."""
-        # Validate resource and ownership/manage permission
-        resource = self._get_resource(db, resource_id, current_user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        has_manage = self.check_permission(
-            db, resource_id, current_user_id, SchemaMemberRole.Maintainer
+        self._require_manager(
+            db, resource_id, current_user_id, "No permission to add members"
         )
-
-        if owner_id != current_user_id and not has_manage:
-            raise HTTPException(status_code=403, detail="No permission to add members")
 
         # Cannot add self
         if target_user_id == current_user_id and not entity_type:
@@ -800,33 +351,10 @@ class UnifiedShareService(ABC):
         eff_entity_type = entity_type if entity_type else "user"
         eff_entity_id = entity_id if entity_id else str(target_user_id)
 
-        # Validate entity_type if non-user and non-built-in
-        # Built-in types: 'user' (default) and 'namespace' (handled natively)
-        if eff_entity_type not in ("user", "namespace") and not get_entity_resolver(
-            eff_entity_type
-        ):
-            raise HTTPException(
-                status_code=400, detail=f"Unknown entity type: {eff_entity_type}"
-            )
-
-        # Suppress display-name snapshots for reliably resolvable entity types.
-        # User and namespace names can always be resolved from local DB tables;
-        # only external/unreliable types (registered via register_entity_resolver)
-        # need snapshots.
-        needs_snapshot = True
-        if eff_entity_type == "user":
-            needs_snapshot = False
-        else:
-            resolver = get_entity_resolver(eff_entity_type)
-            if resolver and not resolver.requires_display_name_snapshot:
-                needs_snapshot = False
-        if not needs_snapshot:
-            entity_display_name = None
-        elif not entity_display_name:
-            # Auto-fill snapshot for external types that require it
-            resolver = get_entity_resolver(eff_entity_type)
-            if resolver:
-                entity_display_name = resolver.get_display_name(db, eff_entity_id)
+        grant = _MemberGrant(eff_entity_type, eff_entity_id, role, entity_display_name)
+        grants, failed, names = self._resolve_grants(db, [grant])
+        if failed:
+            raise HTTPException(status_code=400, detail=failed[0].error)
 
         # Check target user exists (only for user-type members)
         if eff_entity_type == "user":
@@ -837,24 +365,10 @@ class UnifiedShareService(ABC):
             )
             if not target_user:
                 raise HTTPException(status_code=404, detail="Target user not found")
-        else:
-            target_user = None
-
-        # LOGGING: Log user information to verify email is available in User model
-        if target_user:
-            logger.info(
-                f"[add_member] Target user found: user_id={target_user_id}, "
-                f"user_name={target_user.user_name}"
-            )
-
-        # Check for existing member by entity
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        resource_type_variants = self._resource_type_variants
-
         existing = (
             db.query(ResourceMember)
             .filter(
-                ResourceMember.resource_type.in_(resource_type_variants),
+                ResourceMember.resource_type.in_(self._resource_type_variants),
                 ResourceMember.resource_id == resource_id,
                 ResourceMember.entity_type == eff_entity_type,
                 ResourceMember.entity_id == eff_entity_id,
@@ -862,123 +376,99 @@ class UnifiedShareService(ABC):
             .first()
         )
 
-        if existing:
-            # Note: Database may store status in different formats (e.g., "APPROVED" vs "approved")
-            if existing.status.lower() == MemberStatus.APPROVED.value.lower():
-                raise HTTPException(status_code=400, detail="User already has access")
+        if existing and existing.status.lower() == MemberStatus.APPROVED.value:
+            raise HTTPException(status_code=400, detail="User already has access")
 
-            # Ensure share_link_id is set (required by database)
-            if not existing.share_link_id:
-                # Note: Database may store resource_type in different formats
-                resource_type_variants = self._resource_type_variants
-
-                share_link = (
-                    db.query(ShareLink)
-                    .filter(
-                        ShareLink.resource_type.in_(resource_type_variants),
-                        ShareLink.resource_id == resource_id,
-                        ShareLink.is_active.is_(True),
-                    )
-                    .first()
-                )
-                if not share_link:
-                    share_token = self._generate_share_token(
-                        current_user_id, resource_id
-                    )
-                    token_hash = self._hash_share_token(share_token)
-                    share_link = ShareLink(
-                        resource_type=self.resource_type.value,
-                        resource_id=resource_id,
-                        share_token=share_token,
-                        token_hash=token_hash,
-                        require_approval=True,
-                        default_role=ResourceRole.Reporter.value,
-                        expires_at=datetime.utcnow() + timedelta(days=365 * 100),
-                        created_by_user_id=current_user_id,
-                        is_active=True,
-                    )
-                    db.add(share_link)
-                    db.flush()
-                existing.share_link_id = share_link.id
-
-            # Update existing record
-            existing.set_role(role.value)
-            existing.status = MemberStatus.APPROVED.value
-            existing.invited_by_user_id = current_user_id
-            existing.reviewed_by_user_id = current_user_id
-            existing.reviewed_at = datetime.utcnow()
-            existing.updated_at = datetime.utcnow()
-            if entity_display_name is not None:
-                existing.entity_display_name = entity_display_name
-            member = existing
-        else:
-            # Get or create a share link for direct member addition
-            # This is needed because share_link_id may be required in the database
-            # Note: Database may store resource_type in different formats
-            resource_type_variants = self._resource_type_variants
-
-            share_link = (
-                db.query(ShareLink)
-                .filter(
-                    ShareLink.resource_type.in_(resource_type_variants),
-                    ShareLink.resource_id == resource_id,
-                    ShareLink.is_active.is_(True),
-                )
-                .first()
-            )
-
-            # If no share link exists, create one for tracking purposes
-            if not share_link:
-                share_token = self._generate_share_token(current_user_id, resource_id)
-                token_hash = self._hash_share_token(share_token)
-                share_link = ShareLink(
-                    resource_type=self.resource_type.value,
-                    resource_id=resource_id,
-                    share_token=share_token,
-                    token_hash=token_hash,
-                    require_approval=True,
-                    default_role=ResourceRole.Reporter.value,
-                    expires_at=datetime.utcnow() + timedelta(days=365 * 100),
-                    created_by_user_id=current_user_id,
-                    is_active=True,
-                )
-                db.add(share_link)
-                db.flush()  # Get the share_link.id
-
-            # Create new member with approved status
-            member = ResourceMember.create(
-                resource_type=self.resource_type.value,
-                resource_id=resource_id,
-                entity_type=eff_entity_type,
-                entity_id=eff_entity_id,
-                role=role.value,
-                status=MemberStatus.APPROVED.value,
-                invited_by_user_id=current_user_id,
-                share_link_id=share_link.id,
-                reviewed_by_user_id=current_user_id,
-                reviewed_at=datetime.utcnow(),
-                entity_display_name=entity_display_name,
-            )
-            db.add(member)
-
+        link_id = existing.share_link_id if existing else None
+        member = self._grant_member(
+            db,
+            existing,
+            resource_id=resource_id,
+            current_user_id=current_user_id,
+            link_id=link_id or self._member_link(db, resource_id, current_user_id).id,
+            grant=grants[0],
+        )
         db.commit()
         db.refresh(member)
+        return self._member_responses(db, [member], names)[0]
 
-        # Call approval hook
-        copied_resource_id = self._on_member_approved(db, member, resource)
-        if copied_resource_id:
-            member.copied_resource_id = copied_resource_id
-            db.commit()
+    @staticmethod
+    def _resolve_grants(
+        db: Session,
+        grants: list[_MemberGrant],
+    ) -> tuple[list[_MemberGrant], list[FailedMemberResponse], _DisplayNames]:
+        """Validate each entity type and resolve missing snapshots in batches."""
+        accepted = []
+        failed = []
+        missing: dict[str, set[str]] = {}
+        for grant in grants:
+            kind = grant.entity_type
+            if kind == "user":
+                accepted.append(grant._replace(display_name=None))
+                continue
+            resolver = get_entity_resolver(kind)
+            if not resolver and kind != "namespace":
+                failed.append(grant.failure(f"Unknown entity type: {kind}"))
+                continue
+            if resolver and not resolver.requires_display_name_snapshot:
+                grant = grant._replace(display_name=None)
+            elif resolver and not grant.display_name:
+                missing.setdefault(kind, set()).add(grant.entity_id)
+            accepted.append(grant)
 
-        # Get user names for response
-        users = (
-            db.query(User).filter(User.id.in_([target_user_id, current_user_id])).all()
+        names: _DisplayNames = {}
+        _load_display_names(db, missing, names)
+        resolved = [
+            (
+                grant._replace(display_name=names[grant.key])
+                if not grant.display_name and grant.key in names
+                else grant
+            )
+            for grant in accepted
+        ]
+        return resolved, failed, names
+
+    def _existing_members(
+        self, db: Session, resource_id: int, grants: list[_MemberGrant]
+    ) -> dict[tuple[str, str], ResourceMember]:
+        keys = {grant.key for grant in grants}
+        if not keys:
+            return {}
+        members = (
+            db.query(ResourceMember)
+            .filter(
+                ResourceMember.resource_type.in_(self._resource_type_variants),
+                ResourceMember.resource_id == resource_id,
+                tuple_(ResourceMember.entity_type, ResourceMember.entity_id).in_(keys),
+            )
+            .all()
         )
-        # LOGGING: Verify user_map contains email field
-        user_map = {u.id: u for u in users}
-        logger.info(f"[add_member] User map created with {len(user_map)} users")
+        return {(member.entity_type, member.entity_id): member for member in members}
 
-        return self._member_to_response(member, user_map, db=db)
+    @staticmethod
+    def _batch_grants(
+        db: Session,
+        members: list[MemberInput],
+    ) -> tuple[list[_MemberGrant], set[int]]:
+        # Responses list users first and preserve request order within each group.
+        users, entities = [], []
+        user_ids = set()
+        for user_id, role, kind, entity_id, name in members:
+            if kind and kind != "user":
+                entities.append(
+                    _MemberGrant(kind, entity_id or str(user_id), role, name)
+                )
+            else:
+                users.append(_MemberGrant("user", str(user_id), role))
+                user_ids.add(user_id)
+        if not user_ids:
+            return entities, set()
+        active = (
+            db.query(User.id)
+            .filter(User.id.in_(user_ids), User.is_active.is_(True))
+            .all()
+        )
+        return users + entities, {user_id for user_id, in active}
 
     @trace_sync(
         span_name="share.batch_add_members",
@@ -994,392 +484,55 @@ class UnifiedShareService(ABC):
         db: Session,
         resource_id: int,
         current_user_id: int,
-        members_data: List[
-            Tuple[int, SchemaMemberRole, Optional[str], Optional[str], Optional[str]]
-        ],
+        members_data: list[MemberInput],
     ) -> BatchResourceMemberResponse:
-        """Batch add multiple members to a resource in a single transaction.
-
-        Args:
-            db: Database session
-            resource_id: Resource ID
-            current_user_id: Current user performing the action
-            members_data: List of (target_user_id, role, entity_type, entity_id, entity_display_name) tuples.
-                For user-type members: (target_user_id, role, None, None, None)
-                For entity-type members: (0, role, entity_type, entity_id, entity_display_name)
-        """
-        # Validate resource and ownership/manage permission once
-        resource = self._get_resource(db, resource_id, current_user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        has_manage = self.check_permission(
-            db, resource_id, current_user_id, SchemaMemberRole.Maintainer
+        """Validate and grant user and entity memberships in one transaction."""
+        self._require_manager(
+            db, resource_id, current_user_id, "No permission to add members"
         )
-        if owner_id != current_user_id and not has_manage:
-            raise HTTPException(status_code=403, detail="No permission to add members")
-
-        # Get or create share link once for all members
-        resource_type_variants = self._resource_type_variants
-
-        share_link = (
-            db.query(ShareLink)
-            .filter(
-                ShareLink.resource_type.in_(resource_type_variants),
-                ShareLink.resource_id == resource_id,
-                ShareLink.is_active.is_(True),
-            )
-            .first()
-        )
-        if not share_link:
-            share_token = self._generate_share_token(current_user_id, resource_id)
-            token_hash = self._hash_share_token(share_token)
-            share_link = ShareLink(
-                resource_type=self.resource_type.value,
-                resource_id=resource_id,
-                share_token=share_token,
-                token_hash=token_hash,
-                require_approval=True,
-                default_role=ResourceRole.Reporter.value,
-                expires_at=datetime.utcnow() + timedelta(days=365 * 100),
-                created_by_user_id=current_user_id,
-                is_active=True,
-            )
-            db.add(share_link)
-            db.flush()
-
-        succeeded: List[ResourceMember] = []
-        failed: List[FailedMemberResponse] = []
-
-        # Separate user-type and entity-type members
-        user_member_entries: List[Tuple[int, SchemaMemberRole]] = []
-        entity_member_entries: List[
-            Tuple[str, str, SchemaMemberRole, Optional[str]]
-        ] = []
-        for entry in members_data:
-            target_user_id, role, entity_type, entity_id, entity_display_name = entry
-            if entity_type and entity_type != "user":
-                eff_entity_type = entity_type
-                eff_entity_id = entity_id if entity_id else str(target_user_id)
-                # Validate entity_type if non-user and non-built-in
-                resolver = get_entity_resolver(eff_entity_type)
-                if eff_entity_type not in ("user", "namespace") and not resolver:
-                    failed.append(
-                        FailedMemberResponse(
-                            user_id=0,
-                            entity_type=eff_entity_type,
-                            entity_id=eff_entity_id,
-                            error=f"Unknown entity type: {eff_entity_type}",
-                        )
-                    )
-                    continue
-                # Suppress snapshots for reliably resolvable entity types
-                needs_snapshot = True
-                if resolver and not resolver.requires_display_name_snapshot:
-                    needs_snapshot = False
-                if not needs_snapshot:
-                    entity_display_name = None
-                elif not entity_display_name:
-                    # Auto-fill snapshot for external types that require it
-                    if resolver:
-                        entity_display_name = resolver.get_display_name(
-                            db, eff_entity_id
-                        )
-                entity_member_entries.append(
-                    (eff_entity_type, eff_entity_id, role, entity_display_name)
-                )
+        share_link = self._member_link(db, resource_id, current_user_id)
+        targets, active_users = self._batch_grants(db, members_data)
+        grants, failed, names = self._resolve_grants(db, targets)
+        existing = self._existing_members(db, resource_id, grants)
+        processed = set()
+        succeeded = []
+        for grant in grants:
+            is_user = grant.entity_type == "user"
+            member = existing.get(grant.key)
+            if is_user and int(grant.entity_id) == current_user_id:
+                failed.append(grant.failure("Cannot add yourself"))
+            elif grant.key in processed:
+                failed.append(grant.failure("Duplicate entry in request"))
+            elif is_user and int(grant.entity_id) not in active_users:
+                failed.append(grant.failure("User not found or inactive"))
+            elif member and member.status.lower() == MemberStatus.APPROVED.value:
+                subject = "User" if is_user else "Entity"
+                failed.append(grant.failure(f"{subject} already has access"))
             else:
-                user_member_entries.append((target_user_id, role))
-
-        # Batch-query all target users for user-type members
-        target_user_ids = [uid for uid, _ in user_member_entries]
-        target_users = (
-            (
-                db.query(User)
-                .filter(User.id.in_(target_user_ids), User.is_active.is_(True))
-                .all()
-            )
-            if target_user_ids
-            else []
-        )
-        valid_user_map = {u.id: u for u in target_users}
-
-        # Query existing user-type members
-        user_existing_members = (
-            (
-                db.query(ResourceMember)
-                .filter(
-                    ResourceMember.resource_type.in_(resource_type_variants),
-                    ResourceMember.resource_id == resource_id,
-                    ResourceMember.entity_type == "user",
-                    ResourceMember.entity_id.in_([str(uid) for uid in target_user_ids]),
-                )
-                .all()
-            )
-            if target_user_ids
-            else []
-        )
-        user_existing_map = {m.user_id: m for m in user_existing_members}
-
-        # Query existing entity-type members
-        entity_keys = [(et, eid) for et, eid, _, _ in entity_member_entries]
-        entity_existing_members = []
-        if entity_keys:
-            from sqlalchemy import and_, or_
-
-            entity_filters = [
-                and_(
-                    ResourceMember.entity_type == et,
-                    ResourceMember.entity_id == eid,
-                )
-                for et, eid in entity_keys
-            ]
-            entity_existing_members = (
-                db.query(ResourceMember)
-                .filter(
-                    ResourceMember.resource_type.in_(resource_type_variants),
-                    ResourceMember.resource_id == resource_id,
-                    or_(*entity_filters),
-                )
-                .all()
-            )
-        entity_existing_map = {
-            (m.entity_type, m.entity_id): m for m in entity_existing_members
-        }
-
-        # Track processed entity keys to guard against duplicates within members_data
-        processed_user_ids: set = set()
-        processed_entity_keys: set = set()
-
-        # Process user-type members
-        for target_user_id, role in user_member_entries:
-            # Skip self-add
-            if target_user_id == current_user_id:
-                failed.append(
-                    FailedMemberResponse(
-                        user_id=target_user_id, error="Cannot add yourself"
+                succeeded.append(
+                    self._grant_member(
+                        db,
+                        member,
+                        resource_id=resource_id,
+                        current_user_id=current_user_id,
+                        link_id=share_link.id,
+                        grant=grant,
                     )
                 )
-                continue
+                processed.add(grant.key)
 
-            # Skip duplicate entries within the same batch request
-            if target_user_id in processed_user_ids:
-                failed.append(
-                    FailedMemberResponse(
-                        user_id=target_user_id,
-                        error="Duplicate entry in request",
-                    )
-                )
-                continue
-
-            # Check user exists
-            if target_user_id not in valid_user_map:
-                failed.append(
-                    FailedMemberResponse(
-                        user_id=target_user_id, error="User not found or inactive"
-                    )
-                )
-                continue
-
-            existing = user_existing_map.get(target_user_id)
-            if existing:
-                if existing.status.lower() == MemberStatus.APPROVED.value.lower():
-                    failed.append(
-                        FailedMemberResponse(
-                            user_id=target_user_id,
-                            error="User already has access",
-                        )
-                    )
-                    continue
-
-                # Update existing pending/rejected record
-                if not existing.share_link_id:
-                    existing.share_link_id = share_link.id
-                existing.set_role(role.value)
-                existing.status = MemberStatus.APPROVED.value
-                existing.invited_by_user_id = current_user_id
-                existing.reviewed_by_user_id = current_user_id
-                existing.reviewed_at = datetime.utcnow()
-                existing.updated_at = datetime.utcnow()
-                succeeded.append(existing)
-                processed_user_ids.add(target_user_id)
-            else:
-                # Create new member
-                member = ResourceMember.create(
-                    resource_type=self.resource_type.value,
-                    resource_id=resource_id,
-                    entity_type="user",
-                    entity_id=str(target_user_id),
-                    role=role.value,
-                    status=MemberStatus.APPROVED.value,
-                    invited_by_user_id=current_user_id,
-                    share_link_id=share_link.id,
-                    reviewed_by_user_id=current_user_id,
-                    reviewed_at=datetime.utcnow(),
-                )
-                db.add(member)
-                succeeded.append(member)
-                user_existing_map[target_user_id] = member
-                processed_user_ids.add(target_user_id)
-
-        # Process entity-type members
-        for (
-            entity_type_str,
-            entity_id_str,
-            role,
-            entity_display_name,
-        ) in entity_member_entries:
-            entity_key = (entity_type_str, entity_id_str)
-
-            # Skip duplicate entries within the same batch request
-            if entity_key in processed_entity_keys:
-                failed.append(
-                    FailedMemberResponse(
-                        user_id=0,
-                        entity_type=entity_type_str,
-                        entity_id=entity_id_str,
-                        error="Duplicate entry in request",
-                    )
-                )
-                continue
-
-            existing = entity_existing_map.get(entity_key)
-            if existing:
-                if existing.status.lower() == MemberStatus.APPROVED.value.lower():
-                    failed.append(
-                        FailedMemberResponse(
-                            user_id=0,
-                            entity_type=entity_type_str,
-                            entity_id=entity_id_str,
-                            error="Entity already has access",
-                        )
-                    )
-                    continue
-
-                # Update existing pending/rejected record
-                if not existing.share_link_id:
-                    existing.share_link_id = share_link.id
-                existing.set_role(role.value)
-                existing.status = MemberStatus.APPROVED.value
-                existing.invited_by_user_id = current_user_id
-                existing.reviewed_by_user_id = current_user_id
-                existing.reviewed_at = datetime.utcnow()
-                existing.updated_at = datetime.utcnow()
-                if entity_display_name is not None:
-                    existing.entity_display_name = entity_display_name
-                succeeded.append(existing)
-                processed_entity_keys.add(entity_key)
-            else:
-                # Create new entity member
-                member = ResourceMember.create(
-                    resource_type=self.resource_type.value,
-                    resource_id=resource_id,
-                    entity_type=entity_type_str,
-                    entity_id=entity_id_str,
-                    role=role.value,
-                    status=MemberStatus.APPROVED.value,
-                    invited_by_user_id=current_user_id,
-                    share_link_id=share_link.id,
-                    reviewed_by_user_id=current_user_id,
-                    reviewed_at=datetime.utcnow(),
-                    entity_display_name=entity_display_name,
-                )
-                db.add(member)
-                succeeded.append(member)
-                entity_existing_map[entity_key] = member
-                processed_entity_keys.add(entity_key)
-
+        db.flush()
+        member_ids = [member.id for member in succeeded]
         db.commit()
-
-        # Refresh all succeeded members, then call approval hooks and collect
-        # copied_resource_id values in-memory before a single final commit.
-        for member in succeeded:
-            db.refresh(member)
-
-        for member in succeeded:
-            try:
-                copied_resource_id = self._on_member_approved(db, member, resource)
-                if copied_resource_id:
-                    member.copied_resource_id = copied_resource_id
-            except Exception as exc:
-                logger.error(
-                    "Approval hook failed for member %s: %s",
-                    member.user_id,
-                    exc,
-                )
-
-        # Persist all copied_resource_id updates in one commit
-        db.commit()
-
-        # Build user map for responses (only for user-type members)
-        all_user_ids = set(target_user_ids) | {current_user_id}
-        all_users = db.query(User).filter(User.id.in_(all_user_ids)).all()
-        user_map = {u.id: u for u in all_users}
-
+        if member_ids:
+            # Rehydrate the identity map in one query, preserving input order.
+            db.query(ResourceMember).filter(
+                ResourceMember.id.in_(member_ids)
+            ).populate_existing().all()
         return BatchResourceMemberResponse(
-            succeeded=[self._member_to_response(m, user_map, db=db) for m in succeeded],
+            succeeded=self._member_responses(db, succeeded, names),
             failed=failed,
         )
-
-    def update_member(
-        self,
-        db: Session,
-        resource_id: int,
-        member_id: int,
-        current_user_id: int,
-        role: SchemaMemberRole,
-    ) -> ResourceMemberResponse:
-        """Update a member's role."""
-        # Validate resource and ownership/manage permission
-        resource = self._get_resource(db, resource_id, current_user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        has_manage = self.check_permission(
-            db, resource_id, current_user_id, SchemaMemberRole.Maintainer
-        )
-
-        if owner_id != current_user_id and not has_manage:
-            raise HTTPException(
-                status_code=403, detail="No permission to update members"
-            )
-
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        resource_type_variants = self._resource_type_variants
-
-        # Find member
-        member = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.id == member_id,
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-            )
-            .first()
-        )
-
-        if not member:
-            raise HTTPException(status_code=404, detail="Member not found")
-
-        # Update role
-        member.set_role(role.value)
-        member.updated_at = datetime.utcnow()
-        db.commit()
-        db.refresh(member)
-
-        # Get user names
-        user_ids = {member.user_id}
-        if member.invited_by_user_id:
-            user_ids.add(member.invited_by_user_id)
-        if member.reviewed_by_user_id:
-            user_ids.add(member.reviewed_by_user_id)
-
-        users = db.query(User).filter(User.id.in_(user_ids)).all()
-        user_map = {u.id: u for u in users}
-
-        return self._member_to_response(member, user_map, db=db)
 
     def remove_member(
         self,
@@ -1389,20 +542,9 @@ class UnifiedShareService(ABC):
         current_user_id: int,
     ) -> bool:
         """Remove a member from a resource."""
-        # Validate resource and ownership/manage permission
-        resource = self._get_resource(db, resource_id, current_user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        has_manage = self.check_permission(
-            db, resource_id, current_user_id, SchemaMemberRole.Maintainer
+        owner_id = self._require_manager(
+            db, resource_id, current_user_id, "No permission to remove members"
         )
-
-        if owner_id != current_user_id and not has_manage:
-            raise HTTPException(
-                status_code=403, detail="No permission to remove members"
-            )
 
         # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
         resource_type_variants = self._resource_type_variants
@@ -1484,7 +626,7 @@ class UnifiedShareService(ABC):
         )
         if direct_member and has_permission(
             direct_member.get_effective_role(),
-            SchemaMemberRole.Maintainer.value,
+            BaseRole.Maintainer.value,
         ):
             return False
 
@@ -1525,7 +667,7 @@ class UnifiedShareService(ABC):
             role_by_eid = {eid: role for eid, role in entries}
             for eid in matched:
                 role = role_by_eid.get(eid)
-                if role and has_permission(role, SchemaMemberRole.Maintainer.value):
+                if role and has_permission(role, BaseRole.Maintainer.value):
                     return False
 
         return True
@@ -1555,7 +697,7 @@ class UnifiedShareService(ABC):
         entity_type: str,
         entity_id: str,
         namespace_map: Optional[dict[int, str]] = None,
-        external_display_names: Optional[dict[str, dict[str, str]]] = None,
+        external_display_names: _DisplayNames | None = None,
     ) -> Optional[str]:
         """
         Resolve display name for entity-type members.
@@ -1569,8 +711,7 @@ class UnifiedShareService(ABC):
             entity_type: Entity type (e.g., 'namespace')
             entity_id: Entity identifier
             namespace_map: Optional preloaded dict of namespace_id -> display_name
-            external_display_names: Optional preloaded dict of
-                entity_type -> {entity_id -> display_name}
+            external_display_names: Display names keyed by entity type and ID.
 
         Returns:
             Display name string or None if not resolvable
@@ -1588,9 +729,7 @@ class UnifiedShareService(ABC):
             return None
 
         if external_display_names is not None:
-            cached = external_display_names.get(entity_type, {}).get(entity_id)
-            if cached:
-                return cached
+            return external_display_names.get((entity_type, entity_id))
 
         # Try external resolvers for display name
         resolver = get_entity_resolver(entity_type)
@@ -1607,7 +746,7 @@ class UnifiedShareService(ABC):
         user_map: Dict[int, User],
         db: Session = None,
         namespace_map: Optional[dict[int, str]] = None,
-        external_display_names: Optional[dict[str, dict[str, str]]] = None,
+        external_display_names: _DisplayNames | None = None,
     ) -> ResourceMemberResponse:
         """Convert ResourceMember model to response schema."""
         is_entity_member = bool(
@@ -1684,20 +823,9 @@ class UnifiedShareService(ABC):
         self, db: Session, resource_id: int, user_id: int
     ) -> PendingRequestListResponse:
         """Get pending approval requests for a resource."""
-        # Validate resource and ownership/manage permission
-        resource = self._get_resource(db, resource_id, user_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        has_manage = self.check_permission(
-            db, resource_id, user_id, SchemaMemberRole.Maintainer
+        self._require_manager(
+            db, resource_id, user_id, "No permission to view pending requests"
         )
-
-        if owner_id != user_id and not has_manage:
-            raise HTTPException(
-                status_code=403, detail="No permission to view pending requests"
-            )
 
         # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
         # We need to query both formats to handle legacy data
@@ -1748,347 +876,3 @@ class UnifiedShareService(ABC):
             )
 
         return PendingRequestListResponse(requests=requests, total=len(requests))
-
-    def review_request(
-        self,
-        db: Session,
-        resource_id: int,
-        request_id: int,
-        reviewer_id: int,
-        approved: bool,
-        role: Optional[SchemaMemberRole] = None,
-    ) -> ReviewRequestResponse:
-        """Review (approve/reject) a pending request."""
-        # Validate resource and ownership/manage permission
-        resource = self._get_resource(db, resource_id, reviewer_id)
-        if not resource:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
-        owner_id = self._get_resource_owner_id(resource)
-        has_manage = self.check_permission(
-            db, resource_id, reviewer_id, SchemaMemberRole.Maintainer
-        )
-
-        if owner_id != reviewer_id and not has_manage:
-            raise HTTPException(
-                status_code=403, detail="No permission to review requests"
-            )
-
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        resource_type_variants = self._resource_type_variants
-
-        # Note: Database may store status in different formats (e.g., "PENDING" vs "pending")
-        pending_status_variants = [
-            MemberStatus.PENDING.value,
-            MemberStatus.PENDING.value.upper(),
-        ]
-
-        # Find pending member
-        member = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.id == request_id,
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.status.in_(pending_status_variants),
-            )
-            .first()
-        )
-
-        if not member:
-            raise HTTPException(status_code=404, detail="Pending request not found")
-
-        # Update status
-        if approved:
-            member.status = MemberStatus.APPROVED.value
-            if role:
-                member.set_role(role.value)
-        else:
-            member.status = MemberStatus.REJECTED.value
-
-        member.reviewed_by_user_id = reviewer_id
-        member.reviewed_at = datetime.utcnow()
-        member.updated_at = datetime.utcnow()
-
-        db.commit()
-        db.refresh(member)
-
-        # If approved, call the approval hook
-        if approved:
-            copied_resource_id = self._on_member_approved(db, member, resource)
-            if copied_resource_id:
-                member.copied_resource_id = copied_resource_id
-                db.commit()
-
-        effective_role = member.get_effective_role()
-        return ReviewRequestResponse(
-            message="Request approved" if approved else "Request rejected",
-            member_id=member.id,
-            new_status=SchemaMemberStatus(member.status),
-            role=effective_role if approved else None,
-        )
-
-    # =========================================================================
-    # Permission Checking
-    # =========================================================================
-
-    def check_permission(
-        self,
-        db: Session,
-        resource_id: int,
-        user_id: int,
-        required_role: SchemaMemberRole,
-    ) -> bool:
-        """
-        Check if user has required permission role.
-
-        Checks both direct user-type permissions and entity-type memberships.
-        Role hierarchy: Owner > Maintainer > Developer > Reporter > RestrictedAnalyst
-        """
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        resource_type_variants = self._resource_type_variants
-
-        # Note: Database may store status in different formats (e.g., "APPROVED" vs "approved")
-        approved_status_variants = self._approved_status_variants
-
-        from sqlalchemy import case
-
-        member = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.entity_type == "user",
-                ResourceMember.entity_id == str(user_id),
-                ResourceMember.status.in_(approved_status_variants),
-            )
-            .order_by(
-                # Prefer canonical resource_type, then most recent updated_at
-                case(
-                    (ResourceMember.resource_type == self.resource_type.value, 1),
-                    else_=0,
-                ).desc(),
-                ResourceMember.updated_at.desc(),
-            )
-            .first()
-        )
-
-        if member:
-            # Use effective role for permission check
-            effective_role = member.get_effective_role()
-            return has_permission(effective_role, required_role.value)
-
-        # Fallback: check entity-type permissions (e.g., namespace)
-        return self.check_entity_permission(db, resource_id, user_id, required_role)
-
-    def get_user_role(
-        self, db: Session, resource_id: int, user_id: int
-    ) -> Optional[str]:
-        """Get user's role for a resource."""
-        # Note: Database may store resource_type in different formats (e.g., "KNOWLEDGE_BASE" vs "KnowledgeBase")
-        resource_type_variants = self._resource_type_variants
-
-        # Note: Database may store status in different formats (e.g., "APPROVED" vs "approved")
-        approved_status_variants = self._approved_status_variants
-
-        from sqlalchemy import case
-
-        member = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.entity_type == "user",
-                ResourceMember.entity_id == str(user_id),
-                ResourceMember.status.in_(approved_status_variants),
-            )
-            .order_by(
-                # Prefer canonical resource_type, then most recent updated_at
-                case(
-                    (ResourceMember.resource_type == self.resource_type.value, 1),
-                    else_=0,
-                ).desc(),
-                ResourceMember.updated_at.desc(),
-            )
-            .first()
-        )
-
-        direct_role = member.get_effective_role() if member else None
-        if direct_role == ResourceRole.Owner.value:
-            return direct_role
-
-        entity_role = self._get_highest_entity_role(db, resource_id, user_id)
-        if direct_role and entity_role:
-            return (
-                direct_role if has_permission(direct_role, entity_role) else entity_role
-            )
-        return direct_role or entity_role
-
-    def _get_highest_entity_role(
-        self,
-        db: Session,
-        resource_id: int,
-        user_id: int,
-    ) -> Optional[str]:
-        """Get the highest role granted via entity-type memberships.
-
-        Delegates to shared resolve_entity_roles_for_resource and returns
-        the highest privilege role among matched bindings.
-        """
-        from app.services.external_entity_resolver import (
-            resolve_entity_roles_for_resource,
-        )
-
-        matched_roles = resolve_entity_roles_for_resource(
-            db,
-            resource_type=self._resource_type_variants,
-            resource_id=resource_id,
-            user_id=user_id,
-            status=self._approved_status_variants,
-        )
-        if not matched_roles:
-            return None
-
-        highest: Optional[str] = None
-        for role in matched_roles:
-            if highest is None or has_permission(role, highest):
-                highest = role
-        return highest
-
-    def check_entity_permission(
-        self,
-        db: Session,
-        resource_id: int,
-        user_id: int,
-        required_role: SchemaMemberRole,
-    ) -> bool:
-        """
-        Check if user has required permission via entity-type memberships.
-
-        Base implementation only checks entity_type != 'user' ResourceMember records
-        that match via external resolvers. Subclasses (e.g., KnowledgeShareService)
-        should override this with resource-specific logic.
-
-        Args:
-            db: Database session
-            resource_id: Resource ID
-            user_id: User ID
-            required_role: Required role level
-
-        Returns:
-            True if user has sufficient permission via entity membership
-        """
-        resource_type_variants = self._resource_type_variants
-
-        approved_status_variants = self._approved_status_variants
-
-        # Query entity bindings with their stored roles for precise checks
-        entity_rows = (
-            db.query(
-                ResourceMember.entity_type,
-                ResourceMember.entity_id,
-                ResourceMember.role,
-            )
-            .filter(
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.entity_type != "user",
-                ResourceMember.entity_type != "",
-                ResourceMember.entity_id.isnot(None),
-                ResourceMember.status.in_(approved_status_variants),
-            )
-            .all()
-        )
-
-        if not entity_rows:
-            return False
-
-        from collections import defaultdict
-
-        entity_groups: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
-        for et, eid, role in entity_rows:
-            if et and eid:
-                entity_groups[et].append((eid, role))
-
-        for entity_type_str, entries in entity_groups.items():
-            resolver = get_entity_resolver(entity_type_str)
-            if not resolver:
-                continue
-            eids = [eid for eid, _ in entries]
-            matched = resolver.match_entity_bindings(db, user_id, entity_type_str, eids)
-            if not matched:
-                continue
-            # Build eid -> role lookup to avoid iterating all entries
-            role_by_eid = {eid: role for eid, role in entries}
-            for eid in matched:
-                role = role_by_eid.get(eid)
-                if role and has_permission(role, required_role):
-                    return True
-
-        return False
-
-    def get_my_permission_sources(
-        self,
-        db: Session,
-        resource_id: int,
-        user_id: int,
-    ) -> MyPermissionSourcesResponse:
-        """
-        Get all permission sources for the current user on a resource.
-
-        Base implementation returns direct ResourceMember permissions.
-        Subclasses should override to include resource-specific sources
-        (e.g., group membership, entity-type permissions).
-
-        Args:
-            db: Database session
-            resource_id: Resource ID
-            user_id: User ID
-
-        Returns:
-            MyPermissionSourcesResponse with all sources
-        """
-        resource_type_variants = self._resource_type_variants
-
-        approved_status_variants = self._approved_status_variants
-
-        # Get user-type direct permission
-        user_member = (
-            db.query(ResourceMember)
-            .filter(
-                ResourceMember.resource_type.in_(resource_type_variants),
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.entity_type == "user",
-                ResourceMember.entity_id == str(user_id),
-                ResourceMember.status.in_(approved_status_variants),
-            )
-            .first()
-        )
-
-        sources: list[PermissionSourceInfo] = []
-        roles: list[str] = []
-
-        if user_member:
-            effective_role = user_member.get_effective_role()
-            source_type = self._resolve_source_type(user_member)
-            user = db.query(User).filter(User.id == user_id).first()
-            source_name = user.user_name if user else None
-            sources.append(
-                PermissionSourceInfo(
-                    source_type=source_type,
-                    display_name=source_name,
-                    role=effective_role,
-                    entity_type="user",
-                    entity_id=str(user_id),
-                )
-            )
-            roles.append(effective_role)
-
-        effective_role = get_highest_role(roles) if roles else None
-
-        return MyPermissionSourcesResponse(
-            has_access=len(sources) > 0,
-            effective_role=effective_role,
-            is_creator=False,
-            sources=sources,
-        )

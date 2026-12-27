@@ -266,6 +266,7 @@ use concurrency::{
 
 mod assistant_history_pagination;
 mod generated_issue_title;
+mod keybindings;
 mod system;
 mod tasks;
 mod text_generation;
@@ -831,6 +832,7 @@ struct CachedCodexTranscriptNavigation {
 
 struct RuntimeThreadEventRoute {
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
+    goal_route_revision: u64,
     local_task_id: String,
     request: ExecutionRequest,
     event_mapper: Arc<Mutex<CodexNotificationEventMapper>>,
@@ -1053,6 +1055,7 @@ impl RuntimeThreadEventRoute {
     ) -> Self {
         Self {
             goal_model_route: None,
+            goal_route_revision: 0,
             local_task_id,
             request,
             event_mapper: Arc::new(Mutex::new(CodexNotificationEventMapper::default())),

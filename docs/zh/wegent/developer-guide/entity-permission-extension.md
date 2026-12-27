@@ -29,7 +29,7 @@ Wegent 的权限系统基于 `ResourceMember` 模型实现，支持两种成员�
 | **Reporter** | 低 | 只读访问 |
 | **RestrictedAnalyst** | 最低 | 受限的只读访问 |
 
-角色冲突时，系统自动选择**最高权限**的角色。该逻辑由 `has_permission()` 和 `get_highest_role()` 实现。
+权限策略先处理明确的访问限制，再用 `get_highest_role()` 合并符合条件的角色，用 `has_permission()` 检查操作所需的权限级别。
 
 ### 成员状态
 
@@ -63,19 +63,17 @@ ResourceMember
 | **判定依据** | 资源的 `user_id` 字段（如 `Kind.user_id`） | `ResourceMember` 记录中的 `role` 字段 |
 | **典型示例** | 知识库的创建者 | 被添加为成员并分配了 Owner 角色的用户 |
 | **数据库体现** | 资源表的一行字段 | `resource_members` 表的一条记录 |
-| **权限来源** | 天然拥有完全访问权限，无需 `ResourceMember` 记录 | 必须通过成员绑定获得 |
+| **权限来源** | 创建者身份提供 Owner 角色，无需成员记录 | 必须通过成员绑定获得 |
 
 **关键区别：**
 
 1. **创建者（Creator）不等于 ResourceMember 中的 Owner**
    - 创建者由 `kb.user_id == user_id` 判定
    - `ResourceMember(role="Owner")` 是被授权的成员，不一定是创建者
-   - 创建者可以没有任何 `ResourceMember` 记录仍然拥有完全权限
 
 2. **权限计算时两者是独立来源**
-   - `_compute_kb_access_core()` 中，`is_creator` 和 `roles`（来自 ResourceMember）是**分别计算**的两条线
-   - 最终 `has_access = len(roles) > 0 or is_creator`
-   - 即使没有任何授权记录，创建者始终有访问权限
+   - `resolve_knowledge_base_permission()` 为创建者加入 Owner 角色，并独立检查成员绑定
+   - 创建者无需单独的成员记录。访问仍受明确的拒绝规则和具体操作的权限要求约束
 
 3. **所有权转移只改变归属，不改变授权记录**
    - 转移后，新归属者的 `user_id` 被写入资源表
@@ -89,105 +87,24 @@ ResourceMember
 
 ## 权限处理逻辑
 
-### 直接权限检查流程
+### 知识库权限检查
 
-`UnifiedShareService.check_permission()` 的调用链路：
+`KnowledgeShareService.check_permission()` 调用 `get_user_knowledge_base_permission()` 加载知识库，再由 `knowledge_access_policy.py` 中的 `resolve_knowledge_base_permission()` 统一计算权限。
 
-```
-check_permission(resource_id, user_id, required_role)
-├── 1. 查询 ResourceMember
-│      resource_type = {resource_type}
-│      entity_type = "user"
-│      entity_id = str(user_id)
-│      status = "approved"
-│      → 找到直接绑定
-│      → 用 has_permission(effective_role, required_role) 判断
-│      → 满足则返回 True
-│
-└── 2. 未找到直接绑定 → 回退到 check_entity_permission()
-```
-
-### 实体权限回退流程
-
-`check_entity_permission()` 的调用链路：
-
-```
-check_entity_permission(resource_id, user_id, required_role)
-├── 1. 查询该资源的所有 entity_type != "user" 的 approved 绑定
-│      按 entity_type 分组为 {entity_type: [(entity_id, role), ...]}
-│
-├── 2. 遍历每个 entity_type
-│      resolver = get_entity_resolver(entity_type)
-│      matched = resolver.match_entity_bindings(db, user_id, entity_type, entity_ids)
-│      → 如果 matched 非空
-│      → 检查 matched 中每个 entity_id 对应的 role 是否满足 required_role
-│      → 满足则返回 True
-│
-└── 3. 无匹配 → 返回 False
-```
-
-### 角色冲突解决
-
-当用户同时具有直接绑定和实体绑定时，`get_user_role()` 的处理逻辑：
-
-```
-get_user_role(resource_id, user_id)
-├── direct_role = 直接用户绑定的角色
-│   如果 direct_role == "Owner" → 直接返回 Owner
-│
-├── entity_role = _get_highest_entity_role()
-│   遍历所有实体绑定
-│   对每个 entity_type 调用 match_entity_bindings()
-│   取匹配实体中的最高角色
-│
-└── 如果同时存在 direct_role 和 entity_role
-    → 返回两者中的更高权限
-```
+1. 检查创建者身份、直接成员记录和群组限制。直接成员的有效角色为 `RestrictedAnalyst`，或命中群组受限分析员规则时，其他授权不能覆盖拒绝结果。
+2. 合并创建者、直接成员、组织、群组和实体来源。即使已有直接授权，仍会检查实体绑定。
+3. `_append_entity_sources()` 将已批准的非用户绑定按实体类型分组。对已注册的类型，`app.ipc.group_roles.match_bindings()` 通过私有接口 `/uds/entities/matches` 向 Rust 查询匹配的 ID。只有匹配记录上的角色参与计算。
+4. 取最高有效角色，与当前操作要求的角色比较。知识库列表和直接打开还要满足 `directAccessRequirement`，默认值为 `read`，设为 `edit` 时需具备文档管理权限。
 
 ### 列表查询中的实体权限
 
-`KnowledgeService.get_all_knowledge_bases_grouped()` 在获取知识库列表时，需要一并获取通过实体绑定可访问的知识库。该逻辑由 `_collect_entity_authorized_kbs()` 实现：
+`KnowledgeService.get_all_knowledge_bases_grouped()` 通过 `build_direct_access_permission_context()` 批量收集权限。在 `knowledge_visibility_query.py` 中，`collect_entity_authorized_kbs()` 按可访问群组的 ID 查询 `namespace` 绑定。对于其他外部实体，先调用解析器的 `get_resource_ids_by_entity()` 获取候选知识库，再通过 `match_bindings()` 核实具体绑定。列表返回前会过滤不满足直接访问要求的知识库。
 
-```
-_collect_entity_authorized_kbs(user_id, accessible_groups)
-├── Step 1: 处理 namespace 类型（硬编码优化路径）
-│   将 accessible_groups 转换为 namespace IDs
-│   查询 ResourceMember (entity_type="namespace", entity_id in namespace_ids)
-│   收集这些资源及其分组、角色信息
-│
-└── Step 2: 处理外部实体类型（通过解析器）
-    遍历所有已注册的 entity_type（除 "namespace"、"user" 外）
-    resolver = get_entity_resolver(entity_type)
-    resolved_kb_ids = resolver.get_resource_ids_by_entity(db, user_id, entity_type)
-    → 查询这些 KB 对应的 ResourceMember 行
-    → 用 match_entity_bindings() 过滤出用户实际匹配的 entity_id
-    → 收集角色和分组信息
-```
+### 群组成员和继承
 
-### 群组 Namespace 的实体成员
+知识库通过 `knowledge/group_permissions.py` 的 `load_memberships()` 向 Rust 私有接口 `/uds/groups/memberships` 批量请求当前群组和上级群组的成员关系。`get_effective_roles_in_groups()` 优先合并本级角色，仅在本级没有匹配记录时继承最近一个有角色的上级群组。单个知识库检查受限分析员角色时保留所有来源，调用 `knowledge.group_permissions.get_effective_role_in_group()` 计算群组授权时排除以 `namespace` 为来源的成员关系。
 
-除了 KnowledgeBase 外，**Namespace（群组）本身也支持实体成员绑定**。通过将部门等外部实体绑定为群组成员，该实体下的所有用户自动获得群组权限，并继承访问群组内下游资源（知识库、Team）的权限。
-
-**核心流程：**
-
-```text
-get_effective_role_in_group(db, user_id, group_name)
-├── 1. 直接用户绑定
-│   查询 ResourceMember (resource_type="Namespace", entity_type="user")
-│   → 返回直接分配的角色
-│
-├── 2. 实体绑定回退
-│   调用 _resolve_entity_roles_in_namespace()
-│   → 查询该群组的所有 entity_type != "user" 的 approved 绑定
-│   → 按 entity_type 分组，调用 resolver.match_entity_bindings()
-│   → 返回匹配的角色列表
-│
-└── 3. 父群组继承（仅当 1、2 均无结果时）
-    若 group_name = "aaa/bbb"
-    → 递归查询 "aaa" 的有效角色
-```
-
-当同一用户通过多个来源（直接成员 + 实体成员 + 父群组继承）获得权限时，取最高角色。该逻辑由 `get_highest_role()` 统一处理。
+Python 侧的 `iter_user_groups_with_roles()` 可批量读取直接成员和实体成员。指定 `deduplicate=False` 可保留每项角色的实体类型和 ID。
 
 **群组实体成员 API：**
 
@@ -196,50 +113,16 @@ get_effective_role_in_group(db, user_id, group_name)
 - `PUT /api/groups/{group_name}/entity-members/{entity_type}/{entity_id}` — 更新实体成员角色（仅 Owner）
 - `DELETE /api/groups/{group_name}/entity-members/{entity_type}/{entity_id}` — 移除实体成员（仅 Owner）
 
-**批量优化：**
-
-`iter_user_groups_with_roles()` 在一次查询中批量解析所有直接和实体来源的群组成员关系，避免在列表场景下对每个群组重复调用解析器。`get_effective_roles_in_groups()` 基于此做批量角色计算。
-
-**共享实体角色解析：**
-
-`resolve_entity_roles_for_resource()`（位于 `external_entity_resolver.py`）提供了通用的实体角色查询逻辑，被 `_resolve_entity_roles_in_namespace()` 和 `UnifiedShareService._get_highest_entity_role()` 复用，避免重复实现。
-
 ## 扩展架构设计
 
-### Share Service 分层架构
+### 分享服务的职责
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  API Layer                                                  │
-│  - /api/v1/share/members (add/remove/get members)           │
-│  - /api/v1/knowledge (list with permissions)                │
-└─────────────────────────────────────────────────────────────┘
-                              │
-┌─────────────────────────────────────────────────────────────┐
-│  Service Layer                                              │
-│  UnifiedShareService (base_service.py)                      │
-│  ├── check_permission() / check_entity_permission()         │
-│  ├── get_user_role() / _get_highest_entity_role()           │
-│  ├── add_member() / remove_member() / get_members()         │
-│  └── get_my_permission_sources()                            │
-│                                                             │
-│  KnowledgeShareService (knowledge_share_service.py)         │
-│  └── 知识库特定的权限逻辑                                    │
-└─────────────────────────────────────────────────────────────┘
-                              │
-┌─────────────────────────────────────────────────────────────┐
-│  Resolver Layer                                             │
-│  IExternalEntityResolver (external_entity_resolver.py)      │
-│  ├── NamespaceEntityResolver (namespace_entity_resolver.py) │
-│  └── [Custom Resolvers] 通过 register_entity_resolver() 注册 │
-└─────────────────────────────────────────────────────────────┘
-                              │
-┌─────────────────────────────────────────────────────────────┐
-│  Model Layer                                                │
-│  ResourceMember (resource_member.py)                        │
-│  └── Polymorphic: (entity_type, entity_id)                  │
-└─────────────────────────────────────────────────────────────┘
-```
+| 模块 | 职责 |
+|------|------|
+| `UnifiedShareService` | 管理成员，调用子类实现的 `check_permission()` 检查权限 |
+| `KnowledgeShareService` | 通过知识库权限策略检查角色，并用 `get_my_permission_sources()` 返回权限来源 |
+| `IExternalEntityResolver` | 在 Python 中提供候选资源、成员匹配和显示名称 |
+| Rust `EntityResolver` | 为私有接口提供实体匹配和群组成员解析 |
 
 ### IExternalEntityResolver 接口
 
@@ -253,7 +136,7 @@ class IExternalEntityResolver(ABC):
 
     @abstractmethod
     def get_resource_ids_by_entity(
-        self, db, user_id, entity_type, user_context=None
+        self, db, user_id, entity_type, resource_type="KnowledgeBase", user_context=None
     ) -> list[int]:
         """返回该用户通过此实体类型可访问的所有资源 ID"""
 
@@ -293,7 +176,7 @@ register_entity_resolver("namespace", NamespaceEntityResolver)
 
 **match_entity_bindings()**：
 - 输入：`entity_ids` = 绑定的 namespace ID 列表（字符串）
-- 查询 `ResourceMember` (resource_type="Namespace", entity_type="user", entity_id=str(user_id), status="approved")
+- 从已批准的直接用户和外部实体绑定出发，沿嵌套关系传播已验证的群组成员身份
 - 返回用户实际属于的 namespace ID 子集
 
 **get_resource_ids_by_entity()**：
@@ -314,7 +197,7 @@ register_entity_resolver("namespace", NamespaceEntityResolver)
 # app/services/share/department_resolver.py
 from typing import Optional
 from sqlalchemy.orm import Session
-from app.services.share.external_entity_resolver import IExternalEntityResolver
+from app.services.external_entity_resolver import IExternalEntityResolver
 
 class DepartmentResolver(IExternalEntityResolver):
     """企业部门权限解析器示例"""
@@ -346,6 +229,7 @@ class DepartmentResolver(IExternalEntityResolver):
         db: Session,
         user_id: int,
         entity_type: str,
+        resource_type: str = "KnowledgeBase",
         user_context: Optional[dict] = None,
     ) -> list[int]:
         if entity_type != "department":
@@ -356,14 +240,13 @@ class DepartmentResolver(IExternalEntityResolver):
         if not user_dept_ids:
             return []
 
-        # 查询这些部门绑定的知识库
+        # Query resources bound to these departments.
         from app.models.resource_member import MemberStatus, ResourceMember
-        from app.models.share_link import ResourceType
 
         results = (
             db.query(ResourceMember.resource_id)
             .filter(
-                ResourceMember.resource_type == ResourceType.KNOWLEDGE_BASE.value,
+                ResourceMember.resource_type == resource_type,
                 ResourceMember.entity_type == "department",
                 ResourceMember.entity_id.in_(user_dept_ids),
                 ResourceMember.status == MemberStatus.APPROVED.value,
@@ -393,11 +276,16 @@ from app.services.share.department_resolver import DepartmentResolver
 register_entity_resolver("department", DepartmentResolver)
 ```
 
+在 Rust 端实现 `backend-rs/access/src/permissions/mod.rs` 中的 `EntityResolver`，并通过 `EntityResolvers::register` 注册相同的 `department` 类型。两端须使用一致的实体 ID 和匹配规则。`read_memberships()` 发现两端注册的类型集合不一致时会报错。
+
 **Step 3：添加资源成员**
 
 通过 API 或 Service 层将部门绑定到知识库：
 
 ```python
+from app.schemas.share import MemberRole
+from app.services.share import knowledge_share_service
+
 knowledge_share_service.add_member(
     db,
     resource_id=kb_id,
@@ -423,25 +311,16 @@ knowledge_share_service.add_member(
    - entity_type = "department"
    - entity_id = "dept_product"
    - role = "Developer"
-3. 产品部成员登录后：
-   - `get_all_knowledge_bases_grouped()` 调用 `DepartmentResolver.get_resource_ids_by_entity()`
-   - 发现该成员属于 "dept_product"，返回 KB ID
-   - 知识库出现在成员的 "与我共享" 列表中
-4. 成员访问知识库时：
-   - `check_permission()` 未找到直接绑定
-   - 回退到 `check_entity_permission()`
-   - `DepartmentResolver.match_entity_bindings()` 确认成员属于 "dept_product"
-   - 权限检查通过
+3. 查询列表时，`DepartmentResolver.get_resource_ids_by_entity()` 返回候选知识库，Rust 解析器核实用户属于 `dept_product`。
+4. 该成员直接绑定的角色若为 `Reporter`，部门授予的 `Developer` 仍然生效。如果命中明确的访问限制，部门授权无法解除限制。
 
 ### 前端权限来源展示
 
-前端通过 `PermissionSourceInfo` 展示用户如何获得权限：
+`GET /api/share/KnowledgeBase/{resource_id}/my-permission-sources` 返回 `has_access`、`effective_role` 和 `sources`。是否能直接打开知识库以 `has_access` 为准。每条 `PermissionSourceInfo` 通过 `source_type` 标明来源。
 
-- `direct`：直接添加为成员
-- `entity`：通过实体（部门、群组）获得
-- `link`：通过分享链接获得
-
-当来源为 `entity` 时，前端调用 `get_display_name()` 或显示 `entity_display_name` 快照来展示实体名称。
+- `creator`、`direct`、`share_link` 分别表示创建者、直接添加的成员和通过分享链接加入的成员。
+- `organization`、`group_membership` 分别表示组织和群组角色。
+- `entity_permission` 表示匹配的实体绑定。后端通过 `batch_get_display_names()` 获取实体名称。
 
 ## 最佳实践
 

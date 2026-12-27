@@ -8,7 +8,9 @@ import { Button as ControlButton } from '../markdown/Button'
 
 import { useCallback, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import type { CollaborationGroupMember } from '../types'
+import type { CollaborationGroupMember, CollaborationProject } from '../types'
+import { isLocalExternalBoard } from '../project-manage/provider'
+import { platformMessages } from '../platform/platformMessages'
 import type { CollaborationLocale } from '../i18n'
 import type { ProjectCreateCollaborationGroupDraft } from '../project-create/types'
 import type { CollaborationTemplate } from './types'
@@ -285,11 +287,51 @@ export function TemplateBindings({
   )
 }
 
+function ProjectChanges({
+  project,
+  document,
+  locale,
+}: {
+  project: CollaborationProject
+  document: CollaborationTemplate
+  locale: CollaborationLocale
+}) {
+  const m = templateMessages[locale]
+  const labels = platformMessages[locale]
+  const { board, taskAssignment } = document.spec.resources.collaboration.project
+  const location = project.project_store === 'local' ? labels.localSource : labels.cloudSource
+  return (
+    <div className="mb-4 grid gap-1 break-words text-sm" data-testid="template-project-changes">
+      <p className="font-medium">
+        {[project.name, project.project_key, project.workspace_context?.name, location]
+          .filter(Boolean)
+          .join(' · ')}
+      </p>
+      {board && (
+        <p>
+          {locale === 'zh-CN'
+            ? `将新增看板「${board.name}」并设为项目默认看板。`
+            : `This adds “${board.name}” and makes it the default project board.`}
+        </p>
+      )}
+      {taskAssignment && (
+        <p role="status" className="collaboration-template-muted">
+          {isLocalExternalBoard(project)
+            ? m.externalBoardDraft
+            : taskAssignment.enabled
+              ? m.routingSetup
+              : m.routingDisabled}
+        </p>
+      )}
+      {project.leader_agent_id && <p className="collaboration-template-muted">{m.existingHint}</p>}
+    </div>
+  )
+}
+
 export function TemplateBindingsDialog({
   document,
   locale,
-  issueRuleDraftOnly,
-  hasProjectLeader,
+  project,
   candidates,
   currentUserId,
   existingNames = [],
@@ -300,8 +342,7 @@ export function TemplateBindingsDialog({
 }: {
   document: CollaborationTemplate
   locale: CollaborationLocale
-  issueRuleDraftOnly?: boolean
-  hasProjectLeader?: boolean
+  project?: CollaborationProject
   candidates: TemplateParticipant[]
   currentUserId?: number
   existingNames?: string[]
@@ -426,12 +467,7 @@ export function TemplateBindingsDialog({
         </>
       }
     >
-      {hasProjectLeader && <p className="collaboration-template-muted">{m.existingHint}</p>}
-      {issueRuleDraftOnly && document.spec.resources.collaboration.project.taskAssignment && (
-        <p role="status" className="collaboration-template-muted">
-          {m.externalBoardDraft}
-        </p>
-      )}
+      {project && <ProjectChanges project={project} document={document} locale={locale} />}
       <TemplateBindings
         document={document}
         locale={locale}

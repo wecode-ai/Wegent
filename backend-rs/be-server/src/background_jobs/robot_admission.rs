@@ -237,22 +237,28 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
     } else {
         "queued"
     };
-    let mut payload = json!({"schema_version":2,"runtime_selection":plan.runtime_selection,"origin_context":plan.context});
+    let mut payload = queue::execution_intent(&plan.runtime_selection, &plan.context);
     let mut runtime_device = None;
     if let Some(mut source) = continuation {
         runtime_device = Some(source.device.clone());
         if source.compile_member_profile {
             source.request = profile::build(&app.mysql, issue, row.id, &plan).await?;
         }
-        payload["runtime_request"] = continued_request(row.id, &source, &plan.context)?;
-    } else if !plan.device_id.is_empty() {
+        wegent_project_coordination::project_execution::dispatch::store_profile(
+            &mut payload,
+            &continued_request(row.id, &source, &plan.context)?,
+        );
+    } else if !plan.device_id.is_empty() && plan.context["dispatch_protocol_version"] != 2 {
         let existing = row.intent()["runtime_request"].clone();
-        payload["runtime_request"] =
-            if existing.is_object() && !existing.as_object().unwrap().is_empty() {
-                existing
-            } else {
-                profile::build(&app.mysql, issue, row.id, &plan).await?
-            };
+        let request = if existing.is_object() && !existing.as_object().unwrap().is_empty() {
+            existing
+        } else {
+            profile::build(&app.mysql, issue, row.id, &plan).await?
+        };
+        wegent_project_coordination::project_execution::dispatch::store_profile(
+            &mut payload,
+            &request,
+        );
     }
     Ok(Some(Plan {
         owner: plan.owner,
@@ -367,11 +373,14 @@ async fn continuation(
 fn continued_request(execution_id: i64, source: &Continuation, context: &Value) -> Result<Value> {
     let mut request = source.request.clone();
     // Preserve the materialized model/workspace identity of the original session.
-    let message = context["comment_prompt"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .context("Comment message unavailable")?;
-    request["message"] = json!(message);
+    if context["comment_sha256"].is_null() {
+        request["message"] = json!(
+            context["comment_prompt"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .context("Comment message unavailable")?
+        );
+    }
     request["newSession"] = json!(false);
     request["deviceId"] = json!(source.device);
     request["taskId"] = json!(source.task);

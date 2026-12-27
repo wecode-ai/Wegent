@@ -307,11 +307,10 @@ Executor Manager、Knowledge Engine、Shared 和 CLI 测试；修改
 `packages/chat-core/` 时会同时运行 Frontend 与 Wework 检查。修改测试 workflow
 或分类脚本本身时会运行全部模块，确保 CI 编排变更经过完整验证。
 
-在 PR 上添加 `ci:all` 标签可以跳过路径分类，强制运行全部模块测试、平台 E2E、
-Wework 浏览器和桌面 E2E，以及 Wework macOS 内存门禁，适合路径分类可能遗漏
-影响面的改动。三个测试 workflow 都会响应标签事件；没有 `ci:all` 标签时仍按
-改动路径决定测试范围。Wework macOS 内存门禁仅在带有 `ci:all` 标签的非 Draft PR 中运行；
-普通 PR、定时任务和手动任务均不触发内存 E2E。
+需要全量回归时，给非草稿 PR 添加 `ci:all` 标签。添加标签即可触发检查，无需额外提交。
+保留标签后，后续推送也会跳过路径筛选，运行 Lint、Plugin Auth SDK 检查、所有模块测试、
+平台 E2E、Wework 浏览器和桌面 E2E，以及 Wework macOS 内存门禁。
+定时和手动运行均不触发内存门禁。
 
 平台 E2E 在 PR 和 merge queue 上按改动路径运行，定时和手动运行保留全量覆盖。
 仅改动任务执行 Rust crate 的源码时，由平台 E2E 和 Rust 测试验证执行行为。交付镜像

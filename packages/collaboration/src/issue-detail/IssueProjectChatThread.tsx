@@ -14,7 +14,7 @@ import { useIssueCommentAttachments, issueCommentBody } from './useIssueCommentA
 import { useIssueMentionCandidates } from './useIssueMentionCandidates'
 import type { ProjectChatMention, ProjectChatMessage } from '@wegent/chat-core'
 import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
-import type { CollaborationAttachment, CollaborationExecution } from '../types'
+import type { CollaborationAttachment, CollaborationExecution, CollaborationIssue } from '../types'
 import type { CollaborationAgent, CollaborationMember } from '../types'
 import { IssueActivityThread, type IssueActivityThreadModel } from './IssueActivityThread'
 
@@ -50,7 +50,8 @@ export function IssueProjectChatThread({
   onChildComment,
   send,
   translate,
-  executions,
+  executionsById,
+  currentExecution,
   onOpenExecution,
   requireNativeHistoryGrant = false,
   viewerUserId,
@@ -77,7 +78,8 @@ export function IssueProjectChatThread({
   memberNames?: ReadonlyMap<string, string>
   agents?: CollaborationAgent[]
   translate(key: string, fallback?: string, options?: Record<string, string | number>): string
-  executions: CollaborationExecution[]
+  executionsById: ReadonlyMap<number, CollaborationExecution>
+  currentExecution?: Pick<CollaborationIssue, 'execution_id' | 'execution_state'>
   taskSummaryForMessage?(message: ProjectChatMessage): ExecutionTaskSummary | undefined
   singleExecutionForMessage?(message: ProjectChatMessage): boolean
   onOpenAttachment?(id: string, filename: string): void
@@ -116,9 +118,19 @@ export function IssueProjectChatThread({
   const displayReplies = thread.displayReplies ?? thread.replies
   const runs = [thread.root, ...displayReplies].filter(isExecutionMessage)
   function renderMessage(message: ProjectChatMessage, eventOnly = false) {
-    const execution = executions.find(run => run.id === Number(message.metadata.execution_id))
+    const executionId = Number(message.metadata.execution_id)
+    const execution = executionsById.get(executionId)
+    // The activity can arrive before queue details. Never apply the newest
+    // attempt's status to a different turn or infer a missing history grant.
+    const persistedStatus =
+      execution?.display_state ??
+      (currentExecution?.execution_id === executionId
+        ? currentExecution.execution_state
+        : undefined)
     const canReadNativeHistory = !requireNativeHistoryGrant || message.traceState === 'available'
-    const target = canReadNativeHistory ? messageRuntimeExecutionTarget(message, execution) : null
+    const target = canReadNativeHistory
+      ? messageRuntimeExecutionTarget(message, execution, persistedStatus)
+      : null
     const displayedMessage =
       target?.activityMessage ??
       (!canReadNativeHistory && message.runtimeAddress
@@ -140,7 +152,7 @@ export function IssueProjectChatThread({
           memberNames={memberNames}
           mentionTargets={mentionTargets}
           singleExecution={singleExecution}
-          persistedStatus={execution?.display_state}
+          persistedStatus={persistedStatus}
           mine={false}
           compact
           plain

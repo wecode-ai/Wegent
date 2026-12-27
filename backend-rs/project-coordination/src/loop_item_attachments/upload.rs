@@ -184,6 +184,58 @@ pub async fn store_attachment(
     http: &brz_http::RequestHttp<'_>,
     upload: AttachmentUpload<'_>,
 ) -> Result<AttachmentResponse, FastApiError> {
+    let staged = stage_attachment(http, upload).await?;
+    let write = mysql
+        .with_transaction(async |tx| {
+            staged.insert(tx).await?;
+            refresh(tx, &staged.id).await
+        })
+        .await;
+    match write {
+        Ok(stored) => Ok(stored),
+        Err(error) => {
+            staged.discard(http).await;
+            Err(HttpError::internal(error).into())
+        }
+    }
+}
+
+/// The object write runs before taking any transactional locks. A feedback
+/// receipt can commit its row, attachment and creation event together.
+pub struct StagedAttachment {
+    id: String,
+    key: String,
+    fields: std::collections::BTreeMap<&'static str, String>,
+}
+impl StagedAttachment {
+    pub async fn insert(
+        &self,
+        tx: &mut impl brz_mysql::MysqlTransaction,
+    ) -> brz_mysql::MysqlResult<()> {
+        let schema = LoopNodeSchema::load(tx).await?;
+        schema.insert(tx, self.fields.clone()).await?;
+        Ok(())
+    }
+    /// A failed commit can mean a lost acknowledgement. Only remove an
+    /// unreferenced object, and only after checking the writer.
+    pub async fn discard_unreferenced(self, mysql: &impl Mysql, http: &brz_http::RequestHttp<'_>) {
+        use brz_mysql::MysqlTransaction;
+        let linked:brz_mysql::MysqlResult<Option<(String,)>>=mysql.with_transaction(async |tx|{
+            tx.fetch_optional("SELECT id FROM loop_items WHERE id=? AND resource_type='attachment' FOR UPDATE",(self.id.as_str(),)).await
+        }).await;
+        if matches!(linked, Ok(None)) {
+            self.discard(http).await;
+        }
+    }
+    async fn discard(self, http: &brz_http::RequestHttp<'_>) {
+        let _ = delivery_storage::delete_object(http, &self.key).await;
+    }
+}
+
+pub async fn stage_attachment(
+    http: &brz_http::RequestHttp<'_>,
+    upload: AttachmentUpload<'_>,
+) -> Result<StagedAttachment, FastApiError> {
     let AttachmentUpload {
         item_id,
         user_id,
@@ -224,20 +276,7 @@ pub async fn store_attachment(
         ("sha256", quote(&sha)),
         ("created_by_user_id", user_id.to_string()),
     ]);
-    let write = mysql
-        .with_transaction(async |tx| {
-            let schema = LoopNodeSchema::load(tx).await?;
-            schema.insert(tx, fields).await?;
-            refresh(tx, &id).await
-        })
-        .await;
-    match write {
-        Ok(stored) => Ok(stored),
-        Err(error) => {
-            let _ = delivery_storage::delete_object(http, &key).await;
-            Err(HttpError::internal(error).into())
-        }
-    }
+    Ok(StagedAttachment { id, key, fields })
 }
 
 pub(super) async fn refresh(

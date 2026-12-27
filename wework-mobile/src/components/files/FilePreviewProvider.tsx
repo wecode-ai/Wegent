@@ -11,13 +11,20 @@ import {
 } from 'react'
 import { Keyboard, Linking } from 'react-native'
 import { workspaceParentPath } from '../../../../packages/chat-core/src/workspace-file-paths'
+import { createMarkdownReadQueue } from '@/services/markdownReadQueue'
+import {
+  createVisualizationResources,
+  readMobileVisualization,
+} from '@/services/mobileVisualization'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   isPhoneLocalFile,
   mobileAttachmentRequest,
   mobileFileKey,
   resolveMobileFileLink,
+  workspaceAttachmentRequest,
 } from '@/domain/mobileFiles'
+import type { Attachment } from '@/types/runtime'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { MobileFileStore } from '@/services/mobileFileStore'
 import { loadMobileWorkspaceChanges } from '@/services/mobileWorkspaceGit'
@@ -58,12 +65,28 @@ export function FilePreviewProvider({
     [deviceId, path, taskId, workspaceSource]
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
-  const loadImage = useMemo(() => createMarkdownImageLoader(store), [store])
+  const enqueue = useMemo(createMarkdownReadQueue, [])
+  const loadImage = useMemo(
+    () => createMarkdownImageLoader(store, enqueue),
+    [store, enqueue, backendSession]
+  )
   const [locations, setLocations] = useState<FileLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
   const currentBackend = useRef(backendSession)
   currentBackend.current = backendSession
+  const remoteSession = isPhoneLocalDeviceId(deviceId) ? undefined : backendSession
+  const visualizationResource = useMemo(
+    () =>
+      createVisualizationResources((path, signal) =>
+        enqueue(signal, () => {
+          if (!target || (remoteSession !== undefined && remoteSession !== currentBackend.current))
+            throw new Error('当前会话尚无可访问的文件目录')
+          return readMobileVisualization(api, target, path, signal)
+        })
+      ),
+    [api, target, remoteSession, enqueue]
+  )
   const previousBackend = useRef(backendSession)
   useLayoutEffect(() => {
     if (previousBackend.current === backendSession) return
@@ -154,11 +177,43 @@ export function FilePreviewProvider({
     },
     [api, apiBaseUrl, backendSession, showError]
   )
+  const attachmentRequest = useCallback(
+    (attachment: Attachment): MobileFileRequest => {
+      const ref = attachment.workspace_file
+      if (!ref) return { kind: 'attachment', attachment }
+      if (isPhoneLocalDeviceId(ref.device_id) && !isPhoneLocalDeviceId(target?.deviceId))
+        throw new Error('当前会话不能访问手机本地文件')
+      const route = api.resolveFileDeviceId(ref.device_id, target?.deviceId)
+      return workspaceAttachmentRequest(ref, route, target)
+    },
+    [api, target]
+  )
   const actions = useMemo<MobileFilePreviewActions>(
     () => ({
       target,
       openFile,
-      acquireImage: (href, signal) => loadImage(href, target, apiBaseUrl, signal),
+      isCurrentFileDevice: device => {
+        if (!target) return false
+        try {
+          return api.resolveFileDeviceId(device, target.deviceId) === target.deviceId
+        } catch {
+          // Ambiguous references must not hide a Markdown image on the selected device.
+          return false
+        }
+      },
+      visualizationResource,
+      openVisualization: location => {
+        Keyboard.dismiss()
+        opening.current += 1
+        setLocations([location])
+      },
+      acquireImage: (source, signal) =>
+        loadImage(
+          typeof source === 'string' ? source : attachmentRequest(source),
+          target,
+          apiBaseUrl,
+          signal
+        ),
       loadChanges: (selection, signal) => {
         if (!target) return Promise.reject(new Error('当前会话尚无可访问的文件目录'))
         return loadMobileWorkspaceChanges(api, target, selection, signal)
@@ -197,11 +252,27 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
-      openAttachment: attachment => openFile({ kind: 'attachment', attachment }),
+      openAttachment: attachment => {
+        try {
+          openFile(attachmentRequest(attachment))
+        } catch (cause) {
+          showError(cause)
+        }
+      },
       openChanges: (summary, path) =>
         openFile({ kind: 'diff', summary, path, taskId: target?.taskId }),
     }),
-    [api, apiBaseUrl, loadImage, target, openFile, openLinkWithTarget, showError]
+    [
+      api,
+      apiBaseUrl,
+      loadImage,
+      attachmentRequest,
+      visualizationResource,
+      target,
+      openFile,
+      openLinkWithTarget,
+      showError,
+    ]
   )
 
   const remember = useCallback(

@@ -1,3 +1,5 @@
+import { handleWorkbenchService } from './workbench-service-request.js'
+import { publishPreferences } from './workbench-settings.js'
 import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
 import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
@@ -1592,6 +1594,11 @@ export function createElectronCapabilityRouter(
   router.register('notification.acknowledgeReply', params =>
     acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
   )
+  router.register('workbench.service', (params, context) => {
+    if (context.principal !== WEWORK_APP_PRINCIPAL)
+      throw new HostCapabilityError('capability_denied', 'Expected workbench owner')
+    return handleWorkbenchService(params)
+  })
   router.register('preferences.get', async params => {
     const snapshot = await preferences.readSnapshot()
     if (params.requireReadable === true && !snapshot.readable)
@@ -1612,14 +1619,13 @@ export function createElectronCapabilityRouter(
     preferencePatch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => {
-    const updated = desktopServices.updatePreferences
-      ? await desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
-      : await preferences.update(preferencePatch, expectedTelemetryConsentRevision)
-    if (typeof updated.preventSleepWhileTasksRunning === 'boolean') {
-      e2eHost.setSystemSleepEnabled(updated.preventSleepWhileTasksRunning)
-    }
-    desktopServices.events.publish('preferences.changed', updated)
-    return updated
+    return publishPreferences(
+      desktopServices.updatePreferences
+        ? desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
+        : preferences.update(preferencePatch, expectedTelemetryConsentRevision),
+      enabled => e2eHost.setSystemSleepEnabled(enabled),
+      (type, payload) => desktopServices.events.publish(type, payload)
+    )
   }
   router.register('preferences.update', params => {
     const patch = params.patch
@@ -1879,7 +1885,9 @@ export function createElectronCapabilityRouter(
     await saveCustomWorkspaceOpener(app.getPath('userData'), executablePath)
     return executablePath
   })
-  router.register('smartApps.list', () => requiredSmartApps(smartApps).list())
+  router.register('smartApps.list', params =>
+    requiredSmartApps(smartApps).list(optionalStringParam(params, 'installationId'))
+  )
   router.register('smartApps.createDirectory', params =>
     requiredSmartApps(smartApps).createDirectory({
       parentPath: rawStringParam(params, 'parentPath'),
@@ -1923,6 +1931,7 @@ export function createElectronCapabilityRouter(
     try {
       return await requiredSmartApps(smartApps).install({
         archivePath: stringParam(params, 'archivePath'),
+        createOnly: booleanParam(params, 'createOnly'),
         expectedSha256: stringParam(params, 'expectedSha256'),
         modelKey: nullableStringParam(params, 'modelKey'),
         smartAppId: nullableIntegerParam(params, 'smartAppId'),
@@ -1955,7 +1964,14 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.delete', params =>
     requiredSmartApps(smartApps).delete(
       stringParam(params, 'installationId'),
-      booleanParam(params, 'deleteData') ?? false
+      booleanParam(params, 'deleteData') ?? false,
+      params.expectedSha256 === undefined
+        ? undefined
+        : {
+            sha256: stringParam(params, 'expectedSha256'),
+            packagePath: stringParam(params, 'expectedPath'),
+            source: stringParam(params, 'expectedSource'),
+          }
     )
   )
   router.register('smartApps.export', params =>

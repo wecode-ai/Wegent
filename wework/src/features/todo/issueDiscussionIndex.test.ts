@@ -1,6 +1,9 @@
 import { collapsedIssueActivity, type IssueActivity } from '@wegent/collaboration'
 import { expect, test } from 'vitest'
-import { indexIssueDiscussion, projectDiscussionRows } from './issueDiscussionIndex'
+import {
+  indexIssueDiscussion,
+  projectDiscussionRows,
+} from '@wegent/collaboration/issue-detail/issueDiscussionIndex'
 
 type Discussion = Extract<IssueActivity, { kind: 'comment' }>
 function card(

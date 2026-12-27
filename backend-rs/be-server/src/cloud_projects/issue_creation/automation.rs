@@ -10,6 +10,25 @@ use wegent_project_scheduler::AutomationEvent;
 
 use wegent_storage::s3_signing::hex_sha256;
 
+impl super::Created {
+    pub(super) fn id(&self) -> Result<&str, FastApiError> {
+        match self {
+            Self::Local(saved) => Ok(&saved.item.id),
+            Self::External(value, ..) => value["id"].as_str().ok_or_else(FastApiError::internal),
+        }
+    }
+    pub(super) fn event_payload(&self) -> Value {
+        match self {
+            Self::Local(saved) => {
+                wegent_project_coordination::loop_tasks::item_response::creation_event_payload(
+                    &saved.item,
+                )
+            }
+            Self::External(value, ..) => value.clone(),
+        }
+    }
+}
+
 #[derive(Debug, FromMysqlRow)]
 struct Candidate {
     id: String,
@@ -48,6 +67,7 @@ fn choose(
     Ok(rules.pop())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Selection {
     pub(super) id: String,
     pub(super) subscription_id: Option<String>,
@@ -55,7 +75,9 @@ pub(super) struct Selection {
     pub(super) feedback: Option<Feedback>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Feedback {
+    Submission,
     SourceRevision(String),
     Receipt(String),
 }
@@ -325,7 +347,9 @@ pub(super) async fn enqueue(
             metadata["feedback_handoff_revision"] = json!(revision)
         }
         // Recovery must also pick up the destination when its wake-up is lost.
-        Some(Feedback::Receipt(_)) => metadata["native_dispatch"] = json!(true),
+        Some(Feedback::Receipt(_) | Feedback::Submission) => {
+            metadata["native_dispatch"] = json!(true)
+        }
         None => {}
     }
     // A legacy consumer does not know the creation provider or local alias.

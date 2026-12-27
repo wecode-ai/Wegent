@@ -4,7 +4,11 @@ import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getDefaultModelOptions } from '@/lib/model-ui'
-import { isSelectableSupervisorModel } from '@/lib/supervisor-model-selection'
+import {
+  isSelectableSupervisorModel,
+  supervisorModelSelection,
+  modelSelectionKey,
+} from '@/lib/supervisor-model-selection'
 import { cn } from '@/lib/utils'
 import type {
   ModelOptions,
@@ -23,7 +27,6 @@ import {
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
-import { modelSelectionIdentityOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Check, Loader2, MessageSquareText, Play, ShieldCheck, X } from 'lucide-react'
@@ -280,17 +283,7 @@ function TaskSupervisorDialogContent({
     setSaving(true)
     setError(null)
     try {
-      const { codexProviderName, codexProviderType } = selectedModel.config ?? {}
-      const modelSelection = {
-        modelName: selectedModel.name,
-        modelType: selectedModel.type,
-        options: {
-          ...selectedModelOptions,
-          ...modelSelectionIdentityOptions(selectedModel, selectedModelOptions),
-          ...(typeof codexProviderName === 'string' ? { codexProviderName } : {}),
-          ...(typeof codexProviderType === 'string' ? { codexProviderType } : {}),
-        },
-      }
+      const modelSelection = supervisorModelSelection(selectedModel, selectedModelOptions)
       await onSet(mode, instructions, modelSelection, intervalSeconds)
       onOpenChange(false)
     } catch (saveError) {
@@ -550,24 +543,6 @@ function TaskSupervisorDialogContent({
     </div>,
     document.body
   )
-}
-
-function modelSelectionKey(model: UnifiedModel | undefined): string {
-  if (!model) return ''
-  let runtimeProviderId: string | undefined
-  for (const provider of listRuntimeProviders()) {
-    runtimeProviderId = provider.modelPolicy.resolveModelProviderId?.(model)
-    if (runtimeProviderId) break
-  }
-  if (model.type === 'runtime' && runtimeProviderId) {
-    return JSON.stringify([model.type, model.name, runtimeProviderId])
-  }
-  return [
-    model.type,
-    model.name,
-    model.namespace ?? '',
-    model.resourceUserId === undefined ? '' : String(model.resourceUserId),
-  ].join(':')
 }
 
 function modelMatchesSelection(

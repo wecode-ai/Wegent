@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { chmod, cp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createBridgeScenario } from './stand-in-plugin-bridge.scenario.mjs'
+import { createRemoteCalendarCheck } from '../modules/conversation-event-docker-calendar.mjs'
 import { createConversationEventDocker } from '../modules/conversation-event-docker.mjs'
 import { createRemoteDockerDingTalkCheck } from '../modules/conversation-event-docker-dingtalk.mjs'
 import { createConversationEventModel } from '../modules/conversation-event-model.mjs'
@@ -34,6 +35,7 @@ export function createDesktopScenario(options) {
   const { resultDir, workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs, captureScreenshot } =
     options
   const model = createConversationEventModel({ markerPrefix: MARKER, providerId: PROVIDER })
+  const calendar = createRemoteCalendarCheck(options)
   const dockerDingTalk = createRemoteDockerDingTalkCheck(options)
   const deviceId = `wework-event-docker-${randomUUID()}`
   let cloud
@@ -272,6 +274,7 @@ export function createDesktopScenario(options) {
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
+      if (calendar.handleHttp(body, response)) return true
       if (dockerDingTalk.handleHttp(body, response)) return true
       if (!modelRequestTexts(body).includes(MARKER)) return false
       modelRequests++
@@ -328,6 +331,7 @@ export function createDesktopScenario(options) {
         userId: owner.id,
         timeoutMs: workbenchReadyTimeoutMs,
       })
+      await calendar.prepare(rpc, owner.id, selectedModel)
       for (const story of ['ordinary', 'goal', 'pause', 'cancel']) {
         phase = story
         const taskId = `remote-event-${phase}-${randomUUID()}`
@@ -427,6 +431,7 @@ export function createDesktopScenario(options) {
         const requestsBefore = modelRequests
         const oldDevice = await cloud.device(deviceId)
         assert.equal(await docker.destroy(), containerId)
+        if (phase === 'ordinary') await calendar.seed(docker, owner.id)
         const summaryToggle = '[data-testid="environment-info-button"]'
         if (
           (await control.command('getAttribute', summaryToggle, { value: 'aria-expanded' })) ===
@@ -569,6 +574,9 @@ export function createDesktopScenario(options) {
             'A duplicate source record must produce exactly one new native turn'
           )
         }
+        if (phase === 'ordinary') await calendar.verifyQueued(docker, owner.id)
+        if (phase === 'goal') await calendar.verifyExecution(docker, rpc, owner.id)
+        if (phase === 'pause') calendar.verifyNoReplay()
         evidence.push({
           phase,
           originalContainer: containerId,

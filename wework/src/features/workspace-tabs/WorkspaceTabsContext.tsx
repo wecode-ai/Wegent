@@ -71,6 +71,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     observation.getSnapshot
   )
   const dispatch = store.dispatch
+  const expandWindow = useCallback(() => dispatch({ type: 'expandWindow' }), [dispatch])
   const activeTab = state.tabs.find(tab => tab.id === state.activeTabId) ?? state.tabs[0]
 
   useDOMEvent<StorageEvent>(
@@ -252,6 +253,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       ...state,
       activeTabId: activeTab.id,
       activeTab,
+      focusedWindow: state.focused ? { tab: activeTab, expand: expandWindow } : undefined,
       openTab,
       selectTab,
       closeTab,
@@ -267,6 +269,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       closeOtherTabs,
       closeTab,
       detachTab,
+      expandWindow,
       moveTab,
       openTab,
       restoreClosedTab,

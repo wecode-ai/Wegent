@@ -2,13 +2,13 @@ import React from 'react'
 import { createRequire } from 'node:module'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { WorkspaceContext } from './workspaceContext'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   Image: 'Image',
-  Modal: 'Modal',
   Pressable: 'Pressable',
   View: 'View',
   ActivityIndicator: 'ActivityIndicator',
@@ -36,10 +36,40 @@ describe('sidebar connection retry', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
   })
+  it('switches the selected workspace, closes the drawer and hides a cleared count', async () => {
+    const select = vi.fn()
+    const onDismiss = vi.fn()
+    const drawer = (collaboration: boolean, count: string) => (
+      <WorkspaceContext.Provider value={{ collaboration, count, select, setCount: vi.fn() }}>
+        <WorkbenchSidebar
+          userLabel="Me"
+          failures={[]}
+          onSettings={vi.fn()}
+          onDismiss={onDismiss}
+          onRetryFailure={vi.fn()}
+        />
+      </WorkspaceContext.Provider>
+    )
+    await act(() => {
+      renderer = create(drawer(false, '3+'))
+    })
+    const item = (id: string) =>
+      renderer.root.findByProps({ testID: 'workbench-sidebar-' + id }).props
+    expect(item('collaboration').accessibilityLabel).toContain('3+')
+    expect(item('home').accessibilityState.selected).toBe(true)
+    await act(() => item('collaboration').onPress())
+    expect(onDismiss).toHaveBeenCalledOnce()
+    expect(select).toHaveBeenCalledWith(true)
+    await act(() => renderer.update(drawer(true, '')))
+    expect(item('home').accessibilityState.selected).toBe(false)
+    expect(item('collaboration').accessibilityState.selected).toBe(true)
+    expect(item('collaboration').accessibilityLabel).toBe('协作')
+    await act(() => item('home').onPress())
+    expect(select).toHaveBeenLastCalledWith(false)
+  })
   const avatar = () => renderer.root.findByProps({ testID: 'workbench-sidebar-avatar' })
   it('shows failures only as an avatar badge, retries once per tap, and retains access to settings', async () => {
     const props = {
-      visible: true,
       userLabel: 'User',
       onDismiss: vi.fn(),
       onSettings: vi.fn(),

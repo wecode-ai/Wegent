@@ -60,6 +60,11 @@ impl CodexLaunchConfig {
     }
 }
 
+pub(super) enum TurnInput<'a> {
+    Items(&'a [Value]),
+    Text(&'a str),
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct PluginSelection {
     alternatives: BTreeMap<&'static str, NativeTool>,
@@ -96,12 +101,27 @@ impl PluginSelection {
         );
     }
 
-    pub fn apply(&self, input: &[Value], params: &mut Map<String, Value>) {
+    pub fn apply(&self, input: TurnInput<'_>, params: &mut Map<String, Value>) {
         // Empty input resumes an interrupted turn with its original selection.
-        if input.is_empty() || self.alternatives.is_empty() {
+        if matches!(input, TurnInput::Items([])) || self.alternatives.is_empty() {
             return;
         }
-        let selected = input
+        // Text-only requests need just their references, not a second copy
+        // of the body, attachment processing or a scan of installed plugins.
+        let mentions;
+        let items = match input {
+            TurnInput::Items(items) => items,
+            TurnInput::Text(text) => {
+                mentions = crate::prompt_mentions::prompt_mentions(text)
+                    .iter()
+                    .filter_map(|reference| {
+                        structured_mention_input(reference.name()?, &reference.href)
+                    })
+                    .collect::<Vec<_>>();
+                &mentions
+            }
+        };
+        let selected = items
             .iter()
             .filter_map(selected_plugin)
             .collect::<BTreeSet<_>>();
@@ -273,7 +293,7 @@ mod tests {
         selection.inherit(&mut json!({"disabledPluginIds":["other@local", SEARCH_PLUGIN]}));
         let params = |selection: &PluginSelection, input: Vec<Value>| {
             let mut params = Map::new();
-            selection.apply(&input, &mut params);
+            selection.apply(TurnInput::Items(&input), &mut params);
             Value::Object(params)
         };
         let ordinary = vec![text_input(format!("联网搜索 {SEARCH_PLUGIN} SearXNG"))];

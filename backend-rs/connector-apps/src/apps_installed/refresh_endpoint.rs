@@ -190,10 +190,9 @@ where
         // never execute a potentially mutating tool just to refresh metadata.
         let definitions = super::http_tools::definitions(app)
             .map_err(|error| ProbeError::Transport(error.to_string(), attempted_access.clone()))?;
-        let allowlist = &app.tool_allowlist;
         let tools = definitions
             .iter()
-            .filter(|tool| allowlist.is_empty() || allowlist.contains(&tool.name))
+            .filter(|tool| app.allows_tool(&tool.name))
             .map(|tool| mcp::UpstreamTool {
                 output_schema: None,
                 name: tool.name.clone(),
@@ -237,11 +236,10 @@ pub(crate) fn tool_summaries(
     app: &ConnectorApp,
     tools: &[mcp::UpstreamTool],
 ) -> Vec<serde_json::Value> {
-    let allowlist = &app.tool_allowlist;
     let revision = app.updated_at.to_string();
     tools
         .iter()
-        .filter(|tool| allowlist.is_empty() || allowlist.contains(&tool.name))
+        .filter(|tool| app.allows_tool(&tool.name))
         .map(|tool| {
             serde_json::json!({
                 "name": wegent_protocol::connector::qualify_tool(&app.slug, &tool.name),

@@ -1,10 +1,11 @@
+import { modelSelectionIdentityOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { hasProviderKeyPrefix } from '@wegent/chat-core/runtime-model-selection'
 import {
   findLocalModelConfigByModelName,
   LOCAL_MODEL_NAME_PREFIX,
 } from '@/features/model-settings/localModelSettings'
-import { getRuntimeProviderForModel } from '@/providers'
-import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
+import { getRuntimeProviderForModel, listRuntimeProviders } from '@/providers'
+import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 
 export function supportsSupervisorModelApi(format: unknown): boolean {
   return (
@@ -45,4 +46,39 @@ export function isSelectableSupervisorModel(model: UnifiedModel): boolean {
     )
   }
   return Boolean(getRuntimeProviderForModel(model)?.modelPolicy.supportsSupervisorModel(model))
+}
+
+export function modelSelectionKey(model: UnifiedModel | undefined): string {
+  if (!model) return ''
+  let runtimeProviderId: string | undefined
+  for (const provider of listRuntimeProviders()) {
+    runtimeProviderId = provider.modelPolicy.resolveModelProviderId?.(model)
+    if (runtimeProviderId) break
+  }
+  if (model.type === 'runtime' && runtimeProviderId) {
+    return JSON.stringify([model.type, model.name, runtimeProviderId])
+  }
+  return [
+    model.type,
+    model.name,
+    model.namespace ?? '',
+    model.resourceUserId === undefined ? '' : String(model.resourceUserId),
+  ].join(':')
+}
+
+export function supervisorModelSelection(
+  selectedModel: UnifiedModel,
+  selectedModelOptions: ModelOptions
+): ModelSelectionConfig {
+  const { codexProviderName, codexProviderType } = selectedModel.config ?? {}
+  return {
+    modelName: selectedModel.name,
+    modelType: selectedModel.type,
+    options: {
+      ...selectedModelOptions,
+      ...modelSelectionIdentityOptions(selectedModel, selectedModelOptions),
+      ...(typeof codexProviderName === 'string' ? { codexProviderName } : {}),
+      ...(typeof codexProviderType === 'string' ? { codexProviderType } : {}),
+    },
+  }
 }

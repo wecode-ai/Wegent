@@ -41,6 +41,17 @@ pub trait EntityResolver<R: Redis>: Send + Sync {
         true
     }
 
+    /// Only confirmed decisions may authorize destructive cleanup. Missing entries
+    /// are unknown, including for resolvers that only support ordinary reads.
+    async fn revocation_membership(
+        &self,
+        _redis: Option<&R>,
+        _users: &[i64],
+        _entity_ids: &[String],
+    ) -> MysqlResult<BTreeMap<i64, bool>> {
+        Ok(BTreeMap::new())
+    }
+
     async fn match_bindings(
         &self,
         registry: &EntityResolvers<R>,
@@ -177,6 +188,23 @@ impl<R: Redis> EntityResolvers<R> {
             .map(String::as_str)
             .filter(|name| *name != "namespace")
     }
+    pub async fn revocation_membership(
+        &self,
+        redis: Option<&R>,
+        users: &[i64],
+        entity_type: &str,
+        entity_ids: &[String],
+    ) -> MysqlResult<BTreeMap<i64, bool>> {
+        match self.resolvers.get(entity_type) {
+            Some(resolver) if !self.is_execution_scope() => {
+                resolver
+                    .revocation_membership(redis, users, entity_ids)
+                    .await
+            }
+            _ => Ok(BTreeMap::new()),
+        }
+    }
+
     pub async fn match_bindings_on(
         &self,
         query: &mut dyn EntityQuery,

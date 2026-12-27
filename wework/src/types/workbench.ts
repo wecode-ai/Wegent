@@ -33,6 +33,7 @@ import type {
   Team,
   User,
 } from './api'
+import type { RegisteredDeviceNames } from './devices'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 
 export type {
@@ -141,6 +142,7 @@ export interface WorkbenchState {
   user: User | null
   projects: ProjectWithTasks[]
   devices: DeviceInfo[]
+  registeredDeviceNames?: RegisteredDeviceNames
   runtimeWork: RuntimeWorkListResponse | null
   runtimeWorkLoad: RuntimeWorkLoadState
   currentProject: ProjectWithTasks | null

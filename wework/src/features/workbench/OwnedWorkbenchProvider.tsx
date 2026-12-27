@@ -1,3 +1,4 @@
+import { ProjectBridge } from './ProjectControl'
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
@@ -149,6 +150,7 @@ export function OwnedWorkbenchProvider({
   syncCoreDshModels = false,
   taskRouteActive = false,
   syncRemoteProjects = true,
+  temporaryProjectSession = false,
   syncRuntimeTaskLifecycle = true,
   workbenchIdentity,
   ownershipKey,
@@ -231,6 +233,7 @@ export function OwnedWorkbenchProvider({
     t,
     executorClient,
     isWorkspaceTabActive,
+    temporaryProjectSession,
     syncRuntimeTaskLifecycle,
     syncRemoteProjects,
     consumePluginTrials,
@@ -1072,6 +1075,7 @@ export function OwnedWorkbenchProvider({
       lifecycleStore={lifecycleStore}
       refreshDevicesAfterRestart={session.operations.refreshDevicesAfterRestart}
     >
+      {syncRuntimeTaskLifecycle && <ProjectBridge />}
       {children}
     </WorkbenchContextProviders>
   )

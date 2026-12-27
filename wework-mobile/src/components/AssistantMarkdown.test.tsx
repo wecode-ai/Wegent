@@ -4,7 +4,13 @@ import { Linking } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createVisualizationResources } from '@/services/mobileVisualization'
+import { MobileVisualizationPreview } from './files/MobileVisualizationPreview'
 import { AssistantMarkdown } from './AssistantMarkdown'
+import {
+  createStreamingVisualizationSplitter,
+  splitCodexInlineVisualizations,
+} from '../../../packages/chat-core/src/codex-directives'
 import { FilePreviewContext, type MobileFilePreviewActions } from './files/FilePreviewContext'
 
 const nativeRender = vi.hoisted(() => vi.fn())
@@ -145,6 +151,29 @@ describe('AssistantMarkdown preview links', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
+  it('keeps a standalone generated file in its gallery without hiding other local images', async () => {
+    const acquireImage = vi
+      .fn()
+      .mockResolvedValue({ document: { uri: 'file:///other.png' }, release: vi.fn() })
+    const owner = {
+      target: { deviceId: 'pc', path: '/repo' },
+      acquireImage,
+    } as unknown as MobileFilePreviewActions
+    await act(() => {
+      renderer = create(
+        <FilePreviewContext.Provider value={owner}>
+          <AssistantMarkdown galleryPaths={new Set(['/repo/plot.png'])}>
+            {'![generated](plot.png)\n\n![other](other.png)'}
+          </AssistantMarkdown>
+        </FilePreviewContext.Provider>
+      )
+    })
+    expect(acquireImage).toHaveBeenCalledExactlyOnceWith('other.png', expect.anything())
+    expect(renderer!.root.findByType('Markdown' as never).props.markdown).toContain(
+      'file:///other.png'
+    )
+  })
+
   it('discards late device results and retries only the failed image', async () => {
     const pending = Promise.withResolvers<unknown>()
     const previous = vi.fn(() => pending.promise)
@@ -254,6 +283,145 @@ describe('AssistantMarkdown preview links', () => {
       expect(blocks).toHaveLength(1)
       expect(blocks[0]!.props.markdown).toBe(content)
     }
+  })
+
+  it('renders complete visualizations in the reply and shares the original read with full screen', async () => {
+    const openVisualization = vi.fn()
+    const loadVisualization = vi
+      .fn()
+      .mockResolvedValue('<button onclick="this.textContent=1">演示</button>')
+    const target = { deviceId: 'app', path: '/worktrees/runtime-123/repo', taskId: 'runtime-123' }
+    const context = {
+      openVisualization,
+      visualizationResource: createVisualizationResources(loadVisualization),
+      target,
+    } as unknown as MobileFilePreviewActions
+    const path = '/Users/example/.wegent/workspace/runtime-123/outputs/visualizations/原型.html'
+    const title = 'Wework 移动端协作 · UI/UE 交互方案'
+    const reference = `visualize${JSON.stringify({ path, title, mode: 'wide' })}`
+    const original = await render(context, '前文\n' + reference.slice(0, -6), undefined, true)
+    expect(original.props.markdown).toBe('前文')
+    expect(loadVisualization).not.toHaveBeenCalled()
+    const content = ['前文', reference, '后文'].join('\n')
+    await act(() =>
+      renderer!.update(
+        <FilePreviewContext.Provider value={context}>
+          <AssistantMarkdown>{content}</AssistantMarkdown>
+        </FilePreviewContext.Provider>
+      )
+    )
+    expect(
+      renderer!.root.findAllByType('Markdown' as never).map(item => item.props.markdown)
+    ).toEqual(['前文', '后文'])
+    const inline = renderer!.root.findByProps({ testID: 'markdown-visualization-preview' })
+    expect(inline.props.source.html).toContain('width=device-width')
+    expect(inline.props.source.html).toContain('演示')
+    expect(inline.props.source.html).toContain('sandbox="allow-scripts"')
+    expect(inline.props.onMessage).toBeUndefined()
+    expect(loadVisualization).toHaveBeenCalledExactlyOnceWith(path, expect.anything())
+    const button = renderer!.root.findByProps({ testID: 'markdown-visualization-open' })
+    expect(button.props.accessibilityLabel).toContain(title)
+    expect(openVisualization).not.toHaveBeenCalled()
+    await act(() => button.props.onPress())
+    const location = openVisualization.mock.calls[0]![0]
+    expect(location).toMatchObject({
+      kind: 'visualization',
+      file: path,
+      path,
+      target,
+      title,
+      mode: 'wide',
+    })
+    let full!: ReactTestRenderer
+    await act(() => {
+      full = create(<MobileVisualizationPreview location={location} />)
+    })
+    expect(full.root.findByProps({ testID: 'visualization-preview' }).props.source.html).toContain(
+      'width=1024'
+    )
+    expect(loadVisualization).toHaveBeenCalledOnce()
+    await act(() => full.unmount())
+    expect(renderer!.root.findByProps({ testID: 'markdown-visualization-preview' })).toBe(inline)
+    expect(Linking.openURL).not.toHaveBeenCalled()
+  })
+
+  it('keeps the mounted WebView across image splitting and shares repeated task references', async () => {
+    const load = vi.fn().mockResolvedValue('<button>原型</button>')
+    const context = {
+      visualizationResource: createVisualizationResources(load),
+      target: { deviceId: 'app', path: '/work', taskId: 'task' },
+      acquireImage: vi
+        .fn()
+        .mockResolvedValue({ document: { uri: 'file:///cache/image.png' }, release: vi.fn() }),
+    } as unknown as MobileFilePreviewActions
+    const reference = 'visualize{"path":"/work/demo.html"}'
+    const content = ['前言', '![图](a.png)', '说明', reference, '结尾'].join('\n')
+    const tree = (streaming: boolean, text: string) => (
+      <FilePreviewContext.Provider value={context}>
+        <AssistantMarkdown streaming={streaming}>{text}</AssistantMarkdown>
+      </FilePreviewContext.Provider>
+    )
+    await act(() => {
+      renderer = create(tree(true, content))
+    })
+    const frames = () => renderer!.root.findAllByProps({ testID: 'markdown-visualization-preview' })
+    expect(frames()).toHaveLength(1)
+    const original = frames()[0]
+    await act(() => renderer!.update(tree(false, content + '\n' + reference)))
+    expect(frames()).toHaveLength(2)
+    expect(frames()[0]).toBe(original)
+    await act(() => renderer!.update(tree(false, '其他消息')))
+    await act(() => renderer!.update(tree(false, content)))
+    expect(frames()).toHaveLength(1)
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('never evicts a subscribed visualization when a reply contains more than four files', async () => {
+    const load = vi.fn().mockResolvedValue('<button>原型</button>')
+    const context = {
+      visualizationResource: createVisualizationResources(load),
+      target: { deviceId: 'app', path: '/work', taskId: 'task' },
+    } as unknown as MobileFilePreviewActions
+    const parts = ['a', 'b', 'c', 'd', 'e', 'a'].map(
+      name => 'visualize{"path":"/work/' + name + '.html"}'
+    )
+    await render(context, ['前言', ...parts].join('\n'))
+    expect(
+      renderer!.root.findAllByProps({ testID: 'markdown-visualization-preview' })
+    ).toHaveLength(6)
+    expect(load).toHaveBeenCalledTimes(5)
+  })
+
+  it('leaves nested code examples, invalid paths and inline mentions inert', async () => {
+    const ref = 'visualize{"path":"/project/chart.html"}'
+    const content = [
+      '~~~~md',
+      '~~~html',
+      ref,
+      '~~~',
+      '~~~~',
+      '说明 ' + ref,
+      'visualize{"path":"/project/../chart.html"}',
+      'visualize{"path":"https://example.org/page.html"}',
+    ].join('\n')
+    expect((await render(null, content)).props.markdown).toBe(content)
+    expect(renderer!.root.findAllByProps({ testID: 'markdown-visualization-open' })).toHaveLength(0)
+  })
+
+  it('reuses a confirmed reference only while the streamed prefix still matches', () => {
+    const split = createStreamingVisualizationSplitter()
+    const first = 'visualize{"path":"/one.html"}'
+    const second = 'visualize{"path":"/two.html"}'
+    const prefix = `${first}\n正文\n`
+    const [item] = split(prefix, true)
+    const partial = split(prefix + second.slice(0, -2), true)
+    expect(partial[0]).toBe(item)
+    expect(partial.at(-1)).toEqual({ kind: 'markdown', content: '正文' })
+    const complete = prefix + second + '\n'
+    expect(split(complete, true)).toEqual(splitCodexInlineVisualizations(complete))
+    expect(split(complete, false)).toEqual(splitCodexInlineVisualizations(complete))
+    split(prefix, true)
+    expect(split(second, false)).toEqual([{ kind: 'visualization', file: '/two.html' }])
   })
 
   it('only renders complete diagrams, preserves surrounding links and copies original code', async () => {

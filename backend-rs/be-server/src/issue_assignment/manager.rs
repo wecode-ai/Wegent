@@ -479,7 +479,7 @@ pub(crate) async fn complete_manager_dispatch(
             .execute(
                 "UPDATE loop_item_executions SET status='completed',completed_at=?,\
              lease_expires_at='1970-01-01 00:00:01',observed_state='completed',\
-             sync_state='in_sync',observed_at=?,termination_reason=?,execution_note=COALESCE(?,execution_note),\
+             sync_state='in_sync',observed_at=?,error_message='',termination_reason=?,execution_note=COALESCE(?,execution_note),\
              version=version+1,updated_at=? WHERE id=? AND status=? AND version=?",
                 (now, now, reason, note.as_deref(), now, row.id, row.status.as_str(), row.version),
             )

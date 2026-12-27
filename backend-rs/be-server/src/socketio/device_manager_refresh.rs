@@ -256,7 +256,10 @@ async fn registered(
     if root["project_id"] != project
         || root["issue_id"] != issue
         || !group.is_object()
-        || root["group"] != *group
+        || !wegent_project_coordination::project_execution::dispatch::matches_group(
+            group,
+            &root["group"],
+        )
         || !r.current(&root, &batch, &activity)
     {
         return Ok(None);

@@ -69,6 +69,7 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   getRemoteAccountScope?: () => string | undefined
   enqueueRemoteProjectStateMutation: ReturnType<typeof useEnqueueRemoteProjectStateMutation>
   isWorkspaceTabActive: WorkspaceTabActivity | null
+  temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle: boolean
   syncRemoteProjects: boolean
   consumePluginTrials: boolean
@@ -409,11 +410,8 @@ export function createWorkbenchSession(
           ownerObservations.suspend()
           workbenchTelemetry.deactivate()
           coreDshModels.suspend()
-          if (!tabs || !tabId || !isHeld()) {
-            retire()
-            stopTabs?.()
-            stopTabs = null
-          }
+          // An iframe may outlive the provider borrowed for a project request.
+          if (input?.temporaryProjectSession || !tabs || !tabId || !isHeld()) retire()
         })
     }
   }

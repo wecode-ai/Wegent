@@ -45,7 +45,10 @@ vi.mock('react-native', () => ({
   },
   View: 'View',
   ScrollView: 'ScrollView',
+  Image: 'Image',
+  ActivityIndicator: 'ActivityIndicator',
   Pressable: 'Pressable',
+  RefreshControl: 'RefreshControl',
 }))
 vi.mock('@legendapp/list/keyboard', () => ({
   KeyboardAwareLegendList: (props: ListBoundaryProps) => {
@@ -603,6 +606,78 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(body.props.onLongPress).toBeUndefined()
     await act(() => body.props.onPress())
     expect(Keyboard.dismiss).toHaveBeenCalledOnce()
+  })
+
+  it('loads only nearby generated files in a long reply and releases them on scroll', async () => {
+    const release = vi.fn()
+    const acquireImage = vi.fn(async () => ({ document: { uri: 'file:///image.png' }, release }))
+    preview.current = { target: null, acquireImage } as unknown as MobileFilePreviewActions
+    const layout = {
+      scroll: 0,
+      scrollLength: 580,
+      positionByKey: () => 0,
+      listen: () => () => {},
+      listenToPosition: () => () => {},
+    }
+    listRef.current = { getState: () => layout } as unknown as LegendListRef
+    const blocks = Array.from({ length: 40 }, (_, i) => ({
+      type: 'tool' as const,
+      toolName: 'image_generation',
+      id: String(i),
+      subtaskId: 'turn',
+      createdAt: i,
+      status: 'done' as const,
+      renderPayload: {
+        source: {
+          type: 'workspace_file',
+          deviceId: 'pc',
+          workspacePath: '/repo',
+          path: i + '.png',
+        },
+      },
+    }))
+    await render([{ ...assistant, blocks }])
+    const gallery = renderer!.root.findByProps({ testID: 'generated-image-gallery' })
+    await act(() => gallery.props.onLayout({ nativeEvent: { layout: { y: 0 } } }))
+    expect(acquireImage).toHaveBeenCalledTimes(3)
+    layout.scroll = 290 * 38
+    await act(() => list().onScroll({}))
+    expect(release).toHaveBeenCalledTimes(3)
+    expect(acquireImage).toHaveBeenCalledTimes(6)
+    expect(button('generated-image-preview-39')).toBeDefined()
+  })
+
+  it('refreshes the latest page from the top without paginating or scrolling to a remote send', async () => {
+    const onRefresh = vi.fn(async () => {})
+    const onLoadMoreBefore = vi.fn(async () => {})
+    listRef.current = {
+      getState: () => ({ scroll: 0, isAtStart: true, listen: () => () => {} }),
+    } as unknown as LegendListRef
+    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older' }
+    await render([user, assistant], options)
+    await act(() => list().onUserScroll())
+    await act(() => list().onStartReached())
+    await act(() => list().refreshControl.props.onRefresh())
+    expect(onRefresh).toHaveBeenCalledOnce()
+    expect(onLoadMoreBefore).not.toHaveBeenCalled()
+    await render([user, assistant], { ...options, refreshing: true })
+    expect(list().refreshControl.props.refreshing).toBe(true)
+    await render([user, assistant, { ...user, id: 'remote' }], { onRefresh })
+    expect(list().refreshControl.props.refreshing).toBe(false)
+    expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
+    await act(() => list().refreshControl.props.onRefresh())
+    expect(onRefresh).toHaveBeenCalledTimes(2)
+    const sent = chatReducer([user, assistant], {
+      type: 'optimistic-user',
+      id: 'local',
+      content: 'Follow up',
+      createdAt: 3,
+    })
+    await render(sent, { onRefresh, refreshing: true })
+    await render(sent, { onRefresh })
+    expect(boundary.scrollMessageToEnd).toHaveBeenCalledOnce()
+    await render([], { onRefresh, configuration: <View /> })
+    expect(list().refreshControl).toBeUndefined()
   })
 
   it('waits for a user scroll when the latest page already fills the screen', async () => {

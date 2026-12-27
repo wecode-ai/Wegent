@@ -358,6 +358,15 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await capture(control, '01-discover')
       await click(control, 'template-details-product-lifecycle')
       await wait(control, 'collaboration-template-preview', '发布交付')
+      await wait(control, 'template-preview-routing', '项目负责人')
+      const delivery = 'template-stage-main:stage-5'
+      await wait(control, delivery, '人工确认后发布并核验结果')
+      const deliveryText = await control.command('getText', testId(delivery))
+      assert.match(deliveryText, /交付负责人/)
+      assert.match(deliveryText, /发布清单、使用文档、交接与回滚预案/)
+      await control.command('waitFor', testId('template-use-existing') + ':enabled', {
+        visible: true,
+      })
       await capture(control, '02-preview')
       await openTemplateProject(control)
       await control.command(
@@ -507,6 +516,25 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('scrollIntoViewAsUser', row, { text: '内容审校' })
       await capture(control, '11-last-member')
       await verifyTemplateDeletion(control, { request, captureScreenshot })
+
+      // Reuse the project created above. Review the destination and cancel before writing.
+      await click(control, 'template-details-product-lifecycle')
+      await control.command('clickWhenEnabled', testId('template-use-existing'), {
+        timeoutMs: 5000,
+      })
+      await wait(control, 'template-destination-search', undefined, 5000)
+      await control.command('fill', testId('template-destination-search'), { value: projectName })
+      const destination = scoped('[data-testid^="template-project-"]')
+      await control.command('waitFor', destination, {
+        text: projectName,
+        visible: true,
+        timeoutMs: 5000,
+      })
+      await control.command('click', destination, { text: projectName })
+      await wait(control, 'template-project-changes', projectName, 5000)
+      await click(control, 'template-bindings-cancel')
+      await wait(control, 'template-destination-search', undefined, 5000)
+      await click(control, 'collaboration-template-close')
     },
   }
 }

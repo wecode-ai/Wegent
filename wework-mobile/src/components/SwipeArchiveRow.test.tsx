@@ -2,6 +2,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PanResponderCallbacks } from 'react-native'
+import { InlineBack } from './InlineBack.ios'
 import { SwipeArchiveRow } from './SwipeArchiveRow'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const motion = vi.hoisted(() => ({
@@ -14,7 +15,7 @@ vi.mock('react-native', () => ({
   View: 'View',
   Pressable: 'Pressable',
   StyleSheet: { create: (styles: unknown) => styles },
-  useWindowDimensions: () => ({ fontScale: motion.scale }),
+  useWindowDimensions: () => ({ fontScale: motion.scale, width: 390 }),
   Animated: {
     Value: class {
       setValue = vi.fn()
@@ -123,4 +124,33 @@ describe('left-swipe archive affordance', () => {
     expect(props.onClose).toHaveBeenCalledOnce()
     expect(props.onArchive).not.toHaveBeenCalled()
   })
+})
+
+it('returns one panel only for a completed leading-edge swipe, without stealing scroll or archive', async () => {
+  const back = vi.fn()
+  await act(() => renderer.update(<InlineBack onBack={back}>{null}</InlineBack>))
+  const pan = motion.config
+  const touch = (pageX: number) =>
+    ({ nativeEvent: { pageX, touches: [{}] } }) as unknown as typeof event
+  const begin = (x: number) => pan.onStartShouldSetPanResponderCapture!(touch(x), gesture(0))
+  const move = (dx: number, dy = 0) =>
+    pan.onMoveShouldSetPanResponderCapture!(event, { ...gesture(dx, dy), numberActiveTouches: 1 })
+  begin(112)
+  expect(move(125)).toBe(false)
+  begin(12)
+  expect(move(-20)).toBe(false)
+  begin(12)
+  expect(move(4, 25)).toBe(false)
+  expect(move(80, 28)).toBe(false)
+  begin(12)
+  expect(move(18, 2)).toBe(true)
+  pan.onPanResponderRelease!(touch(43), gesture(31))
+  begin(12)
+  expect(move(26, 2)).toBe(true)
+  pan.onPanResponderRelease!(touch(138), gesture(126, 0, -0.8))
+  expect(back).not.toHaveBeenCalled()
+  begin(12)
+  expect(move(25, 4)).toBe(true)
+  pan.onPanResponderRelease!(touch(160), gesture(148))
+  expect(back).toHaveBeenCalledOnce()
 })

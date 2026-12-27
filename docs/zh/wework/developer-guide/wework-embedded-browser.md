@@ -138,7 +138,7 @@ sequenceDiagram
 
 Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium API。常用能力包括：
 
-- `browser_open` / `browser_navigate`：打开或跳转页面。
+- `browser_open` 和 `browser_navigate` 默认在所属任务展示网页。首次打开用 `open-request` 创建宿主，复用页面用 `panel-request` 按标签定位，即使网址相同也会展开。切换标签、隐藏面板和登录接管共用该展示事件。只有用户明确要求后台浏览时才用 `browser_new_tab(background: true)`。后续按该页的 `tabId` 导航会保留后台意图，`temporary` 只影响回收。
 - `browser_inspect`：返回结构化页面检查结果。
 - `browser_click`、`browser_type`、`browser_fill`、`browser_press_key`、`browser_hover`、`browser_focus`：操作页面元素。
 - `browser_scroll`、`browser_scroll_into_view`、`browser_select_option`、`browser_set_checked`：补齐常见表单和滚动动作。

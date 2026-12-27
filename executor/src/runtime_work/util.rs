@@ -1143,6 +1143,10 @@ fn prompt_is_blank(value: &Value) -> bool {
 }
 
 pub(crate) fn normalize_workspace_path(path: &str) -> String {
+    let root = Path::new(path.trim());
+    if root.is_absolute() && root.parent().is_none() {
+        return root.components().as_path().to_string_lossy().into_owned();
+    }
     let trimmed = path.trim().trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
         return String::new();

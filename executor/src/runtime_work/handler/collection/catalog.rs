@@ -295,7 +295,7 @@ impl RuntimeWorkRpcHandler {
         (threads, complete)
     }
 
-    fn assigned_sidebar_project<'a>(
+    pub(in crate::runtime_work::handler) fn assigned_sidebar_project<'a>(
         link: &RuntimeTaskLink,
         project_index: &'a CodexGlobalProjectIndex,
     ) -> Option<&'a CodexGlobalProject> {
@@ -306,7 +306,7 @@ impl RuntimeWorkRpcHandler {
             .and_then(|key| project_index.project_for_key(key))
     }
 
-    fn direct_task_project<'a>(
+    pub(in crate::runtime_work::handler) fn direct_task_project<'a>(
         link: &RuntimeTaskLink,
         project_index: &'a CodexGlobalProjectIndex,
     ) -> Option<&'a CodexGlobalProject> {

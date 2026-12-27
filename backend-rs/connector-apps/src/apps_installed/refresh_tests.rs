@@ -701,6 +701,7 @@ fn connection(refresh_token_encrypted: Option<&str>) -> ConnectorConnection {
         access_token_encrypted: String::new(),
         refresh_token_encrypted: refresh_token_encrypted.map(str::to_owned),
         oauth_registration_id: None,
+        personal_revision: None,
         token_type: "Bearer".to_string(),
         tool_summaries: Vec::new(),
         tools_discovered_at: None,

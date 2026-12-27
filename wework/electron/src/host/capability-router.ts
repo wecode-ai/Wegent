@@ -174,6 +174,7 @@ export const HOST_CAPABILITIES = [
   'modelConfiguration.choose',
   'modelConfiguration.open',
   'modelConfiguration.discover',
+  'workbench.service',
   'preferences.get',
   'preferences.update',
   'rendererStorage.readRetirements',

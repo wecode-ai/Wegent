@@ -76,14 +76,28 @@ pub(crate) async fn create_board_item(
     if event.is_some() {
         automation::dispatch(state, event).await;
         // Inline automation may have reassigned the Issue after the original write.
-        *saved.item = state
-            .mysql
-            .with_transaction(async |tx| {
-                crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.item.id).await
-            })
-            .await
-            .map_err(HttpError::internal)?;
+        *saved.item = Box::pin(state.mysql.with_transaction(async |tx| {
+            crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.item.id).await
+        }))
+        .await
+        .map_err(HttpError::internal)?;
     }
     let response = response_body(state, project_id, &mut saved).await?;
     Ok(BoardItem::Local(Box::new(response)))
+}
+
+#[test]
+fn issue_creation_futures_fit_worker_stack_budget() {
+    fn bytes<A, B, C, D, E, F: Future>(_: impl FnOnce(A, B, C, D, E) -> F) -> usize {
+        size_of::<F>()
+    }
+
+    for (name, size) in [
+        ("create_board", bytes(create_board)),
+        ("create_board_item", bytes(create_board_item)),
+        ("create_once", bytes(create_once)),
+    ] {
+        eprintln!("{name}: {size} bytes");
+        assert!(size <= 16 * 1024, "{name} retains {size} bytes");
+    }
 }

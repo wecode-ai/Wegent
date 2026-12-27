@@ -59,7 +59,7 @@ import {
   WorkbenchMenuGlyph,
 } from './WorkbenchGlassControls'
 import { WorkbenchTabContent } from './WorkbenchTabContent'
-import { WorkbenchSidebar } from './WorkbenchSidebar'
+import { useDrawer } from './workspaceContext'
 import {
   beginMobileDiagnostic,
   diagnosticsEnabled,
@@ -71,9 +71,7 @@ import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 interface ConversationListScreenProps {
   active?: boolean
   bottomDockOffset?: number
-  userLabel?: string
   failures: RuntimeFailureAction[]
-  onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
   devicePinScope: string
   showDeviceFilters?: boolean
   conversations: ConversationItem[]
@@ -201,7 +199,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       setRefreshingDevices(false)
     }
   }
-  const [sidebarVisible, setSidebarVisible] = useState(false)
+  const drawer = useDrawer()
   const [searchVisible, setSearchVisible] = useState(Boolean(props.search))
   const [showAllDevices, setShowAllDevices] = useState(false)
   const [collapsedSections, setCollapsedSections] = useState<Set<DrawerSection>>(
@@ -325,10 +323,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const toggleProject = (key: string) => setRows(current => toggleProjectRow(current, key))
 
   useEffect(() => {
-    if (!focused) {
-      setActionsVisible(false)
-      setSidebarVisible(false)
-    }
+    if (!focused) setActionsVisible(false)
   }, [focused])
 
   useEffect(() => {
@@ -353,6 +348,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
 
   return (
     <KeyboardAvoidingView
+      {...(focused && !actionsVisible && !openSwipeKey && drawer?.panHandlers)}
       automaticOffset
       behavior="height"
       enabled={focused}
@@ -383,11 +379,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           </LiquidGlassSurface>
         ) : (
           <>
-            <WorkbenchGlassButton
-              label="打开侧边栏"
-              onPress={() => setSidebarVisible(true)}
-              testID="drawer-close"
-            >
+            <WorkbenchGlassButton label="打开侧边栏" onPress={drawer?.open} testID="drawer-close">
               <WorkbenchMenuGlyph />
             </WorkbenchGlassButton>
             <Pressable
@@ -415,15 +407,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           />
         </WorkbenchGlassButton>
       </View>
-
-      <WorkbenchSidebar
-        failures={props.failures}
-        onRetryFailure={props.onRetryFailure}
-        onDismiss={() => setSidebarVisible(false)}
-        onSettings={props.onSettings}
-        userLabel={props.userLabel ?? ''}
-        visible={focused && sidebarVisible}
-      />
 
       {focused && actionsVisible ? (
         <Portal>

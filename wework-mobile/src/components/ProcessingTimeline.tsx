@@ -1,14 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useMemo, useRef, useState, type ComponentProps } from 'react'
-import {
-  ActivityIndicator,
-  Image,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-} from 'react-native'
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
 import {
@@ -20,7 +12,6 @@ import {
   processingSegmentTitle,
   projectAssistantTimeline,
   shouldCollapseCompletedProcessing,
-  type GeneratedImageArtifact,
   type MessageDisplayRow,
   type MessageDisplaySegment,
   type ToolActivityKind,
@@ -31,6 +22,8 @@ import type {
   ChatProcessingBlock,
   ChatToolBlock,
 } from '@/types/runtime'
+import { GeneratedImageGallery } from './GeneratedImageGallery'
+import { getGeneratedImagePathAliases } from '../../../packages/chat-core/src/generated-images'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { isRequestUserInputBlock, requestUserInputPayloadKey } from '@/domain/requestUserInput'
@@ -51,14 +44,19 @@ export function ProcessingTimeline({
   onOutputCopied?: ComponentProps<typeof AssistantMarkdown>['onOutputCopied']
 } & UserInputPresentation) {
   const cancelled = message.runtimeStatus === 'cancelled'
+  const turnEnded =
+    !message.runtimeGuidanceSplitBefore &&
+    (cancelled || message.status === 'completed' || message.status === 'failed')
   const { interleaved, segments } = useMemo(() => projectAssistantTimeline(message), [message])
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
   const processing = useMemo(
     () =>
       segments.map(segment =>
-        segment.kind === 'processing' ? buildMessageDisplaySegments(segment.blocks, '') : []
+        segment.kind === 'processing'
+          ? buildMessageDisplaySegments(segment.blocks, '', turnEnded)
+          : []
       ),
-    [segments]
+    [segments, turnEnded]
   )
   const rows = useMemo(
     () => processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
@@ -75,8 +73,19 @@ export function ProcessingTimeline({
   )
   const hidden = collapsed && !expanded
   const streaming = !cancelled && message.status === 'streaming'
+  const preview = useMobileFilePreview()
+  const galleryPaths = useMemo(() => {
+    if (!images.length || streaming || !preview?.target) return
+    const paths = new Set<string>()
+    for (const image of images) {
+      if (!image.workspaceFile || !preview.isCurrentFileDevice(image.workspaceFile.device_id))
+        continue
+      for (const path of getGeneratedImagePathAliases(image)) paths.add(path)
+    }
+    return paths
+  }, [images, streaming, preview])
   const duration =
-    !streaming && rows.length > 0
+    !streaming && rows.some(row => row.type !== 'tool' || !row.background)
       ? processingDurationLabel(
           message.blocks,
           message.createdAt,
@@ -102,6 +111,8 @@ export function ProcessingTimeline({
           return (
             <AssistantMarkdown
               key={segment.id}
+              fileChanges={message.fileChanges?.source}
+              galleryPaths={galleryPaths}
               streaming={streaming}
               onOutputCopied={onOutputCopied}
             >
@@ -155,7 +166,7 @@ export function ProcessingTimeline({
           </View>
         )
       })}
-      {images.length ? <GeneratedImageGallery images={images} /> : null}
+      {images.length ? <GeneratedImageGallery messageId={message.id} images={images} /> : null}
     </>
   )
 }
@@ -227,6 +238,9 @@ const ProcessingSegment = memo(
 function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): boolean {
   if (previous === next) return true
   if (previous.id !== next.id || previous.type !== next.type) return false
+  if (previous.type === 'tool' && next.type === 'tool') {
+    return previous.background === next.background && previous.block === next.block
+  }
   if (previous.type === 'tool-group' && next.type === 'tool-group') {
     return (
       previous.kind === next.kind &&
@@ -271,7 +285,7 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
           size={15}
         />
         <Text numberOfLines={1} style={[styles.segmentTitle, { color }]} variant="bodyMedium">
-          {processingSegmentTitle(rows)}
+          {processingSegmentTitle(stats)}
         </Text>
         <ProcessingStats color={color} stats={stats} />
         {running ? <ActivityIndicator size={14} /> : null}
@@ -346,6 +360,7 @@ function ProcessingStats({
 }
 
 function isProcessingRowRunning(row: MessageDisplayRow): boolean {
+  if (row.type === 'tool' && row.background) return false
   if (row.type === 'tool-group') {
     return row.blocks.some(block => block.status !== 'done' && block.status !== 'error')
   }
@@ -356,63 +371,12 @@ function isRequestUserInputRow(row: MessageDisplayRow): boolean {
   return row.type === 'tool' && isRequestUserInputBlock(row.block)
 }
 
-function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] }) {
-  const preview = useMobileFilePreview()
-  const theme = useTheme()
-  return (
-    <View style={styles.generatedImageGallery} testID="generated-image-gallery">
-      {images.map((image, index) => (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`预览 ${image.alt}`}
-          disabled={!preview}
-          key={image.id}
-          onPress={() => {
-            const name = `generated-image-${index + 1}${image.fileExtension}`
-            if (image.workspaceFile)
-              preview?.openAttachment({
-                id: index + 1,
-                filename: name,
-                file_size: image.size,
-                mime_type: image.mimeType,
-                status: 'ready',
-                file_extension: image.fileExtension,
-                created_at: '',
-                workspace_file: image.workspaceFile,
-                image_width: image.width,
-                image_height: image.height,
-              })
-            else if (image.src) preview?.openFile({ kind: 'image', dataUri: image.src, name })
-          }}
-          testID={`generated-image-preview-${image.id}`}
-        >
-          {image.src ? (
-            <Image
-              accessibilityLabel={image.alt}
-              resizeMode="contain"
-              source={{ uri: image.src }}
-              style={styles.generatedImage}
-              testID="generated-image"
-            />
-          ) : (
-            <View style={[styles.generatedImage, styles.generatedImagePlaceholder]}>
-              <Ionicons color={theme.colors.onSurfaceVariant} name="image-outline" size={36} />
-              <Text numberOfLines={2}>{image.alt}</Text>
-              <Text variant="labelMedium">查看生成图片</Text>
-            </View>
-          )}
-        </Pressable>
-      ))}
-    </View>
-  )
-}
-
 function ProcessingRow({ row }: { row: MessageDisplayRow }) {
   if (row.type === 'tool-group') {
     return <ToolActivityGroup row={row} />
   }
   if (row.type === 'file-changes') return <FileChangesActivityGroup block={row.block} />
-  if (row.type === 'tool') return <ToolActivity block={row.block} kind={row.kind} />
+  if (row.type === 'tool') return <ToolActivity row={row} />
 
   const { block } = row
   if (!block.content.trim()) return null
@@ -461,9 +425,10 @@ function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 't
   )
 }
 
-function ToolActivity({ block, kind }: { block: ChatToolBlock; kind: ToolActivityKind }) {
+function ToolActivity({ row }: { row: Extract<MessageDisplayRow, { type: 'tool' }> }) {
   const theme = useTheme()
-  const running = block.status !== 'done' && block.status !== 'error'
+  const { block, kind, background } = row
+  const running = isProcessingRowRunning(row)
   const color = block.status === 'error' ? theme.colors.error : theme.colors.onSurfaceVariant
   if (isContextCompactionName(block.toolName)) return <ContextCompactionActivity block={block} />
   return (
@@ -478,8 +443,12 @@ function ToolActivity({ block, kind }: { block: ChatToolBlock; kind: ToolActivit
             size={18}
           />
         )}
-        <Text style={[styles.activityLabel, { color }]} variant="bodyMedium">
-          {toolStatusLabel(block, kind)}
+        <Text
+          numberOfLines={background ? 2 : undefined}
+          style={[styles.activityLabel, { color }]}
+          variant="bodyMedium"
+        >
+          {background ? `后台运行中 · ${toolDetail(block)}` : toolStatusLabel(block, kind)}
         </Text>
       </View>
     </View>
@@ -775,14 +744,6 @@ const styles = StyleSheet.create({
   fileStats: { flexDirection: 'row', gap: 7 },
   additions: { color: '#00a86b' },
   deletions: { color: '#ef4444' },
-  generatedImageGallery: { width: '100%', gap: 10, marginBottom: 12 },
-  generatedImage: { width: '100%', height: 280, borderRadius: 12 },
-  generatedImagePlaceholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    padding: 16,
-  },
   contextCompaction: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 4 },
   contextDivider: { height: StyleSheet.hairlineWidth, flex: 1 },
   contextLabel: { flexShrink: 1, fontWeight: '600' },

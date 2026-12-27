@@ -8,6 +8,7 @@ import { RuntimeSupervisor } from './runtime-supervisor.js'
 import { HostCapabilityError } from '../host/capability-router.js'
 import { isTaskInputMethod } from '../host/model-interface-runtime.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
+import { InvalidSettings } from '../host/workbench-settings.js'
 import { AssistantScheduleApproval } from './assistant-schedule-approval.js'
 
 export interface ExecutorEndpointConfig {
@@ -32,6 +33,10 @@ export interface ManagedExecutorRuntimeOptions {
   deviceName: string
   endpoint?: string
   token?: string
+  workbenchSettings?: (
+    args: Record<string, unknown>,
+    verify: () => Promise<void>
+  ) => Promise<unknown>
   onEvent?: (event: string, payload: Record<string, unknown>) => void
   onRestarted?: () => void
 }
@@ -77,7 +82,8 @@ export class ManagedExecutorRuntime {
           this.ownerToken,
           this.options.onEvent ?? (() => undefined),
           signal,
-          true
+          true,
+          this.options.workbenchSettings
         )
         if (signal.aborted || this.process.current() !== child) {
           owner.close()
@@ -391,12 +397,41 @@ interface ExecutorConnection {
   close(): void
 }
 
+const settingsMethod = 'runtime.workbench.settings'
+
+async function serveSettings(
+  connection: ExecutorConnection,
+  requestId: string,
+  settings: ManagedExecutorRuntimeOptions['workbenchSettings']
+) {
+  const request = (action: string, params = {}) =>
+    connection.request(settingsMethod, { requestId, action, ...params }, AbortSignal.timeout(3000))
+  try {
+    const args = await request('claim')
+    let reply
+    try {
+      const result = await settings?.(args as Record<string, unknown>, async () => {
+        await request('verify')
+      })
+      reply = { result }
+    } catch (error) {
+      reply = {
+        error: error instanceof InvalidSettings ? 'invalid_settings' : 'settings_unavailable',
+      }
+    }
+    await request('complete', reply)
+  } catch {
+    console.warn('[Wework] Desktop settings request expired or disconnected')
+  }
+}
+
 function connectExecutorSocket(
   endpoint: string,
   token: string,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   signal: AbortSignal,
-  owner = false
+  owner = false,
+  settings?: ManagedExecutorRuntimeOptions['workbenchSettings']
 ): Promise<ExecutorConnection> {
   return new Promise((resolve, reject) => {
     recordReleaseDiagnostic('executor-socket', { phase: 'create-start' }, true)
@@ -444,6 +479,7 @@ function connectExecutorSocket(
         socket.destroy()
       },
     }
+    let settingsInFlight = 0
     const calendar = owner ? new AssistantScheduleApproval(connection) : undefined
     const onAbort = () => {
       socket.destroy()
@@ -526,6 +562,26 @@ function connectExecutorSocket(
             !Array.isArray(message.payload)
               ? (message.payload as Record<string, unknown>)
               : {}
+          if (message.event === settingsMethod) {
+            if (!owner || typeof payload.requestId !== 'string') continue
+            if (settingsInFlight >= 16) {
+              void connection
+                .request(
+                  settingsMethod,
+                  { requestId: payload.requestId, action: 'busy' },
+                  AbortSignal.timeout(3000)
+                )
+                .catch(() =>
+                  console.warn('[Wework] Desktop settings backpressure response expired')
+                )
+            } else {
+              settingsInFlight++
+              void serveSettings(connection, payload.requestId, settings).finally(() => {
+                settingsInFlight--
+              })
+            }
+            continue
+          }
           if (!calendar?.consume(message.event, payload)) onEvent(message.event, payload)
         } catch (error) {
           socket.destroy(error instanceof Error ? error : new Error(String(error)))

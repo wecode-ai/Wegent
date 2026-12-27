@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { pathExists, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { switchPersonalPluginAccount } from './plugin-personal-uninstall-flow.mjs'
+import { setCredentialProfileEnabled, verifyPersonalCredentials } from './connector-credentials.mjs'
 
 /** Release an old account's real queued sync only after the new catalog is applied. */
 export async function verifyConnectorAccountSwitch({
@@ -74,6 +75,7 @@ export async function verifyConnectorAccountSwitch({
       },
     })
     restrictedId = restricted.id
+    await setCredentialProfileEnabled(api, true)
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await authorizeFromSettings()
@@ -147,6 +149,7 @@ export async function verifyConnectorAccountSwitch({
       false,
       'The old account installed its restricted authorization Skill for the new account'
     )
+    await verifyPersonalCredentials({ control, status, api, authToken: recipientCloud.authToken })
     return { oldSyncCompleted: true, restrictedCatalogAbsent: true, restrictedSkillAbsent: true }
   } finally {
     await control.command('releaseLocalExecutorRequestHold', 'body')

@@ -4,6 +4,7 @@ import {
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { finalizeBlocks } from './mobileProcessingBlocks'
+import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
 import {
   getToolActivityKind as getDesktopToolActivityKind,
   isWebSearchToolName,
@@ -17,10 +18,8 @@ import {
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
 import { formatDuration } from '../../../packages/collaboration/src/conversation/blocks/processingDuration'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
-import {
-  getGeneratedImages,
-  type GeneratedImageArtifact,
-} from '../../../packages/chat-core/src/generated-images'
+import type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
+import { prepareToolImageGallery } from '../../../packages/collaboration/src/conversation/assistantImageGallery'
 export type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
 import type {
   ChatFileChangeItem,
@@ -35,7 +34,7 @@ export type ToolActivityKind = DesktopToolActivityKind | 'web'
 
 export type MessageDisplayRow =
   | { type: 'narrative'; id: string; block: ChatNarrativeBlock }
-  | { type: 'tool'; id: string; block: ChatToolBlock; kind: ToolActivityKind }
+  | { type: 'tool'; id: string; block: ChatToolBlock; kind: ToolActivityKind; background?: boolean }
   | { type: 'file-changes'; id: string; block: ChatFileChangesBlock }
   | {
       type: 'tool-group'
@@ -53,6 +52,7 @@ export interface MessageDisplaySegment {
 }
 
 export interface ProcessingActivityStats {
+  backgroundCommands?: number
   command: number
   file: number
   search: number
@@ -65,7 +65,7 @@ const HIDDEN_TOOLS = new Set(['write_stdin', 'functions.write_stdin'])
 export function buildMessageDisplayRows(
   blocks: ChatProcessingBlock[] | undefined,
   finalContent: string,
-  options: { groupCompletedTools?: boolean } = {}
+  options: { groupCompletedTools?: boolean; turnEnded?: boolean } = {}
 ): MessageDisplayRow[] {
   const source = blocks ?? []
   const groupCompletedTools = options.groupCompletedTools ?? true
@@ -119,7 +119,18 @@ export function buildMessageDisplayRows(
       const completed = block.status === 'done' || block.status === 'error'
       if (!groupCompletedTools || !completed || isStandaloneTool(block)) {
         flushCompletedTools()
-        rows.push({ type: 'tool', id: block.id, block, kind: getToolActivityKind(block) })
+        const background =
+          options.turnEnded &&
+          !completed &&
+          !block.parentToolUseId &&
+          commandExecutionPayload(block)?.status === 'inProgress'
+        rows.push({
+          type: 'tool',
+          id: block.id,
+          block,
+          kind: getToolActivityKind(block),
+          ...(background && { background }),
+        })
         continue
       }
 
@@ -158,7 +169,8 @@ export function projectAssistantTimeline(message: ChatMessage) {
 
 export function buildMessageDisplaySegments(
   blocks: ChatProcessingBlock[] | undefined,
-  finalContent: string
+  finalContent: string,
+  turnEnded = false
 ): MessageDisplaySegment[] {
   const source = blocks ?? []
   const segments: Array<{ kind: MessageDisplaySegment['kind']; blocks: ChatProcessingBlock[] }> = []
@@ -173,6 +185,7 @@ export function buildMessageDisplaySegments(
   return segments.flatMap(segment => {
     const rows = buildMessageDisplayRows(segment.blocks, finalContent, {
       groupCompletedTools: segment.kind === 'tool',
+      turnEnded,
     })
     return rows.length
       ? // Match PC segment ownership: completion changes rows, not the source segment.
@@ -194,16 +207,18 @@ export function processingActivityStats(rows: MessageDisplayRow[]): ProcessingAc
 
   for (const row of rows) {
     if (row.type === 'tool-group') row.blocks.forEach(addTool)
-    else if (row.type === 'tool') addTool(row.block)
-    else if (row.type === 'file-changes') {
+    else if (row.type === 'tool') {
+      if (row.background) stats.backgroundCommands = (stats.backgroundCommands ?? 0) + 1
+      addTool(row.block)
+    } else if (row.type === 'file-changes') {
       stats.edit += row.block.fileChanges.fileCount || row.block.fileChanges.files.length
     }
   }
   return stats
 }
 
-export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
-  const stats = processingActivityStats(rows)
+export function processingSegmentTitle(stats: ProcessingActivityStats): string {
+  if (stats.backgroundCommands) return `${stats.backgroundCommands} 条命令在后台运行`
   const toolCount = stats.command + stats.file + stats.search + stats.other
   const onlyEdits = stats.edit > 0 && toolCount === 0
   if (onlyEdits) return `编辑 ${stats.edit} 个文件`
@@ -214,7 +229,7 @@ export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
-  return getGeneratedImages(blocks ?? [], 'Generated image')
+  return prepareToolImageGallery(blocks ?? [], 'Generated image').images
 }
 
 export function getToolActivityKind(block: ChatToolBlock): ToolActivityKind {

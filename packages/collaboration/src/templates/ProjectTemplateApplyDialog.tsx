@@ -7,7 +7,6 @@ import { subscribeIdleResource, createAsyncResource } from '@wegent/chat-core/as
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
 import type { CollaborationProject } from '../types'
-import { isLocalExternalBoard } from '../project-manage/provider'
 import type { CollaborationLocale } from '../i18n'
 import type { CollaborationTemplate } from './types'
 import { TemplateBindingsDialog } from './TemplateBindings'
@@ -73,6 +72,16 @@ export function ProjectTemplateApplyDialog({
     environmentResource?.getSelection ?? noEnvironment,
     environmentResource?.getSelection ?? noEnvironment
   )
+  if (context?.project.status && context.project.status !== 'active')
+    return (
+      <TemplateDialog title={m.bindingsTitle} closeLabel={m.close} onClose={onClose}>
+        <p role="alert">
+          {locale === 'zh-CN'
+            ? '项目已停用，请选择其他项目。'
+            : 'This project is no longer active. Choose another project.'}
+        </p>
+      </TemplateDialog>
+    )
   if (!context)
     return (
       <TemplateDialog title={m.bindingsTitle} closeLabel={m.close} onClose={onClose}>
@@ -98,10 +107,9 @@ export function ProjectTemplateApplyDialog({
       key={projectId}
       document={document}
       locale={locale}
-      issueRuleDraftOnly={isLocalExternalBoard(context.project)}
-      hasProjectLeader={!!context.project.leader_agent_id}
+      project={context.project}
       candidates={context.candidates}
-      currentUserId={currentUserId}
+      currentUserId={context.project.current_user_id ?? currentUserId}
       existingNames={context.names}
       onClose={onClose}
       modelConfiguration={

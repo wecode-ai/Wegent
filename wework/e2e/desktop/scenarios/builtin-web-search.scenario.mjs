@@ -28,6 +28,7 @@ import {
   responseCreated,
   selectedToolCall,
   selectProgrammaticExec,
+  selectTool,
   toolOutputText,
 } from '../modules/response-protocol.mjs'
 
@@ -36,6 +37,7 @@ const PREFIX = 'WEWORK_BUILTIN_WEB_SEARCH'
 const PROVIDER = 'desktop-unconfigured-search'
 const ENDPOINT = 'https://search.example.invalid/never-requested'
 const INVENTORY_CALL = 'builtin-search-inventory'
+const COMPLETE_GOAL_CALL = 'builtin-search-complete-goal'
 const CONFIG_CALL = 'builtin-search-configuration'
 const SEARCH_CALL = 'builtin-search-unconfigured'
 const SUCCESS_PROVIDER = 'desktop-search-fixture'
@@ -90,11 +92,15 @@ export function createDesktopScenario({
   }
 
   function nativeSearchEvents(body) {
+    if (phase === 'goal' && requestContainsToolOutput(body, COMPLETE_GOAL_CALL)) {
+      completed.add(phase)
+      return [assistantMessage(completion())]
+    }
     const output = toolOutputText(body, INVENTORY_CALL)
     if (output === null) {
       assert.ok(
         !modelRequestTexts(body).includes(`${PLUGIN}:web-search`),
-        'The untagged task advertised the bundled search skill'
+        `The untagged ${phase} task advertised the bundled search skill`
       )
       // Inspect actual tools without issuing a search to a native service.
       const code = `text(ALL_TOOLS.filter(t => t.name === 'web__run' || t.name.includes('${PLUGIN.replaceAll('-', '_')}__')).map(t => t.name))`
@@ -108,6 +114,12 @@ export function createDesktopScenario({
       [],
       'The untagged task exposed the bundled search plugin alongside native search'
     )
+    if (phase === 'goal') {
+      return selectedToolCall(
+        COMPLETE_GOAL_CALL,
+        selectTool(body, 'update_goal', { status: 'complete' })
+      )
+    }
     completed.add(phase)
     return [assistantMessage(completion())]
   }
@@ -208,7 +220,9 @@ export function createDesktopScenario({
   async function send(control, next, expectedTask) {
     phase = next
     const mention =
-      phase === 'native' ? '' : ` [$${displayName}](plugin://${PLUGIN}@wework-personal)`
+      phase === 'native' || phase === 'goal'
+        ? ''
+        : ` [$${displayName}](plugin://${PLUGIN}@wework-personal)`
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
       value: `${PREFIX}_${phase}${phase === 'success' ? ` ${searchApi.query}` : ''}${mention}`,
     })
@@ -238,7 +252,10 @@ export function createDesktopScenario({
           )
         ).task,
       value =>
-        completed.has(phase) && value?.status === 'done' && typeof value.threadId === 'string',
+        completed.has(phase) &&
+        value?.status === 'done' &&
+        typeof value.threadId === 'string' &&
+        (phase !== 'goal' || value.goalStatus === 'complete'),
       `The bundled search conversation did not finish ${phase}`,
       uiTimeoutMs
     )
@@ -255,6 +272,27 @@ export function createDesktopScenario({
       )
     }
     return { taskId: address.taskId, threadId: task.threadId }
+  }
+
+  async function verifyInitialGoal(control, projectId, original) {
+    // A fresh Goal must select tools before its first turn, without inherited exclusions.
+    await rm(configFile)
+    const row = `[data-testid="project-row-${projectId}"]`
+    await control.command('hover', row)
+    await control.command(
+      'clickWhenEnabled',
+      `${row} [data-testid="project-new-conversation-button"]`
+    )
+    await selectE2EModel(control)
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`
+    )
+    await control.command('clickWhenEnabled', '[data-testid="set-goal-button"]')
+    const task = await send(control, 'goal')
+    assert.notEqual(task.taskId, original.taskId)
+    assert.notEqual(task.threadId, original.threadId)
+    assert.equal(searchApi.diagnostics().requestCount, 1, 'The Goal issued a plugin search')
   }
 
   return {
@@ -299,12 +337,15 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
-      const bundled = await waitForValue(
-        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-        value => value.states?.[PLUGIN]?.status === 'ready',
-        'The bundled search plugin did not finish its default installation',
-        workbenchReadyTimeoutMs
+      // A hidden Electron window may never get an idle callback. Use the
+      // normal on-demand installation path before inspecting the real cache.
+      const bundled = JSON.parse(
+        await control.command('ensureBundledPluginUpdated', 'body', {
+          value: PLUGIN,
+          timeoutMs: workbenchReadyTimeoutMs,
+        })
       )
+      assert.equal(bundled.state?.status, 'ready', 'The default search plugin must be ready')
       assert.ok(bundled.marketplace?.defaultPluginNames.includes(PLUGIN))
       const source = join(bundled.marketplace.path, 'plugins', PLUGIN)
       const manifest = JSON.parse(await readFile(join(source, '.codex-plugin/plugin.json'), 'utf8'))
@@ -322,7 +363,12 @@ export function createDesktopScenario({
         })
       )
       assert.equal(preferences.replyPredictionsEnabled, false)
-      await createSingleRootLocalProject(control, workspacePath, 'builtin-web-search', uiTimeoutMs)
+      const projectId = await createSingleRootLocalProject(
+        control,
+        workspacePath,
+        'builtin-web-search',
+        uiTimeoutMs
+      )
       await selectE2EModel(control)
       active = true
       const original = await send(control, 'native')
@@ -337,9 +383,10 @@ export function createDesktopScenario({
       await send(control, 'success', original)
       assert.equal(searchSuccessObserved, true)
       await send(control, 'continuation', original)
+      await verifyInitialGoal(control, projectId, original)
       assert.deepEqual(
         [...completed],
-        ['native', 'configuration', 'unconfigured', 'success', 'continuation']
+        ['native', 'configuration', 'unconfigured', 'success', 'continuation', 'goal']
       )
       assert.equal(successfulAnswerObserved, true)
       console.log(
@@ -378,7 +425,7 @@ export function createDesktopScenario({
         let events
         if (codexRequestKind(body) === 'prewarm') {
           events = [assistantMessage('Ready')]
-        } else if (phase === 'native') {
+        } else if (phase === 'native' || phase === 'goal') {
           events = nativeSearchEvents(body)
         } else if (phase === 'continuation') {
           assert.equal(searchFailureObserved, true)

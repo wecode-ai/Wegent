@@ -5,6 +5,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useRequestedTemplate } from './context'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { createTemplatePageNavigation, templatePageDetail } from './templatePageNavigation'
 import { browserTemplatePersistence, CollaborationTemplateStore } from './store'
@@ -40,6 +41,23 @@ function pageStore(
     persistence: { read: async () => [...records], write },
   })
 }
+
+it('discards a pending template lookup when the active account changes', async () => {
+  const previous = pageStore()
+  const pending = Promise.withResolvers<void>()
+  vi.spyOn(previous, 'load').mockReturnValue(pending.promise)
+  const next = pageStore(remote())
+  function Request({ store }: { store: CollaborationTemplateStore }) {
+    const { data, error } = useRequestedTemplate(store, '0:system:product-lifecycle', 'en')
+    return error ? 'error' : data?.document.spec.displayName
+  }
+  await act(async () => root.render(<Request store={previous} />))
+  vi.spyOn(next, 'getRecord').mockReturnValue(undefined)
+  await act(async () => root.render(<Request store={next} />))
+  expect(container.textContent).toBe('error')
+  await act(async () => pending.resolve())
+  expect(container.textContent).toBe('error')
+})
 
 async function renderEmbedded(store: CollaborationTemplateStore) {
   const navigation = createTemplatePageNavigation(store)
@@ -139,7 +157,12 @@ it('retains its own Back action when the inline picker has no host navigation', 
   expect(
     container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')
   ).not.toBeNull()
+  const dialog = document.querySelector('[role="dialog"][data-open]')!
+  const actions = dialog.querySelector(':scope > footer')
+  expect(actions?.querySelector('[data-testid="template-use"]')).toBeTruthy()
+  expect(actions?.querySelector('[data-testid="template-detail-cancel"]')).toBeTruthy()
   await click('template-detail-cancel')
+  expect(dialog.querySelector(':scope > footer button')).toBeNull()
   expect(container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')).toBeNull()
   expect(container.ownerDocument.querySelector('[data-testid="template-search"]')).not.toBeNull()
   expect(container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)

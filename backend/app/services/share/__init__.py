@@ -16,11 +16,6 @@ from app.services.share.knowledge_share_service import (
 )
 from app.services.share.namespace_entity_resolver import (
     NamespaceEntityResolver,
-    namespace_entity_resolver,
-)
-from app.services.share.share_webhook import (
-    send_share_request_notification,
-    send_share_review_notification,
 )
 
 # Register the namespace entity resolver for open-source group-level permissions
@@ -30,6 +25,4 @@ __all__ = [
     "UnifiedShareService",
     "KnowledgeShareService",
     "knowledge_share_service",
-    "send_share_request_notification",
-    "send_share_review_notification",
 ]

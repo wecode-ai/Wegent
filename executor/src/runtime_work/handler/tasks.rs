@@ -745,6 +745,7 @@ impl RuntimeWorkRpcHandler {
                         &request.runtime_workspace_roots,
                         None,
                         None,
+                        None,
                     )
                     .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
                 }
@@ -4043,7 +4044,7 @@ impl RuntimeWorkRpcHandler {
                     thread_id,
                     thread_path.as_deref(),
                     |prepared| {
-                        self.retain_goal_model_route(thread_id, prepared.clone());
+                        self.retain_goal_model_route(thread_id, local_task_id, prepared.clone());
                         registration = prepared;
                     },
                 )

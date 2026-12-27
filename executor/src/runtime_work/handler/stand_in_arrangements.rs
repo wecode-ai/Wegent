@@ -74,11 +74,7 @@ impl RuntimeWorkRpcHandler {
                     && run.status == AutomationRunStatus::Pending
                     && run.trigger != "manual"
                 {
-                    if let Err(error) = self.queue_calendar_run(store, &automation, run) {
-                        self.automation_store
-                            .mark_needs_attention(&run.id, error.message)
-                            .map_err(|error| AppIpcError::new("calendar_store_error", error))?;
-                    }
+                    self.admit_calendar_run(store, &automation, run)?;
                     continue;
                 }
             }
@@ -341,8 +337,53 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    fn admit_calendar_run(
+        &self,
+        store: &LocalTaskStore,
+        automation: &Automation,
+        run: &AutomationRun,
+    ) -> Result<(), AppIpcError> {
+        let Some(binding) = &run.coordination else {
+            return self.queue_calendar_run(store, automation, run);
+        };
+        let calendar = self
+            .automation_store
+            .for_assistant_calendar(binding.user_id);
+        if !calendar
+            .calendar_intake_ready(run)
+            .map_err(arrangement_error)?
+        {
+            return Ok(());
+        }
+        match self.queue_calendar_run(store, automation, run) {
+            Ok(()) => calendar.acknowledge_calendar_intake(run),
+            Err(error) => {
+                log_executor_event("Calendar intake deferred", &[("code", error.code)]);
+                calendar.defer_calendar_intake(run)
+            }
+        }
+        .map_err(arrangement_error)
+    }
+
     // The personal worker only receives arrangement snapshots for memory reviews.
     // Settle scheduled intake on the host without exposing additional actions.
+    pub(super) fn enqueue_personal_calendar(
+        &self,
+        owner: i64,
+        store: &LocalTaskStore,
+    ) -> Result<(), AppIpcError> {
+        let calendar = self.automation_store.for_assistant_calendar(owner);
+        let Some(run) = calendar.next_calendar_intake().map_err(arrangement_error)? else {
+            return Ok(());
+        };
+        if let Some(entry) = calendar.get(&run.automation_id) {
+            return self.admit_calendar_run(store, &entry, &run);
+        }
+        calendar
+            .acknowledge_calendar_intake(&run)
+            .map_err(arrangement_error)
+    }
+
     pub(super) async fn reconcile_personal_calendar(&self, owner: i64) -> Result<(), AppIpcError> {
         let calendar = self.automation_store.for_assistant_calendar(owner);
         let Some(run) = calendar

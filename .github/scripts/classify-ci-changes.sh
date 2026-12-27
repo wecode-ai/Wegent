@@ -173,6 +173,9 @@ classify_path() {
       changed[wegent_cli]=true
       changed[platform_e2e]=true
       ;;
+    piece-runtime/*)
+      changed[platform_e2e]=true
+      ;;
     docs/*/wegent/developer-guide/collaboration-permissions.md)
       changed[backend]=true
       ;;
@@ -270,6 +273,10 @@ classify_path() {
       wework-mobile/src/domain/mobileSubagents* | \
       wework-mobile/src/domain/mobileProcessingBlocks* | \
       wework-mobile/src/services/mobileTranscriptTransfer*)
+      changed[wework_e2e]=true
+      ;;
+    # Interactive replies use the existing remote task transcript and file read checkpoint.
+    wework-mobile/src/components/AssistantMarkdown* | wework-mobile/src/services/mobileVisualization*)
       changed[wework_e2e]=true
       ;;
     # Mobile file browsing reuses the real cloud-device file protocol checkpoint.

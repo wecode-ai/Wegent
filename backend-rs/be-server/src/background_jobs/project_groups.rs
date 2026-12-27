@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::{
     loop_item_executions::{ACTIVE_STATUSES, REVOCATION_NOTE_PREFIX},
-    project_execution::{COLUMNS, Execution, cancel_locked_executions},
+    project_execution::{COLUMNS, Execution, cancel_locked_executions, dispatch::group_reference},
     project_group_access as group_access,
 };
 
@@ -261,24 +261,23 @@ pub(crate) async fn prepare_assignment(
         context["collaboration_group_id"] = json!(id);
         context["assignment_key"] = json!(key);
         context["manager_display_name"] = group["name"].clone();
-        context["collaboration_group"] = group.clone();
+        context["collaboration_group"] = group_reference(&group);
+        // The automation receipt owns the event body. Only feedback triage
+        // authorizes against the entire original event.
+        if context["feedback_classification"] != true
+            && context["event"]["type"] == "task.created"
+            && let Some(event) = context["event"].as_object_mut()
+        {
+            event.remove("payload");
+        }
         context["system_prompt"] = json!(MANAGER_INSTRUCTIONS);
         context["runtime_subject_user_id"] = json!(if leader.created_by_user_id == 0 {
             actor
         } else {
             leader.created_by_user_id
         });
-        let instruction = manager_message(project, &issue, &group)?;
-        let mut plan = assignments::agent_admission(
-            state,
-            &issue,
-            &leader,
-            actor,
-            context,
-            &instruction,
-            None,
-        )
-        .await?;
+        let mut plan =
+            assignments::agent_admission(state, &issue, &leader, actor, context, "", None).await?;
         plan.runtime_selection["executor_kind"] = json!("collaboration_group_dispatch");
         admission = Some(plan);
     }
@@ -344,8 +343,15 @@ pub(crate) async fn record_coordination_on(
         "{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(format!("message\0{id}"))
     );
+    // This private protocol receipt is not a project activity. Freeze the
+    // provider's input once: external indexes may not contain the description.
+    let metadata = json!({"group":assignment.group,"round":1,"protocol":2,"issue_id":issue.id,"project_id":project.id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]});
+    if assignment.admission.is_some() {
+        store::save_execution_data(tx,&project.id,&issue.id,&id,"dispatch_input",&json!({"title":issue.title,"description":issue.description,
+            "workflow":project.metadata.0.get("workflow_definition").filter(|v|v.is_object()).cloned().unwrap_or(json!({}))})).await?;
+    }
     tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
-        (id,activity_key,brz_mysql::Json(json!({"group":assignment.group,"round":1,"protocol":2,"issue_id":issue.id,"project_id":project.id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]})))
+        (id,activity_key,brz_mysql::Json(metadata))
     ).await?;
     Ok(())
 }
@@ -442,15 +448,6 @@ pub(crate) async fn dispatch_prepared(
 }
 
 const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nUse the project-space management tools to coordinate the assigned collaborators.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. If progress depends on a human answer and the tool supports it, ask once with add_board_item_comment, a structured user mention and wait_for_reply=true. Leave the round open until the answer arrives. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
-fn manager_message(project: &Node, issue: &Node, group: &Value) -> Result<String> {
-    let rules = json!({"group":{"id":group["id"],"name":group["name"],"description":group["description"],"coordination_mode":group["coordination_mode"]},"group_instructions":group["instructions"],"leader":group["leader"],"members":group["members"],"group_stages":group["stages"],"project_workflow":project.metadata.0.get("workflow_definition").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
-    Ok(format!(
-        "Issue: {}\n\nIssue description:\n{}\n\nProject collaboration rules and workflow:\n{}\n\nCoordinate this Issue using the assigned roles. Use the Issue status tool only after you have evaluated the member results.",
-        issue.title,
-        issue.description,
-        serde_json::to_string_pretty(&rules)?
-    ))
-}
 fn human_instructions(project: &Node, issue: &Node, group: &Value) -> Result<String> {
     Ok(format!(
         "{}\n\n协作规则：{}\n\n参考阶段：{}\n\n项目流程：{}\n\n请按分工推进任务，验收后更新事项状态。",

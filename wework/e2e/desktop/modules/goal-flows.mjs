@@ -20,6 +20,7 @@ import {
   COMPOSER_READY_STABILITY_MS,
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_PUBLIC_MODEL_NAME,
+  SUPERVISOR_MODEL_KEY,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -64,7 +65,6 @@ import { prepareGoalCompletionRace } from './goal-completion-race.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { verifyGoalDraftNavigation } from './goal-draft-flows.mjs'
 
-const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
 const NOTIFICATIONS_BUTTON = '[data-testid="wework-notifications-button"]'
 
 async function verifyMissingGoalSnapshotReconciliation({

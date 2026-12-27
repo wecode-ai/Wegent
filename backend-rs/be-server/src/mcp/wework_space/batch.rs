@@ -399,5 +399,15 @@ pub(super) async fn execute(
     operation.view(None).await
 }
 
+#[test]
+fn batch_future_fits_worker_stack_budget() {
+    fn bytes<A, B, C, D, E, F: Future>(_: impl FnOnce(A, B, C, D, E) -> F) -> usize {
+        size_of::<F>()
+    }
+
+    let size = bytes(execute);
+    assert!(size <= 16 * 1024, "batch execution retains {size} bytes");
+}
+
 #[cfg(test)]
 mod tests;

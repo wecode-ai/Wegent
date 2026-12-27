@@ -29,16 +29,11 @@ impl RuntimeWorkRpcHandler {
         let path = required_path(&payload, "path")?;
         let command_key = string_field(&payload, "commandKey")
             .ok_or_else(|| AppIpcError::new("bad_request", "commandKey is required"))?;
-        if payload.get("taskId").is_some() && string_field(&payload, "taskId").is_none() {
+        let task_id = string_field(&payload, "taskId");
+        if payload.get("taskId").is_some() && task_id.is_none() {
             return Err(AppIpcError::new(
                 "bad_request",
                 "taskId must be a nonempty string",
-            ));
-        }
-        if !path.starts_with(&root) || !self.remote_read_root_is_allowed(&root, &payload) {
-            return Err(AppIpcError::new(
-                "workspace_access_denied",
-                "The requested path is outside the selected task or project workspace",
             ));
         }
         let args = match payload.get("args") {
@@ -50,6 +45,12 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(|| AppIpcError::new("bad_request", "args must contain strings"))?,
             _ => return Err(AppIpcError::new("bad_request", "args must be an array")),
         };
+        if !self.workspace_read_is_allowed(&root, &path, task_id.as_deref(), &command_key, &args) {
+            return Err(AppIpcError::new(
+                "workspace_access_denied",
+                "The requested path is outside the selected task or project workspace",
+            ));
+        }
         let path = path.to_string_lossy().into_owned();
         let continuation = review::supports(&command_key) && args.len() == 4 && args[0] == "file";
         if !continuation && command_key.starts_with("git_") {
@@ -74,10 +75,7 @@ impl RuntimeWorkRpcHandler {
                 execute_workspace_file_command(&command_key, Some(path), args).await
             }
             key if review::supports(key) && !args.is_empty() => {
-                return Ok(self
-                    .diff_pages
-                    .read(root, &path, string_field(&payload, "taskId"), key, &args)
-                    .await);
+                return Ok(self.diff_pages.read(root, &path, task_id, key, &args).await);
             }
             "git_branch_diff" => {
                 branch_diff(
@@ -133,16 +131,70 @@ impl RuntimeWorkRpcHandler {
             .map_err(|error| AppIpcError::new("internal_error", error.to_string()))
     }
 
-    fn remote_read_root_is_allowed(&self, root: &Path, payload: &Value) -> bool {
-        if let Some(task_id) = string_field(payload, "taskId") {
-            return self.store.get_task_summary(&task_id).is_some_and(|task| {
-                task.status != "archived"
-                    && fs::canonicalize(task.workspace_path)
-                        .is_ok_and(|path| root.starts_with(path))
-            });
+    fn workspace_read_is_allowed(
+        &self,
+        root: &Path,
+        path: &Path,
+        task_id: Option<&str>,
+        command: &str,
+        args: &[String],
+    ) -> bool {
+        let Some(task_id) = task_id else {
+            return path.starts_with(root)
+                && CodexGlobalProjectIndex::load().contains_active_local_root(root);
+        };
+        let workspace = self.store.read_task(task_id, |task| {
+            (task.status != "archived").then(|| task.workspace_path.clone())
+        });
+        let Some(workspace) = workspace.flatten() else {
+            return false;
+        };
+        if !fs::canonicalize(workspace).is_ok_and(|workspace| root.starts_with(workspace)) {
+            return false;
         }
-        CodexGlobalProjectIndex::load().contains_active_local_root(root)
+        path.starts_with(root)
+            || task_visualization_chunk_is_allowed(
+                &crate::workspace_paths::workspace_root(),
+                task_id,
+                path,
+                command,
+                args,
+            )
     }
+}
+
+// A worktree and its task's generated HTML can live on different volumes.
+// Compare the canonical request directory against an executor-owned prefix.
+// Resolving the task directory itself would trust redirects into another task.
+fn task_visualization_chunk_is_allowed(
+    workspace_root: &Path,
+    task_id: &str,
+    directory: &Path,
+    command: &str,
+    args: &[String],
+) -> bool {
+    let [name, _offset] = args else {
+        return false;
+    };
+    let file = Path::new(name);
+    if command != "workspace_read_file_chunk"
+        || Path::new(task_id).file_name() != Some(task_id.as_ref())
+        || file.file_name() != Some(name.as_ref())
+        || !file
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["html", "htm", "xhtml"]
+                    .iter()
+                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+            })
+    {
+        return false;
+    }
+    fs::canonicalize(workspace_root).is_ok_and(|base| {
+        directory.starts_with(base.join(task_id).join("outputs/visualizations"))
+            && fs::symlink_metadata(directory.join(file)).is_ok_and(|meta| meta.is_file())
+    })
 }
 
 fn required_path(payload: &Value, field: &str) -> Result<std::path::PathBuf, AppIpcError> {
@@ -258,6 +310,98 @@ mod tests {
     use crate::runtime_work::{response::RuntimeTaskLink, store::RuntimeWorkStore};
     use serde_json::json;
     use std::process::Command;
+
+    #[test]
+    fn task_output_read_requires_the_active_task_and_its_worktree() {
+        crate::test_env::run_with_executor_home(async {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("workspace");
+            let _workspace =
+                crate::test_env::ScalarEnv::set("WORKSPACE_ROOT", root.to_str().unwrap());
+            let worktree = temp.path().join("worktrees/runtime-123/repo");
+            let output = root.join("runtime-123/outputs/visualizations");
+            fs::create_dir_all(&worktree).unwrap();
+            fs::create_dir_all(&output).unwrap();
+            fs::write(output.join("ui.html"), "<b>Hi</b>").unwrap();
+            let mut handler = RuntimeWorkRpcHandler::new("device-1", "unused");
+            handler.store = RuntimeWorkStore::new(temp.path().join("task-index.json"));
+            let mut task = RuntimeTaskLink::new_pending(
+                "runtime-123".to_owned(),
+                worktree.display().to_string(),
+                "Task".to_owned(),
+            );
+            handler.store.upsert_task(task.clone());
+            let read = |root: &Path| {
+                handler.read_workspace(json!({
+                    "root":root, "path":output, "taskId":"runtime-123",
+                    "commandKey":"workspace_read_file_chunk", "args":["ui.html","0"],
+                }))
+            };
+            let file = read(&worktree).await.unwrap();
+            assert_eq!(file["stdout"]["content_base64"], "PGI+SGk8L2I+");
+            assert_eq!(
+                read(&root).await.unwrap_err().code,
+                "workspace_access_denied"
+            );
+            task.status = "archived".to_owned();
+            handler.store.upsert_task(task);
+            assert_eq!(
+                read(&worktree).await.unwrap_err().code,
+                "workspace_access_denied"
+            );
+        });
+    }
+
+    #[test]
+    fn separate_task_outputs_only_allow_reading_the_owners_visualization_chunks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let directory = root.join("runtime-123/outputs/visualizations/diagrams");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("chart.html"), "<button>test</button>").unwrap();
+        fs::write(directory.join("private.txt"), "private").unwrap();
+        let allowed = |id: &str, path: &Path, command: &str, name: &str| {
+            task_visualization_chunk_is_allowed(
+                &root,
+                id,
+                path,
+                command,
+                &[name.to_owned(), "0".to_owned()],
+            )
+        };
+        let chunk = "workspace_read_file_chunk";
+        assert!(allowed("runtime-123", &directory, chunk, "chart.html"));
+        for id in [
+            "runtime-12",
+            "runtime-456",
+            "../runtime-123",
+            "/runtime-123",
+        ] {
+            assert!(!allowed(id, &directory, chunk, "chart.html"));
+        }
+        for name in ["private.txt", "../chart.html", "diagrams/chart.html"] {
+            assert!(!allowed("runtime-123", &directory, chunk, name));
+        }
+        assert!(!allowed(
+            "runtime-123",
+            &directory,
+            "workspace_tree",
+            "chart.html"
+        ));
+        let sibling = root.join("runtime-123/outputs/visualizations-other");
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(sibling.join("chart.html"), "<p>other</p>").unwrap();
+        assert!(!allowed("runtime-123", &sibling, chunk, "chart.html"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(sibling.join("chart.html"), directory.join("link.html")).unwrap();
+            assert!(!allowed("runtime-123", &directory, chunk, "link.html"));
+            symlink(&sibling, directory.join("redirect")).unwrap();
+            let redirect = directory.join("redirect").canonicalize().unwrap();
+            assert!(!allowed("runtime-123", &redirect, chunk, "chart.html"));
+        }
+    }
 
     #[tokio::test]
     async fn task_worktree_reads_stay_inside_the_current_worktree() {

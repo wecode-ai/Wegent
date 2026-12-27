@@ -525,7 +525,9 @@ async fn select_execution_runtime(
         .map_err(|e| invalid(&e.to_string()))?;
     queue::validate_non_secret_plugins(&request["projectPlugins"])
         .map_err(|e| invalid(&e.to_string()))?;
-    payload["runtime_request"] = request;
+    wegent_project_coordination::project_execution::dispatch::store_profile(&mut payload, &request);
+    let encoded = wegent_project_coordination::project_execution::dispatch::encode(&payload)
+        .map_err(unavailable)?;
     let status = if input.requires_approval {
         "pending_approval"
     } else {
@@ -539,7 +541,7 @@ async fn select_execution_runtime(
         wegent_device_identity::runtime_target::validate(tx,user.id,environment,&runtime.device_id,meta).await.map_err(unavailable)?.map_err(|v|invalid(&v))?;
         queue::prepare_on(&mut &mut *tx,&current,&mut input).await.map_err(|_|FastApiError::forbidden("Execution authorization is revoked or unavailable"))?;
         let result=tx.execute("UPDATE loop_item_executions SET execution_payload=?,execution_environment=?,execution_device_id=?,status=?,execution_note='',queued_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6)
-            WHERE id=? AND version=? AND executor_owner_user_id=? AND cloud_project_id=? AND status IN ('waiting_runtime','queued')",(payload.to_string(),environment,runtime.device_id.as_str(),status,row.id,row.version,user.id,project.as_str())).await.map_err(unavailable)?;
+            WHERE id=? AND version=? AND executor_owner_user_id=? AND cloud_project_id=? AND status IN ('waiting_runtime','queued')",(encoded,environment,runtime.device_id.as_str(),status,row.id,row.version,user.id,project.as_str())).await.map_err(unavailable)?;
         if result.rows_affected!=1{return Err(changed())}
         Ok(Completion::Commit(()))
     },FastApiError::internal).await?;

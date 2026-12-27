@@ -566,6 +566,7 @@ const TELEMETRY_SAFE_PROPERTY_KEYS = new Set([
 const TELEMETRY_FORBIDDEN_PROPERTY_PATTERN =
   /(authorization|code|content|credential|email|file|message|path|prompt|repository|response|task_id|token|url|user_id|workspace)/i
 const CLOUD_PUBLIC_MODEL_NAME = 'desktop-e2e-public-model'
+const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
 const CLOUD_PUBLIC_MODEL_LABEL = 'Desktop E2E Public Model'
 const CLOUD_PUBLIC_MODEL_OPTIONS = {
   weworkCloudModelNamespace: 'default',
@@ -2121,6 +2122,7 @@ export {
   TELEMETRY_SAFE_PROPERTY_KEYS,
   TELEMETRY_FORBIDDEN_PROPERTY_PATTERN,
   CLOUD_PUBLIC_MODEL_NAME,
+  SUPERVISOR_MODEL_KEY,
   CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   CLOUD_DEVICE_ID,

@@ -48,6 +48,49 @@ function issue(id: string): WorkspaceMyWorkItem {
   }
 }
 
+it('indexes mobile headers and visible rows without changing assignment counts on collapse', () => {
+  const project = { id: 'p', current_user_id: 7, project_store: 'backend' } as CollaborationProject
+  const store = new PersonalHomeGroupStore(
+    {
+      projects: [project],
+      userId: 7,
+      workbenchScope: 'assigned',
+      assignedOnly: true,
+      showCompleted: false,
+      order: 'attention',
+    },
+    'rows'
+  )
+  const row = { ...issue('a'), assignee_user_id: 7 }
+  const pages = [
+    [
+      row,
+      { ...row, id: 'b', cloud_project_id: 'p' },
+      { ...row, id: 'other', assignee_user_id: 8 },
+      { ...row, id: 'done', status: 'completed' },
+    ],
+  ]
+  const log = { kind: 'reset' } as PersonalHomeIssuesChangeNode
+  const { groups, visibleCount } = store.sync(pages, log)
+  expect(visibleCount).toBe(2)
+  const open = groups.layout.getSnapshot()
+  expect(open.totalHeight).toBe(4)
+  expect(open.indexAt(1)).toBe(0)
+  expect(open.indexAt(2)).toBe(1)
+  expect(open.offsetAt(1)).toBe(2)
+  const collapsed = store.sync(
+    pages,
+    log,
+    undefined,
+    false,
+    new PersonalHomeGroupOverrides().toggle('unassigned')
+  )
+  expect(collapsed.visibleCount).toBe(2)
+  expect(collapsed.groups.layout.getSnapshot().totalHeight).toBe(3)
+  expect(collapsed.groups.layout.getSnapshot().indexAt(1)).toBe(1)
+  expect(open.totalHeight).toBe(4)
+})
+
 it('loads unlinked Issues and task bindings from My Work', async () => {
   const get = vi.fn().mockResolvedValue({
     items: [

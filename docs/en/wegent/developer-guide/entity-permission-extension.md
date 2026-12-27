@@ -29,7 +29,7 @@ The system uses `BaseRole` as the single source of truth for role definitions:
 | **Reporter** | Low | Read-only access |
 | **RestrictedAnalyst** | Lowest | Restricted read-only access |
 
-When role conflicts occur, the system automatically selects the **highest permission** role. This logic is implemented by `has_permission()` and `get_highest_role()`.
+The access policy applies explicit restrictions first. It then uses `get_highest_role()` to combine eligible roles and `has_permission()` to check the role required for an operation.
 
 ### Member Status
 
@@ -63,19 +63,17 @@ The permission system has two core concepts that are easily confused and must be
 | **Determination basis** | Resource's `user_id` field (e.g., `Kind.user_id`) | `role` field in `ResourceMember` records |
 | **Typical example** | Creator of the knowledge base | A user added as a member and assigned the Owner role |
 | **Database representation** | A field in the resource table row | A record in the `resource_members` table |
-| **Permission source** | Naturally has full access without `ResourceMember` records | Must be obtained through member binding |
+| **Permission source** | Creator status grants the Owner role without a membership record | Must be obtained through member binding |
 
 **Key distinctions:**
 
 1. **Creator is not equal to Owner in ResourceMember**
    - Creator is determined by `kb.user_id == user_id`
    - `ResourceMember(role="Owner")` is an authorized member, not necessarily the creator
-   - The creator always has full permissions even without any `ResourceMember` records
 
-2. **Both are independent sources during permission computation**
-   - In `_compute_kb_access_core()`, `is_creator` and `roles` (from ResourceMember) are **computed separately**
-   - Final result: `has_access = len(roles) > 0 or is_creator`
-   - Even without any authorization records, the creator always has access
+2. **Ownership and membership are independent sources**
+   - `resolve_knowledge_base_permission()` adds the Owner role for the creator and checks member bindings independently.
+   - The creator needs no separate membership record. Explicit denials and action-specific access requirements still apply.
 
 3. **Ownership transfer only changes ownership, not authorization records**
    - After transfer, the new owner's `user_id` is written to the resource table
@@ -89,105 +87,24 @@ The permission system has two core concepts that are easily confused and must be
 
 ## Permission Processing Logic
 
-### Direct Permission Check Flow
+### Knowledge Base Permission Checks
 
-The call chain of `UnifiedShareService.check_permission()`:
+`KnowledgeShareService.check_permission()` calls `get_user_knowledge_base_permission()` to load the knowledge base. The `resolve_knowledge_base_permission()` function in `knowledge_access_policy.py` evaluates access.
 
-```
-check_permission(resource_id, user_id, required_role)
-├── 1. Query ResourceMember
-│      resource_type = {resource_type}
-│      entity_type = "user"
-│      entity_id = str(user_id)
-│      status = "approved"
-│      → Found direct binding
-│      → Check with has_permission(effective_role, required_role)
-│      → If satisfied, return True
-│
-└── 2. No direct binding found → Fallback to check_entity_permission()
-```
-
-### Entity Permission Fallback Flow
-
-The call chain of `check_entity_permission()`:
-
-```
-check_entity_permission(resource_id, user_id, required_role)
-├── 1. Query all approved bindings with entity_type != "user" for this resource
-│      Group by entity_type: {entity_type: [(entity_id, role), ...]}
-│
-├── 2. Iterate each entity_type
-│      resolver = get_entity_resolver(entity_type)
-│      matched = resolver.match_entity_bindings(db, user_id, entity_type, entity_ids)
-│      → If matched is not empty
-│      → Check if the role corresponding to each matched entity_id satisfies required_role
-│      → If satisfied, return True
-│
-└── 3. No match → Return False
-```
-
-### Role Conflict Resolution
-
-When a user has both direct binding and entity binding, `get_user_role()` handles it as follows:
-
-```
-get_user_role(resource_id, user_id)
-├── direct_role = Role from direct user binding
-│   If direct_role == "Owner" → Return Owner directly
-│
-├── entity_role = _get_highest_entity_role()
-│   Iterate all entity bindings
-│   Call match_entity_bindings() for each entity_type
-│   Take the highest role among matched entities
-│
-└── If both direct_role and entity_role exist
-    → Return the higher permission of the two
-```
+1. Check creator status, direct membership and group restrictions. A direct member with the effective role `RestrictedAnalyst` or a user subject to the group restriction cannot override that denial through another grant.
+2. Combine grants from the creator, direct membership, organization, group and entity bindings. Users with a direct grant are still eligible for entity grants.
+3. `_append_entity_sources()` groups approved non-user bindings by entity type. For registered types, `app.ipc.group_roles.match_bindings()` calls the private Rust endpoint `/uds/entities/matches`. Only roles from matching IDs count.
+4. Compare the highest eligible role with the role the operation requires. Listing or directly opening a knowledge base also requires satisfying `directAccessRequirement`. The default is `read`. The `edit` setting requires document management access.
 
 ### Entity Permissions in List Queries
 
-When `KnowledgeService.get_all_knowledge_bases_grouped()` retrieves the knowledge base list, it also needs to get knowledge bases accessible via entity binding. This logic is implemented by `_collect_entity_authorized_kbs()`:
+`KnowledgeService.get_all_knowledge_bases_grouped()` collects permissions in batches through `build_direct_access_permission_context()`. In `knowledge_visibility_query.py`, `collect_entity_authorized_kbs()` looks up `namespace` bindings by accessible group ID. For other external entities it calls the resolver's `get_resource_ids_by_entity()` to find candidate knowledge bases, then verifies each binding with `match_bindings()`. The list excludes knowledge bases that fail the direct access requirement.
 
-```
-_collect_entity_authorized_kbs(user_id, accessible_groups)
-├── Step 1: Handle namespace type (hardcoded optimization path)
-│   Convert accessible_groups to namespace IDs
-│   Query ResourceMember (entity_type="namespace", entity_id in namespace_ids)
-│   Collect these resources and their group, role information
-│
-└── Step 2: Handle external entity types (via resolvers)
-    Iterate all registered entity_types (excluding "namespace", "user")
-    resolver = get_entity_resolver(entity_type)
-    resolved_kb_ids = resolver.get_resource_ids_by_entity(db, user_id, entity_type)
-    → Query ResourceMember rows corresponding to these KBs
-    → Filter out entity_ids that the user actually matches using match_entity_bindings()
-    → Collect role and group information
-```
+### Group Membership and Inheritance
 
-### Group Namespace Entity Members
+The knowledge service uses `load_memberships()` in `knowledge/group_permissions.py` to fetch the group and ancestor memberships in a batch from the private Rust endpoint `/uds/groups/memberships`. The function `get_effective_roles_in_groups()` combines roles at the current level. Only when that level has no matching membership does it inherit from the nearest ancestor with a role. For a single knowledge base, restricted analyst checks consider all sources. The `knowledge.group_permissions.get_effective_role_in_group()` function excludes memberships whose source is `namespace` when computing group grants.
 
-In addition to KnowledgeBase, **Namespaces (groups) themselves support entity member bindings**. By binding external entities such as departments as group members, all users within that entity automatically gain group permissions and inherit access to downstream resources (knowledge bases, Teams) within the group.
-
-**Core flow:**
-
-```text
-get_effective_role_in_group(db, user_id, group_name)
-├── 1. Direct user binding
-│   Query ResourceMember (resource_type="Namespace", entity_type="user")
-│   → Return directly assigned role
-│
-├── 2. Entity binding fallback
-│   Call _resolve_entity_roles_in_namespace()
-│   → Query all approved entity bindings for this group (entity_type != "user")
-│   → Group by entity_type, call resolver.match_entity_bindings()
-│   → Return list of matched roles
-│
-└── 3. Parent group inheritance (only when 1 and 2 yield no results)
-    If group_name = "aaa/bbb"
-    → Recursively query effective role for "aaa"
-```
-
-When a user obtains permissions through multiple sources (direct member + entity member + parent group inheritance), the highest role wins. This is handled uniformly by `get_highest_role()`.
+Python callers can use `iter_user_groups_with_roles()` to fetch direct and entity memberships in batches. Pass `deduplicate=False` to retain the entity type and ID for each role.
 
 **Group entity member APIs:**
 
@@ -196,50 +113,16 @@ When a user obtains permissions through multiple sources (direct member + entity
 - `PUT /api/groups/{group_name}/entity-members/{entity_type}/{entity_id}` — Update entity member role (Owner only)
 - `DELETE /api/groups/{group_name}/entity-members/{entity_type}/{entity_id}` — Remove an entity member (Owner only)
 
-**Batch optimization:**
-
-`iter_user_groups_with_roles()` resolves all direct and entity-derived group memberships in a single pass, avoiding repeated resolver calls per group in list scenarios. `get_effective_roles_in_groups()` builds on this for batch role computation.
-
-**Shared entity role resolution:**
-
-`resolve_entity_roles_for_resource()` (in `external_entity_resolver.py`) provides a common entity role query implementation, reused by both `_resolve_entity_roles_in_namespace()` and `UnifiedShareService._get_highest_entity_role()` to eliminate duplication.
-
 ## Extension Architecture Design
 
-### Share Service Layered Architecture
+### Sharing Responsibilities
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  API Layer                                                  │
-│  - /api/v1/share/members (add/remove/get members)           │
-│  - /api/v1/knowledge (list with permissions)                │
-└─────────────────────────────────────────────────────────────┘
-                              │
-┌─────────────────────────────────────────────────────────────┐
-│  Service Layer                                              │
-│  UnifiedShareService (base_service.py)                      │
-│  ├── check_permission() / check_entity_permission()         │
-│  ├── get_user_role() / _get_highest_entity_role()           │
-│  ├── add_member() / remove_member() / get_members()         │
-│  └── get_my_permission_sources()                            │
-│                                                             │
-│  KnowledgeShareService (knowledge_share_service.py)         │
-│  └── Knowledge base specific permission logic               │
-└─────────────────────────────────────────────────────────────┘
-                              │
-┌─────────────────────────────────────────────────────────────┐
-│  Resolver Layer                                             │
-│  IExternalEntityResolver (external_entity_resolver.py)      │
-│  ├── NamespaceEntityResolver (namespace_entity_resolver.py) │
-│  └── [Custom Resolvers] Registered via register_entity_resolver() │
-└─────────────────────────────────────────────────────────────┘
-                              │
-┌─────────────────────────────────────────────────────────────┐
-│  Model Layer                                                │
-│  ResourceMember (resource_member.py)                        │
-│  └── Polymorphic: (entity_type, entity_id)                  │
-└─────────────────────────────────────────────────────────────┘
-```
+| Module | Responsibility |
+|--------|----------------|
+| `UnifiedShareService` | Manages members and calls the subclass implementation of `check_permission()`. |
+| `KnowledgeShareService` | Checks roles through the knowledge base access policy and reports permission sources through `get_my_permission_sources()`. |
+| `IExternalEntityResolver` | Provides candidate resource IDs, membership matching and display names in Python. |
+| Rust `EntityResolver` | Resolves entity matches and group memberships for the private endpoints. |
 
 ### IExternalEntityResolver Interface
 
@@ -253,7 +136,7 @@ class IExternalEntityResolver(ABC):
 
     @abstractmethod
     def get_resource_ids_by_entity(
-        self, db, user_id, entity_type, user_context=None
+        self, db, user_id, entity_type, resource_type="KnowledgeBase", user_context=None
     ) -> list[int]:
         """Return all resource IDs accessible by the user via this entity type"""
 
@@ -293,7 +176,7 @@ After registration:
 
 **match_entity_bindings()**:
 - Input: `entity_ids` = List of bound namespace IDs (strings)
-- Query `ResourceMember` (resource_type="Namespace", entity_type="user", entity_id=str(user_id), status="approved")
+- Start with approved direct and external entity memberships and propagate verified membership through nested namespaces
 - Return the subset of namespace IDs that the user actually belongs to
 
 **get_resource_ids_by_entity()**:
@@ -314,7 +197,7 @@ Implementing a custom resolver requires the following steps:
 # app/services/share/department_resolver.py
 from typing import Optional
 from sqlalchemy.orm import Session
-from app.services.share.external_entity_resolver import IExternalEntityResolver
+from app.services.external_entity_resolver import IExternalEntityResolver
 
 class DepartmentResolver(IExternalEntityResolver):
     """Enterprise department permission resolver example"""
@@ -346,6 +229,7 @@ class DepartmentResolver(IExternalEntityResolver):
         db: Session,
         user_id: int,
         entity_type: str,
+        resource_type: str = "KnowledgeBase",
         user_context: Optional[dict] = None,
     ) -> list[int]:
         if entity_type != "department":
@@ -356,14 +240,13 @@ class DepartmentResolver(IExternalEntityResolver):
         if not user_dept_ids:
             return []
 
-        # Query knowledge bases bound to these departments
+        # Query resources bound to these departments.
         from app.models.resource_member import MemberStatus, ResourceMember
-        from app.models.share_link import ResourceType
 
         results = (
             db.query(ResourceMember.resource_id)
             .filter(
-                ResourceMember.resource_type == ResourceType.KNOWLEDGE_BASE.value,
+                ResourceMember.resource_type == resource_type,
                 ResourceMember.entity_type == "department",
                 ResourceMember.entity_id.in_(user_dept_ids),
                 ResourceMember.status == MemberStatus.APPROVED.value,
@@ -393,11 +276,16 @@ from app.services.share.department_resolver import DepartmentResolver
 register_entity_resolver("department", DepartmentResolver)
 ```
 
+Implement the Rust `EntityResolver` trait from `backend-rs/access/src/permissions/mod.rs` and register the same `department` type with `EntityResolvers::register`. Use consistent entity IDs and matching rules in both services. The `read_memberships()` call fails if the two services register different sets of entity types.
+
 **Step 3: Add resource members**
 
 Bind the department to a knowledge base via API or Service layer:
 
 ```python
+from app.schemas.share import MemberRole
+from app.services.share import knowledge_share_service
+
 knowledge_share_service.add_member(
     db,
     resource_id=kb_id,
@@ -423,25 +311,16 @@ knowledge_share_service.add_member(
    - entity_type = "department"
    - entity_id = "dept_product"
    - role = "Developer"
-3. When a product department member logs in:
-   - `get_all_knowledge_bases_grouped()` calls `DepartmentResolver.get_resource_ids_by_entity()`
-   - Discovers that the member belongs to "dept_product", returns KB ID
-   - The knowledge base appears in the member's "Shared with Me" list
-4. When the member accesses the knowledge base:
-   - `check_permission()` finds no direct binding
-   - Falls back to `check_entity_permission()`
-   - `DepartmentResolver.match_entity_bindings()` confirms the member belongs to "dept_product"
-   - Permission check passes
+3. On a list query, `DepartmentResolver.get_resource_ids_by_entity()` returns candidate knowledge bases. The Rust resolver verifies that the user belongs to `dept_product`.
+4. A member with a direct `Reporter` grant still receives the department's `Developer` role. An explicit denial takes precedence over the department grant.
 
 ### Frontend Permission Source Display
 
-The frontend displays how users obtained their permissions via `PermissionSourceInfo`:
+`GET /api/share/KnowledgeBase/{resource_id}/my-permission-sources` returns `has_access`, `effective_role` and `sources`. Use `has_access` to determine whether the user can open the knowledge base directly. Each `PermissionSourceInfo` identifies the source in `source_type`.
 
-- `direct`: Added directly as a member
-- `entity`: Obtained through an entity (department, group)
-- `link`: Obtained through a share link
-
-When the source is `entity`, the frontend calls `get_display_name()` or displays the `entity_display_name` snapshot to show the entity name.
+- `creator`, `direct` and `share_link` represent the creator, a directly added member and a member who joined through a share link.
+- `organization` and `group_membership` identify organization and group roles.
+- `entity_permission` identifies a matching entity binding. The backend loads entity names through `batch_get_display_names()`.
 
 ## Best Practices
 

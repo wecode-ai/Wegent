@@ -689,8 +689,20 @@
     "drag_to_reorder": "Drag to reorder",
     "reorder_failed": "Failed to reorder Git tokens",
     "connector_apps": {
+      "ready": "Ready to use",
+      "credentials": {
+        "add": "Add credentials",
+        "replace": "Replace credentials",
+        "title": "{{name}} credentials",
+        "description": "Credentials are encrypted on this deployment for your account only. The app checks them when you use a tool. To replace them, enter all fields again.",
+        "required": "Credentials needed",
+        "saved": "Credentials saved",
+        "save_failed": "Could not save credentials. Enter them again and retry.",
+        "changed": "The app or your connection changed. Check the current settings before saving again.",
+        "confirm_disconnect": "Disconnecting “{{name}}” deletes your saved credentials for this app. Disconnect?"
+      },
       "title": "App Connections",
-      "description": "External apps connected by admins. Authorize them to use in tasks.",
+      "description": "Use apps enabled by your administrator in tasks. Some require authorization or personal credentials.",
       "empty": "No apps available",
       "search_placeholder": "Search by name, ID, or description",
       "search_empty": "No matching apps",

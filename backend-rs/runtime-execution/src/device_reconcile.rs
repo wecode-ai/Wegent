@@ -268,6 +268,7 @@ async fn read_reconciliation_rows(
             "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions
              WHERE executor_owner_user_id=? AND runtime_device_id=? AND id>?
              AND status IN ('running','claimed','cancel_requested') AND runtime_task_id<>''
+             AND (execution_payload IS NULL OR LEFT(LTRIM(execution_payload),1)<>'{{' OR JSON_VALID(execution_payload))
              AND CAST(COALESCE(JSON_UNQUOTE(
                  CASE WHEN JSON_TYPE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),
                      execution_payload,'{{}}'),'$.runtime_selection'))='OBJECT'
@@ -669,8 +670,17 @@ async fn observe_running<T: MysqlTransaction>(
         .execute(
             "UPDATE loop_item_executions SET status=?, observed_state='running', \
              sync_state='in_sync', error_message='', termination_reason='', observed_at=?, \
-             started_at=?, version=?, updated_at=? WHERE id=?",
-            (next_status, now, started_at, version, now, row.id),
+             started_at=?, heartbeat_at=?, lease_expires_at=?, version=?, updated_at=? WHERE id=?",
+            (
+                next_status,
+                now,
+                started_at,
+                now,
+                accepted_lease_expires_at(now),
+                version,
+                now,
+                row.id,
+            ),
         )
         .await?;
     set_automation_run_status(
@@ -683,7 +693,7 @@ async fn observe_running<T: MysqlTransaction>(
 }
 
 /// `row.lease_expires_at = now + timedelta(seconds=DEFAULT_LEASE_SECONDS)` for
-/// the accepted observation.
+/// an accepted or running observation.
 fn accepted_lease_expires_at(now: NaiveDateTime) -> NaiveDateTime {
     now + chrono::Duration::seconds(DEFAULT_LEASE_SECONDS)
 }
@@ -873,7 +883,7 @@ async fn terminal<T: MysqlTransaction>(
         row.restore_manager_question(transaction).await?;
     }
     if status == "completed" && runtime_projection::is_collaboration_member(row) {
-        runtime_projection::record_member_result(transaction, row.id, content.unwrap_or_default())
+        runtime_projection::record_member_result(transaction, row, content.unwrap_or_default())
             .await?;
     }
     let effects = project_terminal(

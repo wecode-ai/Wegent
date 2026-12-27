@@ -1,3 +1,4 @@
+import { InlineBack } from './InlineBack'
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useMemo, useState } from 'react'
@@ -55,6 +56,7 @@ export function ConversationAgentsPill({ messages, address, api }: ConversationA
   const open = openedScope === scope
   const selected = agents.find(block => mobileSubagentId(block) === selectedId)
   const active = agents.filter(mobileSubagentActive).length
+  const back = () => (selected ? setSelectedId(null) : setOpenedScope(null))
   if (!address || !agents.length) return null
   return (
     <>
@@ -85,68 +87,71 @@ export function ConversationAgentsPill({ messages, address, api }: ConversationA
       <Modal
         visible={open}
         presentationStyle="pageSheet"
+        allowSwipeDismissal
         animationType="slide"
-        onRequestClose={() => setOpenedScope(null)}
+        onRequestClose={Platform.OS === 'ios' ? () => setOpenedScope(null) : back}
       >
         <SafeAreaProvider>
-          <SafeAreaView
-            style={[styles.sheet, { backgroundColor: theme.colors.background }]}
-            edges={
-              Platform.OS === 'android'
-                ? ['top', 'left', 'right', 'bottom']
-                : ['left', 'right', 'bottom']
-            }
-          >
-            <View style={styles.header}>
-              <Pressable
-                testID="subagent-panel-back"
-                accessibilityRole="button"
-                accessibilityLabel={selected ? '返回智能体列表' : '关闭智能体'}
-                style={styles.action}
-                onPress={() => (selected ? setSelectedId(null) : setOpenedScope(null))}
-              >
-                <Ionicons
-                  name={selected ? 'chevron-back' : 'close'}
-                  size={22}
-                  color={theme.colors.onSurface}
+          <InlineBack onBack={back}>
+            <SafeAreaView
+              style={[styles.sheet, { backgroundColor: theme.colors.background }]}
+              edges={
+                Platform.OS === 'android'
+                  ? ['top', 'left', 'right', 'bottom']
+                  : ['left', 'right', 'bottom']
+              }
+            >
+              <View style={styles.header}>
+                <Pressable
+                  testID="subagent-panel-back"
+                  accessibilityRole="button"
+                  accessibilityLabel={selected ? '返回智能体列表' : '关闭智能体'}
+                  style={styles.action}
+                  onPress={back}
+                >
+                  <Ionicons
+                    name={selected ? 'chevron-back' : 'close'}
+                    size={22}
+                    color={theme.colors.onSurface}
+                  />
+                </Pressable>
+                <Text numberOfLines={1} style={styles.title}>
+                  {selected ? getSubagentName(selected, translate) : '智能体'}
+                </Text>
+                <View style={styles.action} />
+              </View>
+              {open && selected ? (
+                <SubagentConversation
+                  key={`${scope}:${selectedId}`}
+                  block={selected}
+                  address={address}
+                  api={api}
+                  onSelect={setSelectedId}
                 />
-              </Pressable>
-              <Text numberOfLines={1} style={styles.title}>
-                {selected ? getSubagentName(selected, translate) : '智能体'}
-              </Text>
-              <View style={styles.action} />
-            </View>
-            {open && selected ? (
-              <SubagentConversation
-                key={`${scope}:${selectedId}`}
-                block={selected}
-                address={address}
-                api={api}
-                onSelect={setSelectedId}
-              />
-            ) : (
-              <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
-                {[true, false].map(running => {
-                  const group = agents.filter(block => mobileSubagentActive(block) === running)
-                  if (!group.length) return null
-                  return (
-                    <View key={String(running)} style={styles.group}>
-                      <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
-                        {running ? '进行中' : '已结束'} · {group.length}
-                      </Text>
-                      {group.map(block => (
-                        <AgentRow
-                          key={mobileSubagentId(block)}
-                          block={block}
-                          onPress={() => setSelectedId(mobileSubagentId(block))}
-                        />
-                      ))}
-                    </View>
-                  )
-                })}
-              </ScrollView>
-            )}
-          </SafeAreaView>
+              ) : (
+                <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
+                  {[true, false].map(running => {
+                    const group = agents.filter(block => mobileSubagentActive(block) === running)
+                    if (!group.length) return null
+                    return (
+                      <View key={String(running)} style={styles.group}>
+                        <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
+                          {running ? '进行中' : '已结束'} · {group.length}
+                        </Text>
+                        {group.map(block => (
+                          <AgentRow
+                            key={mobileSubagentId(block)}
+                            block={block}
+                            onPress={() => setSelectedId(mobileSubagentId(block))}
+                          />
+                        ))}
+                      </View>
+                    )
+                  })}
+                </ScrollView>
+              )}
+            </SafeAreaView>
+          </InlineBack>
         </SafeAreaProvider>
       </Modal>
     </>

@@ -125,8 +125,12 @@ export function createReplyPredictionFeed(
         const prior = before.get(key)
         if (task && (task.derived.isBusy || (prior && prior.turn.latestId !== task.turn.latestId)))
           observedActivity.add(key)
-        const source = task && runtimeReplyPredictionSource(task.address, task)
         const owner = owners.get(key)
+        const previous = owner && tasks.get(owner.scope)?.source
+        const source =
+          task &&
+          runtimeReplyPredictionSource(task.address, task, previous?.busy ? previous : undefined)
+        if (source?.busy && source === previous) continue
         if (owner && owner.scope !== source?.scope) {
           owner.release()
           tasks.delete(owner.scope)

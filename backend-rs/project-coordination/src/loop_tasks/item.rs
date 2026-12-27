@@ -213,14 +213,31 @@ pub async fn external_item(
         };
     }
     if with_detail {
-        let metadata = super::loop_repository::item_metadata_for_ids_on(
-            &mut &*state.mysql,
-            std::slice::from_ref(&item.id),
-        )
-        .await
-        .map_err(HttpError::internal)?;
-        if let Some(Some(shadow)) = metadata.get(&item.id) {
-            enrich_external_detail(state.mysql, &mut item, shadow, current_user.id).await?;
+        let shadow = if item.permissions.execute
+            && item.assignee_user_id == Some(current_user.id)
+            && issue.assigned_only_to(current_user.id)
+        {
+            let (shadow, binding) = super::human_task_binding::external_assignee_detail(
+                state.mysql,
+                &item.cloud_project_id,
+                &item.id,
+                current_user.id,
+            )
+            .await?;
+            item.human_task_binding = binding;
+            shadow
+        } else {
+            super::loop_repository::item_metadata_for_ids_on(
+                &mut &*state.mysql,
+                std::slice::from_ref(&item.id),
+            )
+            .await
+            .map_err(HttpError::internal)?
+            .remove(&item.id)
+            .flatten()
+        };
+        if let Some(shadow) = shadow {
+            enrich_external_detail(state.mysql, &mut item, &shadow, current_user.id).await?;
         }
     }
     Ok(item)
@@ -234,6 +251,11 @@ fn apply_external_shadow(
 ) -> Option<String> {
     item.badges = super::item_response::issue_badges_value(shadow.get("badges"));
     let group = item.assignee_group_id.as_deref()?;
+    crate::loop_item_pages::projection::fill_group_name(
+        &mut item.assignee_group_name,
+        group,
+        shadow,
+    );
     if !item.permissions.execute
         || group != crate::project_group_access::member_id(&shadow["collaboration_group"])
     {
@@ -361,8 +383,7 @@ mod tests {
         .await
         .unwrap()
         .into_loop_items();
-        let shadow =
-            json!({"collaboration_group":{"id":42},"collaboration_group_assignment_key":"current"});
+        let shadow = json!({"collaboration_group":{"id":42,"name":"Bug team"},"collaboration_group_assignment_key":"current"});
         let snapshot = |status: &'static str| {
             MysqlRows::start_results(move |sql| {
                 let row = if sql.contains("project_chat_messages_status") {
@@ -420,6 +441,13 @@ mod tests {
         super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
             .await
             .unwrap();
+        assert_eq!(detail.assignee_group_name.as_deref(), Some("Bug team"));
+        detail.assignee_group_name = Some("Renamed team".into());
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        assert_eq!(detail.assignee_group_name.as_deref(), Some("Renamed team"));
+        detail.assignee_group_name = None;
         detail.permissions.execute = true;
         let mut stale = shadow.clone();
         stale["collaboration_group"]["id"] = json!(43);
@@ -427,6 +455,7 @@ mod tests {
             .await
             .unwrap();
         assert!(db.queries().is_empty() && detail.coordination.is_none());
+        assert!(detail.assignee_group_name.is_none());
         let closed = snapshot("completed").await;
         super::enrich_external_detail(&closed.mysql, &mut detail, &shadow, 5)
             .await

@@ -12,10 +12,11 @@ const windowsQuote = value => `"${value.replaceAll('%', '%%')}"`
 // SQLite storage, isolated profile staging, account switching, and GroupedChild execution real.
 // Real Antigravity binary isolation and `usage --json` execution are verified separately in
 // `antigravity-runtime.scenario.mjs`.
-const CLI_SCRIPT = `import { readFileSync } from 'node:fs'
+const cliScript = mode => `import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
+const mode = ${JSON.stringify(mode)}
 const args = process.argv.slice(2)
 if (args[0] === 'usage' && args.includes('--json')) {
   const home = process.env.HOME || process.env.USERPROFILE || ''
@@ -27,7 +28,6 @@ if (args[0] === 'usage' && args.includes('--json')) {
     process.stderr.write('Error: Please sign in to view account usage.\\n')
     process.exit(1)
   }
-  const mode = process.env.WEWORK_E2E_QUOTA_MODE || 'account-a'
   if (marker !== 'wework-antigravity-e2e-signed-in') {
     process.stderr.write('Error: Please sign in to view account usage.\\n')
     process.exit(1)
@@ -111,7 +111,7 @@ if (args[0] === 'usage' && args.includes('--json')) {
     ],
     empty: []
   }
-  const groups = groupsByMode[mode] ?? groupsByMode['account-a']
+  const groups = groupsByMode[mode]
   process.stdout.write(JSON.stringify({
     status: 'SUCCESS',
     command: {
@@ -137,7 +137,6 @@ if (args[0] === 'acp') {
       return
     }
     if (req.method === 'session/new') {
-      const mode = process.env.WEWORK_E2E_QUOTA_MODE || 'account-a'
       const enterprise = mode !== 'account-a'
       const modelOptions = [
         { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
@@ -393,20 +392,22 @@ export async function verifyAntigravityAccountMenuQuota({
 
   const binDir = join(resultDir, 'antigravity-quota-bin')
   await mkdir(binDir, { recursive: true })
-  const scriptPath = join(binDir, 'antigravity-quota-cli.mjs')
-  await writeFile(scriptPath, CLI_SCRIPT, 'utf8')
-  const writeLauncher = async (name, mode) => {
+  const writeLauncher = async mode => {
+    // Native shim resolution can launch Node directly, without the wrapper environment.
+    const name = `agy-${mode}`
+    const scriptPath = join(binDir, `${name}.mjs`)
+    await writeFile(scriptPath, cliScript(mode), 'utf8')
     const file = join(binDir, process.platform === 'win32' ? `${name}.cmd` : name)
     const content =
       process.platform === 'win32'
-        ? `@echo off\r\nset WEWORK_E2E_QUOTA_MODE=${mode}\r\n${[process.execPath, scriptPath].map(windowsQuote).join(' ')} %*\r\n`
-        : `#!/bin/sh\nWEWORK_E2E_QUOTA_MODE=${shellQuote(mode)} exec ${shellQuote(process.execPath)} ${shellQuote(scriptPath)} "$@"\n`
+        ? `@echo off\r\n${[process.execPath, scriptPath].map(windowsQuote).join(' ')} %*\r\n`
+        : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(scriptPath)} "$@"\n`
     await writeFile(file, content, { mode: 0o755 })
     return file
   }
-  const executableA = await writeLauncher('agy-account-a', 'account-a')
-  const executableB = await writeLauncher('agy-account-b', 'account-b')
-  const executableEmpty = await writeLauncher('agy-empty', 'empty')
+  const executableA = await writeLauncher('account-a')
+  const executableB = await writeLauncher('account-b')
+  const executableEmpty = await writeLauncher('empty')
 
   const profileAppDir = join(
     executorHome,

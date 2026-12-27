@@ -147,7 +147,12 @@ async fn apps<U>(
 where
     U: service::AppUser + Sync + ?Sized,
 {
-    let rows = db::scoped_catalog(&state.mysql, scope, user.user_id())
+    let columns = if loading == Some("compact") {
+        db::COMPACT_COLUMNS
+    } else {
+        db::KIND_COLUMNS
+    };
+    let rows = db::scoped_catalog(&state.mysql, scope, user.user_id(), columns)
         .await
         .map_err(|error| {
             tracing::error!(%error, "connector app catalog read failed");
