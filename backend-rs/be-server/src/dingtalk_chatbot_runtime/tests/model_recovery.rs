@@ -166,12 +166,16 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert!(matches!(contended?, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
         assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(stale_task));
 
+        // A pre-commit index left by a rollback cannot authorize a continuation.
+        let pending = format!("{cache_key}:recovery:{stale_task}");
+        redis.set_ex(pending.as_str(), 600, "999").await?;
         let CallbackOutcome::DeliveryEnqueued { id, response } = callback(&first, "first message").await? else {
             anyhow::bail!("the message that found the deleted task must be enqueued");
         };
         assert_eq!(response.code, 200);
         let task: i64 = redis.get(cache_key.as_str()).await?.context("replacement task mapping")?;
         assert_ne!(task, stale_task);
+        assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
         assert!(matches!(callback(&first, "first message").await?,
             CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
         assert_user_turns(mysql, task, &["first message"]).await?;
@@ -185,7 +189,6 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert!(inbox.outstanding().await?.is_empty());
         // Recreate a committed receipt whose post-commit mapping write was lost.
         redis.set_ex(cache_key.as_str(), 600, stale_task.to_string()).await?;
-        let pending = format!("{cache_key}:recovery:{stale_task}");
         redis.set_ex(pending.as_str(), 600, id.to_string()).await?;
         let next = format!("{group}-next");
         assert!(matches!(callback(&next, "continued message").await?,
@@ -193,6 +196,13 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(task));
         assert_user_turns(mysql, task, &["first message", "continued message"]).await?;
         assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
+        let receipts = inbox.outstanding().await?;
+        assert_eq!(receipts.len(), 1);
+        runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
+        let normal = format!("{group}-normal");
+        assert!(matches!(callback(&normal, "normal continuation").await?,
+            CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
+        assert_user_turns(mysql, task, &["first message", "continued message", "normal continuation"]).await?;
 
         redis.set_ex(cache_key.as_str(), 600, "8102").await?;
         let foreign = format!("{group}-foreign");

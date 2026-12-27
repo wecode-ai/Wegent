@@ -83,6 +83,27 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     ));
     assert_eq!(cache_value(&redis, &mode).await?, "stand_in");
 
+    // With only the mirror left, publishing must also recreate the primary.
+    conversation.remember(&redis, task_id, now, None).await?;
+    redis
+        .del(conversation.conversation_key("offline-dingtalk-conversation"))
+        .await?;
+    let lease = conversation.claim_recovery(&redis, mirrored).await?;
+    lease.stage(125).await?;
+    conversation
+        .remember(&redis, task_id + 1, now, Some(&lease))
+        .await?;
+    assert_eq!(redis.get::<_, i64>(lease.pending_key.as_str()).await?, None);
+    lease.release().await;
+    assert!(
+        matches!(conversation.candidate(&redis).await?, Candidate::Cached(id) if id == task_id + 1)
+    );
+    assert_eq!(
+        conversation.load_session(&redis, &session_key).await?["chat_task_id"],
+        task_id + 1
+    );
+    conversation.forget(&redis).await?;
+
     // A cached legacy conversation may have no task in its private mirror.
     let conversation_id = conversation.conversation_id.unwrap();
     redis
