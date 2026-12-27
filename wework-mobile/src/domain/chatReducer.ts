@@ -54,7 +54,8 @@ import {
   acceptsChildCreation,
   acceptsNativeBlockEvent,
   bindStreamUser,
-  discardStreamOutput,
+  reconcileRetryOutput,
+  withdrawOutput,
   streamOutputChunk,
   insertStreamUser,
   withUploadPreviews,
@@ -163,7 +164,7 @@ export function chatReducer(
     if (action.event.name === 'response.output_text.discarded') {
       const chunk = streamOutputChunk(action.event.name, action.event.payload)
       return chunk?.subtaskId && chunk.discardedItemIds?.length
-        ? discardStreamOutput(state, chunk.subtaskId, new Set(chunk.discardedItemIds))
+        ? reconcileRetryOutput(state, chunk.subtaskId, withdrawOutput(chunk.discardedItemIds))
         : state
     }
     const identity = streamIdentity(state, action.event)
@@ -667,7 +668,7 @@ function applyResponseBlockUpdate(
   )
 }
 
-function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
+export function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
   const toolInput = parseRecord(updates.toolInput ?? updates.tool_input)
   const contentDelta = updates.contentDelta ?? updates.content_delta
   const contentOffset = finiteNumber(updates.contentOffset ?? updates.content_offset)

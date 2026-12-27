@@ -908,6 +908,82 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
+  it('restores the last retry of process text and prose even when their prefixes repeat', async () => {
+    const process = (content: string, status: 'streaming' | 'done') => ({
+      id: 'process',
+      type: 'text' as const,
+      process_kind: 'assistant_message',
+      content,
+      status,
+    })
+    const history = (running: boolean) =>
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        threadId: 'root',
+        running,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: running ? 'inProgress' : 'completed',
+            items: [
+              {
+                id: 'process',
+                type: 'block',
+                block: process(
+                  running ? 'Checking old' : 'Checking new',
+                  running ? 'streaming' : 'done'
+                ),
+              },
+              { id: 'text', type: 'assistant_text', content: 'Hello old' },
+              ...(!running
+                ? [{ id: 'final', type: 'assistant_text' as const, content: 'Answer' }]
+                : []),
+            ],
+          },
+        ],
+      })
+    getTranscript.mockResolvedValueOnce(history(true))
+    await load()
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    let read!: Promise<unknown>
+    await act(() => {
+      read = state.reloadTranscript(first, 'reconnect')
+      dispatchTurnEvent('response.output_text.discarded', { item_ids: ['process', 'text'] })
+      dispatchTurnEvent('response.block.created', { block: process('Checking', 'streaming') })
+      dispatchTurnEvent('response.block.updated', {
+        block_id: 'process',
+        updates: { content_delta: ' new', content_offset: 8, status: 'done' },
+      })
+      dispatchTurnEvent('response.output_text.delta', {
+        item_id: 'text',
+        delta: 'Hello',
+        item_offset_chars: 0,
+      })
+      dispatchTurnEvent('response.output_text.done', { item_id: 'text', text: 'Hello new' })
+      dispatchTurnEvent('response.output_text.done', { item_id: 'final', text: 'Answer' })
+      dispatchTurnEvent('response.completed', {
+        itemId: 'final',
+        value: 'Answer',
+        valueOrigin: 'final',
+      })
+    })
+    const check = () => {
+      const row = state.messages.at(-1)!
+      expect(projectAssistantTimeline(row).blocks).toMatchObject([
+        { id: 'process', content: 'Checking new', status: 'done' },
+      ])
+      expect(row).toMatchObject({ content: 'Hello new\n\nAnswer', status: 'completed' })
+    }
+    check()
+    await act(async () => {
+      pending.resolve(history(false))
+      await read
+    })
+    check()
+  })
+
   it('replays unpositioned replacement text after a retry reuses a discarded item ID', async () => {
     const current = (content: string) =>
       projectMobileRuntimeTranscript({
@@ -4245,6 +4321,21 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           data,
         },
       })
+    const createProcess = (client: string, id: string) =>
+      send(client, 'response.block.created', {
+        block: {
+          id,
+          type: 'text',
+          process_kind: 'assistant_message',
+          content: client + ' live',
+          status: 'streaming',
+        },
+      })
+    const appendProcess = (client: string) =>
+      send(client, 'response.block.updated', {
+        block_id: 'process',
+        updates: { content_delta: ' from ' + client, content_offset: 6, status: 'streaming' },
+      })
     try {
       await act(() => renderer.update(<Session />))
       getTranscript.mockResolvedValueOnce(history('A'))
@@ -4263,6 +4354,9 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         await act(async () => {
           const read = state.reloadTranscript(first, 'reconnect')
           send(previous, 'response.output_text.discarded', { item_ids: ['text'] })
+          createProcess(current, 'process')
+          createProcess(previous, 'obsolete')
+          appendProcess(previous)
           send(current, 'response.output_text.delta', {
             item_id: 'text',
             item_offset_chars: 4,
@@ -4272,7 +4366,16 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           await read
         })
         expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live!'])
+        expect(state.messages.at(-1)?.blocks).toMatchObject([
+          { id: 'process', content: current + ' live', status: 'streaming' },
+        ])
         await act(() => {
+          appendProcess(current)
+          createProcess(previous, 'obsolete')
+          send(previous, 'response.block.updated', {
+            block_id: 'process',
+            updates: { content: 'Stale', status: 'done' },
+          })
           send(previous, 'response.output_text.done', { item_id: 'text', text: 'Old' })
           send(previous, 'response.output_text.delta', { item_id: 'text', delta: 'Stale' })
           send(previous, 'response.block.created', {
@@ -4281,6 +4384,9 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           })
         })
         expect(state.messages.at(-1)?.content).toBe('Live!')
+        expect(state.messages.at(-1)?.blocks).toMatchObject([
+          { id: 'process', content: current + ' live from ' + current, status: 'streaming' },
+        ])
         await act(() => send(previous, 'response.output_text.discarded', { item_ids: ['text'] }))
         expect(state.messages.at(-1)?.content).toBe('Live!')
         await act(() => send(current, 'response.output_text.discarded', { item_ids: ['text'] }))

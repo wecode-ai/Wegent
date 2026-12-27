@@ -7,7 +7,7 @@ import {
 import type { RuntimeConversationTurn as Turn } from '../../../packages/chat-core/src/runtime-conversation'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
 import type { RuntimeStreamEvent } from './chatReducer'
-import { record, type transcriptEventIdentity } from './mobileMessageFields'
+import type { transcriptEventIdentity } from './mobileMessageFields'
 import type {
   ChatMessage,
   RuntimeTranscriptMessage,
@@ -65,10 +65,10 @@ function explicitOpening(source: CoreTranscript['turns'][number]) {
   }
 }
 
-// Codex text events carry the opening request's client, including when
-// completed output becomes a process block. A steer has its own guidance ID.
+// Codex text and block events carry the opening request's client. Even a
+// status-only block update belongs to that request. Guidance has its own ID.
 export function conflictsWithOpening(
-  { name, payload }: RuntimeStreamEvent,
+  { name }: RuntimeStreamEvent,
   identity: NonNullable<ReturnType<typeof transcriptEventIdentity>>,
   edges?: TranscriptEdges,
   opening?: { turn?: string; client?: string }
@@ -79,7 +79,8 @@ export function conflictsWithOpening(
     !subtaskId ||
     !clientUserMessageId ||
     (!name.startsWith('response.output_text.') &&
-      !(name === 'response.block.created' && record(payload.data).replacesItemId != null))
+      name !== 'response.block.created' &&
+      name !== 'response.block.updated')
   )
     return false
   const client =

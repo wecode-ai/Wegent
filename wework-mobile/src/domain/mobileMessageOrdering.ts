@@ -6,7 +6,7 @@ import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
 import { displayItems, sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
-import { recoverInterruptedText } from './mobileMessageFields'
+import { hasTextGap, recoverInterruptedText } from './mobileMessageFields'
 import { fileChangesFromBlocks } from './mobileFileChanges'
 import {
   blockPosition,
@@ -785,16 +785,48 @@ function replaceAssistant(
   return applyActivityDelta(state, next, activeMessage(message) - activeMessage(previous))
 }
 
-function withoutDiscardedItems(row: ChatMessage, ids: ReadonlySet<string>) {
-  const items = row.runtimeDisplayItems?.filter(item => !ids.has(item.id))
-  const blocks = row.blocks?.filter(block => !ids.has(block.id))
-  if (items?.length === row.runtimeDisplayItems?.length && blocks?.length === row.blocks?.length)
-    return row
-  const content =
-    items &&
-    row.runtimeDisplayItems?.some(item => item.type === 'assistant_text' && ids.has(item.id))
-      ? withDisplayItems(items).content
-      : row.content
+// A null value marks a withdrawal. Only later evidence for this exact item
+// can restore it. A snapshot can be ahead of the last observed partial text.
+export type RetryItems = Map<string, { content: string; complete?: boolean } | null>
+
+export function withdrawOutput(ids: string[], pending: RetryItems = new Map()) {
+  for (const id of ids) pending.set(id, null)
+  return pending
+}
+
+function reconcileRetryRow(row: ChatMessage, pending: RetryItems) {
+  let changed = false
+  let proseChanged = false
+  function reconcile<T extends { id: string; type: string }>(source?: T[]) {
+    if (!source) return
+    const result: T[] = []
+    for (const item of source) {
+      const replacement = pending.get(item.id)
+      if (replacement === null) {
+        changed = true
+        if (item.type === 'assistant_text') proseChanged = true
+        continue
+      }
+      if (
+        replacement &&
+        (item.type === 'assistant_text' || item.type === 'text') &&
+        'content' in item &&
+        typeof item.content === 'string' &&
+        item.content !== replacement.content &&
+        (replacement.complete ||
+          (!hasTextGap(replacement) && !item.content.startsWith(replacement.content)))
+      ) {
+        changed = true
+        if (item.type === 'assistant_text') proseChanged = true
+        result.push({ ...item, content: replacement.content, contentOriginalChars: undefined })
+      } else result.push(item)
+    }
+    return result
+  }
+  const items = reconcile(row.runtimeDisplayItems)
+  const blocks = reconcile(row.blocks)
+  if (!changed) return row
+  const content = items && proseChanged ? withDisplayItems(items).content : row.content
   // Match the shared projection: a completed, empty segment before guidance
   // has no row. Keep the live placeholder and any independently visible result.
   if (
@@ -830,11 +862,7 @@ export function streamOutputChunk(name: string, payload: Record<string, unknown>
 
 // A retry withdraws unfinished text, including text reclassified as a process
 // block. Never create an assistant or bind a new user for a removal.
-export function discardStreamOutput(
-  state: ChatMessage[],
-  subtaskId: string,
-  ids: ReadonlySet<string>
-) {
+export function reconcileRetryOutput(state: ChatMessage[], subtaskId: string, pending: RetryItems) {
   const turn = streamPositions(state).turns.get(subtaskId)
   if (!turn?.assistants.length) return state
   const last = turn.assistants.at(-1)!
@@ -843,13 +871,13 @@ export function discardStreamOutput(
   if (current >= 0) affected.add(current)
   if (turn.assistants[0] !== current) {
     const owners = earlierItems(state, turn, current)
-    for (const id of ids) for (const index of owners.indices(id)) affected.add(index)
+    for (const id of pending.keys()) for (const index of owners.indices(id)) affected.add(index)
   }
   let next = state
   const removed = new Set<number>()
   for (const index of affected) {
     const row = next[index]!
-    const updated = withoutDiscardedItems(row, ids)
+    const updated = reconcileRetryRow(row, pending)
     if (!updated) removed.add(index)
     else if (updated !== row) next = replaceAssistant(next, index, updated, index !== current)
   }
