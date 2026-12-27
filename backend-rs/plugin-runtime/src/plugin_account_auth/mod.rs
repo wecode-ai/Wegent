@@ -631,7 +631,15 @@ pub async fn exchange(
             }
         })
         .await;
-    exchange_reply(outcome)
+    let mut reply = exchange_reply(outcome);
+    if operation == EXECUTE
+        && reply["error"]
+            .as_str()
+            .is_some_and(lifecycle_state::check_after_refusal)
+    {
+        reply["code"] = json!(lifecycle_state::AUTH_REQUIRED);
+    }
+    reply
 }
 
 async fn recovery_socket(

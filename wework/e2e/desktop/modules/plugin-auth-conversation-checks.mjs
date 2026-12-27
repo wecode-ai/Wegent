@@ -74,6 +74,7 @@ export async function verifyAccountConversationChecks({
   })
   await verifyConversationQrAuthorization({
     control,
+    installedId,
     slug,
     ordinaryPrompt,
     authModel,

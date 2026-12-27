@@ -44,7 +44,9 @@ pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, 
     if request.project_group_execution() {
         env.insert("WEGENT_PLUGIN_AUTH_MODE".into(), "project".into());
     } else {
-        env.extend(crate::plugin_account_auth::broker::environment());
+        env.extend(crate::plugin_account_auth::broker::task_environment(
+            effective_local_task_id(request),
+        ));
     }
     if is_backend_task(request) {
         env.insert(

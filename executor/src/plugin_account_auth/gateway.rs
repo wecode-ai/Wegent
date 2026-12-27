@@ -370,6 +370,13 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
             value
         };
         if response["success"] != true {
+            // Only a scoped foreground broker command observes this marker.
+            // An OAuth exchange inside the same command can also require login.
+            if response["success"] == false
+                && response["code"] == super::broker::chat::AUTH_REQUIRED
+            {
+                super::broker::chat::request_check();
+            }
             // Server/provider bodies are never forwarded into the model transcript.
             let code = match response["error"].as_str() {
                 Some("plugin_auth_device_not_registered") => "plugin_auth_device_not_registered",

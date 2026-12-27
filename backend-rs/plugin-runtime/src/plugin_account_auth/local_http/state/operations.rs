@@ -475,9 +475,7 @@ async fn lifecycle(
                 .count()
                 > 1
             {
-                return Ok(
-                    json!({"status":"error","managedState":"unavailable","probeOutcome":"confirmed","reasonCode":"plugin_auth_account_selection_required","actionScope":"managed"}),
-                );
+                return Ok(crate::plugin_account_auth::lifecycle_state::selection_required());
             }
             for row in &connections {
                 let spec = &row.json["spec"];
@@ -496,13 +494,12 @@ async fn lifecycle(
                 let disconnected = connections
                     .iter()
                     .any(|row| row.json["spec"]["status"] == "disconnected");
-                return Ok(crate::plugin_account_auth::lifecycle_state::disabled(
-                    if disconnected {
-                        "plugin_auth_disconnected"
-                    } else {
-                        "plugin_auth_device_not_granted"
-                    },
-                ));
+                return Ok(
+                    crate::plugin_account_auth::lifecycle_state::no_device_grant(
+                        disconnected,
+                        connections.len() > 1,
+                    ),
+                );
             }
             Ok(json!({"status":Value::Null}))
         }
@@ -644,7 +641,26 @@ async fn lifecycle_connections_target(
             .map(|account| credentials::digest(&json!([pkg.source(), pkg.slug, account])))
     });
     let Some(name) = name else {
-        return lifecycle_connections(tx, p, pkg).await;
+        // A new device has no saved account binding. Narrow the query to this
+        // installation's source and connector, as on the device socket path.
+        let source = pkg.source();
+        let rows = crate::plugin_account_auth::connections::connection_rows(
+            tx, p.user_id, &source, &pkg.slug, None,
+        )
+        .await?;
+        return Ok(rows
+            .into_iter()
+            .filter(|row| {
+                row.json["spec"]["sourceIdentity"] == source
+                    && row.json["spec"]["connectorSlug"] == pkg.slug
+            })
+            .map(|row| Row {
+                id: row.id,
+                name: row.name,
+                json: row.json,
+                is_active: true,
+            })
+            .collect());
     };
     let row = get(tx, p.user_id, "ConnectorConnection", &name, true).await?;
     let Some(row) = row else { return Ok(vec![]) };

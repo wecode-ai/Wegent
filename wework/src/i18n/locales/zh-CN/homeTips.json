@@ -1276,6 +1276,11 @@
       "id": "appConnectionCredentials",
       "module": "settings",
       "text": "在「设置 → 集成 → 外部系统 → 应用连接」为管理员发布的应用添加凭据。同步后，在新对话里写明应用名和要做的事即可。"
+    },
+    {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "对话中出现插件授权卡时，按卡片提示完成登录。当前任务会自动继续，无需重新发送消息。"
     }
   ]
 }

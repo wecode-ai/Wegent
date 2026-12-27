@@ -223,6 +223,16 @@ pub(super) async fn project_managed_health(
             json!({"status":"error","managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"})
         }
     };
+    // Only management views need a second, independent availability probe.
+    // The plugin health command can itself delegate back to this same broker.
+    if payload["chatRecovery"] == true
+        && projected["managedState"] == "needs_auth"
+        && projected["probeOutcome"] == "reauth_required"
+        && projected["localSyncPending"] != true
+        && !pending()
+    {
+        return Ok(projected);
+    }
     projected["localAvailable"] = if pending()
         || projected["localSyncPending"] == true
         || projected["managedState"] == "needs_auth"

@@ -1276,6 +1276,11 @@
       "id": "appConnectionCredentials",
       "module": "settings",
       "text": "In Settings → Integrations → External systems → App connections, add credentials for an app your administrator published. After it syncs, name the app and task in a new chat."
+    },
+    {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
     }
   ]
 }

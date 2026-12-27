@@ -269,7 +269,23 @@ async fn read_authorization(
         }),
     )
     .await
-    .map_err(|error| traced_mysql_error(error, timing))?;
+    .map_err(|error| {
+        let error = traced_mysql_error(error, timing);
+        if body.operation == "plugin.auth.execute"
+            && let Some(reason) = error
+                .detail_message()
+                .filter(|reason| super::lifecycle_state::check_after_refusal(reason))
+        {
+            return FastApiError::json_body(
+                error.status(),
+                json!({
+                    "detail": reason, "code": super::lifecycle_state::AUTH_REQUIRED
+                }),
+            )
+            .with_header("cache-control", "no-store");
+        }
+        error
+    })?;
     Ok(outcome.into_response())
 }
 

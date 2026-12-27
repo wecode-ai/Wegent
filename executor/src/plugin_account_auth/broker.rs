@@ -5,6 +5,7 @@ use super::{
     automation::PendingLogins, local_http::LocalAuthContext, AuthError, ExecutionRequest,
     NativeAuthGateway,
 };
+pub(crate) mod chat;
 mod reconciliation;
 mod source;
 use axum::{
@@ -65,6 +66,8 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 #[derive(Clone)]
 struct Endpoint {
     sources: source::Registry,
+    chats: chat::Registry,
+    chat_key: Arc<ring::hmac::Key>,
     url: String,
     token: String,
     mode: String,
@@ -86,6 +89,10 @@ fn endpoint() -> &'static Mutex<Option<Endpoint>> {
 
 /// Only these local business capability values are added to agent processes.
 pub fn environment() -> HashMap<String, String> {
+    task_environment("")
+}
+
+pub(crate) fn task_environment(task: &str) -> HashMap<String, String> {
     let guard = endpoint()
         .lock()
         .expect("plugin broker endpoint lock poisoned");
@@ -96,7 +103,7 @@ pub fn environment() -> HashMap<String, String> {
         ("WEGENT_PLUGIN_AUTH_BROKER".into(), endpoint.url.clone()),
         (
             "WEGENT_PLUGIN_AUTH_BROKER_TOKEN".into(),
-            endpoint.token.clone(),
+            chat::task_token(endpoint, task).unwrap_or_else(|| endpoint.token.clone()),
         ),
         ("WEGENT_PLUGIN_AUTH_MODE".into(), endpoint.mode.clone()),
         (
@@ -390,6 +397,11 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         .local_addr()
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
     let (token, jitter) = new_token()?;
+    // The default broker bearer is also available to local plugin commands.
+    // Never use it as the private key for issuing chat capabilities.
+    let chat_key =
+        ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+            .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
     let (cancel, _) = watch::channel(false);
     let (reconcile, requested) = tokio::sync::mpsc::channel(64);
     let (recovery, recovery_requested) = tokio::sync::mpsc::channel(64);
@@ -419,7 +431,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             local_connected.clone(),
             local_cancel.clone(),
             local_capacity.clone(),
-            std::future::ready(request.map(|request| (request, checksum))),
+            std::future::ready(request.map(|request| (request, checksum, None))),
             admit,
         ))
     });
@@ -451,6 +463,8 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         });
     let endpoint_value = Endpoint {
         sources: Default::default(),
+        chats: Default::default(),
+        chat_key: Arc::new(chat_key),
         url: format!("http://{address}/v1/run"),
         token,
         mode: if cloud { "cloud" } else { "local" }.into(),
@@ -565,12 +579,23 @@ async fn run<T: super::PluginAuthTransport>(
     let request = body
         .map(|Json(request)| request)
         .map_err(|_| AuthError("plugin_auth_invalid_request"));
-    let source = (!authorized).then_some(provided);
+    let chat = (!authorized)
+        .then(|| chat::lookup(&state.endpoint, provided))
+        .flatten();
+    let source = (!authorized && chat.is_none()).then_some(provided);
     let result = if headers.contains_key("origin") || !source::active(&state.endpoint, source) {
         Err(AuthError("plugin_auth_broker_unauthorized"))
     } else {
         let endpoint = &state.endpoint;
         let transport = &state.transport;
+        let admit = || {
+            (source::active(endpoint, source)
+                && chat
+                    .as_ref()
+                    .is_none_or(|chat| chat.active(endpoint, provided)))
+            .then_some(())
+            .ok_or(AuthError("plugin_auth_broker_unauthorized"))
+        };
         run_authorized_request(
             transport.clone(),
             endpoint.home.clone(),
@@ -585,13 +610,9 @@ async fn run<T: super::PluginAuthTransport>(
                     }
                     None => None,
                 };
-                Ok((request, checksum))
+                Ok((request, checksum, chat.as_deref()))
             },
-            &|| {
-                source::active(endpoint, source)
-                    .then_some(())
-                    .ok_or(AuthError("plugin_auth_broker_unauthorized"))
-            },
+            &admit,
         )
         .await
     };
@@ -602,13 +623,15 @@ async fn run<T: super::PluginAuthTransport>(
     (status, [("cache-control", "no-store")], Json(result))
 }
 
-async fn run_authorized_request<T: super::PluginAuthTransport>(
+async fn run_authorized_request<'a, T: super::PluginAuthTransport>(
     transport: T,
     home: PathBuf,
     connected: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
     capacity: Arc<Semaphore>,
-    prepare: impl Future<Output = Result<(ExecutionRequest, Option<String>), AuthError>>,
+    prepare: impl Future<
+        Output = Result<(ExecutionRequest, Option<String>, Option<&'a chat::Session>), AuthError>,
+    >,
     admit: &super::execution::Admission<'_>,
 ) -> Result<String, AuthError> {
     if !transport.available(connected.load(Ordering::Acquire)) {
@@ -623,17 +646,23 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     }
     tokio::select! {
         result = async {
-            let (request, checksum) = prepare.await?;
+            let (request, checksum, chat) = prepare.await?;
             let permit = super::local_lifecycle::CommandPermit::acquire(
                 request.installed_plugin_id, &request.connector_slug
             ).await?;
             if permit.revoking {
                 return Err(AuthError("plugin_auth_disconnected"));
             }
-            super::execution::execute_checked(transport, &home, request, checksum.as_deref(), &|| {
+            let target = chat.map(|session| (session, request.installed_plugin_id, request.connector_slug.clone()));
+            let authorized = || {
                 permit.check()?;
                 admit()
-            }).await
+            };
+            let run = super::execution::execute_checked(transport, &home, request, checksum.as_deref(), &authorized);
+            match target {
+                Some((session, id, slug)) => session.observe(&home, id, slug, run).await,
+                None => run.await,
+            }
         } => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }

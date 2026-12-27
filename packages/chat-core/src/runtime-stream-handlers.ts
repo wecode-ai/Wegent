@@ -66,6 +66,24 @@ import {
   type WorkbenchMessageAction,
 } from "./workbench-message-reducer";
 
+function connectorAuthRequest(
+  value: unknown,
+): import("./api-types").ConnectorAuthRequest | undefined {
+  if (!value || typeof value !== "object") return;
+  const { code, pluginKey, connectorSlug, marketplaceId } = value as Record<
+    string,
+    unknown
+  >;
+  if (
+    code === "connector_auth_required" &&
+    typeof pluginKey === "string" &&
+    typeof connectorSlug === "string" &&
+    typeof marketplaceId === "string"
+  ) {
+    return { code, pluginKey, connectorSlug, marketplaceId };
+  }
+}
+
 export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
 const MAX_TRACKED_STREAM_BLOCKS = 64;
@@ -827,6 +845,7 @@ export function createRuntimeTaskStreamHandlers(
       }
       handlers.onMessageAction({
         type: "assistant_done",
+        connectorAuth: connectorAuthRequest(payload.result.connectorAuth),
         subtaskId: identity.subtaskId,
         turnId:
           typeof payload.result.turnId === "string"
@@ -916,6 +935,7 @@ export function createRuntimeTaskStreamHandlers(
       } else {
         handlers.onMessageAction({
           type: "assistant_error",
+          connectorAuth: connectorAuthRequest(payload.connectorAuth),
           subtaskId: identity.subtaskId,
           error: payload.error,
           errorType: payload.type,

@@ -12,6 +12,14 @@ export type TaskStatus =
   | 'DELETE'
   | 'PENDING_CONFIRMATION'
 
+/** A native execution refusal requiring a fresh check of this installation. */
+export interface ConnectorAuthRequest {
+  code: 'connector_auth_required'
+  pluginKey: string
+  connectorSlug: string
+  marketplaceId: string
+}
+
 export interface ChatErrorInfo {
   code?: string
   category?: string

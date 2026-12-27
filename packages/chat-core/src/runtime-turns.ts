@@ -612,6 +612,7 @@ export function reduceRuntimeConversationTurns(
         return {
           ...turn,
           ...boundVisibleRuntimeProcessingBlocks(turn, items, edits),
+          connectorAuth: action.connectorAuth,
           status: "done",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
@@ -640,6 +641,7 @@ export function reduceRuntimeConversationTurns(
           status: "failed",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
+          connectorAuth: action.connectorAuth,
           error: action.error,
           errorType: action.errorType,
           errorInfo: action.errorInfo,

@@ -1,0 +1,142 @@
+use super::*;
+use crate::plugin_account_auth::broker::{self, chat};
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone)]
+struct HttpRefusal(String);
+
+impl PluginAuthTransport for HttpRefusal {
+    fn exchange<'a>(
+        &'a self,
+        operation: &'a str,
+        payload: Value,
+        timeout: Duration,
+    ) -> PluginAuthFuture<'a> {
+        Box::pin(async move {
+            if operation != "plugin.auth.execute" {
+                return Ok(json!({"success":true, "packages":[]}));
+            }
+            native_response(&reqwest::Client::new(), &self.0, &payload, timeout)
+                .await
+                .map(|response| response.value)
+                .map_err(str::to_owned)
+        })
+    }
+}
+
+async fn run_plugin(env: &HashMap<String, String>, slug: &str) -> Value {
+    reqwest::Client::new()
+        .post(&env["WEGENT_PLUGIN_AUTH_BROKER"])
+        .bearer_auth(&env["WEGENT_PLUGIN_AUTH_BROKER_TOKEN"])
+        .json(&json!({"installed_plugin_id":42,"connector_slug":slug,"args":["read"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn response(task: &str, id: &str, event: &str) -> Value {
+    let mut data = json!({});
+    chat::project(task, id, event, &mut data);
+    data
+}
+
+#[tokio::test]
+async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
+    let _guard = broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("capabilities/manifest-v2.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        json!({"plugins":{"gitlab-intra@wegent":{
+            "name":"gitlab-intra","marketplace":"wegent","installed_plugin_id":42,
+            "managed":true,"enabled":true
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let (base, server) = serve(Router::new().route(
+        "/",
+        post(|Json(input): Json<Value>| async move {
+            let mut refusal =
+                json!({"detail":"a_future_reason","pluginKey":"untrusted","extra":"discard"});
+            if input["connector_slug"] == "gitlab-intra" {
+                refusal["code"] = json!("connector_auth_required");
+            }
+            (StatusCode::CONFLICT, Json(refusal))
+        }),
+    ))
+    .await;
+    let _running = broker::start(
+        HttpRefusal(base),
+        home.path().to_owned(),
+        Arc::new(AtomicBool::new(true)),
+        false,
+    )
+    .await
+    .unwrap();
+    let first = chat::bind("first").unwrap();
+    let _second = chat::bind("second").unwrap();
+    let shell = broker::task_environment("first");
+    response("first", "t1", "response.created");
+    response("second", "t1", "response.created");
+    let rejected = json!({"error":"plugin_auth_exchange_rejected"});
+    assert_eq!(run_plugin(&shell, "gitlab-intra").await, rejected);
+    assert_eq!(response("second", "t1", "response.completed"), json!({}));
+    assert_eq!(response("first", "other", "response.failed"), json!({}));
+    assert_eq!(
+        response("first", "t1", "response.completed"),
+        json!({"connectorAuth":{
+            "code":"connector_auth_required","pluginKey":"gitlab-intra",
+            "connectorSlug":"gitlab-intra","marketplaceId":"wegent"
+        }})
+    );
+    assert_eq!(response("first", "t1", "response.completed"), json!({}));
+    // The command can exit before Codex publishes its terminal notification.
+    response("first", "delayed", "response.created");
+    let delivery = chat::delivery("first").unwrap();
+    assert_eq!(run_plugin(&shell, "gitlab-intra").await, rejected);
+    drop(first);
+    assert_eq!(
+        run_plugin(&shell, "gitlab-intra").await["error"],
+        "plugin_auth_broker_unauthorized"
+    );
+    let mut delayed = json!({});
+    delivery.finish("other", "response.completed", &mut delayed);
+    assert_eq!(delayed, json!({}));
+    delivery.finish("delayed", "response.completed", &mut delayed);
+    assert_eq!(delayed["connectorAuth"]["pluginKey"], "gitlab-intra");
+    let mut duplicate = json!({});
+    delivery.finish("delayed", "response.completed", &mut duplicate);
+    assert_eq!(duplicate, json!({}));
+    let _resumed = chat::bind("first").unwrap();
+    response("first", "t2", "response.created");
+    assert_eq!(run_plugin(&shell, "unmarked").await, rejected);
+    assert_eq!(response("first", "t2", "response.failed"), json!({}));
+    response("first", "t3", "response.created");
+    assert_eq!(run_plugin(&shell, "gitlab-intra").await, rejected);
+    assert_eq!(response("first", "t3", "response.incomplete"), json!({}));
+    response("first", "t4", "response.created");
+    assert_eq!(
+        run_plugin(&broker::environment(), "gitlab-intra").await,
+        rejected
+    );
+    assert_eq!(response("first", "t4", "response.completed"), json!({}));
+    response("first", "t5", "response.created");
+    assert_eq!(run_plugin(&shell, "gitlab-intra").await, rejected);
+    let stale = chat::delivery("first").unwrap();
+    broker::authorization_epoch().unwrap().0.clear_owner();
+    assert_eq!(response("first", "t5", "response.failed"), json!({}));
+    let mut revoked = json!({});
+    stale.finish("t5", "response.failed", &mut revoked);
+    assert_eq!(revoked, json!({}));
+    let _other_owner = chat::bind("first").unwrap();
+    assert_eq!(
+        run_plugin(&shell, "gitlab-intra").await["error"],
+        "plugin_auth_broker_unauthorized"
+    );
+    server.abort();
+}

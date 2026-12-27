@@ -116,6 +116,34 @@ pub(crate) fn emit_shell_response_event(
     event: &str,
     local_task_id: &str,
     request: &ExecutionRequest,
+    mut data: Value,
+) {
+    if event == "response.created" || is_terminal_response_event(event) {
+        crate::plugin_account_auth::broker::chat::project(
+            local_task_id,
+            &request.subtask_id,
+            event,
+            &mut data,
+        );
+    }
+    broadcast_shell_response_event(
+        event_tx,
+        device_id,
+        runtime,
+        event,
+        local_task_id,
+        request,
+        data,
+    );
+}
+
+pub(super) fn broadcast_shell_response_event(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    runtime: &str,
+    event: &str,
+    local_task_id: &str,
+    request: &ExecutionRequest,
     data: Value,
 ) {
     let data = if event == "response.incomplete" && data["response"]["status"] == "cancelled" {

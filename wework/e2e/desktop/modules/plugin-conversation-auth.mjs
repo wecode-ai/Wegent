@@ -3,6 +3,8 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
 import { openComposerPluginPicker, testId } from './plugin-regression-fixture.mjs'
+import { accountCommandResult } from './account-auth-command.mjs'
+import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
 import { assistantMessage, latestModelInputText } from './response-protocol.mjs'
 
 const CONTINUATIONS = [
@@ -36,6 +38,16 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
       return state
     },
     async respond(body) {
+      const managed = cases.get('managed-command')
+      if (managed?.callId && !managed.result) {
+        const result = accountCommandResult(body.input, managed.callId)
+        if (result?.sessionId)
+          return shellCommandPollResponse(body, result.pollId, result.sessionId)
+        if (result) {
+          managed.result = result.output
+          return [assistantMessage('The managed command could not run.')]
+        }
+      }
       const latest = latestModelInputText(body)
       if (latest.includes(ghResumePrompt)) {
         githubRequests += 1
@@ -68,6 +80,10 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
       }
       state.requests += 1
       await state.responseReady
+      if (state.command) {
+        state.callId = 'managed-chat-read'
+        return shellCommandResponse(body, state.callId, state.command)
+      }
       if (state.name === 'authorization-code-discussion') {
         return [
           assistantMessage(
@@ -103,6 +119,7 @@ export async function sendOrdinaryChat({ control, ordinaryPrompt, getOrdinaryReq
 
 export async function verifyConversationQrAuthorization({
   control,
+  installedId,
   slug,
   ordinaryPrompt,
   authModel,
@@ -246,6 +263,30 @@ export async function verifyConversationQrAuthorization({
         await sendOrdinary()
       }
     }
+    // The command and model expose no login marker. Only the native execution
+    // rejection can open this card. Keep the QR provider pending until cancel.
+    const pending = join(homePath, 'scoped-qr-approved.pending')
+    await writeFile(pending, 'pending')
+    try {
+      const managed = await beginOnUse('managed-command', 'scoped-qr')
+      const request = JSON.stringify({
+        installed_plugin_id: Number(installedId),
+        connector_slug: 'scoped-qr',
+        args: ['read'],
+      })
+      managed.command = `node -e 'const env = process.env; fetch(env.WEGENT_PLUGIN_AUTH_BROKER, {
+        method:"POST", headers:{"content-type":"application/json",authorization:"Bearer "+env.WEGENT_PLUGIN_AUTH_BROKER_TOKEN},
+        body:JSON.stringify(${request})
+      }).then(response=>response.json()).then(result=>console.log(result.error))'`
+      managed.release()
+      await control.command('waitFor', testId('connector-auth-card'), { timeoutMs: 15000 })
+      assert.match(managed.result, /plugin_auth_device_not_granted/)
+      await control.command('clickWhenEnabled', testId('connector-auth-cancel'))
+      await sendOrdinary()
+    } finally {
+      await rm(pending, { force: true })
+    }
+
     // Failure comes from the actual packaged provider, never from mocked IPC.
     await writeFile(failurePath, 'fail')
     const failedStart = await beginOnUse('start-failure')

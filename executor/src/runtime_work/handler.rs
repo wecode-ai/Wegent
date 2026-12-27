@@ -831,6 +831,7 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    chat_delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
     goal_route_revision: u64,
     local_task_id: String,
@@ -1054,6 +1055,7 @@ impl RuntimeThreadEventRoute {
         generation: u64,
     ) -> Self {
         Self {
+            chat_delivery: None,
             goal_model_route: None,
             goal_route_revision: 0,
             local_task_id,

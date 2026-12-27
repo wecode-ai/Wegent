@@ -152,6 +152,7 @@ export function deviceAuthTarget(target: LocalConnectorAuthTarget): LocalConnect
 }
 
 interface LocalConnectorAuthHealthOptions {
+  chatRecovery?: boolean
   bypassCache?: boolean
   prepareRuntime?: boolean
 }
@@ -216,6 +217,7 @@ async function callLocalConnectorAuth(
       pluginRoot: target.pluginRoot ?? undefined,
       sessionId: sessionId ?? undefined,
       ...(options.prepareRuntime ? { prepareRuntime: true } : {}),
+      ...(options.chatRecovery ? { chatRecovery: true } : {}),
       ...(target.preferLocalLogin ? { preferLocalLogin: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
       ...(target.purpose ? { purpose: target.purpose } : {}),
@@ -249,7 +251,11 @@ export function localConnectorAuthHealth(
   ) {
     return Promise.resolve(cached.result)
   }
-  const requestKey = JSON.stringify([key, healthOptions.prepareRuntime === true])
+  const requestKey = JSON.stringify([
+    key,
+    healthOptions.prepareRuntime === true,
+    healthOptions.chatRecovery === true,
+  ])
   const pending = pendingHealth.get(requestKey)
   if (pending) return pending
   const request = callLocalConnectorAuth('health', target, undefined, healthOptions).then(

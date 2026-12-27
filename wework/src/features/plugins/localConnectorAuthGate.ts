@@ -12,21 +12,32 @@ export interface ConnectorAuthHint {
   pluginKey: string | null
   connectorSlug: string
   displayName: string
+  marketplaceId?: string
   instance?: string
 }
 
 function resolveTarget(
   plugin: unknown,
   connector: unknown,
-  instance: unknown
+  instance: unknown,
+  marketplaceId?: string
 ): ConnectorAuthHint | null {
   if (typeof connector !== 'string' || !/^[\w.:-]+$/.test(connector)) return null
-  if (plugin != null && (typeof plugin !== 'string' || !/^[\w.:@-]+$/.test(plugin))) return null
+  if (marketplaceId !== undefined) {
+    if (
+      !nativeCacheSegment(marketplaceId) ||
+      !nativeCacheSegment(plugin) ||
+      !/^[a-z0-9_-]{1,100}$/.test(connector)
+    )
+      return null
+  } else if (plugin != null && (typeof plugin !== 'string' || !/^[\w.:@-]+$/.test(plugin)))
+    return null
   const pluginKey = typeof plugin === 'string' ? plugin : null
   const target = {
     pluginKey,
     connectorSlug: connector,
     displayName: pluginKey ?? connector,
+    ...(marketplaceId ? { marketplaceId } : {}),
     ...(typeof instance === 'string' ? { instance } : {}),
   }
   if (pluginKey === 'gitlab' && connector.startsWith('wework-gitlab-cli-')) {
@@ -156,11 +167,28 @@ function blockAuthHint(block: MessageBlock): ConnectorAuthHint | null {
   return stringAuthHint(block, text, output)
 }
 
+function nativeCacheSegment(value: unknown): value is string {
+  return typeof value === 'string' && value !== '.' && value !== '..' && /^[\w.+-]+$/.test(value)
+}
+
 export function latestConnectorAuthMessage(
   messages: WorkbenchMessage[]
 ): { message: WorkbenchMessage; hint: ConnectorAuthHint } | null {
   const message = messages.at(-1)
   if (!message || (message.role !== 'assistant' && message.role !== 'system')) return null
+
+  const native = message.connectorAuth
+  if (native) {
+    if (native.code !== 'connector_auth_required' || typeof native.marketplaceId !== 'string')
+      return null
+    const hint = resolveTarget(
+      native.pluginKey,
+      native.connectorSlug,
+      undefined,
+      native.marketplaceId
+    )
+    return hint ? { message, hint } : null
+  }
 
   const error = message.error
   let hint = error ? (structuredHint(error) ?? textHint(error)) : null

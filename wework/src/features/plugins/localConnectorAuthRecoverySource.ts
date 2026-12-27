@@ -64,6 +64,7 @@ export function createLocalConnectorAuthRecoverySource() {
       next.active !== false,
       messageId,
       status,
+      hint?.marketplaceId,
       hint?.pluginKey,
       hint?.connectorSlug,
       hint?.instance,
@@ -115,6 +116,7 @@ export function createLocalConnectorAuthRecoverySource() {
     }
     const identifiedTarget = {
       pluginKey: hint.pluginKey,
+      ...(hint.marketplaceId ? { marketplaceId: hint.marketplaceId } : {}),
       connectorSlug: hint.connectorSlug,
       purpose: 'managed_recovery' as const,
       ...(hint.instance ? { instance: hint.instance } : {}),
@@ -135,10 +137,12 @@ export function createLocalConnectorAuthRecoverySource() {
         // Native health resolves the installed manifest and validates the exact instance.
         const health = await localConnectorAuthHealth(target, {
           bypassCache: true,
+          chatRecovery: true,
           prepareRuntime: true,
         })
         if (!isCurrent()) return
         handled.add(messageId)
+        if (health?.localSyncPending) return
         const action = localQrManageActionFromHealth(health)
         if (action === 'logout' || action === 'wait' || action === 'disabled') return
         if (action !== 'login') {

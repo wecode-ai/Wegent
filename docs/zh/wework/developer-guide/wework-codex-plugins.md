@@ -71,7 +71,9 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 插件可以在 `connectors[].localAuth` 中声明设备侧授权。`local_qr` 用于二维码登录；`browser_oauth` 用于需要本机 CLI 打开浏览器的 OAuth。两种模式都必须提供相对插件根目录的 `health` 和 `start` 命令，二维码模式还必须提供非阻塞的 `poll` 命令。`authPolicy: on_install` 会在插件包完成本机同步后检查登录状态，未登录时由 Wework 显示授权界面；取消或失败会终止本次安装。首次使用和运行中授权检查继续作为凭据失效后的恢复入口。
 
-选择插件和发送消息不执行授权预检，不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。模型按任务需要使用插件；实际调用报告未登录或凭据失效时，保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`，停止该插件操作并结束本轮回复，由 Wework 显示登录卡片。不能把网络故障、缺少业务权限或远程 MCP 的原生授权请求转成本地登录卡。
+选择插件和发送消息时不做授权预检，也不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。托管命令调用 `plugin.auth.execute` 被拒时，服务端可在 HTTP 的 `detail` 或设备通道的 `error` 旁返回 `code: "connector_auth_required"`。Executor 通过当前聊天进程的 Broker 凭据定位会话，从安装记录取得插件和市场身份，在本轮的 `response.completed` 或 `response.failed` 中附加 `data.connectorAuth`，其中只包含 `code`、`marketplaceId`、`pluginKey` 和 `connectorSlug`。同一轮只处理一个目标。普通后台调用和取消的轮次不会触发这条通知。
+
+这个标记只请求一次最新状态检查。对允许重新授权的设备，服务端返回 `need_login`、`managedState: "needs_auth"`、`probeOutcome: "reauth_required"` 和 `actionScope: "managed"`。新增原因只需在服务端分类，客户端不匹配 `reasonCode`。主动断开、关闭同步、等待恢复、账号不明确或已经就绪时，聊天框不自动发起登录。网络故障、业务权限不足和远程 MCP 原生授权也不触发本地登录。绕过 Broker 的脚本仍需保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`。
 
 运行中恢复直接将插件和连接器身份传给 Executor，由设备侧解析本地 manifest，并绕过历史成功缓存检查登录状态；缺少完整身份时不猜测插件，也不枚举所有安装项。单次本地健康命令保留 45 秒超时上限，登录交互保留独立超时；健康检查不再阻塞消息发送。登录成功后发送一条从授权阻塞处继续的指令，不重发原始用户请求或重试整个失败轮次。
 

@@ -588,11 +588,16 @@ impl SocketAuth<'_> {
         ))
         .await;
         if let Some(error) = error {
-            assert_eq!(
-                result,
-                json!({"success":false,"error":error}),
-                "{operation}"
-            );
+            let mut expected = json!({"success":false,"error":error});
+            if operation == wegent_plugin_runtime::plugin_account_auth::EXECUTE
+                && matches!(
+                    error,
+                    "plugin_auth_device_not_granted" | "plugin_auth_reconnect_required"
+                )
+            {
+                expected["code"] = json!("connector_auth_required");
+            }
+            assert_eq!(result, expected, "{operation}");
         } else {
             assert_eq!(result["success"], true, "{operation}: {result}");
         }

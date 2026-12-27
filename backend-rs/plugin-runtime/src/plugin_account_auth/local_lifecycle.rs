@@ -502,9 +502,9 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         .count()
         > 1
     {
-        return Ok(
-            json!({"success":true,"status":"error","managedState":"unavailable","probeOutcome":"confirmed","reasonCode":"plugin_auth_account_selection_required","actionScope":"managed"}),
-        );
+        let mut result = super::lifecycle_state::selection_required();
+        result["success"] = json!(true);
+        return Ok(result);
     }
     for row in &rows {
         let spec = &row.json["spec"];
@@ -526,11 +526,7 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         let disconnected = rows
             .iter()
             .any(|row| row.json["spec"]["status"] == "disconnected");
-        let mut result = super::lifecycle_state::disabled(if disconnected {
-            "plugin_auth_disconnected"
-        } else {
-            "plugin_auth_device_not_granted"
-        });
+        let mut result = super::lifecycle_state::no_device_grant(disconnected, rows.len() > 1);
         result["success"] = json!(true);
         return Ok(result);
     }

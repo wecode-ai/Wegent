@@ -597,8 +597,9 @@ async function createQrScopeFixture(root, home, secret) {
     `import { existsSync, writeFileSync, rmSync, watchFile, unwatchFile } from 'node:fs'
 const approved = ${JSON.stringify(join(home, 'scoped-qr-approved'))}
 const action = process.argv[2]
-if (action === 'start') console.log(JSON.stringify({ status: 'waiting_scan' }))
-else {
+if (action === 'start' || (action === 'poll' && existsSync(approved + '.pending'))) {
+  console.log(JSON.stringify({ status: 'waiting_scan' }))
+} else {
   if (action === 'poll') writeFileSync(approved, process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? 'local')
   if (action === 'logout') rmSync(approved, { force: true })
   const status = existsSync(approved) || action === 'logout' ? 'ok' : 'need_login'

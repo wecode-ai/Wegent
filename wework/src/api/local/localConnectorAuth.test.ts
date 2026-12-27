@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import type { TFunction } from 'i18next'
+import { createLocalConnectorAuthRecoverySource } from '@/features/plugins/localConnectorAuthRecoverySource'
 import { GITHUB_CLI_TARGET, githubVerificationUrl } from './githubCli'
 import {
   clearLocalConnectorAuthHealthCache,
@@ -195,6 +197,57 @@ describe('localConnectorAuthHealth cache', () => {
     mocks.requestLocalExecutor.mockReset()
     mocks.ensureLocalExecutorStarted.mockResolvedValue({ deviceId: 'local-device' })
     mocks.requestLocalExecutor.mockResolvedValue({ status: 'ok' })
+  })
+
+  test('checks an unknown rejection against current policy once and honors cancellation', async () => {
+    const target = {
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      marketplaceId: 'wegent',
+      purpose: 'managed_recovery' as const,
+    }
+    await localConnectorAuthHealth(target)
+    mocks.requestLocalExecutor.mockResolvedValueOnce({
+      status: 'need_login',
+      managedState: 'needs_auth',
+      actionScope: 'managed',
+      probeOutcome: 'reauth_required',
+      reasonCode: 'a_future_reason',
+    })
+    const recovery = createLocalConnectorAuthRecoverySource()
+    const onResumeSend = vi.fn()
+    const view = recovery.observe({
+      messages: [
+        {
+          id: 'reply',
+          role: 'assistant',
+          status: 'done',
+          createdAt: '2026-12-25T00:00:00.000Z',
+          content: 'Tool failed.',
+          connectorAuth: {
+            code: 'connector_auth_required',
+            pluginKey: target.pluginKey,
+            connectorSlug: target.connectorSlug,
+            marketplaceId: target.marketplaceId,
+          },
+        },
+      ],
+      t: vi.fn() as unknown as TFunction,
+      onResumeSend,
+    })
+    const unsubscribe = view.subscribe(vi.fn())
+    await vi.waitFor(() =>
+      expect(view.getSnapshot()?.target).toEqual({ ...target, actionScope: 'managed' })
+    )
+    const stale = view.getSnapshot()
+    recovery.clearPending()
+    await recovery.completePending(stale)
+    const unsubscribeAgain = view.subscribe(vi.fn())
+    expect(view.getSnapshot()).toBeNull()
+    expect(onResumeSend).not.toHaveBeenCalled()
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    unsubscribeAgain()
+    unsubscribe()
   })
 
   test('reuses a recent ok health probe without calling the executor again', async () => {

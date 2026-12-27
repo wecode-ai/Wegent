@@ -384,7 +384,7 @@ function projectTurn(
   const flushAssistant = (isLast: boolean, splitBefore: boolean) => {
     const shouldProjectEmptyAssistant =
       isLast &&
-      turn.status !== "done" &&
+      (turn.status !== "done" || turn.connectorAuth !== undefined) &&
       (turn.id !== null || turn.stoppedNotice === true);
     if (displayItems.length === 0 && !shouldProjectEmptyAssistant) {
       return;
@@ -409,6 +409,7 @@ function projectTurn(
       blocks: blocks.length > 0 ? blocks : undefined,
       runtimeDisplayItems: displayItems,
       fileChanges: isLast ? turn.fileChanges : undefined,
+      ...(isLast && turn.connectorAuth && { connectorAuth: turn.connectorAuth }),
       error: isLast ? turn.error : undefined,
       errorType: isLast ? turn.errorType : undefined,
       errorInfo: isLast ? turn.errorInfo : undefined,
