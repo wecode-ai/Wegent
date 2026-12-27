@@ -9,10 +9,7 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
     ) -> Result<Value, AppIpcError> {
         self.require_desktop_owner(context).await?;
-        let binding = json!({
-            "taskId":link.local_task_id,"runtime":link.runtime,"threadId":link.thread_id,
-            "workspacePath":link.workspace_path,"sessionId":runtime_session_id_from_link(link)
-        });
+        let binding = Self::local_control_binding(link);
         let run_now = operation == "run_conversation_supervisor_now";
         self.validate_supervisor_target(link, &binding, run_now)?;
         // The desktop resolves the selected model and keeps provider credentials private.
@@ -24,11 +21,17 @@ impl RuntimeWorkRpcHandler {
         Ok(reply["settings"].take())
     }
 
-    pub(in crate::runtime_work::handler) fn validate_supervisor_target(
+    pub(super) fn local_control_binding(link: &RuntimeTaskLink) -> Value {
+        json!({
+            "taskId":link.local_task_id,"runtime":link.runtime,"threadId":link.thread_id,
+            "workspacePath":link.workspace_path,"sessionId":runtime_session_id_from_link(link)
+        })
+    }
+
+    pub(super) fn validate_local_control_target(
         &self,
         link: &RuntimeTaskLink,
         binding: &Value,
-        run_now: bool,
     ) -> Result<(), AppIpcError> {
         let origin = crate::runtime_work::util::runtime_origin(&link.runtime_handle);
         if binding["taskId"] != link.local_task_id
@@ -52,9 +55,19 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(AppIpcError::new(
                 "permission_denied",
-                "Supervisor target changed or is read-only",
+                "Conversation target changed or is read-only",
             ));
         }
+        Ok(())
+    }
+
+    pub(in crate::runtime_work::handler) fn validate_supervisor_target(
+        &self,
+        link: &RuntimeTaskLink,
+        binding: &Value,
+        run_now: bool,
+    ) -> Result<(), AppIpcError> {
+        self.validate_local_control_target(link, binding)?;
         if run_now
             && (runtime_session_id_from_link(link).is_none()
                 || !link

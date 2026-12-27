@@ -551,6 +551,32 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         assert.equal(cleared?.supervisor, null)
       },
     ],
+    ...['set_conversation_goal', 'get_conversation_goal'].map(name => [
+      name,
+      () => ({
+        conversation_id: createdId,
+        ...(name === 'set_conversation_goal'
+          ? { objective: 'Review the completed reply', status: 'paused', token_budget: 500 }
+          : {}),
+      }),
+      value => {
+        const result = findValue(value, item => item.accepted && item.taskId === createdTaskId)
+        assert.equal(result?.goal?.objective, 'Review the completed reply')
+        assert.equal(result.goal.status, 'paused')
+        assert.equal(result.goal.tokenBudget, 500)
+      },
+    ]),
+    [
+      'clear_conversation_goal',
+      () => ({ conversation_id: createdId }),
+      value =>
+        assert.ok(
+          findValue(
+            value,
+            item => item.accepted && item.taskId === createdTaskId && item.cleared === true
+          )
+        ),
+    ],
     [
       'create_conversation',
       () => ({

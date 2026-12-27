@@ -173,6 +173,7 @@ fn closed_session_child_events_cannot_leak_into_the_current_conversation() {
             "old-child".into(),
             RuntimeThreadEventRoute {
                 goal_model_route: None,
+                goal_route_revision: 0,
                 local_task_id: TASK.into(),
                 request: ExecutionRequest::default(),
                 event_mapper: mapper,

@@ -731,9 +731,19 @@ fn claude_goal_status_update_preserves_objective() {
         &json!({"status": "active"}),
         Some("finish the migration".to_owned()),
     );
+    // A task removed before publication cannot acknowledge a goal update.
+    assert_eq!(
+        handler
+            .set_claude_goal(&link, &json!({"status":"paused"}))
+            .unwrap_err()
+            .code,
+        "goal_save_failed"
+    );
     handler.upsert_local_task(link.clone());
 
-    let updated = handler.set_claude_goal(&link, &json!({"status": "paused"}));
+    let updated = handler
+        .set_claude_goal(&link, &json!({"status": "paused"}))
+        .unwrap();
 
     assert_eq!(updated["objective"], "finish the migration");
     assert_eq!(updated["status"], "paused");

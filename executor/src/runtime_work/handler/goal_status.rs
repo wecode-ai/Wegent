@@ -28,9 +28,15 @@ impl GoalStatusRead {
 
 pub(super) struct GoalStatusMutation(Arc<Mutex<GoalStatusRevision>>);
 
+impl GoalStatusMutation {
+    pub(super) fn lock_status(&self) -> std::sync::MutexGuard<'_, GoalStatusRevision> {
+        self.0.lock().expect("Goal status revision poisoned")
+    }
+}
+
 impl Drop for GoalStatusMutation {
     fn drop(&mut self) {
-        let mut revision = self.0.lock().expect("Goal status revision poisoned");
+        let mut revision = self.lock_status();
         revision.mutating = false;
         revision.generation = revision.generation.wrapping_add(1);
     }

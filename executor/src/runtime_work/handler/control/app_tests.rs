@@ -302,6 +302,9 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                 changed_origin(json!({"type":"issue_dispatch","projectStore":"local","loopItemId":"issue","humanAssignmentId":"human","cloudProjectId":"project"})),
             ]{
                 handler.store.upsert_task(changed);
+                let goal_control=GoalControl { context:&ctx,binding:binding.clone() };
+                let request=json!({"taskId":"candidate","objective":"Do not apply","status":"paused"});
+                assert_eq!(handler.set_task_goal_checked(request,Some(goal_control)).await.unwrap_err().code,"permission_denied");
                 let stale=json!({"taskId":"candidate","expectedSupervisorTarget":binding});
                 assert_eq!(handler.set_task_supervisor(stale.clone()).await.unwrap_err().code,"permission_denied");
                 assert_eq!(handler.run_task_supervisor_now(stale).await.unwrap_err().code,"permission_denied");
@@ -316,10 +319,23 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             )
             .await;
             let mut target = handler.store.get_task("candidate").unwrap();
+            target.runtime = "acp".into();
+            handler.store.upsert_task(target.clone());
+            let mut set_goal = address.clone();
+            set_goal["objective"] = json!("Review the patch");
+            set_goal["status"] = json!("paused");
+            set_goal["token_budget"] = json!(500);
+            assert_eq!(handler.control_operation(&ctx,"set_conversation_goal",set_goal.clone()).await.unwrap_err().code,"bad_request");
             target.runtime = "claude_code".into();
             handler.store.upsert_task(target);
             let goal = tool(&runtime, &context, "get_conversation_goal", address.clone()).await;
             assert!(goal["goal"].is_null());
+            let saved=tool(&runtime,&context,"set_conversation_goal",set_goal).await;
+            assert_eq!(saved["accepted"],true);
+            let read=tool(&runtime,&context,"get_conversation_goal",address.clone()).await;
+            assert_eq!(read["goal"]["objective"],"Review the patch");
+            assert_eq!(read["goal"]["status"],"paused");
+            assert_eq!(read["goal"]["tokenBudget"],500);
             tool(&runtime, &context, "clear_conversation_goal", address).await;
             let reloaded = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             assert_eq!(
@@ -622,4 +638,132 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
                 Some("thread/resume" | "turn/start")
             )));
         });
+}
+
+#[test]
+fn late_goal_denial_releases_prepared_route_without_native_mutation() {
+    let _guard = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().to_str().unwrap();
+    let _env = EnvGuard::home(path);
+    let _codex = EnvGuard::set("CODEX_HOME", path);
+    let _executor_codex = EnvGuard::set("WEGENT_CODEX_HOME", path);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            check_late_goal_denial(false).await;
+            check_late_goal_denial(true).await;
+        });
+}
+
+async fn check_late_goal_denial(native_activation: bool) {
+    use crate::runtime_work::handler::tests::{
+        install_native_history, isolated_runtime_work_handler,
+    };
+    use std::{fs, time::Duration};
+    let (mut handler, root) = isolated_runtime_work_handler("late-goal-denial");
+    seed(&handler, "caller");
+    let mut target = seed(&handler, "task-1");
+    let thread = "22222222-2222-4222-8222-222222222222";
+    target.thread_id = Some(thread.into());
+    target.goal_status = Some("paused".into());
+    let request = ExecutionRequest {
+        task_id: "task-1".into(),
+        subtask_id: "request-1".into(),
+        model_config: json!({"model_id":"goal-route-model","base_url":"http://synthetic.invalid/v1","api_key":"synthetic-key"}),
+        ..Default::default()
+    };
+    store_runtime_execution_request(&mut target.runtime_handle, &request);
+    handler.store.upsert_task(target);
+    handler.retain_runtime_model_config("task-1", &request.model_config);
+    install_native_history(&mut handler, &root, vec![], None);
+    fs::write(root.join("thread_resume.defer"), "").unwrap();
+    let writer = handler.clone();
+    let action = tokio::spawn(async move {
+        let ctx = context_for_device(&writer.device_id, "caller");
+        let args = json!({"conversation_id":workbench_control::conversation_id(&writer.device_id,"task-1"),"objective":"Must not apply"});
+        writer
+            .control_operation(&ctx, "set_conversation_goal", args)
+            .await
+    });
+    let resume = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(entry) = fs::read_to_string(root.join("requests.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| entry["method"] == "thread/resume")
+            {
+                break entry;
+            }
+            assert!(!action.is_finished(), "Goal ended before resume");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Goal must reach thread/resume");
+    let retained = || {
+        handler.thread_event_routing.lock().unwrap().routes[thread]
+            .goal_model_route
+            .is_some()
+    };
+    assert!(retained());
+    if native_activation {
+        handler.route_codex_notification(json!({"method":"thread/goal/updated",
+            "params":{"threadId":thread,"goal":{"status":"active"}}}));
+        assert_eq!(
+            handler
+                .store
+                .get_task("task-1")
+                .unwrap()
+                .goal_status
+                .as_deref(),
+            Some("active")
+        );
+        handler
+            .store
+            .update_task("task-1", |link| link.workspace_path = "/other".into());
+    } else {
+        handler
+            .store
+            .update_task("task-1", |link| link.thread_id = Some("replacement".into()));
+    }
+    fs::write(root.join("test_fence.json"), "{}").unwrap();
+    fs::write(
+        root.join("test_fence.notifications.jsonl"),
+        json!({"id":resume["id"],"result":{"thread":{"id":thread,"modelProvider":"~"}}})
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+    handler
+        .call_codex_thread_method("test/fence", json!({"threadId":thread}))
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), action)
+            .await
+            .expect("Goal must reject changed binding")
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert_eq!(retained(), native_activation);
+    if native_activation {
+        assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
+            .goal_model_route
+            .as_ref()
+            .unwrap()
+            .is_inference_only());
+        handler.sync_runtime_task_goal_status("task-1", Some("paused".into()), None);
+        assert!(!retained());
+    }
+    assert!(!fs::read_to_string(root.join("requests.jsonl"))
+        .unwrap()
+        .contains("thread/goal/set"));
+    handler.codex_app_server.restart().await;
+    let _ = fs::remove_dir_all(root);
 }

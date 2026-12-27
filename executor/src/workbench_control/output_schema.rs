@@ -264,7 +264,7 @@ pub(super) fn capability(name: &str) -> Value {
         | "unarchive_conversation"
         | "cancel_conversation"
         | "guide_conversation" => action(),
-        "get_conversation_goal" => action_with(
+        "get_conversation_goal" | "set_conversation_goal" => action_with(
             "goal",
             json!({"type":["object","null"],"properties":{
             "objective":string(),"status":string(),"tokenBudget":{"type":["integer","null"]}}}),
