@@ -523,6 +523,7 @@ describe('ConnectorAppList', () => {
       ],
     })
     let finishPublish!: () => void
+    mockedAdminApis.publishConnectorPackage.mockRejectedValueOnce(new ApiError('Invalid', 422))
     mockedAdminApis.publishConnectorPackage.mockImplementationOnce(
       () =>
         new Promise(resolve => {
@@ -555,6 +556,14 @@ describe('ConnectorAppList', () => {
       fireEvent.click(screen.getByTestId('marketplace-outputs-read-options'))
       fireEvent.click(await screen.findByTestId('marketplace-field-read-title'))
       expect(fields).toHaveValue('title')
+      fireEvent.click(enable)
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'connector_apps.marketplace.errors.invalid'
+      )
+      fireEvent.change(screen.getByTestId('import-connector-slug'), {
+        target: { value: 'ap-updated' },
+      })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       fireEvent.click(enable)
       expect(mockedAdminApis.publishConnectorPackage).toHaveBeenCalledWith(
         expect.objectContaining({ tools: ['read'], outputs: { read: ['title'] } })

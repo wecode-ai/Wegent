@@ -4,7 +4,7 @@
 
 'use client'
 
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, Check, KeyRound, Loader2 } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
@@ -332,6 +332,21 @@ export function ConnectorPackageReview({
     [piece.auth]
   )
   const [choice, setChoice] = useState('0')
+
+  // Server errors describe the submitted values, including the shared access fields.
+  useEffect(() => {
+    setError('')
+  }, [
+    hostInput,
+    method,
+    choice,
+    selectedTools,
+    edits,
+    access.name,
+    access.slug,
+    access.roles,
+    access.restricted,
+  ])
 
   const requiresAuth = selectedTools.values().next().value?.require_auth
   const auth = requiresAuth ? choices[Number(choice)] : undefined
