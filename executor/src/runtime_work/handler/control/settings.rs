@@ -28,6 +28,17 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         args: Value,
     ) -> Result<Value, AppIpcError> {
+        self.require_desktop_owner(context).await?;
+        if args["scope"] == "supervisor_control" {
+            return Err(invalid());
+        }
+        self.owner_settings(context, args).await
+    }
+
+    pub(super) async fn require_desktop_owner(
+        &self,
+        context: &ControlContext,
+    ) -> Result<(), AppIpcError> {
         if context.use_runtime_backend
             || (context.task_authority.is_some()
                 && self.trusted_control_account_scope(context).await?.is_none())
@@ -37,8 +48,14 @@ impl RuntimeWorkRpcHandler {
                 "Desktop configuration requires a direct owner task",
             ));
         }
-        self.validate_control_origin(context, true)?;
+        self.validate_control_origin(context, true)
+    }
 
+    async fn owner_settings(
+        &self,
+        context: &ControlContext,
+        args: Value,
+    ) -> Result<Value, AppIpcError> {
         if let Some(patch) = args.get("patch") {
             for options in model_options(patch) {
                 let mut public = options.clone();

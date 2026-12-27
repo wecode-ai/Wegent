@@ -70,6 +70,12 @@ With experimental features enabled, personal tasks can browse the Smart App mark
 
 The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
 
+### Configure a conversation supervisor
+
+In a personal task you started directly, inspect the target with `get_conversation_supervisor`. For a writable local conversation that supports supervision, call `set_conversation_supervisor` with `conversation_id`, `model`, `mode` and `interval_seconds` (10, 30, 60 or 300). Optionally include `instructions`. Select a model by its unique available name or full desktop model key. Use `suggest` for suggestions only. In `auto` mode the supervisor may send corrections automatically.
+
+Saving starts a check when the session is ready. To check again, wait for the current check to finish and call `run_conversation_supervisor_now`. An `accepted` response confirms scheduling. Read `lastEvaluatedAt` and `lastError` to verify the result. Use `clear_conversation_supervisor` to disable supervision.
+
 ## General controls
 
 <a id="settings-controls"></a>

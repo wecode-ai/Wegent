@@ -85,9 +85,20 @@ export function ProjectControl({
 function ProjectConfirmation({ source }: { source: ReturnType<typeof createProjectSource> }) {
   const { t } = useTranslation('common')
   const [store] = useState(() =>
-    createWorkbenchControlOwner<typeof source, ProjectConfirmationDetails, 'project_management'>(
-      ['project_management'],
-      async (_, args, current, verify, confirm, expiresAt) => {
+    createWorkbenchControlOwner<
+      typeof source,
+      ProjectConfirmationDetails,
+      'project_management' | 'supervisor_control'
+    >(
+      ['project_management', 'supervisor_control'],
+      async (scope, args, current, verify, confirm, expiresAt) => {
+        if (scope === 'supervisor_control') {
+          const { controlSupervisor } = await import('./controlSupervisor')
+          return current().run(async () => {
+            await current().prepare(expiresAt, false)
+            return controlSupervisor(args, () => current().current(), verify, expiresAt)
+          })
+        }
         const { manageProject } = await import('./manageProject')
         return current().run(async () => {
           const needsInventory = args.target !== undefined || args.patch !== undefined

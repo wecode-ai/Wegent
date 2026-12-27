@@ -5,6 +5,10 @@ import * as Clipboard from 'expo-clipboard'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AssistantMarkdown } from './AssistantMarkdown'
+import {
+  createStreamingVisualizationSplitter,
+  splitCodexInlineVisualizations,
+} from '../../../packages/chat-core/src/codex-directives'
 import { FilePreviewContext, type MobileFilePreviewActions } from './files/FilePreviewContext'
 
 const nativeRender = vi.hoisted(() => vi.fn())
@@ -254,6 +258,68 @@ describe('AssistantMarkdown preview links', () => {
       expect(blocks).toHaveLength(1)
       expect(blocks[0]!.props.markdown).toBe(content)
     }
+  })
+
+  it('keeps partial visualization references out of streaming text and opens the complete original on demand', async () => {
+    const openVisualization = vi.fn()
+    const context = { openVisualization } as unknown as MobileFilePreviewActions
+    const path = '/Users/example/.wegent/workspace/runtime-123/outputs/visualizations/原型.html'
+    const title = 'Wework 移动端协作 · UI/UE 交互方案'
+    const reference = `visualize${JSON.stringify({ path, title, mode: 'wide' })}`
+    const original = await render(context, '前文\n' + reference.slice(0, -6), undefined, true)
+    expect(original.props.markdown).toBe('前文')
+    const content = ['前文', reference, '后文'].join('\n')
+    await act(() =>
+      renderer!.update(
+        <FilePreviewContext.Provider value={context}>
+          <AssistantMarkdown>{content}</AssistantMarkdown>
+        </FilePreviewContext.Provider>
+      )
+    )
+    expect(
+      renderer!.root.findAllByType('Markdown' as never).map(item => item.props.markdown)
+    ).toEqual(['前文', '后文'])
+    const button = renderer!.root.findByProps({ testID: 'markdown-visualization-open' })
+    expect(button.props.accessibilityLabel).toContain(title)
+    expect(openVisualization).not.toHaveBeenCalled()
+    await act(() => button.props.onPress())
+    expect(openVisualization).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'visualization', file: path, title, mode: 'wide' },
+      undefined
+    )
+    expect(Linking.openURL).not.toHaveBeenCalled()
+  })
+
+  it('leaves nested code examples, invalid paths and inline mentions inert', async () => {
+    const ref = 'visualize{"path":"/project/chart.html"}'
+    const content = [
+      '~~~~md',
+      '~~~html',
+      ref,
+      '~~~',
+      '~~~~',
+      '说明 ' + ref,
+      'visualize{"path":"/project/../chart.html"}',
+      'visualize{"path":"https://example.org/page.html"}',
+    ].join('\n')
+    expect((await render(null, content)).props.markdown).toBe(content)
+    expect(renderer!.root.findAllByProps({ testID: 'markdown-visualization-open' })).toHaveLength(0)
+  })
+
+  it('reuses a confirmed reference only while the streamed prefix still matches', () => {
+    const split = createStreamingVisualizationSplitter()
+    const first = 'visualize{"path":"/one.html"}'
+    const second = 'visualize{"path":"/two.html"}'
+    const prefix = `${first}\n正文\n`
+    const [item] = split(prefix, true)
+    const partial = split(prefix + second.slice(0, -2), true)
+    expect(partial[0]).toBe(item)
+    expect(partial.at(-1)).toEqual({ kind: 'markdown', content: '正文' })
+    const complete = prefix + second + '\n'
+    expect(split(complete, true)).toEqual(splitCodexInlineVisualizations(complete))
+    expect(split(complete, false)).toEqual(splitCodexInlineVisualizations(complete))
+    split(prefix, true)
+    expect(split(second, false)).toEqual([{ kind: 'visualization', file: '/two.html' }])
   })
 
   it('only renders complete diagrams, preserves surrounding links and copies original code', async () => {

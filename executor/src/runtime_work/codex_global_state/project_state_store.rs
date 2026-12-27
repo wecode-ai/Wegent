@@ -82,16 +82,6 @@ pub(super) fn update_at<T>(
     import: impl FnOnce() -> Result<Map<String, Value>, String>,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
-    update_guarded(path, expected, import, edit, || Some(()))
-}
-
-pub(super) fn update_guarded<T, G>(
-    path: &Path,
-    expected: Option<&StateVersion>,
-    import: impl FnOnce() -> Result<Map<String, Value>, String>,
-    edit: impl FnOnce(&mut Map<String, Value>) -> Result<(T, bool), String>,
-    guard: impl FnOnce() -> Option<G>,
-) -> Result<T, String> {
     let _lock = lock(path)?;
     let current = read_payload(path, expected)?;
 
@@ -102,25 +92,63 @@ pub(super) fn update_guarded<T, G>(
     };
     let (result, changed) = edit(&mut payload)?;
     if importing || changed {
-        publish(path, &payload, guard)?;
+        publish(path, &payload, || Some(()))?;
     }
     Ok(result)
 }
 
+// Stage the snapshot without either lock. Only the atomic replacement needs
+// both leases, always in task-index then project-writer order.
+pub(super) fn update_guarded<G>(
+    path: &Path,
+    expected: &StateVersion,
+    edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+    guard: impl Fn() -> Option<G>,
+) -> Result<(), String> {
+    let (mut payload, _) = read_payload(path, Some(expected))?.ok_or("Missing sidebar state")?;
+    edit(&mut payload)?;
+    let writer = open_lock(path)?;
+    publish(path, &payload, || loop {
+        let binding = guard()?;
+        match writer.try_lock_exclusive() {
+            Ok(()) => {
+                if version(path).as_ref() != Some(expected) {
+                    return None;
+                }
+                return Some((writer, binding));
+            }
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                // Never hold the global task index while waiting for another writer's fsync.
+                drop(binding);
+                writer.lock_exclusive().ok()?;
+                if version(path).as_ref() != Some(expected) {
+                    return None;
+                }
+                FileExt::unlock(&writer).ok()?;
+            }
+            Err(_) => return None,
+        }
+    })
+}
+
 fn lock(path: &Path) -> Result<fs::File, String> {
+    let lock = open_lock(path)?;
+    lock.lock_exclusive()
+        .map_err(|error| format!("Cannot lock project state: {error}"))?;
+    Ok(lock)
+}
+
+fn open_lock(path: &Path) -> Result<fs::File, String> {
     let parent = path.parent().ok_or("Project state directory is missing")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("Cannot create project state directory: {error}"))?;
-    let lock = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(parent.join("project-state.lock"))
-        .map_err(|error| format!("Cannot open project state lock: {error}"))?;
-    lock.lock_exclusive()
-        .map_err(|error| format!("Cannot lock project state: {error}"))?;
-    Ok(lock)
+        .map_err(|error| format!("Cannot open project state lock: {error}"))
 }
 
 fn read_legacy(path: &Path) -> Result<Map<String, Value>, String> {

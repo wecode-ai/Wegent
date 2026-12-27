@@ -162,6 +162,14 @@ mod tests {
             saved.runtime_handle = metadata;
             handler.store.upsert_task(saved.clone());
             for (name, args) in [
+                (
+                    "run_conversation_supervisor_now",
+                    json!({"conversation_id":"example"}),
+                ),
+                (
+                    "set_conversation_supervisor",
+                    json!({"conversation_id":"example","model":"example","mode":"suggest","interval_seconds":60}),
+                ),
                 ("get_workbench_settings", json!({})),
                 (
                     "update_workbench_settings",

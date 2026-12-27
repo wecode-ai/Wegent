@@ -154,6 +154,7 @@ export function ProcessingTimeline({
     ]
   )
   const messageId = message.id
+  const fileChanges = message.fileChanges?.source
   const { onSurface, onSurfaceVariant } = theme.colors
   const renderSegment = useCallback(
     (segment: (typeof segments)[number], last: boolean) => {
@@ -161,6 +162,7 @@ export function ProcessingTimeline({
         return (
           <AssistantMarkdown
             key={interleaved ? segment.id : 'content:' + messageId}
+            fileChanges={fileChanges}
             streaming={streaming}
             onOutputCopied={onOutputCopied}
           >
@@ -217,6 +219,7 @@ export function ProcessingTimeline({
     [
       interleaved,
       messageId,
+      fileChanges,
       streaming,
       onOutputCopied,
       displayGroups,

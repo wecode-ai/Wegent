@@ -16,6 +16,7 @@ import {
 } from '../../../../packages/chat-core/src/workspace-file-contract'
 import { workspaceParentPath } from '../../../../packages/chat-core/src/workspace-file-paths'
 import type { Attachment } from '../../../../packages/chat-core/src/runtime'
+import { resolveVisualizationPath } from '../../../../packages/chat-core/src/inline-visualization'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   isPhoneLocalFile,
@@ -276,6 +277,19 @@ export function FilePreviewProvider({
     () => ({
       target,
       openFile,
+      openVisualization: (part, changes) => {
+        const path = resolveVisualizationPath(part.file, changes)
+        if (!target || !path) {
+          showErrorAlert(
+            !target ? '当前会话尚无可访问的文件目录' : '无法在本次文件变更中找到对应的交互内容。',
+            { title: '无法打开交互预览' }
+          )
+          return
+        }
+        Keyboard.dismiss()
+        opening.current += 1
+        setLocations([{ ...part, target, path }])
+      },
       acquireImage: (href, signal) => loadImage(href, target, apiBaseUrl, signal),
       loadChanges: (selection, signal) => {
         if (!target) return Promise.reject(new Error('当前会话尚无可访问的文件目录'))

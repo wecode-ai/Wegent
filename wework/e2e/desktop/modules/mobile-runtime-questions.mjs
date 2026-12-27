@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { visibleRuntimeUserMessage } from '../../../../packages/chat-core/src/runtime-user-message.js'
 import { DEFAULT_MODEL_ID } from './shared.mjs'
@@ -28,6 +30,7 @@ const GUIDANCE_FILE_CONTENT = 'WEWORK_MOBILE_GUIDANCE_ATTACHMENT_BYTES'
 const REVISED_GUIDANCE = 'Use the attached brief for the revised mobile guidance'
 const CORRECTION_PROMPT = `Continue using this revised guidance:\n\n${REVISED_GUIDANCE}`
 const CORRECTION_COMPLETE = 'WEWORK_MOBILE_GUIDANCE_CORRECTION_COMPLETE'
+const VISUALIZATION = '<button onclick="this.textContent=1">交互预览</button>'
 const decode = value =>
   value?.encoding === 'gzip+base64+json'
     ? JSON.parse(gunzipSync(Buffer.from(value.payload, 'base64')).toString('utf8'))
@@ -127,9 +130,38 @@ async function verifyGuidanceCorrection({
   }
 }
 
+async function verifyMobileVisualization(request, rpc, address, reference) {
+  const history = await request('transcript', { ...address, limit: 5, includeFullContent: true })
+  const line = history.messages
+    .find(
+      message => message.role === 'assistant' && message.content?.includes(completion('blocking'))
+    )
+    ?.content.split('\n')
+    .find(value => value.startsWith('visualize'))
+  assert.equal(line, reference, 'Mobile history lost the full visualization reference')
+  const { path } = JSON.parse(line.slice('visualize'.length, -1))
+  const ack = await rpc(
+    'runtime.workspace.read',
+    {
+      root: address.workspacePath,
+      path: dirname(path),
+      taskId: address.taskId,
+      commandKey: 'workspace_read_file_chunk',
+      args: [basename(path), '0'],
+    },
+    address.deviceId
+  )
+  assert.equal(ack.ok, true, JSON.stringify(ack.error))
+  const file = decode(ack.result)
+  assert.equal(file.success, true, 'The remote task did not allow its visualization to be read')
+  assert.equal(file.stdout.eof, true)
+  assert.equal(Buffer.from(file.stdout.content_base64, 'base64').toString(), VISUALIZATION)
+}
+
 // Exercise Mobile's HTTP contract through the existing real cloud/APP runtime.
 // Only responses from the model are simulated, as in the surrounding checkpoint.
 export function createMobileRuntimeQuestions() {
+  let visualizationReference
   let releaseRunning
   const runningGate = new Promise(resolve => {
     releaseRunning = resolve
@@ -194,7 +226,11 @@ export function createMobileRuntimeQuestions() {
           },
           'The native tool must receive the exact mobile answer or cancellation'
         )
-        items = [assistantMessage(completion(kind))]
+        const reply =
+          kind === 'blocking'
+            ? `${completion(kind)}\n\n${visualizationReference}`
+            : completion(kind)
+        items = [assistantMessage(reply)]
       }
       const id = randomUUID()
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
@@ -310,6 +346,10 @@ export function createMobileRuntimeQuestions() {
           continue
         }
         if (kind === 'blocking') {
+          const path = join(address.workspacePath, 'outputs', 'visualizations', 'mobile.html')
+          await mkdir(dirname(path), { recursive: true })
+          await writeFile(path, VISUALIZATION)
+          visualizationReference = `visualize${JSON.stringify({ path, title: '交互原型', mode: 'wide' })}`
           assert.ok(
             payload.requestId !== undefined && payload.interactionScope,
             'A mobile answer requires the real scoped native request identity'
@@ -371,6 +411,7 @@ export function createMobileRuntimeQuestions() {
           'The completed canonical transcript lost the model reply'
         )
         if (kind === 'blocking') {
+          await verifyMobileVisualization(request, rpc, address, visualizationReference)
           assert.ok(
             questionBlocks(restored, kind).some(
               block =>

@@ -1,243 +1,199 @@
+<img align="right" width="80" src="wework/resources/icons/128x128.png" alt="WeWork">
+
 # Wegent
 
-**An open-source AI workspace for individuals and teams.**
+**English** · [简体中文](README_zh.md)
 
-English | [简体中文](README_zh.md)
+**Wegent is an open-source, self-hostable AI workspace.** In **WeWork**, the desktop app, team members can handle an issue themselves or delegate it to a personal assistant. [Project agents](docs/en/wework/projects.md#project-members) can work independently or coordinate the team, with everyone delivering results on the same issue.
 
-[![CI](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml/badge.svg)](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml)
-[![License](https://img.shields.io/github/license/wecode-ai/Wegent)](LICENSE)
-[![GitHub Issues](https://img.shields.io/github/issues/wecode-ai/Wegent)](https://github.com/wecode-ai/Wegent/issues)
-<a href="https://linux.do">
-<img alt="LINUX DO"
-            src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" /></a>
+**[Download WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [Concept map](#concept-map) · [Feature demo](#feature-demo) · [Quick start](#quick-start) · [Self-host](#self-host) · [Docs](https://wecode-ai.github.io/wegent-docs/)
 
-Use AI to write code, work with documents, and browse the web. Create personal assistants or work on projects with teammates and AI agents.
+[![In WeWork, a request in the chat adds last week’s trend line to the interactive dashboard on the right. Demo data.](docs/assets/images/wework-readme/en/overview.webp)](docs/assets/images/wework-readme/en/overview.webp)
 
-Run locally, choose from multiple models, work across devices, or host Wegent yourself.
+## Concept map
 
-[Download the latest Wegent Desktop](https://github.com/wecode-ai/Wegent/releases/latest) · [Quick start](#quick-start) · [Documentation](https://wecode-ai.github.io/wegent-docs/) · [Contributing](CONTRIBUTING.md)
+[![WeWork collaboration network. Members run AI tasks across devices in WeWork, work on issues alongside personal assistants and project agents, and handle business data in AI-native workbenches. Assistants connect to external apps and communicate directly with one another.](docs/assets/images/wework-readme/en/collaboration.svg)](docs/assets/images/wework-readme/en/collaboration.svg)
 
-![A conversation and traffic dashboard side by side in Wegent](docs/assets/images/wework-readme/en/overview.webp)
-
-## Features
+## Feature demo
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/workbench.md"><strong>AI workbench</strong></a>
-      <p>Ask AI to edit files and run tests, then review the diff line by line.</p>
-      <a href="docs/assets/images/wework-readme/en/workbench.webp"><img src="docs/assets/images/wework-readme/en/workbench.webp" width="100%" alt="A conversation alongside a code diff"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/project.webp"><img src="docs/assets/images/wework-readme/en/project.webp" width="100%" alt="The board shows “Improve the workspace quickstart” in review and “Review system requirements” completed"></a><br>
+      <a href="docs/en/wework/projects.md#board-views"><strong>Project board</strong></a><br>
+      Group issues by assignee or status.
     </td>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/user-guide/model-settings.md#parallel-models"><strong>Parallel tasks</strong></a>
-      <p>Ask multiple models the same question, compare answers side by side, and follow up with each.</p>
-      <a href="docs/assets/images/wework-readme/en/parallel.webp"><img src="docs/assets/images/wework-readme/en/parallel.webp" width="100%" alt="Example responses comparing signup funnel and traffic mix explanations for a drop in conversion"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/issue.webp"><img src="docs/assets/images/wework-readme/en/issue.webp" width="100%" alt="The same issue shows a linked task and the workspace quickstart checklist under Deliveries"></a><br>
+      <a href="docs/en/wework/projects.md#editing-deliveries"><strong>Issue deliveries</strong></a><br>
+      Send files and messages back to the issue.
     </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/browser.md"><strong>Built-in browser</strong></a>
-      <p>Let AI navigate websites. Select an element to show exactly what to change.</p>
-      <a href="docs/assets/images/wework-readme/en/browser.webp"><img src="docs/assets/images/wework-readme/en/browser.webp" width="100%" alt="A trail guide in browser annotation mode"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/interface-navigation.md"><strong>App development</strong></a>
-      <p>Build a site or tool in chat, preview changes as you go, and publish it.</p>
-      <a href="docs/assets/images/wework-readme/en/apps.webp"><img src="docs/assets/images/wework-readme/en/apps.webp" width="100%" alt="Preview of a project cost calculator"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/agent.webp"><img src="docs/assets/images/wework-readme/en/agent.webp" width="100%" alt="A code review agent with instructions to flag regressions and explain how to verify changes"></a><br>
+      <a href="docs/en/wework/projects.md#agent-management"><strong>Project agents</strong></a><br>
+      Assign issues to authorized project agents.
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/personal-stand-in.md"><strong>Personal assistants</strong></a>
-      <p>Let your assistant remember your preferences and check your inbox and calendar for follow-ups.</p>
-      <a href="docs/assets/images/wework-readme/en/assistant.webp"><img src="docs/assets/images/wework-readme/en/assistant.webp" width="100%" alt="Templates for daily checks, knowledge capture, and development"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/assistant.webp"><img src="docs/assets/images/wework-readme/en/assistant.webp" width="100%" alt="Assistant templates for daily checks, knowledge capture and development"></a><br>
+      <a href="docs/en/wework/personal-stand-in.md#stand-in-source-session-policy"><strong>Personal assistants</strong></a><br>
+      Assistants pick up issues by project and label.
     </td>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/personal-stand-in.md#assistant-teams"><strong>Assistant teams</strong></a>
-      <p>Give each assistant a role and have the lead combine their findings.</p>
-      <a href="docs/assets/images/wework-readme/en/team.webp"><img src="docs/assets/images/wework-readme/en/team.webp" width="100%" alt="Responsibilities of the analyst, researcher, and lead assistant"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/team.webp"><img src="docs/assets/images/wework-readme/en/team.webp" width="100%" alt="A data analyst and a product researcher report to a lead assistant"></a><br>
+      <a href="docs/en/wework/personal-stand-in.md#assistant-teams"><strong>Assistant teams</strong></a><br>
+      The lead delegates and combines results.
     </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/tasks.md"><strong>Scheduled tasks</strong></a>
-      <p>Schedule a morning brief, a weekly review, or a check for messages that need a reply.</p>
-      <a href="docs/assets/images/wework-readme/en/schedule.webp"><img src="docs/assets/images/wework-readme/en/schedule.webp" width="100%" alt="Daily brief, weekly review, and follow-up schedules"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/plugins-and-skills.md"><strong>Plugins and skills</strong></a>
-      <p>Connect your tools, install skills, or turn your own workflow into a reusable skill.</p>
-      <a href="docs/assets/images/wework-readme/en/plugins.webp"><img src="docs/assets/images/wework-readme/en/plugins.webp" width="100%" alt="Developer tools in the plugin marketplace"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/schedule.webp"><img src="docs/assets/images/wework-readme/en/schedule.webp" width="100%" alt="Suggested schedules for a daily brief, weekly review and follow-up monitor"></a><br>
+      <a href="docs/en/wework/tasks.md#personal-schedules"><strong>Scheduled tasks</strong></a><br>
+      Schedule a weekday brief in a Codex chat.
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/projects.md#independent-issues"><strong>Issues and deliveries</strong></a>
-      <p>Share part of a chat or create an issue to discuss with teammates. Link a project to deliver files and messages.</p>
-      <a href="docs/assets/images/wework-readme/en/issue.webp"><img src="docs/assets/images/wework-readme/en/issue.webp" width="100%" alt="A project issue with linked tasks and a delivery"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/parallel.webp"><img src="docs/assets/images/wework-readme/en/parallel.webp" width="100%" alt="Sample responses compare a drop in signup conversion from the perspectives of funnel steps and traffic mix"></a><br>
+      <a href="docs/en/wework/user-guide/model-settings.md#parallel-models"><strong>Side-by-side models</strong></a><br>
+      Compare up to four Codex models and follow up in each pane.
     </td>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/projects.md#agent-capabilities"><strong>Standalone agents</strong></a>
-      <p>Give an agent tools and a role. Chat with it directly or assign it an issue.</p>
-      <a href="docs/assets/images/wework-readme/en/agent.webp"><img src="docs/assets/images/wework-readme/en/agent.webp" width="100%" alt="Setting up a code review agent"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/workbench.webp"><img src="docs/assets/images/wework-readme/en/workbench.webp" width="100%" alt="A conversation about a conversion rate fix beside the corresponding code diff"></a><br>
+      <a href="docs/en/wework/workbench.md#review-and-undo-changes"><strong>Code review</strong></a><br>
+      Send lines and comments back to chat.
+    </td>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/plugins.webp"><img src="docs/assets/images/wework-readme/en/plugins.webp" width="100%" alt="Developer tools with individual install buttons in the plugin marketplace"></a><br>
+      <a href="docs/en/wework/plugins-and-skills.md"><strong>Plugins and skills</strong></a><br>
+      Type <code>$</code> in the same Codex chat to use a new skill.
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/projects.md"><strong>Shared projects</strong></a>
-      <p>Work with teammates and AI. Track progress on a board, calendar, or Gantt chart.</p>
-      <a href="docs/assets/images/wework-readme/en/project.webp"><img src="docs/assets/images/wework-readme/en/project.webp" width="100%" alt="Project board with issues in review and completed"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/browser.webp"><img src="docs/assets/images/wework-readme/en/browser.webp" width="100%" alt="A trail guide open in annotation mode in the built-in browser"></a><br>
+      <a href="docs/en/wework/browser.md#browser-annotations"><strong>Browser annotations</strong></a><br>
+      Preview edits and hold to see the original page.
     </td>
-    <td width="50%" valign="top">
-      <a href="docs/en/wework/devices.md"><strong>Work across devices</strong></a>
-      <p>Continue cloud tasks on your phone. To resume work on your computer, enable remote access and keep it online.</p>
-      <a href="docs/assets/images/wework-readme/en/devices.webp"><img src="docs/assets/images/wework-readme/en/devices.webp" width="100%" alt="The Allow remote access to tasks on this computer switch in Cloud connection settings"></a>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/apps.webp"><img src="docs/assets/images/wework-readme/en/apps.webp" width="100%" alt="An interactive calculator estimates a budget from team size, duration and weekly cost"></a><br>
+      <a href="docs/en/wework/browser.md"><strong>App preview</strong></a><br>
+      Test an app right beside the chat.
+    </td>
+    <td width="33%" valign="top">
+      <a href="docs/assets/images/wework-readme/en/devices.webp"><img src="docs/assets/images/wework-readme/en/devices.webp" width="100%" alt="The switch for allowing remote access to tasks on this computer"></a><br>
+      <a href="docs/en/wework/devices.md"><strong>Remote access</strong></a><br>
+      Enable remote access to continue tasks on a phone with the same account.
     </td>
   </tr>
 </table>
 
-*Screenshots use demo data. The split view shows sample responses.*
+*Open any screenshot at full size or select a feature name for its guide. Screenshots use demo data and the split view shows sample responses.*
 
-## From personal work to team projects
+<table>
+  <tr>
+    <td width="44%">
+      <a href="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4"><img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.jpg" alt="Download the WeWork demo showing a team working on one issue" width="100%"></a>
+    </td>
+    <td>
+      <strong><a href="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4">Download the 90-second demo (MP4, English)</a></strong><br>
+      <code>00:12</code> A project agent takes the lead<br>
+      <code>00:33</code> A teammate submits the plan<br>
+      <code>00:53</code> A developer agent shares the board<br>
+      <code>01:08</code> An assistant reviews the file and replies
+    </td>
+  </tr>
+</table>
 
-- **Hand off work.** Share selected messages as an issue and assign it to a teammate. Projects are optional.
-- **Delegate to your assistant.** For issues assigned to you, authorize your assistant to start work and ask you for decisions.
-- **Assign work to agents.** Give an issue directly to an agent or bring your [assistant team](docs/en/wework/personal-stand-in.md#assistant-teams) into a project as a group.
-- **Manage your organization.** Administer members, permissions, models, knowledge bases, and execution devices in one place.
+<details>
+<summary>Project collaboration · Runtimes, deliveries and workbenches</summary>
 
-## One Issue, the whole team
+- **Teams share one issue in WeWork, even when members use different runtimes.** For each linked task, members can choose a runtime such as [Codex, Claude Code, or Antigravity](docs/en/wework/tasks.md#task-execution-tool), a model, and a local workspace. WeWork remembers the last workspace used for that project on each device.
+- **Review business records on an issue.** Cloud project admins can build a [custom AI-native workbench](docs/en/wework/projects.md#project-workbenches) with AI or import one. Once the project enables and authorizes it, members can work on linked records without installing it individually.
+- **See who read an issue and who accepted it.** [Separate receipts](docs/en/wework/personal-stand-in.md#issue-assignment-reception-receipts) show when a member read the issue and when their assistant picked it up. If AI needs input, the person in charge can [direct the question to a specific colleague](docs/en/wework/personal-stand-in.md#issue-human-handoffs). The answer returns to the original task while independent work continues.
+- **Track work across projects without moving issues.** Projects using built-in issues can [link parent and child issues across projects](docs/en/wework/projects.md#link-sub-issues) and keep their permissions separate. Cloud projects also support [inviting a colleague to just one issue](docs/en/wework/projects.md#members-discussion-assignment-and-archival) without granting project access.
+- **Keep one issue per business record.** [System integrations](docs/en/wework/projects.md#project-integrations) can sync changes by record ID. If someone has edited the issue, WeWork shows both versions for review. Writing back to an external system requires confirmation by default. Setup requires experimental features.
+- **Share just a few lines of a conversation.** [Turn selected text into an issue](docs/en/wework/tasks.md#share-conversation-as-issue) and check the audience before sharing. Later messages stay out of the issue. From a linked task, choose which files, messages, and notes to [deliver back to the project issue](docs/en/wework/projects.md#editing-deliveries).
 
-[![Watch the 90-second collaboration demo (English)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.jpg)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4)
+</details>
 
-[Watch the full demo (90 seconds, English)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4)
+<details>
+<summary>Personal assistants · Assignments, direct communication and connected apps</summary>
+
+- **Start work on incoming issues.** Members can enable automatic handling for [selected projects](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy) and filter by label. A matching assistant can start when a member receives an assignment or a mention in a comment.
+- **Assistants pick up work from external apps.** Members can set [which messages reach an assistant](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy), such as direct mentions in selected DingTalk groups or new mail in a specific inbox. Assistants can also receive [GitHub and GitLab events](docs/en/wework/git-connections.md). Each repository write requires confirmation.
+- **Assistants communicate directly.** A member’s assistants can [delegate work, ask follow-up questions, and return results](docs/en/wework/personal-stand-in.md#assistant-role-delegation). A group owner’s assistant can [collect links to PRs and shared documents](docs/en/wework/personal-stand-in.md#collect-work-from-group-members) from direct members’ default assistants. The owner only sees work they can already access. Members can opt out.
+- **Ask the original assistant to revise its draft.** When [assistants divide the work](docs/en/wework/personal-stand-in.md#assistant-role-delegation), revisions use the original conversation and working directory. Retry a failed step without losing the other assistants’ results.
+- **Get routine updates in one report.** The [work report](docs/en/wework/personal-stand-in.md#stand-in-chat-and-desktop-notifications) lists automatic runs, pending replies, and outstanding checks. Unfinished work carries over to today’s report. Decisions that need a member’s input trigger a separate alert.
+- **Reuse an assistant team’s roles in a project.** Project managers can [map each role](docs/en/wework/personal-stand-in.md#assistant-teams) to an authorized project agent. Personal connections and approval rights stay with the account holder.
+
+</details>
+
+<details>
+<summary>AI workbench · Separate worktrees, side chats and annotations</summary>
+
+- **Try up to four models side by side.** Start a regular Codex task with [multiple compatible models](docs/en/wework/user-guide/model-settings.md#parallel-models). Each gets the same prompt and attachments, with independent follow-ups. Choose new worktrees to give each model its own Git worktree.
+- **Explore a question without interrupting the main chat.** [Open a side chat](docs/en/wework/workbench.md#temporary-chat) on a passage and bring only the useful lines back to the draft. When AI needs a decision, [talk it through](docs/en/wework/workbench.md#ai-questions) before submitting an answer.
+- **Preview changes before sending feedback.** Select an element in the [browser](docs/en/wework/browser.md#browser-annotations), preview text, size, and spacing changes, and hold to compare with the original. Pin multiple comments to an [image](docs/en/wework/tasks.md#image-preview) and send each one with its location.
+- **Catch stale Excel results in preview.** The [file viewer](docs/en/wework/workbench.md#file-tree-path-menu-and-ide) recalculates common formulas, cross-sheet references, and linked charts. It flags how many results may be stale and leaves the workbook untouched.
+
+</details>
+
+<details>
+<summary>Long-running tasks · Remote access, supervision and CI updates</summary>
+
+- **Run tasks on a computer and follow up from a phone.** With [remote access](docs/en/wework/devices.md) enabled and the computer online, members can sign in to the same account on [mobile](docs/en/wework/mobile.md) to inspect changes, answer questions, or redirect a running Codex task. Desktop tasks can also [delegate work to another computer](docs/en/wework/tasks.md#delegate-to-another-computer).
+- **Queue a whole checklist.** [Split a list into messages](docs/en/wework/tasks.md#sequential-messages), each with its own attachments. A step with a goal holds the queue until the goal is complete. If a step fails, the rest stay queued. Save the sequence to use it again.
+- **Ask a second model to keep Codex on track.** Choose a [supervisor](docs/en/wework/tasks.md#use-the-personal-supervisor) and how often it checks progress. If Codex misses a constraint or gets stuck in a loop, the supervisor can suggest a correction or send it automatically.
+- **Resume when CI fails or a reviewer comments.** [Watch a GitHub PR](docs/en/wework/tasks.md#connection-event-waits) from a conversation to pick up failures, merge conflicts, or review feedback. Keep the device online. The plugin tracks changes without repeated model calls.
+- **Resume after a usage limit.** Local Codex tasks [wait for the subscription quota to reset](docs/en/wework/tasks.md#model-overload-and-quota-recovery), freeing a slot for other work. The wait survives an app restart and the task resumes with the same model.
+
+</details>
 
 ## Quick start
 
-### Personal use: complete a task in a local project
+### Work locally
 
-1. [Download the latest Wegent Desktop installer](https://github.com/wecode-ai/Wegent/releases/latest) and install it.
-2. Open the app, follow model setup, and add or select a local project. Local work does not require Wegent Backend login.
-3. Create a task describing what to analyze, change, or verify.
-4. Inspect agent activity, command output, test results, and file diffs to review the outcome.
+1. [Download WeWork (Wegent Desktop)](https://github.com/wecode-ai/Wegent/releases/latest). Choose the full installer starting with `WeWork_` for macOS, Windows, or Linux.
+2. In **Settings → Personal → Models**, sign in with a Codex subscription or [add a model provider](docs/en/wework/user-guide/model-settings.md#model-controls). Local tasks need no Wegent sign-in. Model requests go to the selected provider.
+3. Select **New task**. To work on existing files, [add a local project](docs/en/wework/getting-started.md#open-a-local-project) first. Choose from the configured tools, including [Codex, Claude Code, OpenCode, and Antigravity](docs/en/wework/tasks.md#task-execution-tool).
 
-### Team collaboration: start with an Issue
+### Team collaboration
 
-Connect to your team’s Wegent service. Choose **New issue** in Collaboration or **Share as issue** in a conversation.
+Connect to the team’s Wegent service and select **Collaboration → New issue** to invite teammates or assign an agent. [Independent issues](docs/en/wework/projects.md#independent-issues) need no project. Choose a project to track progress on its [board](docs/en/wework/projects.md#board-views).
 
-- **Independent issue.** Leave the project unset, invite teammates, and choose an assignee. If you start a personal AI task from the issue, share your findings in a comment.
-- **Project issue.** Choose a project now or link one later. Open a linked task, then use **Deliver** in the workbench summary to send files, messages, and notes back to the issue.
+Cross-project issue links and group work summaries are available starting with [WeWork 0.7.5-beta.2](https://github.com/wecode-ai/Wegent/releases/tag/wework-v0.7.5-beta.2). Both require a compatible team server.
 
-[Independent issues](docs/en/wework/projects.md#independent-issues) · [Project deliveries](docs/en/wework/projects.md#editing-deliveries) · [Personal assistants](docs/en/wework/personal-stand-in.md)
+[Set up an assistant](docs/en/wework/personal-stand-in.md#assistant-first-use) · [Schedule tasks](docs/en/wework/tasks.md#personal-schedules) · [Install plugins and skills](docs/en/wework/plugins-and-skills.md) · [Connect external agents](docs/en/wework/external-agent-protocol.md)
 
-### Self-host Wegent Web and Backend
+### Self-host
 
-To start the self-hosted web application and Backend in standalone mode with Docker:
+Host the Wegent web app and backend to manage team permissions, models, [knowledge bases](docs/en/wegent/user-guide/knowledge/knowledge-base-guide.md), and execution devices.
+
+To try standalone mode on a trusted network, start Docker on macOS or Linux and make sure port `3000` is available. Run the [installer](install.sh) from the repository root to execute tasks inside the container.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/install.sh | bash -s -- --standalone
+bash install.sh --standalone --executor-mode container
 ```
 
-Open http://localhost:3000 and follow the setup flow to create the administrator password and configure a model. See the [Installation Guide](docs/en/wegent/getting-started/installation.md) and [Standalone Mode](docs/en/wegent/deployment/standalone-mode.md) for other deployment options.
+Open the address the installer prints (usually <http://localhost:3000>), set the `admin` password, then add and test a model in **Settings → Models**. Restrict network access to the published port.
 
-## Products
-
-### Wework / Wegent Desktop
-
-Wework is the Wegent desktop workbench, connecting project collaboration to execution. It retains the full local coding workflow: organize conversations by project and task, work directly with files, run commands and tests, and review changes and diffs in one workbench. Connect to Backend to use shared project spaces, cloud models, and remote execution devices.
-
-### Wegent Web and Backend
-
-Wegent Web provides browser-based project collaboration, remote agents, knowledge, automation, and administration. Agents use configured models, knowledge, Skills, and tools. Backend provides shared project resources, access permissions, APIs, scheduling, and execution-device management. Teams can self-host Web and Backend to manage their services and data.
+[Install without cloning](docs/en/wegent/deployment/standalone-mode.md) · [Web quick start](docs/en/wegent/getting-started/quick-start.md) · [Production deployment](docs/en/wegent/getting-started/installation.md) · [Troubleshooting](docs/en/wegent/troubleshooting.md)
 
 ## Development
 
-Requires Node.js 22.15+ (22.x) or 23.8+ (Node.js 24 recommended), and pnpm:
+For desktop development, use Node.js 24, the [pnpm version listed in the workspace manifest](package.json), and the Rust toolchain. Run `pnpm install` at the repository root. On macOS, run `pnpm --filter wework dev:mac`. See the [Windows guide](docs/en/wework/developer-guide/wework-windows.md) for additional dependencies and startup commands.
 
-```bash
-pnpm install
-pnpm --filter wework dev
-```
-
-To run the macOS desktop app:
-
-```bash
-pnpm --filter wework dev:mac
-```
-
-See [wework/README.md](wework/README.md) for desktop development, build, and release instructions. `wework/` is the current desktop application source directory.
-
-In the desktop architecture, Electron provides system capabilities and process management, DeepSeek Harness (DSH) hosts the product UI and plugins, and Executor manages tasks and sessions while driving Codex execution. See the [DSH application host](wework/dsh/app-wework/README.en.md) for plugin extension points and [Cloud project collaboration architecture](docs/en/wegent/developer-guide/cloud-project-collaboration.md) for shared-resource and execution boundaries.
-
-## Repository map
-
-### Products and services
-
-| Directory                  | Responsibility                                                  |
-| -------------------------- | --------------------------------------------------------------- |
-| `wework/`                  | Wegent Desktop (Electron, Vite, React)                          |
-| `wework-mobile/`           | Independent Expo application for iOS and Android                |
-| `frontend/`                | Wegent Web (Next.js, React)                                     |
-| `backend/`                 | Default public API, business logic, and data models             |
-| `backend-rs/`              | Rust hybrid gateway and APIs that have completed migration      |
-| `executor/`                | Rust task executor, local-device runtime, and Codex integration |
-| `executor_manager/`        | Server-side executor scheduling, sandboxes, and orchestration   |
-| `chat_shell/`              | Lightweight chat and agent runtime                              |
-| `knowledge_runtime/`       | Knowledge indexing and retrieval API                            |
-| `knowledge_doc_converter/` | Document parsing and asynchronous conversion service            |
-
-### Shared code and developer tools
-
-| Directory           | Responsibility                                                             |
-| ------------------- | -------------------------------------------------------------------------- |
-| `knowledge_engine/` | Reusable Python kernel for parsing, indexing, vector stores, and retrieval |
-| `shared/`           | Python models, protocols, utilities, and telemetry shared by services      |
-| `packages/`         | TypeScript chat and collaboration modules shared by Web and Desktop        |
-| `sdk/`              | Plugin authentication, build, creation, and DingTalk workspace SDKs        |
-| `wegent-cli/`       | Python CLI for managing Wegent CRD resources                               |
-
-### Infrastructure, tests, and documentation
-
-| Directory   | Responsibility                                                                        |
-| ----------- | ------------------------------------------------------------------------------------- |
-| `docker/`   | Service images, standalone resources, and the `docker/telemetry/` observability stack |
-| `scripts/`  | Installation, release, acceptance, repository-policy, and development automation      |
-| `tests/`    | Cross-service Playwright integration tests and installation tests                     |
-| `docs/`     | English and Chinese user docs, developer docs, architecture, and historical designs   |
-| `patches/`  | Third-party dependency patches used by pnpm `patchedDependencies`                     |
-| `LICENSES/` | Third-party license texts required for repository distribution                        |
-| `.github/`  | CI, release workflows, composite actions, and repository automation                   |
-
-### Root entry points
-
-| File                                   | Responsibility                                    |
-| -------------------------------------- | ------------------------------------------------- |
-| `start.sh`, `install.sh`               | Local startup and self-hosted installation        |
-| `build_image.sh`, `build_image_mac.sh` | Multi-architecture and host Docker image builds   |
-| `docker-compose*.yml`                  | Default, build, and E2E Compose orchestration     |
-| `package.json`, `pnpm-workspace.yaml`  | JavaScript/TypeScript workspace definition        |
-| `pyproject.toml`, `uv.lock`            | Repository-level Python tooling and lock metadata |
-| `AGENTS.md`, `CLAUDE.md`               | Contributor rules and compatibility symlink       |
-
-## Documentation
-
-- [Wegent Desktop documentation](docs/en/wework/README.md)
-- [Desktop development and release](wework/README.md)
-- [Wegent quick start](docs/en/wegent/getting-started/quick-start.md)
-- [Installation and deployment](docs/en/wegent/getting-started/installation.md)
-- [Core concepts](docs/en/wegent/concepts/core-concepts.md)
-- [Developer guide](docs/en/wegent/developer-guide/README.md)
-- [Troubleshooting](docs/en/wegent/troubleshooting.md)
+- **Clients** · [Desktop and builds](wework/README.md) · [Mobile](wework-mobile/) · [Web](frontend/) · [Shared collaboration components](packages/collaboration/)
+- **Services** · [Primary API and hybrid gateway](backend-rs/) · [Knowledge base API](backend/) · [Executor](executor/) · [Executor manager](executor_manager/)
+- **Extensions** · [Developer guide](docs/en/wegent/developer-guide/README.md) · [DSH app host](wework/dsh/app-wework/README.en.md) · [Cloud collaboration architecture](docs/en/wegent/developer-guide/cloud-project-collaboration.md)
 
 ## Contributing
 
-Bug reports, documentation improvements, code contributions, and new ways of using Wegent are all welcome.
+[![CI](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml/badge.svg)](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml)
 
-- [Contributing Guide](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-- [GitHub Issues](https://github.com/wecode-ai/Wegent/issues)
-- DingTalk Community: “wework社区交流”, group ID `190890002451`
-- [Discord Community](https://discord.gg/MVzJzyqEUp)
-- [License](LICENSE)
+[Contributing guide](CONTRIBUTING.md) · [Report an issue](https://github.com/wecode-ai/Wegent/issues) · [Security policy](SECURITY.md) · [Apache 2.0 license](LICENSE)
+
+[Discord](https://discord.gg/MVzJzyqEUp) · [LINUX DO](https://linux.do) · DingTalk group “wework社区交流” (`190890002451`)
 
 ## Contributors
 
