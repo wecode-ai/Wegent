@@ -242,6 +242,9 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         expect(state.beforeCursor).toBeNull()
         expect(lifecycle.activeSubtaskId(selected)).toBe('turn')
         expect(await cache.preview({ ...target, threadId: 'A' })!.read()).toEqual([])
+        await open(second)
+        await open(selected)
+        expect(state.messages.map(message => message.content)).toEqual(['Live'])
         await open({ ...target, runtimeHandle: { thread_id: 'B' } })
         expect(state.messages.map(message => message.content)).toEqual(['Live'])
         await act(() => {
@@ -488,9 +491,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       })
       await load()
       const listed = { ...first, threadId: 'confirmed' }
-      await open(second)
-      await open(listed)
-      expect(state.messages.at(-1)?.content).toBe('unfinished')
+      for (const item of [first, listed]) {
+        await open(second)
+        await open(item)
+        expect(state.messages.at(-1)?.content).toBe('unfinished')
+      }
       const saved = await session().preview(listed)!.read()
       expect(saved.map(m => m.content)).toEqual(['question', 'answer'])
       expect(saved[1]).not.toHaveProperty('blocks')
@@ -500,6 +505,8 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       const otherDevice = { ...second, threadId: listed.threadId }
       expect(await session().preview(otherDevice)!.read()).toEqual([])
       expect(await session().preview(other)!.read()).toEqual([])
+      await open(other)
+      expect(state.messages).toEqual([])
       await restart()
       const remote = deferred<RuntimeTranscriptResponse>()
       await open(listed)

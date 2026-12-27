@@ -368,6 +368,14 @@ describe('conversation waiting, streaming and native list integration (PC contra
       createdAt: 1,
       attachments,
     })
+    const layout = {
+      scroll: 0,
+      scrollLength: 240,
+      positionByKey: () => 20,
+      listen: () => () => {},
+      listenToPosition: () => () => {},
+    }
+    listRef.current = { getState: () => layout } as unknown as LegendListRef
     await render(messages)
     const strip = renderer!.root.findByProps({ testID: 'message-attachments-user' })
     expect(strip.props.horizontal).toBe(true)
@@ -377,6 +385,23 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(tiles.map(tile => tile.props.accessibilityLabel)).toEqual(
       attachments.map(file => `预览 ${file.filename}`)
     )
+    await act(() => strip.parent!.props.onLayout({ nativeEvent: { layout: { y: 0 } } }))
+    const reveal = (...indices: number[]) =>
+      act(() =>
+        strip.props.onViewableItemsChanged({ viewableItems: indices.map(index => ({ index })) })
+      )
+    for (const index of [0, 9, 0, 9]) {
+      await reveal(index)
+      expect(strip.findAllByType(Image).map(item => item.props.source.uri)).toEqual([
+        attachments[index].local_preview_url,
+      ])
+      layout.scroll = 500
+      await act(() => list().onScroll({}))
+      expect(strip.findAllByType(Image)).toHaveLength(0)
+      layout.scroll = 0
+      await act(() => list().onScroll({}))
+    }
+    await reveal(0, 1)
     const image = tiles[0].findByType(Image)
     expect(image.props.source.uri).toBe(attachments[0].local_preview_url)
     await act(() => image.props.onError())

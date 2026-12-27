@@ -87,6 +87,7 @@ export interface ConversationSnapshot {
     prompts: BTree<string, ChatMessage>
   }
   store?: TranscriptPreview
+  listedPreviewKey?: string
   previewRead?: Promise<ChatMessage[]>
   previewOverlay?: PreviewOverlay
   messages: ChatMessage[]

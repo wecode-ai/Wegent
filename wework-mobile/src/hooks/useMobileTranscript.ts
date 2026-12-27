@@ -259,10 +259,23 @@ export function useMobileTranscript(
       if (options?.adoptDraft) removeSnapshot(entries.current, key)
       const existing = entries.current.get(key)
       const createdFrom = options?.createdFrom
-      const store = options?.adoptDraft
+      const requested = options?.adoptDraft
         ? undefined
         : cache?.preview(previewAddress(address, createdFrom && existing?.threadId))
       const previous = existing?.store
+      // A list item can lag the parent read or a verified session rotation.
+      // Reuse only the selector that was resolved, or an unbound item in the same scope.
+      const store =
+        !createdFrom &&
+        requested &&
+        previous &&
+        existing.threadId &&
+        previous.address.threadId === existing.threadId &&
+        requested.taskKey === previous.taskKey &&
+        requested.address.worktreeId === previous.address.worktreeId &&
+        (!requested.address.threadId || requested.key === existing.listedPreviewKey)
+          ? previous
+          : requested
       if (existing && previous && previous.key !== store?.key) {
         // Only the original create receipt can resolve a provisional workspace or task ID.
         // Compare the original scoped key so an account change cannot migrate a preview.
@@ -283,6 +296,8 @@ export function useMobileTranscript(
         } else removeSnapshot(entries.current, key)
       }
       const entry = entryFor(address)
+      // Several native sessions can rotate before the list refreshes its selector.
+      if (requested?.address.threadId || store !== previous) entry.listedPreviewKey = requested?.key
       // Returning after an unsubscribe can miss a withdrawal even if the
       // original page failed or is still in flight. Reopening in place cannot.
       if (entry === existing && options?.resubscribing) beginRecovery(entry)

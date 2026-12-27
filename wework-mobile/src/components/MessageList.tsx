@@ -658,9 +658,10 @@ const AttachmentTile = memo(function AttachmentTile({
 }) {
   const { colors } = useTheme()
   const image = isImageAttachment(attachment)
+  const showImage = image && visible
   const { uri, onError, loading, status } = useAttachmentThumbnail(
     attachment,
-    image && visible ? preview : null
+    showImage ? preview : null
   )
   const icon = image
     ? 'image-outline'
@@ -689,7 +690,7 @@ const AttachmentTile = memo(function AttachmentTile({
         testID={status ? `message-image-cache-state-${messageId}-${attachment.id}` : undefined}
         style={styles.attachmentContent}
       >
-        {uri ? (
+        {showImage && uri ? (
           <Image
             source={{ uri }}
             resizeMode="cover"
