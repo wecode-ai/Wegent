@@ -334,6 +334,34 @@ describe('conversation subagent entry and isolated child view', () => {
     }
     expect(initial.at(-1)).toMatchObject({ content: 'Live child output' })
     expect(initial.at(-2)).toMatchObject({ content: 'Plan' })
+    const command = {
+      id: 'late-command',
+      type: 'tool',
+      tool_name: 'bash',
+      parent_tool_use_id: child.id,
+      status: 'pending',
+    }
+    currentMessages = chatReducer(currentMessages, {
+      type: 'stream',
+      event: {
+        name: 'response.block.created',
+        payload: { subtaskId: 'parent-turn', data: { block: command } },
+      },
+    })
+    await act(() => renderer.update(tree()))
+    const pending = blocks()
+    expect(pending.at(-1)).toMatchObject({ id: command.id, status: 'pending' })
+    for (const status of ['streaming', 'done']) {
+      updateBlock(
+        command.id,
+        status === 'streaming' ? { status, tool_output_delta: 'OK' } : { status }
+      )
+      await act(() => renderer.update(tree()))
+      expect(blocks().at(-1)).toMatchObject({ id: command.id, status, toolOutput: 'OK' })
+      expect(find('tool-group-details-tool-group-tool-0') === details).toBe(true)
+      expect(reads).toBe(0)
+    }
+    expect(pending.at(-1)?.status).toBe('pending')
     expect(api.getSubagentTranscript).not.toHaveBeenCalled()
   })
 

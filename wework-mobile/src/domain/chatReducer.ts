@@ -601,7 +601,9 @@ function createBlock(
     !slot &&
     !replacesItemId &&
     message.runtimeStatus !== 'cancelled' &&
-    (message.status === 'pending' || message.status === 'streaming')
+    (message.status === 'pending' ||
+      message.status === 'streaming' ||
+      (message.status === 'completed' && incoming.parentToolUseId))
       ? appendStreamBlock(source, incoming)
       : undefined
   const index = appended ? -1 : source.findIndex(block => block.id === incoming.id)
@@ -635,7 +637,7 @@ function createBlock(
   const insertBeforeReply =
     !slot && !replacesItemId && message.status === 'completed' && lastTextIndex !== undefined
   const ordered = appended
-    ? appendDisplayBlock(items, incoming.id)
+    ? appendDisplayBlock(items, incoming.id, insertBeforeReply ? lastTextIndex : undefined)
     : insertBeforeReply
       ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
       : upsertDisplayItem(items, item, replacesItemId)

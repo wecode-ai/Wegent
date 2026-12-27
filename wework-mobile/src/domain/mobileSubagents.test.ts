@@ -622,6 +622,8 @@ describe('Mobile subagent PC projection parity', () => {
         expect.objectContaining({ id: 'parent-plan', content: 'Plan A B' })
       )
       apply('response.completed', {})
+      const completed = state[0]!
+      const visible = projectAssistantTimeline(completed).blocks
       for (const id of ['late-1', 'late-2']) {
         apply('response.block.created', {
           block: {
@@ -634,7 +636,12 @@ describe('Mobile subagent PC projection parity', () => {
         })
         expect(collectMobileSubagents(state)[0]?.children?.at(-1)?.id).toBe(id)
         expect(parent()).toBe(reply + '\nDone')
+        expect(projectAssistantTimeline(state[0]!).blocks).toBe(visible)
+        expect(state[0]?.status).toBe('completed')
+        expect(state[0]?.runtimeDisplayItems?.at(-2)?.id).toBe(id)
+        expect(state[0]?.runtimeDisplayItems?.at(-1)?.id).toBe('parent-text')
       }
+      expect(completed.runtimeDisplayItems?.length).toBe(state[0]!.runtimeDisplayItems!.length - 2)
       expect(scans.mock.calls.filter(([text]) => text.length >= reply.length)).toHaveLength(0)
     } finally {
       scans.mockRestore()
@@ -642,6 +649,18 @@ describe('Mobile subagent PC projection parity', () => {
     const running = collectMobileSubagents(state)
     expect(running[0]?.status).toBe('streaming')
     expect(mobileSubagentSummary(state).active).toBe(2)
+    const completed = state
+    apply('response.in_progress', {})
+    apply('response.block.created', {
+      block: { id: 'resumed', type: 'tool', tool_name: 'bash', status: 'pending' },
+    })
+    expect(projectAssistantTimeline(state[0]!).segments.at(-1)?.kind).toBe('processing')
+    apply('response.output_text.delta', { itemId: 'parent-text', delta: ' again' })
+    expect(projectAssistantTimeline(state[0]!).segments.at(-2)).toMatchObject({
+      kind: 'content',
+      content: reply + '\nDone again',
+    })
+    state = completed
     apply('response.block.updated', {
       blockId: 'agent-block',
       updates: { output: 'Result', summary: 'Reviewed', agentStatus: 'done', status: 'done' },

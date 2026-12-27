@@ -310,7 +310,7 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
   ) {
     if (!edits) return cached.blocks
     const changes: (ChatNarrativeBlock | ChatToolBlock)[] = [...edits.blocks.values()]
-    for (const tool of edits.tools?.values() ?? []) changes.push(tool)
+    for (const tool of edits.tools?.values() ?? []) changes.push(visibleBlock(tool))
     const updated = !cancelled && editTimeline(cached, changes, content)
     if (updated) {
       for (let i = root.length - edits.appended; i < root.length; i++) {

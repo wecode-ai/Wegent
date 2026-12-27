@@ -10,7 +10,8 @@ import {
   type RuntimeDisplayOrder,
   type RuntimeDisplayTimeline,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
-import { AppendablePositions, createIndexedEditor } from './transcriptRows'
+import { replaceHistoryRow } from '../../../packages/chat-core/src/runtime-history-pages'
+import { AppendablePositions, createIndexedEditor, indexedView } from './transcriptRows'
 
 type Items = NonNullable<ChatMessage['runtimeDisplayItems']>
 export type DisplayItem = Items[number]
@@ -22,7 +23,8 @@ interface Position {
 }
 interface Order extends RuntimeDisplayOrder<ChatProcessingBlock> {
   positions: AppendablePositions<Position>
-  appendedTo?: AppendablePositions<Position>
+  appended?: { to: AppendablePositions<Position>; id: string }
+  shiftedReply?: boolean
   prose?: Prose
   previous?: { prose: Prose; timelines: Order['timelines'] }
 }
@@ -291,15 +293,70 @@ export function displayOrder(items: Items, blocks?: ChatProcessingBlock[]) {
   return order
 }
 
-export function appendDisplayBlock(items: Items, id: string) {
+// The parent can finish while its agent is still running. Store late children
+// at the end, but read them immediately before the parent's final reply.
+const lateChildren = new WeakMap<
+  Items,
+  {
+    storage: Items
+    positions: AppendablePositions<Position>
+    start: number
+    end: number
+  }
+>()
+
+function insertChild(items: Items, id: string, order: Order, reply: number) {
+  const base = lateChildren.get(items) ?? {
+    storage: items,
+    positions: order.positions,
+    start: reply,
+    end: items.length,
+  }
+  const { start, end } = base
+  const storage = edit(base.storage, items.length, { id, type: 'block' })
+  const physical = base.positions.append(id, { first: items.length, block: true })
+  const added = storage.length - end
+  const next = indexedView(
+    storage,
+    i => storage[i < start ? i : i <= reply ? end + i - start : i - added]!
+  )
+  lateChildren.set(next, { storage, positions: physical, start, end })
+  const logical = (i: number) => (i < start ? i : i < end ? i + added : start + i - end)
+  const positions = new AppendablePositions<Position>({
+    get(key) {
+      const slot = physical.get(key)
+      if (!slot) return
+      return {
+        ...slot,
+        first: logical(slot.first),
+        text: slot.text === undefined ? undefined : logical(slot.text),
+      }
+    },
+  })
+  const textIndices = replaceHistoryRow(order.textIndices, order.textIndices.length - 1, reply + 1)
+  orders.set(next, {
+    positions,
+    appended: { to: order.positions, id },
+    textIndices,
+    prose: indexProse(next, textIndices, 0, textIndices.length, order.prose, reply),
+    shiftedReply: true,
+    lastBlockIndex: order.lastBlockIndex > reply ? order.lastBlockIndex + 1 : reply,
+    timelines: order.timelines,
+  })
+  return next
+}
+
+export function appendDisplayBlock(items: Items, id: string, beforeReply?: number) {
   const order = displayOrder(items)
+  if (beforeReply !== undefined) return insertChild(items, id, order, beforeReply)
   const first = items.length
   const next = edit(items, first, { id, type: 'block' })
   orders.set(next, {
     positions: order.positions.append(id, { first, block: true }),
-    appendedTo: order.positions,
+    appended: { to: order.positions, id },
     textIndices: order.textIndices,
     prose: order.prose,
+    shiftedReply: order.shiftedReply,
     previous: order.previous,
     lastBlockIndex: first,
     timelines: order.timelines,
@@ -309,7 +366,8 @@ export function appendDisplayBlock(items: Items, id: string) {
 
 export function appendedDisplayId(before?: Items, after?: Items) {
   const positions = before && orders.get(before)?.positions
-  if (positions && after && orders.get(after)?.appendedTo === positions) return after.at(-1)?.id
+  const appended = after && orders.get(after)?.appended
+  if (appended && appended.to === positions) return appended.id
 }
 
 export function sameDisplayOrder(before?: Items, after?: Items) {
@@ -370,8 +428,12 @@ export function upsertDisplayItem(
       appended
     )
     // Retain only the last rendered text tree, never a chain of event snapshots.
-    const previous = order.previous ?? { prose: before, timelines: order.timelines }
-    orders.set(next, { ...order, prose, previous, timelines: new WeakMap() })
+    // A corrected final reply may have moved past late agent steps. Its
+    // visible timeline is reusable only while the text itself is unchanged.
+    const previous = order.shiftedReply
+      ? undefined
+      : (order.previous ?? { prose: before, timelines: order.timelines })
+    orders.set(next, { ...order, prose, shiftedReply: false, previous, timelines: new WeakMap() })
     return next
   }
   return items.flatMap((current, itemIndex) =>

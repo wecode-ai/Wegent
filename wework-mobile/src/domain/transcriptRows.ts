@@ -82,7 +82,7 @@ export function changedStreamIndex(messages: ChatMessage[]) {
   return rows.get(messages)?.changedIndex
 }
 
-function indexedView<T>(base: T[], read: (index: number) => T, length = base.length) {
+export function indexedView<T>(base: T[], read: (index: number) => T, length = base.length) {
   function indexOf(key: string | symbol) {
     if (typeof key !== 'string') return -1
     const index = Number(key)

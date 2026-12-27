@@ -302,6 +302,15 @@ export function appendStreamBlock(
   return next
 }
 
+function canEditTool(source: ChatProcessingBlock[], prior: ChatToolBlock) {
+  return (
+    !prior.parentToolUseId &&
+    isActiveStatus(prior.status) &&
+    independentBlock(source, prior) &&
+    normalizeToolName(prior.toolName) !== 'contextcompaction'
+  )
+}
+
 // The executor can send the final tool snapshot and its updates together.
 // Keep the PC merge order and only publish the final version of an existing root.
 export function settleRootTool(
@@ -315,10 +324,7 @@ export function settleRootTool(
   const prior = source[position.index]!
   if (
     prior.type !== 'tool' ||
-    !isActiveStatus(prior.status) ||
-    prior.parentToolUseId ||
-    !independentBlock(source, prior) ||
-    normalizeToolName(prior.toolName) === 'contextcompaction' ||
+    !canEditTool(source, prior) ||
     (snapshot &&
       (snapshot.id !== id ||
         snapshot.toolName !== prior.toolName ||
@@ -339,7 +345,7 @@ export function settleRootTool(
   )
     return
   const next = editBlock(source, position.index, block)
-  retainLayout(source, next, position.index, 'settled')
+  retainLayout(source, next, position.index, 'tool')
   const projection = projections.get(source)
   if (projection) projections.set(next, projection)
   return next
@@ -370,20 +376,23 @@ export function replaceBlockContents(
       retainChildProjection(source, next, block.id, block)
       return next
     }
-    // Spawn and wait outputs affect child identity and status. Ask the shared
-    // projector whether this tool passes through unchanged before reusing it.
+    // A selected agent's commands are roots in its own timeline. Publish
+    // status changes there while keeping partial output off the screen.
+    const outputOnly =
+      !block.parentToolUseId &&
+      isActiveStatus(block.status) &&
+      prior.status === block.status &&
+      prior.toolInput === block.toolInput &&
+      prior.renderPayload === block.renderPayload &&
+      prior.completedAt === block.completedAt &&
+      prior.durationMs === block.durationMs
     if (
-      block.parentToolUseId ||
-      !isActiveStatus(block.status) ||
-      prior.status !== block.status ||
-      prior.toolInput !== block.toolInput ||
-      prior.renderPayload !== block.renderPayload ||
-      prior.completedAt !== block.completedAt ||
-      prior.durationMs !== block.durationMs ||
-      projectWorkbenchSubagentActivity([prior])[0] !== prior
+      outputOnly
+        ? projectWorkbenchSubagentActivity([prior])[0] !== prior
+        : !canEditTool(source, prior)
     )
       return next
-    retainLayout(source, next, index, 'output')
+    retainLayout(source, next, index, outputOnly ? 'output' : 'tool')
     if (projection) projections.set(next, projection)
     return next
   }
@@ -507,9 +516,8 @@ export function thinkingAfterBlock(
     return message.streamingThinkingContent
   // The detail may be open before the parent row has ever been rendered.
   if (
-    !created &&
     projections.get(blocks)?.children.has(block.id) &&
-    sameBlockLayout(message.blocks, blocks)
+    (created || sameBlockLayout(message.blocks, blocks))
   )
     return message.streamingThinkingContent
   const root = rootProcessingBlocks(blocks)!
@@ -536,7 +544,7 @@ function retainLayout(
   previous: ChatProcessingBlock[],
   next: ChatProcessingBlock[],
   changed: number,
-  toolEdit?: 'output' | 'settled'
+  toolEdit?: 'output' | 'tool'
 ) {
   const index = layout(previous)
   const block = next[changed]!
@@ -547,7 +555,7 @@ function retainLayout(
   const visibleChanged =
     toolEdit !== 'output' && block.type !== 'subagent' && (!index.visible || position !== undefined)
   const edit =
-    toolEdit === 'settled' || block.type === 'text' || block.type === 'thinking'
+    toolEdit === 'tool' || block.type === 'text' || block.type === 'thinking'
       ? { position: position ?? changed, length: visible?.length ?? next.length }
       : undefined
   layouts.set(
@@ -567,7 +575,7 @@ function retainLayout(
             ? nextTimelineContent(index.thinking, block, edit)
             : index.thinking,
           images:
-            toolEdit === 'settled' &&
+            toolEdit === 'tool' &&
             block.type === 'tool' &&
             block.toolName === 'image_generation' &&
             prior.type === 'tool' &&
