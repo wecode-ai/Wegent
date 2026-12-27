@@ -617,6 +617,29 @@ test('remote device catalog registry stays bounded at 64 entries even with activ
   for (const unsubscribe of unsubscribers) unsubscribe()
 })
 
+test('local model identities remain available while name resolution waits for the cloud catalog', async () => {
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => {
+    release = resolve
+  })
+  vi.stubGlobal('fetch', vi.fn().mockReturnValue(pending))
+  const { modelApi } = createServices()
+  const both = modelApi.listModels({ waitForCatalogs: 'all' })
+  const cloudModel = {
+    name: localModel.name,
+    type: 'public',
+    config: { protocol: 'openai-responses' },
+  }
+  try {
+    await expect(modelApi.listModels({ waitForCatalogs: 'local' })).resolves.toEqual({
+      data: [localModel],
+    })
+  } finally {
+    release(Response.json({ data: [cloudModel] }))
+  }
+  expect((await both).data).toEqual([localModel, cloudModel])
+})
+
 test('shares merged model arrays across panes until an underlying source changes', async () => {
   const cloudModel = {
     name: 'cloud-model',

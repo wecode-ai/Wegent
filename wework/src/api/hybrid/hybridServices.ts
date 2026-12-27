@@ -2099,7 +2099,10 @@ export function createHybridWorkbenchServices(
             deviceCatalogError: remoteState.error,
           }
         }
-        if (listOptions?.waitForCatalogs) {
+        if (listOptions?.waitForCatalogs === 'local') {
+          return { data: await localModels.read() }
+        }
+        if (listOptions?.waitForCatalogs === 'all') {
           await Promise.all([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
           return { data: getLocalMergedModels(localModels.getModels(), cloudModels.getModels()) }
         }

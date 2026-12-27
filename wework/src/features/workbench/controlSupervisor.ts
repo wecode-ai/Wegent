@@ -6,7 +6,8 @@ import {
   supervisorModelSelection,
 } from '@/lib/supervisor-model-selection'
 import { supportsRuntimeCapability } from '@/providers'
-import type { RuntimeName, UnifiedModel } from '@/types/api'
+import type { ModelApi } from '@/api/models'
+import type { UnifiedModel } from '@/types/api'
 import { projectDeviceId, type ProjectControlInput } from './projectSource'
 
 export async function controlSupervisor(
@@ -25,7 +26,7 @@ export async function controlSupervisor(
   if (
     (sessionId !== null && typeof sessionId !== 'string') ||
     typeof runtime !== 'string' ||
-    !supportsRuntimeCapability(runtime as RuntimeName, 'supportsSupervisor') ||
+    !supportsRuntimeCapability(runtime, 'supportsSupervisor') ||
     (threadId !== null && typeof threadId !== 'string') ||
     typeof workspacePath !== 'string'
   )
@@ -34,7 +35,7 @@ export async function controlSupervisor(
     address: { taskId: target, deviceId, threadId, workspacePath },
     expectedSupervisorTarget: {
       taskId: target,
-      runtime: runtime as RuntimeName,
+      runtime,
       threadId,
       workspacePath,
       sessionId,
@@ -64,8 +65,7 @@ export async function controlSupervisor(
     typeof model !== 'string'
   )
     throw new InvalidServiceInput('Invalid supervisor configuration')
-  const { data } = await services.modelApi.listModels({ deviceId, waitForCatalogs: true })
-  const selected = supervisorModel(data, model)
+  const selected = await resolveSupervisorModel(services.modelApi, deviceId, model)
   if (!selected) throw new InvalidServiceInput('Select one available supervisor model')
   const modelSelection = supervisorModelSelection(selected, getDefaultModelOptions(selected))
   await check()
@@ -77,6 +77,17 @@ export async function controlSupervisor(
     modelSelection,
   })
   return { schema: {}, settings: { ...response } }
+}
+
+async function resolveSupervisorModel(api: ModelApi, deviceId: string, key: string) {
+  // A prefix alone cannot distinguish an identity from a model name.
+  if (key.startsWith('["runtime",') || key.startsWith('runtime:')) {
+    const local = await api.listModels({ deviceId, waitForCatalogs: 'local' })
+    const match = supervisorModel(local.data, key)
+    if (match?.type === 'runtime' && modelSelectionKey(match) === key) return match
+  }
+  const { data } = await api.listModels({ deviceId, waitForCatalogs: 'all' })
+  return supervisorModel(data, key)
 }
 
 // Hybrid services retain each merged snapshot until either catalog changes.

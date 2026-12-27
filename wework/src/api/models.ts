@@ -8,7 +8,7 @@ export interface ModelApi {
     options?: HttpRequestOptions & {
       forceRefresh?: boolean
       cloudOnly?: boolean
-      waitForCatalogs?: boolean
+      waitForCatalogs?: 'local' | 'all'
       deviceId?: string | null
     }
   ): Promise<UnifiedModelListResponse>

@@ -104,8 +104,9 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
   let attachment
   let operationId
   let automationId
+  let supervisorRequests = 0
   let lastSupervisorCheck = 0
-  async function verifySupervisorEvaluation(value) {
+  async function verifySupervisorEvaluation(value, expectedRequests) {
     const accepted = findValue(value, item => item.accepted && item.taskId === createdTaskId)
     assert.equal(accepted?.supervisor?.mode, 'suggest')
     assert.equal(accepted.supervisor.modelSelection.modelName, CLOUD_PUBLIC_MODEL_NAME)
@@ -124,6 +125,11 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       modelResponseTimeoutMs
     )
     assert.equal(supervisor.status, 'active', supervisor.lastError)
+    assert.equal(
+      supervisorRequests,
+      expectedRequests,
+      'Each check must call the supervisor model once'
+    )
     lastSupervisorCheck = supervisor.lastEvaluatedAt
   }
   let createdId
@@ -530,12 +536,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         interval_seconds: 300,
         model: SUPERVISOR_MODEL_KEY,
       }),
-      verifySupervisorEvaluation,
+      value => verifySupervisorEvaluation(value, 1),
     ],
     [
       'run_conversation_supervisor_now',
       () => ({ conversation_id: createdId }),
-      verifySupervisorEvaluation,
+      value => verifySupervisorEvaluation(value, 2),
     ],
     [
       'clear_conversation_supervisor',
@@ -876,6 +882,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           assert.ok(serialized.includes('WEWORK_CONTROL_CREATED_READY'))
           assert.ok(serialized.includes('Check the completed reply.'))
           assert.equal(body.stream, false)
+          supervisorRequests += 1
           response.writeHead(200, { 'Content-Type': 'application/json' })
           response.end(
             JSON.stringify({
