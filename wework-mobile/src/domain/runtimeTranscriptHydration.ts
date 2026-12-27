@@ -267,33 +267,52 @@ export function hydrateRuntimeTranscript(
   const turnClients = options.turnClients ?? new TurnClients()
   recordPageOpenings(turnClients, transcript, superseded, 'latest')
   const pendingDiscards = new Map<string, RetryItems>()
+  const replay: ScopedAction[] = []
+  const childStarts = new Map<string, ChildStart>()
   let openingClient: string | undefined
   for (const action of buffered) {
     // Only stream events carry a thread or turn we can match to the new history.
-    if (options.changedThread && action.type !== 'stream') continue
+    if (action.type !== 'stream') {
+      if (!options.changedThread) replay.push({ action })
+      continue
+    }
+    const { name, payload } = action.event
+    const data = eventResult(payload)
+    const identity = transcriptEventIdentity(payload, data)
+    if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
+    const { subtaskId, threadId } = identity
+    const opening = matchTurnOpening(action.event, identity, turnClients, options.openingReceipt)
+    if (
+      (subtaskId && (superseded.has(subtaskId) || replaced?.has(subtaskId))) ||
+      (threadId && currentThread && threadId !== currentThread) ||
+      opening === 'mismatch' ||
+      (options.changedThread &&
+        !threadId &&
+        (!subtaskId ||
+          (!snapshotTurns.has(subtaskId) && opening !== 'match') ||
+          (name === 'response.block.updated' && nativeSubagentStatus(data))))
+    )
+      continue
+    if (threadId) recordLiveOpening(turnClients, action.event, identity, currentThread)
+    // A completed page supersedes the text, but the event can still be the
+    // first proof of which local prompt opened this turn.
+    if (splitOpening && !confirmedClient && subtaskId && subtaskId === first.subtaskId)
+      openingClient ??= identity.clientUserMessageId
+    const slot = { action, subtaskId, threadId }
+    replay.push(slot)
+    if (
+      subtaskId &&
+      snapshotTurns.has(subtaskId) &&
+      statusByTurn.get(subtaskId) !== 'failed' &&
+      (!options.changedThread || threadId) &&
+      (name === 'response.block.created' || name === 'response.block.updated')
+    )
+      pairChildResults(childStarts, slot, messages, data, subtaskId, threadId ?? currentThread)
+  }
+  for (const { action, subtaskId, threadId } of replay) {
     if (action.type === 'stream') {
       const { name, payload } = action.event
       const data = eventResult(payload)
-      const identity = transcriptEventIdentity(payload, data)
-      if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
-      const { subtaskId, threadId } = identity
-      const opening = matchTurnOpening(action.event, identity, turnClients, options.openingReceipt)
-      if (
-        (subtaskId && (superseded.has(subtaskId) || replaced?.has(subtaskId))) ||
-        (threadId && currentThread && threadId !== currentThread) ||
-        opening === 'mismatch' ||
-        (options.changedThread &&
-          !threadId &&
-          (!subtaskId ||
-            (!snapshotTurns.has(subtaskId) && opening !== 'match') ||
-            (name === 'response.block.updated' && nativeSubagentStatus(data))))
-      )
-        continue
-      if (threadId) recordLiveOpening(turnClients, action.event, identity, currentThread)
-      // A completed page supersedes the text, but the event can still be the
-      // first proof of which local prompt opened this turn.
-      if (splitOpening && !confirmedClient && subtaskId && subtaskId === first.subtaskId)
-        openingClient ??= identity.clientUserMessageId
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
       if (name === 'response.output_text.discarded') {
@@ -673,6 +692,129 @@ function indexAssistantText(
     if (gaps) recovery?.set(message, gaps)
   }
   return index
+}
+
+interface ScopedAction {
+  action: ChatAction
+  subtaskId?: string
+  threadId?: string
+}
+
+interface ChildStart {
+  slot: ScopedAction
+  block: Record<string, unknown>
+  output?: string[]
+}
+
+// History can show an ended agent before its children. Fold each verified
+// result into its creation slot since siblings can finish out of order.
+function pairChildResults(
+  pending: Map<string, ChildStart>,
+  slot: ScopedAction,
+  messages: ChatMessage[],
+  data: Record<string, unknown>,
+  turn: string,
+  thread?: string | null
+) {
+  if (slot.action.type !== 'stream' || data.replacesItemId != null || data.replaces_item_id != null)
+    return
+  const updates = recordField(data, 'updates')
+  if (updates.parentToolUseId != null || updates.parent_tool_use_id != null) return
+  if (slot.action.event.name === 'response.block.created') {
+    const block = recordField(data, 'block')
+    const id = idField(block, 'id')
+    const parent = block.parentToolUseId ?? block.parent_tool_use_id
+    if (!id || typeof parent !== 'string' || !parent) return
+    if (block.type === 'tool') {
+      if (block.status !== 'pending' || !validChildToolSnapshot(data)) return
+    } else if (
+      (block.type !== 'text' && block.type !== 'thinking') ||
+      block.status !== 'streaming' ||
+      !id.startsWith(parent + ':') ||
+      typeof block.content !== 'string'
+    )
+      return
+    const target = nativeSubagentTarget(messages, turn, id, parent)
+    if (
+      !target ||
+      target.block ||
+      target.agent.status !== 'done' ||
+      parent !== 'subagent-' + target.agent.agentThreadId
+    )
+      return
+    const key = JSON.stringify([thread, turn, id])
+    if (!pending.has(key)) pending.set(key, { slot, block })
+    return
+  }
+  if (!pending.size) return
+  const id = idField(data, 'blockId') ?? idField(data, 'block_id')
+  if (!id) return
+  const key = JSON.stringify([thread, turn, id])
+  const start = pending.get(key)
+  if (!start || start.slot.action.type !== 'stream') return
+  if (start.block.type === 'tool') {
+    const final = childToolResult(start, slot.action, data, updates)
+    if (!final) return
+    start.slot.action = final
+  } else {
+    if (data.block != null || updates.status !== 'done' || typeof updates.content !== 'string')
+      return
+    const { name, payload } = start.slot.action.event
+    const block = { ...start.block, content: updates.content, status: 'done' }
+    start.slot.action = {
+      type: 'stream',
+      event: { name, payload: { ...payload, data: { ...eventResult(payload), block } } },
+    }
+  }
+  pending.delete(key)
+}
+
+// A terminal tool snapshot omits output the executor already streamed.
+function childToolResult(
+  start: ChildStart,
+  action: Extract<ChatAction, { type: 'stream' }>,
+  data: Record<string, unknown>,
+  updates: Record<string, unknown>
+) {
+  if (data.block == null) {
+    const delta = updates.toolOutputDelta ?? updates.tool_output_delta
+    if (updates.status === 'streaming' && typeof delta === 'string') {
+      start.output ??= []
+      start.output.push(delta)
+    }
+    return
+  }
+  const { block, output } = start
+  const inline = recordField(data, 'block')
+  const status = normalizeBlockStatus(
+    stringField(updates, 'status') ?? stringField(inline, 'status')
+  )
+  if (
+    !isTerminalBlockStatus(status) ||
+    inline.type !== 'tool' ||
+    !validChildToolSnapshot(data) ||
+    idField(inline, 'id') !== idField(block, 'id') ||
+    (inline.toolName ?? inline.tool_name) !== (block.toolName ?? block.tool_name) ||
+    (inline.parentToolUseId ?? inline.parent_tool_use_id) !==
+      (block.parentToolUseId ?? block.parent_tool_use_id)
+  )
+    return
+  const snapshot = inline.toolOutput ?? inline.tool_output
+  if (
+    !output ||
+    (updates.toolOutput ?? updates.tool_output) !== undefined ||
+    (snapshot != null && snapshot !== '')
+  )
+    return action
+  const toolOutput = String(block.toolOutput ?? block.tool_output ?? '') + output.join('')
+  const { name, payload } = action.event
+  return {
+    type: 'stream',
+    event: {
+      name,
+      payload: { ...payload, data: { ...data, updates: { ...updates, toolOutput } } },
+    },
+  } as const
 }
 
 function updatesIndependentBlock(

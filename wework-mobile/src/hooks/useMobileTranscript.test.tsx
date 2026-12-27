@@ -1452,7 +1452,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     } as const
     const history = (
       running: boolean,
-      { threadId = 'root', turn = 'turn', worker = 'worker', text = '' } = {}
+      { threadId = 'root', turn = 'turn', worker = 'worker', text = '', finished = false } = {}
     ) =>
       projectMobileRuntimeTranscript({
         taskId: first.taskId,
@@ -1472,6 +1472,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
                 block: {
                   ...agent,
                   agent_thread_id: worker,
+                  ...(finished && { status: 'done' as const, agent_status: 'done' as const }),
                   children: text ? [{ ...child, content: text }] : [],
                 },
               },
@@ -1662,6 +1663,68 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       projectAssistantTimeline(state.messages[0]!).blocks.map(block => block.id)
     ).not.toContain(next.id)
   })
+
+  it.each([false, true])(
+    'keeps completed children in creation order when reconnect returns only the ended agent (running=%s)',
+    async running => {
+      const { agent, child, history, dispatch, current } = nativeChildStream()
+      getTranscript.mockResolvedValueOnce(history(true))
+      await load()
+      getTranscript.mockResolvedValue(history(running, { finished: true }))
+      const create = (id: string, type = 'text') =>
+        dispatch('response.block.created', { block: { ...child, id, type } })
+      const finish = (block_id: string, content: string, thread = 'root') =>
+        dispatch(
+          'response.block.updated',
+          { block_id, updates: { content, status: 'done' } },
+          thread
+        )
+      const thought = 'subagent-worker:thought'
+      const pending = 'subagent-worker:pending'
+      const command = {
+        id: 'call',
+        tool_use_id: 'call',
+        parent_tool_use_id: agent.id,
+        type: 'tool',
+        tool_name: 'bash',
+      }
+      const result = [
+        { id: thought, type: 'thinking', status: 'done', content: 'Plan' },
+        { id: command.id, type: 'tool', status: 'done', toolOutput: 'Read files' },
+        { id: child.id, type: 'text', status: 'done', content: 'Read files' },
+      ]
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        create(thought, 'thinking')
+        dispatch('response.block.created', { block: { ...command, status: 'pending' } })
+        for (const tool_output_delta of ['Read', ' files'])
+          dispatch('response.block.updated', {
+            block_id: command.id,
+            updates: { status: 'streaming', tool_output_delta },
+          })
+        create(child.id)
+        finish(child.id, 'Read files')
+        finish(child.id, 'Stale')
+        dispatch('response.block.updated', {
+          block_id: command.id,
+          block: { ...command, status: 'done' },
+          updates: { status: 'done' },
+        })
+        finish(thought, 'Plan')
+        expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject(result)
+        create(pending)
+        finish(pending, 'Wrong thread', 'other-thread')
+        finish('subagent-worker:orphan', 'No creation')
+        await read
+      })
+      expect(current()).toMatchObject({ status: 'done', children: result })
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(current().children).toMatchObject(result)
+      expect(projectAssistantTimeline(state.messages[0]!).blocks).toEqual([])
+    }
+  )
 
   it('recovers native child progress and accepts its completion after the parent settles', async () => {
     const { agent, child, history, dispatch, append, current } = nativeChildStream()
