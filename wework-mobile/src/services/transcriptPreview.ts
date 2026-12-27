@@ -10,6 +10,7 @@ const MAX_BYTES = 128 * 1024
 const MAX_AGE = 24 * 60 * 60 * 1000
 interface PreviewDevice {
   pending: Map<string, Promise<void>>
+  prunes?: Map<string, { pending: boolean }>
   generation?: Promise<string | null>
   reset?: Promise<string | null | undefined>
 }
@@ -89,7 +90,7 @@ export interface TranscriptPreview {
   readonly taskKey: string
   readonly address: Readonly<RuntimeTaskAddress>
   read(): Promise<ChatMessage[]>
-  write(messages: readonly ChatMessage[]): Promise<void>
+  write(messages: readonly ChatMessage[], options?: { pruned?: boolean }): Promise<void>
 }
 
 function decode(raw: string, key: string): ChatMessage[] {
@@ -135,7 +136,8 @@ export function transcriptPreview(
   const key = bytesToHex(
     sha256(utf8ToBytes(JSON.stringify([taskKey, address.threadId, address.worktreeId])))
   )
-  const device = deviceKey(scope, address.deviceId)
+  const { deviceId } = address
+  const device = deviceKey(scope, deviceId)
   const directory = previewDirectory(device)
   const state: PreviewDevice = devices.get(device) ?? { pending: new Map() }
   devices.set(device, state)
@@ -151,33 +153,54 @@ export function transcriptPreview(
     taskKey,
     address: { ...address },
     async read() {
+      const prune = state.prunes?.get(path)
+      const valid = () => current() && prune === state.prunes?.get(path) && !prune?.pending
       await pending.get(path)
       const epoch = await generation
-      if (!epoch || !current()) return []
+      if (!epoch || !valid()) return []
       const info = await FileSystem.getInfoAsync(path)
-      if (!info.exists || info.isDirectory || info.size > MAX_BYTES) return []
+      if (!info.exists || info.isDirectory || info.size > MAX_BYTES || !valid()) return []
       const raw = await FileSystem.readAsStringAsync(path)
-      return current() ? decode(raw, key + epoch) : []
+      return valid() ? decode(raw, key + epoch) : []
     },
-    write(messages) {
+    write(messages, options) {
       // Serialize competing writers even if the runtime was recreated during an account switch.
       if (!current()) return Promise.resolve()
+      // Fence in-flight reads and carry a prune across coalesced writes to this slot.
+      if (options?.pruned) {
+        state.prunes ??= new Map()
+        state.prunes.set(path, { pending: true })
+      }
+      const prune = state.prunes?.get(path)
       const rows = previewRows(messages)
       const write = (pending.get(path) ?? Promise.resolve())
         .then(async () => {
           const epoch = await generation
-          if (!epoch || !current() || pending.get(path) !== write) return
-          const data = JSON.stringify({ owner: key + epoch, savedAt: Date.now(), rows })
-          if (!rows.length || utf8ToBytes(data).length > MAX_BYTES) {
-            await FileSystem.deleteAsync(path, { idempotent: true })
-            return
+          if (!current() || pending.get(path) !== write || (!epoch && !prune?.pending)) return
+          if (epoch && rows.length) {
+            try {
+              const data = JSON.stringify({ owner: key + epoch, savedAt: Date.now(), rows })
+              if (utf8ToBytes(data).length <= MAX_BYTES) {
+                await FileSystem.makeDirectoryAsync(directory, { intermediates: true })
+                await FileSystem.writeAsStringAsync(path, data)
+                if (prune) prune.pending = false
+                return
+              }
+            } catch (cause) {
+              recordMobileDiagnosticFailure('[MobileTranscript] Cache write failed', cause)
+              if (!prune?.pending) return
+            }
           }
-          await FileSystem.makeDirectoryAsync(directory, { intermediates: true })
-          await FileSystem.writeAsStringAsync(path, data)
+          await FileSystem.deleteAsync(path, { idempotent: true })
+          if (prune) prune.pending = false
         })
-        .catch(cause =>
-          recordMobileDiagnosticFailure('[MobileTranscript] Cache write failed', cause)
-        )
+        .catch(async cause => {
+          recordMobileDiagnosticFailure('[MobileTranscript] Cache removal failed', cause)
+          if (!prune?.pending || !current() || pending.get(path) !== write) return
+          // Rotation waits for all pending writes. This slot has finished its file operations.
+          pending.delete(path)
+          await revokeTranscriptPreviews(scope, deviceId)
+        })
         .finally(() => {
           if (pending.get(path) === write) pending.delete(path)
         })

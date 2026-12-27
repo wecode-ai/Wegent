@@ -289,16 +289,20 @@ function prependReplyItems(earlier: ChatMessage, live: ChatMessage, boundary: Jo
 export function uniqueMessages(
   messages: ChatMessage[],
   newer?: ChatMessage[],
-  boundary?: JoinedReply
+  { boundary, restoredHistory }: { boundary?: JoinedReply; restoredHistory?: ChatMessage[] } = {}
 ): ChatMessage[] {
   const indexed = indexMessages(messages, topLevelBlock)
   // Only index the incoming page. The current list already has unique IDs.
-  if (!newer || !indexed.size) return newer ?? [...indexed.values()]
+  if (!newer) return [...indexed.values()]
+  if (!indexed.size) return restoredHistory ? restoredHistory.concat(newer) : newer
   const reply = boundary && indexed.get(boundary.targetId)
   let moved: Set<number> | undefined
-  let tail = newer
-  for (let i = 0; i < newer.length && indexed.size; i++) {
-    const row = newer[i]
+  // A restored page belongs to a closed session. Its session-qualified IDs
+  // can overlap only the detached prefix. Append the active rows just once.
+  const existing = restoredHistory ?? newer
+  let tail = existing
+  for (let i = 0; i < existing.length && indexed.size; i++) {
+    const row = existing[i]
     const join = row.id === boundary?.sourceId ? boundary : undefined
     const previous = indexed.get(join?.targetId ?? row.id)
     if (!previous) continue
@@ -341,11 +345,12 @@ export function uniqueMessages(
     if (!join && !merged.attachments && previous.attachments)
       merged = { ...merged, attachments: previous.attachments }
     if (merged !== row) {
-      if (tail === newer) tail = newer.slice()
+      if (tail === existing) tail = existing.slice()
       tail[i] = merged
     }
   }
   if (moved) tail = tail.filter((_, index) => !moved.has(index))
+  if (restoredHistory) return [...indexed.values()].concat(tail, newer)
   return indexed.size ? [...indexed.values()].concat(tail) : tail
 }
 

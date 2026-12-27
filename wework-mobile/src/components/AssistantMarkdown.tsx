@@ -76,27 +76,40 @@ function createLinkReader() {
   let anchor: CodexInlineVisualizationPart | undefined
   let confirmed: ReturnType<typeof extractMarkdownLinks> = []
   let tail = ''
-  let links: typeof confirmed = []
+  let links = confirmed
+  const complete = (text: string) => text.slice(0, text.lastIndexOf(')') + 1)
   return (parts: CodexInlineVisualizationPart[]) => {
     // The splitter reuses confirmed objects only while the entire prefix matches.
     const last = parts.at(-1)
     const end = parts.length - (last?.kind === 'markdown' ? 1 : 0)
     const text = last?.kind === 'markdown' ? last.content : ''
-    const source = text.slice(0, text.lastIndexOf(')') + 1)
+    const source = complete(text)
     if (anchor === parts[end - 1] && through === end && source === tail) return links
     if (through > end || (through && parts[through - 1] !== anchor)) {
       through = 0
       confirmed = []
+      links = confirmed
+      tail = ''
     }
+    const start = through
+    const appended: typeof confirmed = []
     for (; through < end; through++) {
       const part = parts[through]!
-      if (part.kind === 'markdown') {
-        for (const link of extractMarkdownLinks(part.content)) confirmed.push(link)
+      if (part.kind !== 'markdown') continue
+      const prose = complete(part.content)
+      if (through === start && prose === tail) {
+        // The former tail is now sealed by a chart. Reuse the published array.
+        confirmed = links
+        tail = ''
+      } else {
+        for (const link of extractMarkdownLinks(prose)) appended.push(link)
       }
     }
     anchor = parts[end - 1]
+    if (!appended.length && source === tail) return links
+    if (appended.length) confirmed = confirmed.concat(appended)
     tail = source
-    links = confirmed.concat(extractMarkdownLinks(source))
+    links = source ? confirmed.concat(extractMarkdownLinks(source)) : confirmed
     return links
   }
 }

@@ -101,6 +101,7 @@ export type ChatAction =
       type: 'prepend'
       messages: RuntimeTranscriptMessage[]
       boundary?: JoinedReply
+      restoredHistory?: ChatMessage[]
       superseded?: ReadonlySet<string>
     }
   | {
@@ -238,7 +239,7 @@ function reduceChat(
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
     case 'prepend':
-      return uniqueMessages(transcriptMessages(action.messages), state, action.boundary)
+      return uniqueMessages(transcriptMessages(action.messages), state, action)
     case 'merge-latest':
       return mergeLatestMessages(state, transcriptMessages(action.messages), action)
     case 'user-delivered': {

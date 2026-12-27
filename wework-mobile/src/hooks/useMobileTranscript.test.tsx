@@ -24,7 +24,13 @@ import { useMobileTranscript } from './useMobileTranscript'
 import { setDiagnosticRecording } from '@/services/mobileDiagnostics'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const disk = vi.hoisted(() => ({ directory: '', failCleanup: false, keyWrites: 0, deletes: 0 }))
+const disk = vi.hoisted(() => ({
+  directory: '',
+  failCleanup: false,
+  failWrite: false,
+  keyWrites: 0,
+  deletes: 0,
+}))
 vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: vi.fn() }))
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }))
 vi.mock('expo-secure-store', () => {
@@ -47,7 +53,10 @@ vi.mock('expo-file-system/legacy', async () => {
     makeDirectoryAsync: (dir: string) => fs.promises.mkdir(dir, { recursive: true }),
     getInfoAsync: async (path: string) => ({ exists: fs.existsSync(path) }),
     readAsStringAsync: (path: string) => fs.promises.readFile(path, 'utf8'),
-    writeAsStringAsync: (path: string, body: string) => fs.promises.writeFile(path, body),
+    writeAsStringAsync: async (path: string, body: string) => {
+      if (disk.failWrite) throw new Error('preview write failed')
+      await fs.promises.writeFile(path, body)
+    },
     deleteAsync: async (path: string) => {
       disk.deletes++
       if (disk.failCleanup && path.endsWith('/')) throw new Error('cleanup unavailable')
@@ -3775,10 +3784,33 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       expect(await saved()).toEqual(['current'])
       expect(state.beforeCursor).toBe('middle')
 
-      getTranscript.mockResolvedValueOnce(history('middle', -1, null, 10))
+      getTranscript.mockResolvedValueOnce(history('middle', -1, 'next', 10))
       await act(() => state.loadMoreMessagesBefore())
       await refresh(10)
       expect(await saved()).toEqual(['middle', 'current'])
+
+      disk.failWrite = true
+      await refresh(15)
+      expect(await saved()).toEqual([])
+      disk.failWrite = false
+      await refresh(15)
+      expect(await saved()).toEqual(['current'])
+
+      getTranscript.mockResolvedValueOnce(history('middle', -1, 'next', 15))
+      await act(() => state.loadMoreMessagesBefore())
+      await refresh(15)
+      expect(await saved()).toEqual(['middle', 'current'])
+      const latest = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(latest.promise)
+      let read!: Promise<unknown>
+      await act(() => {
+        read = state.reloadTranscript(target, 'reconnect')
+      })
+      getTranscript.mockRejectedValueOnce(
+        Object.assign(new Error('expired'), { code: 'history_cursor_invalid' })
+      )
+      await act(() => state.loadMoreMessagesBefore())
+      expect(state.beforeCursor).toBeNull()
       await act(() =>
         state.dispatchMessages({
           type: 'stream',
@@ -3788,14 +3820,15 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           },
         })
       )
-      getTranscript.mockResolvedValueOnce({ ...history('current', 0, null, 20), running: true })
       await act(async () => {
-        await state.reloadTranscript(target)
+        latest.resolve({ ...history('current', 0, null, 20), running: true })
+        await read
       })
       expect(state.messages.map(row => row.content)).toEqual(['current', 'writing'])
       expect(await saved()).toEqual(['current'])
       expect(state.beforeCursor).toBeNull()
     } finally {
+      disk.failWrite = false
       disk.directory = ''
       await rm(folder, { recursive: true, force: true })
     }

@@ -21,7 +21,7 @@ import {
   recordLiveOpening,
   recordPageOpenings,
 } from '@/domain/runtimeTranscript'
-import { createPreviewOverlay } from '@/domain/transcriptRows'
+import { createPreviewOverlay, MAX_PREVIEW_MESSAGES } from '@/domain/transcriptRows'
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
@@ -44,6 +44,7 @@ import {
   changeReceiptOwner,
   closeSegment,
   confirmedDelivery,
+  parentReadAddress,
   removeSnapshot,
   retirePagination,
 } from './mobileTranscriptSnapshot'
@@ -57,53 +58,6 @@ function previewAddress(address: RuntimeTaskAddress, confirmedThread?: string | 
   return threadId && threadId !== address.threadId ? { ...address, threadId } : address
 }
 
-// Resolve rotating parent sessions by task, like the HTTP transcript endpoint.
-// A list item's old thread (including handle aliases) can already be reclaimed.
-// Keep the device, workspace, team and Issue scopes on both latest and older reads.
-function parentReadAddress(
-  address: RuntimeTaskAddress,
-  entry: ConversationSnapshot
-): RuntimeTaskAddress {
-  const {
-    deviceId,
-    taskId,
-    runtime,
-    runtimeHandle,
-    workspacePath,
-    workspaceKind,
-    worktreeId,
-    projectSession,
-    issueExecution,
-  } = address
-  if (runtime != null && runtime !== 'codex') return address
-  const origin = record(runtimeHandle?.origin)
-  const assistant =
-    origin.type === 'stand_in_identity' ||
-    origin.type === 'stand_in_coordinator' ||
-    (origin.type === 'issue_dispatch' && origin.initiatedBy === 'stand_in')
-  const selected = runtimeAddressThreadId(address)
-  const rotated =
-    selected &&
-    entry.threadId &&
-    selected !== entry.threadId &&
-    (entry.openingReceipt || entry.edges?.historyPrunedThrough !== undefined)
-  if (!assistant && !rotated) return address
-  return {
-    deviceId,
-    taskId,
-    runtime,
-    workspacePath,
-    workspaceKind,
-    worktreeId,
-    projectSession,
-    issueExecution,
-    ...(!assistant && { threadId: entry.threadId }),
-    ...(runtimeHandle?.wegentTeam != null && {
-      runtimeHandle: { wegentTeam: runtimeHandle.wegentTeam },
-    }),
-  }
-}
-
 function invalidHistoryCursor(cause: unknown) {
   // Native RPC preserves the code. HTTP transcript packets carry only the detail.
   return (
@@ -113,11 +67,11 @@ function invalidHistoryCursor(cause: unknown) {
   )
 }
 
-function predatesPruning(entry: ConversationSnapshot, page: RuntimeTranscriptResponse) {
+function pruningChange(entry: ConversationSnapshot, page: RuntimeTranscriptResponse) {
   const through = entry.edges?.historyPrunedThrough
-  return (
-    through != null && (page.historyPrunedThrough == null || page.historyPrunedThrough < through)
-  )
+  const next = page.historyPrunedThrough
+  if (through != null && (next == null || next < through)) return 'stale'
+  if (next != null && next !== through) return 'advanced'
 }
 
 function accessDenied(cause: unknown) {
@@ -429,7 +383,7 @@ export function useMobileTranscript(
       entry.threadId = threadId
       const store = entry.store
       if (store && store.address.threadId !== threadId) {
-        void store.write([])
+        void store.write([], { pruned: true })
         entry.previewRead = undefined
         entry.store = cache?.preview({ ...store.address, threadId })
       }
@@ -665,7 +619,17 @@ export function useMobileTranscript(
           if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
           if (requestedThread !== entry.threadId && transcript.threadId !== entry.threadId)
             return null
-          if ((!invalidCursor && entry.edges?.invalidCursor) || predatesPruning(entry, transcript))
+          const pruning = pruningChange(entry, transcript)
+          if (pruning === 'stale') return null
+          // A concurrent expired cursor must not discard proof of a newer cleanup.
+          const retired = !invalidCursor && entry.edges?.invalidCursor
+          if (
+            retired &&
+            (pruning !== 'advanced' ||
+              transcript.taskId !== address.taskId ||
+              transcript.threadId !== entry.threadId ||
+              transcript.beforeCursor === retired)
+          )
             return null
           receive?.(transcript)
           entry.clearRefreshFailure = undefined
@@ -745,7 +709,7 @@ export function useMobileTranscript(
           entry.touchedAt = Date.now()
           diagnostic('Hydrated', { buffered: entry.buffered.length })
           publish(address, entry)
-          void entry.store?.write(entry.messages)
+          void entry.store?.write(entry.messages, { pruned: pruning === 'advanced' })
           return transcript
         })
         .catch(cause => {
@@ -820,7 +784,8 @@ export function useMobileTranscript(
           if (!isCurrentPage()) return
           if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
             return
-          if (predatesPruning(entry, transcript)) return
+          const pruning = pruningChange(entry, transcript)
+          if (pruning === 'stale') return
           const suspended = entry.older?.suspended
           if (
             suspended &&
@@ -829,6 +794,7 @@ export function useMobileTranscript(
               transcript.threadId !== entry.threadId ||
               !('sessionThreadId' in transcript) ||
               typeof transcript.sessionThreadId !== 'string' ||
+              transcript.sessionThreadId === transcript.threadId ||
               !cursorTargetsSession(address.taskId, beforeCursor, transcript.sessionThreadId))
           )
             return
@@ -836,6 +802,7 @@ export function useMobileTranscript(
           entry.clearOlderFailure = undefined
           const superseded = entry.supersededTurnIds
           const previousSize = superseded.size
+          const affectsPreview = suspended && entry.messages.length < MAX_PREVIEW_MESSAGES
           const admitted = admitTranscriptPage(transcript, entry)
           const page = olderTranscriptPage(
             admitted,
@@ -852,12 +819,15 @@ export function useMobileTranscript(
               type: 'prepend' as const,
               messages: excludeSupersededMessages(page.messages, superseded),
               boundary: page.boundary,
+              restoredHistory: suspended?.rows.length
+                ? superseded.size
+                  ? withdrawHistory(suspended.rows, superseded)
+                  : suspended.rows
+                : undefined,
               superseded,
             }
             const prependHistory = (rows: ChatMessage[]) => {
-              if (suspended?.rows.length) rows = suspended.rows.concat(rows)
-              if (superseded.size && (suspended || superseded.size !== previousSize))
-                rows = withdrawHistory(rows, superseded)
+              if (superseded.size !== previousSize) rows = withdrawHistory(rows, superseded)
               return chatReducer(rows, prepend, entry.settledInputs)
             }
             entry.messages = prependHistory(entry.messages)
@@ -869,7 +839,12 @@ export function useMobileTranscript(
           entry.edges = page.edges
           entry.beforeCursor = transcript.beforeCursor ?? null
           entry.touchedAt = Date.now()
-          if (suspended) void entry.store?.write(entry.messages)
+          if (
+            pruning === 'advanced' ||
+            affectsPreview ||
+            (suspended && superseded.size !== previousSize)
+          )
+            void entry.store?.write(entry.messages, { pruned: pruning === 'advanced' })
         })
         .catch(cause => {
           if (!isCurrentPage()) return

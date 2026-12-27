@@ -1,7 +1,8 @@
 import { EmptyBTree, type default as BTree } from 'sorted-btree'
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
+import { runtimeAddressThreadId } from '@/domain/conversationActions'
 import { userMessageIndices } from '@/domain/editableGuidance'
-import type { transcriptEventIdentity } from '@/domain/mobileMessageFields'
+import { record, type transcriptEventIdentity } from '@/domain/mobileMessageFields'
 import type { MobileInputSettlement } from '@/domain/requestUserInput'
 import { TurnClients, type TranscriptEdges } from '@/domain/runtimeTranscript'
 import type { PendingClosedHistory } from '@/domain/runtimeTranscriptHydration'
@@ -10,6 +11,53 @@ import type { TranscriptPreview } from '@/services/transcriptPreview'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 
 let nextReceiptOwner = 0
+
+// Resolve rotating parent sessions by task, like the HTTP transcript endpoint.
+// A list item's old thread (including handle aliases) can already be reclaimed.
+// Keep the device, workspace, team and Issue scopes on both latest and older reads.
+export function parentReadAddress(
+  address: RuntimeTaskAddress,
+  entry: ConversationSnapshot
+): RuntimeTaskAddress {
+  const {
+    deviceId,
+    taskId,
+    runtime,
+    runtimeHandle,
+    workspacePath,
+    workspaceKind,
+    worktreeId,
+    projectSession,
+    issueExecution,
+  } = address
+  if (runtime != null && runtime !== 'codex') return address
+  const origin = record(runtimeHandle?.origin)
+  const assistant =
+    origin.type === 'stand_in_identity' ||
+    origin.type === 'stand_in_coordinator' ||
+    (origin.type === 'issue_dispatch' && origin.initiatedBy === 'stand_in')
+  const selected = runtimeAddressThreadId(address)
+  const rotated =
+    selected &&
+    entry.threadId &&
+    selected !== entry.threadId &&
+    (entry.openingReceipt || entry.edges?.historyPrunedThrough !== undefined)
+  if (!assistant && !rotated) return address
+  return {
+    deviceId,
+    taskId,
+    runtime,
+    workspacePath,
+    workspaceKind,
+    worktreeId,
+    projectSession,
+    issueExecution,
+    ...(!assistant && { threadId: entry.threadId }),
+    ...(runtimeHandle?.wegentTeam != null && {
+      runtimeHandle: { wegentTeam: runtimeHandle.wegentTeam },
+    }),
+  }
+}
 
 export function createSnapshot(address: RuntimeTaskAddress): ConversationSnapshot {
   return {
