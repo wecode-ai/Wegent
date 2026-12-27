@@ -42,7 +42,7 @@ fn accepts_a_single_direct_human_assignment() {
     let comments = vec![human_assign("1000000000000000003", "52")];
     let events = active_events(&comments);
     assert_eq!(events.len(), 1);
-    assert!(direct_human_assignment(&events[0], Some(52)));
+    assert!(direct_human_assignment(events[0].metadata, Some(52)));
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn rejects_a_non_human_target_type() {
         }),
     )];
     let events = active_events(&comments);
-    assert!(!direct_human_assignment(&events[0], Some(52)));
+    assert!(!direct_human_assignment(events[0].metadata, Some(52)));
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn rejects_a_default_trigger_or_a_workflow_step() {
         }),
     )];
     assert!(!direct_human_assignment(
-        &active_events(&defaulted)[0],
+        active_events(&defaulted)[0].metadata,
         Some(52)
     ));
 
@@ -93,7 +93,7 @@ fn rejects_a_default_trigger_or_a_workflow_step() {
         }),
     )];
     assert!(!direct_human_assignment(
-        &active_events(&stepped)[0],
+        active_events(&stepped)[0].metadata,
         Some(52)
     ));
 }
@@ -102,10 +102,13 @@ fn rejects_a_default_trigger_or_a_workflow_step() {
 fn rejects_a_mismatched_assignee() {
     let comments = vec![human_assign("1", "52")];
     assert!(!direct_human_assignment(
-        &active_events(&comments)[0],
+        active_events(&comments)[0].metadata,
         Some(53)
     ));
-    assert!(!direct_human_assignment(&active_events(&comments)[0], None));
+    assert!(!direct_human_assignment(
+        active_events(&comments)[0].metadata,
+        None
+    ));
 }
 
 #[test]

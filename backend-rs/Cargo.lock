@@ -6077,7 +6077,6 @@ dependencies = [
  "chrono",
  "regex",
  "serde_json",
- "sha1 0.10.7",
  "tokio",
  "tracing",
  "wegent-backend-config",
