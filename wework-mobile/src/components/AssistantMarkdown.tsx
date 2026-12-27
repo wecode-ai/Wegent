@@ -1,4 +1,5 @@
 import { useDiagramParts } from './useDiagramParts'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { MermaidDiagram } from './MermaidDiagram'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useMarkdownImages, useMarkdownSections, type MarkdownSection } from './useMarkdownImages'
@@ -15,6 +16,11 @@ import { Linking, Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import { useMobileFilePreview } from './files/FilePreviewContext'
 import {
+  createStreamingVisualizationSplitter,
+  type CodexInlineVisualization,
+} from '../../../packages/chat-core/src/codex-directives'
+import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
+import {
   classifyMarkdownLink,
   extractMarkdownLinks,
 } from '../../../packages/collaboration/src/markdown/assistantMarkdownLinks'
@@ -28,6 +34,7 @@ import type { RecordOutputCopy } from '@/telemetry/outputCopyContext'
 
 interface AssistantMarkdownProps {
   children: string
+  fileChanges?: TurnFileChangesSummary
   onOutputCopied?: RecordOutputCopy
   muted?: boolean
   streaming?: boolean
@@ -58,6 +65,7 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
 
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   children,
+  fileChanges,
   onOutputCopied,
   muted = false,
   streaming = false,
@@ -71,9 +79,14 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     children.length < 4_000 ? 48 : children.length < 32_000 ? 96 : 160
   )
   const hasDefinitions = useMemo(() => hasMarkdownReferenceDefinitions(content), [content])
+  const splitVisualizations = useMemo(createStreamingVisualizationSplitter, [])
   const chunks = useMemo(
-    () => (hasDefinitions ? [content] : splitStaticMarkdownChunks(content)),
-    [content, hasDefinitions]
+    () =>
+      splitVisualizations(content, streaming).flatMap<string | CodexInlineVisualization>(part => {
+        if (part.kind === 'visualization') return [part]
+        return hasDefinitions ? [part.content] : splitStaticMarkdownChunks(part.content)
+      }),
+    [content, hasDefinitions, streaming, splitVisualizations]
   )
   const sections = useMarkdownSections(chunks, streaming, hasDefinitions)
   const copyMessage = useCallback(() => {
@@ -249,19 +262,64 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
 
   return (
     <>
-      {sections.map((section, index) => (
-        <MarkdownChunk
-          key={index}
-          {...section}
-          markdownStyle={markdownStyle}
-          streaming={streaming && index === sections.length - 1}
-          trailingMargin={index < sections.length - 1}
-          onCopyMessage={copyMessage}
-          onCodeCopied={onOutputCopied && copyCode}
-        />
-      ))}
+      {sections.map((section, index) =>
+        'file' in section ? (
+          <VisualizationLink key={index} part={section} fileChanges={fileChanges} />
+        ) : (
+          <MarkdownChunk
+            key={index}
+            {...section}
+            markdownStyle={markdownStyle}
+            streaming={streaming && index === sections.length - 1}
+            trailingMargin={index < sections.length - 1}
+            onCopyMessage={copyMessage}
+            onCodeCopied={onOutputCopied && copyCode}
+          />
+        )
+      )}
       {imageFileLinks.length ? <ImageFileLinks links={imageFileLinks} /> : null}
     </>
+  )
+})
+
+const VisualizationLink = memo(function VisualizationLink({
+  part,
+  fileChanges,
+}: {
+  part: CodexInlineVisualization
+  fileChanges?: TurnFileChangesSummary
+}) {
+  const preview = useMobileFilePreview()
+  const { colors } = useTheme()
+  const title = part.title ?? part.file.split(/[\\/]/).at(-1)
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`打开交互预览，${title}`}
+      testID="markdown-visualization-open"
+      onPress={() => {
+        if (preview) preview.openVisualization(part, fileChanges)
+        else showErrorAlert('当前页面没有可用的文件工作空间。', { title: '无法打开交互预览' })
+      }}
+      style={({ pressed }) => [
+        styles.visualization,
+        {
+          borderColor: colors.outlineVariant,
+          backgroundColor: pressed ? colors.elevation.level2 : colors.elevation.level1,
+        },
+      ]}
+    >
+      <Ionicons name="browsers-outline" size={22} color={colors.onSurface} />
+      <View style={styles.visualizationTitle}>
+        <Text variant="titleSmall" numberOfLines={2}>
+          {title}
+        </Text>
+        <Text variant="bodySmall" style={{ color: colors.onSurfaceVariant }}>
+          {part.mode === 'wide' ? '宽屏交互预览' : '交互预览'}
+        </Text>
+      </View>
+      <Ionicons name="expand-outline" size={18} color={colors.onSurfaceVariant} />
+    </Pressable>
   )
 })
 
@@ -399,6 +457,17 @@ function ImageFileLinks({ links }: { links: { href: string; title: string }[] })
 
 const styles = StyleSheet.create({
   container: { width: '100%' },
+  visualization: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    minHeight: 48,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    marginVertical: 8,
+  },
+  visualizationTitle: { flex: 1, gap: 2 },
   imageLinks: { gap: 8, marginBottom: 12 },
   imageLink: { borderRadius: 10, padding: 12 },
 })

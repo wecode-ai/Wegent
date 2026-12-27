@@ -86,6 +86,7 @@ vi.mock('expo-sharing', () => ({
 }))
 vi.mock('./FileDirectoryBrowser', () => ({ FileDirectoryBrowser: 'FileDirectoryBrowser' }))
 vi.mock('./MobileDocumentPreview', () => ({ MobileDocumentPreview: 'MobileDocumentPreview' }))
+vi.mock('react-native-webview', () => ({ WebView: 'WebView' }))
 
 const target = { deviceId: 'device-a', path: '/repo', taskId: 'task-a' }
 const request: Extract<MobileFileRequest, { kind: 'workspace' }> = {
@@ -152,6 +153,61 @@ describe('FileBrowserModal', () => {
   })
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
+  })
+
+  it('retries a failed visualization in isolation and runs only complete HTML in a sandbox', async () => {
+    const path = '/repo/outputs/原型.html'
+    const title = '预览"><script>unexpected()</script>'
+    const fragment = '<button onclick="this.textContent=1">示例</button>'
+    const bytes = Buffer.from(fragment)
+    const split = bytes.indexOf('示') + 1
+    const readWorkspaceFileChunk = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Device offline'))
+      .mockImplementation(async (_device, _file, offset) => ({
+        offset,
+        size: bytes.length,
+        eof: offset === split,
+        contentBase64: bytes.subarray(offset, offset ? undefined : split).toString('base64'),
+      }))
+    await render({
+      api: { readWorkspaceFileChunk } as unknown as RuntimeApi,
+      location: { kind: 'visualization', target, path, file: path, title, mode: 'wide' },
+    })
+    expect(element('visualization-preview')).toBeUndefined()
+    expect(element('visualization-error')).toBeDefined()
+    await act(async () => element('visualization-error-retry').props.onPress())
+    const view = element('visualization-preview').props
+    expect(readWorkspaceFileChunk).toHaveBeenLastCalledWith(
+      target.deviceId,
+      path,
+      split,
+      target.path,
+      target.taskId,
+      expect.anything()
+    )
+    expect(view.source.html).toContain('示例')
+    expect(view.source.html).toContain('width=1024')
+    expect(view.source.html).toContain('sandbox="allow-scripts"')
+    expect(view.source.html).toContain("default-src 'none'")
+    expect(view.source.html).not.toContain(title)
+    expect(view.source.html).not.toContain(path)
+    expect(view.onMessage).toBeUndefined()
+    expect(view.allowFileAccess).toBe(false)
+    expect(view.domStorageEnabled).toBe(false)
+    for (const url of [
+      'https://example.test',
+      'file:///etc/hosts',
+      'wework://settings',
+      'javascript:alert(1)',
+    ])
+      expect(view.onShouldStartLoadWithRequest({ url })).toBe(false)
+    expect(view.onShouldStartLoadWithRequest({ url: 'about:srcdoc' })).toBe(true)
+    await act(() => view.onLoad())
+    expect(element('visualization-loading')).toBeUndefined()
+    await act(() => view.onRenderProcessGone())
+    expect(element('visualization-error')).toBeDefined()
+    expect(props.onLoaded).not.toHaveBeenCalled()
   })
 
   it('aborts old loads and prevents stale file results from replacing a newer file', async () => {
