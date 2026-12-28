@@ -169,15 +169,28 @@ export async function requestPluginExecutor(control, method, params = {}, option
   return { status: response.status, payload: await response.json() }
 }
 
+const pickerMenu = testId('composer-plugin-picker')
+const pickerButton = testId('composer-plugin-picker-button')
+
 export async function openComposerPluginPicker(control) {
-  const button = testId('composer-plugin-picker-button')
-  await control.command('waitFor', button, { visible: true, enabled: true, stableMs: 250 })
-  const expanded = await control.command('getAttribute', button, {
+  if (Number(await control.command('getElementCount', pickerMenu, { visible: true }))) return
+  await control.command('waitFor', pickerButton, { visible: true, enabled: true, stableMs: 250 })
+  const expanded = await control.command('getAttribute', pickerButton, {
     value: 'aria-expanded',
     visible: true,
   })
-  if (expanded !== 'true') await control.command('click', button, { visible: true })
-  await control.command('waitFor', testId('composer-plugin-picker'), { visible: true })
+  if (expanded !== 'true')
+    await control.command('clickWhenEnabled', pickerButton, { visible: true })
+  await control.command('waitFor', pickerMenu, { visible: true })
+}
+
+export async function closeComposerPluginPicker(control) {
+  if (!Number(await control.command('getElementCount', pickerMenu, { visible: true }))) return
+  // Deliver Escape inside the active combobox, not a retained task's trigger.
+  await control.command('press', pickerMenu + ' ' + testId('composer-plugin-picker-search'), {
+    key: 'Escape',
+  })
+  await control.command('waitFor', pickerMenu, { visible: false })
 }
 
 export async function assertSharedPluginInventory(control, slug, accept, timeoutMs = 10_000) {
@@ -245,8 +258,7 @@ export async function assertComposerPluginPicker(control, slug, present, timeout
   }
   if (!open) await openComposerPluginPicker(control)
   await assertComposerPluginPickerEntry(control, slug, present, timeoutMs)
-  if (!open)
-    await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
+  if (!open) await closeComposerPluginPicker(control)
   if (switchFromPlugins) {
     await control.command('click', testId('plugins-button'), { visible: true })
     await control.command('waitFor', testId('plugins-workspace'), { visible: true, timeoutMs })
@@ -280,7 +292,7 @@ export async function assertSurfaces(control, fixture, present, timeoutMs = 10_0
   await control.command('click', testId('new-chat-button'))
   await openComposerPluginPicker(control)
   await assertComposerPluginPickerEntry(control, fixture.slug, present, timeoutMs)
-  await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
+  await closeComposerPluginPicker(control)
 }
 
 export async function installFixture(cloud, control, slug, deviceId, timeoutMs, providedRelease) {
@@ -309,6 +321,6 @@ export async function installFixture(cloud, control, slug, deviceId, timeoutMs, 
   await control.command('click', testId('new-chat-button'))
   await openComposerPluginPicker(control)
   await assertComposerPluginPickerEntry(control, slug, true, timeoutMs)
-  await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
+  await closeComposerPluginPicker(control)
   return fixture
 }

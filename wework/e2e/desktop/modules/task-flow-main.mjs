@@ -1,3 +1,5 @@
+import { waitForValue } from './wait.mjs'
+import { RIGHT_TAB_BAR } from './workspace-tab-selectors.mjs'
 import {
   openProjectConversation,
   submitProjectConversation,
@@ -758,7 +760,10 @@ async function verifyProjectAiSettings({
     DEFAULT_STEP_TIMEOUT_MS,
     'The new project conversation did not focus the composer before opening quick phrases'
   )
-  await control.command('click', '[data-testid="quick-phrase-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="quick-phrase-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', '[data-testid="quick-phrase-menu"]', {
     text: PROJECT_QUICK_PHRASE_TITLE,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -4316,8 +4321,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       await captureVerificationScreenshot(control, 'file-panel-anchor-01-before-open.png')
 
       await control.command('click', filePanelLinkSelector)
-      const linkedFileWorkspaceSelector = '[data-workspace-tab-content][aria-hidden="false"]'
-      const activeLinkedFileTabSelector = `${linkedFileWorkspaceSelector} [data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]`
+      const activeLinkedFileTabSelector = `${RIGHT_TAB_BAR} [data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]`
       await control.command('waitFor', activeLinkedFileTabSelector, {
         text: FILE_PANEL_LINK_NAME,
         visible: true,
@@ -4329,8 +4333,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         visible: true,
       })
       assert.ok(linkedFileTabId, 'The linked file did not activate its workspace tab')
-      const linkedFileTabSelector = `${linkedFileWorkspaceSelector} [data-testid=${JSON.stringify(linkedFileTabId)}]`
-      const linkedFileTabCloseSelector = `${linkedFileWorkspaceSelector} [data-testid=${JSON.stringify(`${linkedFileTabId}-close-button`)}]`
+      const linkedFileTabSelector = `${RIGHT_TAB_BAR} [data-testid=${JSON.stringify(linkedFileTabId)}]`
+      const linkedFileTabCloseSelector = `${RIGHT_TAB_BAR} [data-testid=${JSON.stringify(`${linkedFileTabId}-close-button`)}]`
       assert.equal(
         await control.command('getText', '[data-testid="workspace-file-path"]'),
         join(workspacePath, FILE_PANEL_LINK_NAME).replaceAll('\\', '/'),
@@ -4391,12 +4395,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         )}`
       )
       await control.command('click', linkedFileTabCloseSelector)
-      await waitForSnapshot(
-        control,
-        snapshot => !snapshot.testIds.includes(linkedFileTabId),
+      await waitForValue(
+        () => control.command('getElementCount', linkedFileTabSelector),
+        count => Number(count) === 0,
         'The file panel remained open after the anchor regression check',
-        DEFAULT_STEP_TIMEOUT_MS,
-        linkedFileWorkspaceSelector
+        DEFAULT_STEP_TIMEOUT_MS
       )
       await control.command('finishAnimations', 'body')
       const filePanelScrollerAfterClose = await waitForElementWidth(

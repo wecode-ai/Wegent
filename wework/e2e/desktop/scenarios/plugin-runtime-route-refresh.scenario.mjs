@@ -14,6 +14,7 @@ import {
   inventory,
   materializedPlugin,
   openComposerPluginPicker,
+  closeComposerPluginPicker,
   openPlugin,
   testId,
   until,
@@ -254,7 +255,7 @@ export async function createDesktopScenario({
       state.sharedInventory.installedPlugins.filter(plugin => plugin.pluginKey === slug).length,
       1
     )
-    await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
+    await closeComposerPluginPicker(control)
     await openPlugin(control, fixture)
     await assertSurfaces(control, fixture, true)
     evidence.push({

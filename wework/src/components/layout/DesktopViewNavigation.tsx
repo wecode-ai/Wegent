@@ -9,6 +9,7 @@ import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import {
   primaryWorkspaceTab,
+  workspaceTabForId,
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
@@ -26,7 +27,7 @@ interface Props {
   assistantBadge?: ReactNode
 }
 
-function PendingViewTab({ selected }: { selected: boolean }) {
+function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string }) {
   const { t } = useTranslation('common')
   const interactions = usePendingSummary()
   const count = interactions?.count ?? 0
@@ -41,7 +42,7 @@ function PendingViewTab({ selected }: { selected: boolean }) {
       type="button"
       data-testid={`workspace-tab-select-${INTERACTIONS_TAB_ID}`}
       data-tab-kind="auxiliary"
-      data-workspace-tab-menu={INTERACTIONS_TAB_ID}
+      data-workspace-tab-menu={tabId}
       data-pending-question-count={interactions?.questionCount}
       data-project-pending-count={projects ? (interactions?.projectCount ?? undefined) : 0}
       data-project-count-state={
@@ -162,7 +163,10 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
               ) : null}
             </TabsTab>
           ))}
-          <PendingViewTab selected={view === 'pending'} />
+          <PendingViewTab
+            selected={view === 'pending'}
+            tabId={workspaceTabForId(workspace.tabs, INTERACTIONS_TAB_ID)?.id}
+          />
         </TabsList>
       </TabsRoot>
       {view !== 'pending' && <PendingPreview />}

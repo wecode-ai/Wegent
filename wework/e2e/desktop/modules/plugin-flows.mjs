@@ -1675,10 +1675,7 @@ async function verifyMarketplacePluginLifecycle({
 
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, ACTIVE_COMPOSER_SELECTOR)
-  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  await control.command('waitFor', '[data-testid="composer-plugin-picker"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await openComposerPluginPicker(control)
   const composerAfterUninstall = JSON.parse(await control.command('snapshot', 'body'))
   const inventoryAfterUninstall = JSON.parse(
     await control.command('getComposerPluginInventoryDiagnostics', 'body')

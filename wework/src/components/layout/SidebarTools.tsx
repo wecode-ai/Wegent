@@ -1,5 +1,5 @@
 import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Ellipsis } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
@@ -89,6 +89,7 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
     t,
   } = model
   const tabs = useOptionalWorkspaceTabs()
+  const [dialog, setDialog] = useState<ReactNode>(null)
   const [open, setOpen] = useState(false)
   const theme = useCollaborationPortalTheme()
   const label = t('workbench.more_tools')
@@ -113,6 +114,11 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
               devices={devices}
               cloudWorkStatus={cloudWorkStatus}
               selected={activeItem === (item.activeItem ?? item.id)}
+              onOpenDialog={render => {
+                // A dialog must outlive the menu that transfers focus to it.
+                setOpen(false)
+                setDialog(render(() => setDialog(null)))
+              }}
               onNavigate={path => go(path, title)}
               onOpenSettings={settingsPage =>
                 onOpenSettings({
@@ -155,7 +161,13 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
       })}
     </nav>
   )
-  if (!compact) return menu
+  if (!compact)
+    return (
+      <>
+        {menu}
+        {dialog}
+      </>
+    )
   return (
     <>
       {shortcut && <ToolShortcut item={shortcut} model={model} />}
@@ -188,6 +200,7 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
           </PopoverContent>
         </Popover>
       )}
+      {dialog}
     </>
   )
 }

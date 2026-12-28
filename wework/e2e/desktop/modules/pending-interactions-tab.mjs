@@ -81,12 +81,26 @@ export async function verifyPendingInteractionsTab(
     0,
     'The default pending-interactions tab must remain fixed'
   )
-  if (!openFromMenu) return
+  if (openFromMenu) await openInteractionInbox(control)
+}
+
+// Archive checks keep browsing after the last item. The sidebar queue instead
+// returns to the originating conversation when the last item is handled.
+export async function openInteractionInbox(control, { showPending = false } = {}) {
   await control.command('click', '[data-testid="workspace-tab-add"]')
   await control.command('waitFor', '[data-testid="workspace-tab-add-pending-interactions"]', {
     text: '待你处理',
   })
   await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+  await control.command('waitFor', TAB + '[aria-selected="true"]', { visible: true })
+  if (showPending) {
+    // The last section can be retained or reset by a deep link. Choose by label.
+    await control.command(
+      'clickElementWithText',
+      '[data-workspace-tab-content][aria-hidden="false"] :is([data-testid="interactions-current"], [data-testid="interactions-history"])',
+      { text: '待处理', visible: true }
+    )
+  }
   assert.equal(await control.command('getAttribute', TAB, { value: 'aria-selected' }), 'true')
   assert.equal(Number(await control.command('getElementCount', TAB)), 1)
   assert.equal(

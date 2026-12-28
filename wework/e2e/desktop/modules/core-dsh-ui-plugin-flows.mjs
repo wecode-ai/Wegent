@@ -1,4 +1,4 @@
-import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
+import { openSidebarTools, withSidebarTools } from './sidebar-tools.mjs'
 import { waitForSnapshot as waitForProcessExplorer } from './process-explorer-observation.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
@@ -795,16 +795,41 @@ async function assertDemoPluginAbsent(control) {
   await control.command('navigate', 'body', { value: '/' })
 }
 
-async function assertFeatureAbsent(control, plugin) {
-  if (plugin.navigation) {
-    assert.equal(
-      Number(
-        await control.command('getElementCount', `[data-testid="${plugin.navigation.testId}"]`)
-      ),
-      0,
-      `${plugin.name} sidebar navigation was visible before the plugin was installed`
+async function checkSidebarEntry(control, plugin, installed) {
+  const { navigation } = plugin
+  if (!navigation) return
+  const options = { visible: true, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+  // The empty profile also lacks the app that supplies the sidebar.
+  const slots = await readSlots(control)
+  if (slots['wework.app']?.includes('wework')) {
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command(
+      'waitFor',
+      '[data-workspace-tab-content][aria-hidden="false"] [data-testid="new-chat-button"]',
+      options
     )
   }
+  const selector = `[data-testid="${navigation.testId}"]`
+  const check = async () => {
+    if (installed) return control.command('waitFor', selector, options)
+    assert.equal(
+      Number(await control.command('getElementCount', selector)),
+      0,
+      `${plugin.name} sidebar navigation was visible without the plugin`
+    )
+  }
+  if (navigation.overflow) {
+    const hasOverflow = UI_PLUGINS.some(
+      entry => entry.navigation?.overflow &&
+        slots['wework.sidebar.navigation']?.includes(entry.navigation.id)
+    )
+    return withSidebarTools(control, check, hasOverflow)
+  }
+  await check()
+}
+
+async function assertFeatureAbsent(control, plugin) {
+  await checkSidebarEntry(control, plugin, false)
   if (!plugin.route || !plugin.testId) return
   await control.command('navigate', 'body', { value: plugin.route })
   assert.equal(
@@ -815,15 +840,7 @@ async function assertFeatureAbsent(control, plugin) {
 }
 
 async function assertInstalledFeatureVisible(control, plugin) {
-  if (plugin.navigation) {
-    await control.command('navigate', 'body', { value: '/' })
-    if (plugin.navigation.overflow) await openSidebarTools(control)
-    await control.command('waitFor', `[data-testid="${plugin.navigation.testId}"]`, {
-      visible: true,
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    if (plugin.navigation.overflow) await closeSidebarTools(control)
-  }
+  await checkSidebarEntry(control, plugin, true)
   if (!plugin.route || !plugin.testId) return
   await control.command('navigate', 'body', { value: plugin.route })
   await control.command('waitFor', `[data-testid="${plugin.testId}"]`, {
