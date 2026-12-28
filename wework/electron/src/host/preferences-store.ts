@@ -96,6 +96,10 @@ export class PreferencesStore {
         windowLabel
       )
       return fixedWorkspaceTabs && { fixedWorkspaceTabs }
+    }).catch(error => {
+      // The saved tabs still name this window, so a runtime restart reopens it.
+      this.closedWindows.delete(windowLabel)
+      throw error
     })
   }
 

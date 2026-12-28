@@ -64,6 +64,20 @@ describe('PreferencesStore', () => {
       board,
     ])
   })
+  test('keeps tabs assigned to a window whose return could not be saved', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const task = { id: 'fixed-task', kind: 'task', windowLabel: 'workspace-a' }
+    await store.update({ fixedWorkspaceTabs: [task] })
+    vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error('Full'), { code: 'ENOSPC' }))
+    await expect(store.returnWindowTabs('workspace-a')).rejects.toThrow('Full')
+
+    // The window reopens from the unchanged tabs, and another tab is pinned in it.
+    const board = { id: 'fixed-board', kind: 'board', windowLabel: 'workspace-a' }
+    await store.update({ fixedWorkspaceTabs: [task, board] })
+    expect((await store.read()).fixedWorkspaceTabs).toEqual([task, board])
+  })
   test('finishes returning the tabs of a closed window before shutdown', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
     roots.push(root)
