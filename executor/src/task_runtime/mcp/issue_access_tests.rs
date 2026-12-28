@@ -571,15 +571,16 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
 
 #[tokio::test]
 async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
-    exercise_cloud_unlink(false).await;
+    exercise_cloud_unlink(false, false).await;
 }
 
 #[tokio::test]
 async fn cloud_unlink_retries_only_the_interrupted_local_restoration() {
-    exercise_cloud_unlink(true).await;
+    exercise_cloud_unlink(true, false).await;
+    exercise_cloud_unlink(true, true).await;
 }
 
-async fn exercise_cloud_unlink(interrupt: bool) {
+async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
     use axum::{
         http::StatusCode,
         routing::{get, post},
@@ -595,6 +596,10 @@ async fn exercise_cloud_unlink(interrupt: bool) {
     let release = receipt.clone();
     let saved = json!({"id":"link-1","cloud_project_id":"42","loop_item_id":"DEV-8"});
     let read = linked.clone();
+    let changed = Arc::new(AtomicBool::new(false));
+    let replacement = changed.clone();
+    let latest = json!({"id":"link-2","cloud_project_id":"43","loop_item_id":"DEV-10"});
+    let visible = latest.clone();
     let write = linked.clone();
     let row = saved.clone();
     let app = Router::new()
@@ -603,6 +608,9 @@ async fn exercise_cloud_unlink(interrupt: bool) {
             get(move || {
                 let mut row = row.clone();
                 let found = read.load(Ordering::SeqCst);
+                if replacement.load(Ordering::SeqCst) {
+                    row = visible.clone();
+                }
                 async move {
                     if !found {
                         return (
@@ -610,9 +618,16 @@ async fn exercise_cloud_unlink(interrupt: bool) {
                             Json(json!({"detail":"Cloud context not found"})),
                         );
                     }
-                    row["loop_item"] = json!({"id":"DEV-8","title":"Stored Issue"});
+                    row["loop_item"] = json!({"id":row["loop_item_id"],"title":"Stored Issue"});
                     (StatusCode::OK, Json(row))
                 }
+            }),
+        )
+        .route(
+            "/api/v1/runtime-tasks/cloud-selection",
+            get(move || {
+                let latest = latest.clone();
+                async move { Json(json!({"current":replaced.then_some(latest)})) }
             }),
         )
         .route(
@@ -755,15 +770,31 @@ async fn exercise_cloud_unlink(interrupt: bool) {
             false
         );
         db.execute_batch("DROP TRIGGER interrupt_restore").unwrap();
+        // An independent desktop writer can select another cloud Issue before retry.
+        changed.store(replaced, Ordering::SeqCst);
         assert_eq!(
             result_value(invoke(task_link::UNLINK, cloud).await)["state"],
             "unlinked"
         );
+        let recovered = events.try_recv().unwrap();
+        if replaced {
+            assert_eq!(recovered["payload"]["selectedProject"]["projectId"], "43");
+            assert!(matches!(
+                runtime.find_user_task_binding("mac", task_id),
+                Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
+            ));
+            linked.store(true, Ordering::SeqCst);
+            assert_eq!(
+                result_value(invoke("get_current_context", json!({})).await)["item_id"],
+                "DEV-10"
+            );
+            server.abort();
+            return;
+        }
         assert_eq!(
             result_value(invoke("get_current_context", json!({})).await)["item_id"],
             local["id"]
         );
-        let recovered = events.try_recv().unwrap();
         assert_eq!(
             recovered["payload"]["selectedProject"]["projectId"],
             project.id

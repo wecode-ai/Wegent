@@ -580,7 +580,9 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         assert_eq!(links[0], target);
         assert_ne!(links[0], links[1]);
     }
-    use wegent_project_coordination::loop_tasks::task_binding::unlink_on;
+    use wegent_project_coordination::loop_tasks::task_binding::{
+        selection_after_unlink, unlink_on,
+    };
     // A newer retained link loses its project grant. Neither reads nor the
     // writer's unlink receipt should install it as the task context.
     writer.mysql.execute(
@@ -627,6 +629,11 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         .unwrap()
         .unwrap();
     assert_eq!(current.loop_item_id.as_deref(), Some("EXT-2"));
+    let recovery = selection_after_unlink(&mysql, 7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovery["loop_item_id"], "EXT-2");
     mysql
         .with_transaction(async |tx| {
             let stale =
@@ -644,6 +651,13 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         })
         .await
         .unwrap();
+
+    assert!(
+        selection_after_unlink(&mysql, 7, "device", "session")
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Even when no link is visible, the next selection must outrank a revoked link.
     let conditional = serde_json::from_value(json!({

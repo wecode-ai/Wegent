@@ -70,6 +70,21 @@ async fn bind_project_task(
     Ok(Response::owned_bytes(StatusCode::CREATED, bytes).content_type("application/json"))
 }
 
+#[brz_http_server::get("/api/v1/runtime-tasks/cloud-selection")]
+async fn cloud_selection(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[auth] account: RuntimeAccount,
+    device_id: &str,
+    task_id: &str,
+) -> Result<Value, FastApiError> {
+    let current = wegent_project_coordination::loop_tasks::task_binding::selection_after_unlink(
+        mysql, account.id, device_id, task_id,
+    )
+    .await
+    .map_err(internal)?;
+    Ok(json!({"current":current}))
+}
+
 #[brz_http_server::delete("/api/v1/runtime-tasks/cloud-context")]
 async fn unbind_cloud_context(
     #[inject(mysql)] mysql: &MysqlService,
@@ -181,6 +196,7 @@ fn binding_context_routes_registered() {
     for (path, method) in [
         ("/api/v1/cloud-projects/:project_id/tasks", 32),
         ("/api/v1/runtime-tasks/cloud-context", 1),
+        ("/api/v1/runtime-tasks/cloud-selection", 2),
         ("/api/v1/loop-items/:item_id/tasks", 1),
     ] {
         assert!(

@@ -126,6 +126,52 @@ pub async fn reserve_on(
     Ok(None)
 }
 
+const NEWEST: &str = "ORDER BY sort_order DESC, linked_at DESC, id DESC LIMIT 1";
+
+fn selection_owner(ids: &str) -> String {
+    format!(
+        "resource_type='execution' AND task_user_id=? AND task_id=? AND device_id IN ({ids}) AND {LIVE} AND {LINKED}"
+    )
+}
+
+/// Recheck only the visible selection on the primary after interrupted restoration.
+pub async fn selection_after_unlink(
+    mysql: &brz_mysql::MysqlService,
+    user: i32,
+    device: &str,
+    task: &str,
+) -> MysqlResult<Option<Value>> {
+    mysql
+        .with_transaction(async |tx| {
+            let aliases = owned_device_aliases_on(tx, user, device).await?;
+            let owner = selection_owner(&binding_device_literals(aliases));
+            selection_on(tx, user, task, &owner, false).await
+        })
+        .await
+}
+
+async fn selection_on(
+    tx: &mut impl MysqlTransaction,
+    user: i32,
+    task: &str,
+    owner: &str,
+    lock: bool,
+) -> MysqlResult<Option<Value>> {
+    let access = project_access(user);
+    let lock = if lock { " FOR UPDATE" } else { "" };
+    let row: Option<MysqlRow> = tx.fetch_optional(format!(
+            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} AND {access} {NEWEST}{lock}"
+        ), (user,task)).await?;
+    row.map(|row| -> MysqlResult<Value> {
+        Ok(serde_json::json!({
+            "id": row.get_required::<String>("id")?,
+            "cloud_project_id": row.get::<String>("cloud_project_id")?,
+            "loop_item_id": row.get::<String>("loop_item_id")?,
+        }))
+    })
+    .transpose()
+}
+
 /// The next selection is read under the same writer lock as the deletion.
 pub struct UnlinkReceipt {
     pub next: Option<Value>,
@@ -152,15 +198,12 @@ pub async fn unlink_on(
     if let Some(id) = binding {
         scope.push_str(&format!(" AND id={}", q(id)));
     }
-    let owner = format!(
-        "resource_type='execution' AND task_user_id=? AND task_id=? AND device_id IN ({ids}) AND {LIVE} AND {LINKED}"
-    );
-    let newest = "ORDER BY sort_order DESC, linked_at DESC, id DESC LIMIT 1";
-    let access = project_access(user);
+    let owner = selection_owner(&ids);
     if item.is_none() {
+        let access = project_access(user);
         let selected: Option<String> = tx
             .fetch_optional(
-                format!("SELECT id FROM loop_items WHERE {owner} AND {access} {newest} FOR UPDATE"),
+                format!("SELECT id FROM loop_items WHERE {owner} AND {access} {NEWEST} FOR UPDATE"),
                 (user, task),
             )
             .await?;
@@ -173,23 +216,13 @@ pub async fn unlink_on(
         scope = format!(" AND id={}", q(&id));
     }
     let updated = tx.execute(format!(
-        "UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE {owner}{scope} {newest}"
+        "UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE {owner}{scope} {NEWEST}"
     ), (user,task)).await?;
     if binding.is_some() && updated.rows_affected != 1 {
         return Ok(None);
     }
     let next = if return_selection {
-        let row: Option<MysqlRow> = tx.fetch_optional(format!(
-            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} AND {access} {newest} FOR UPDATE"
-        ), (user,task)).await?;
-        row.map(|row| -> MysqlResult<Value> {
-            Ok(serde_json::json!({
-                "id": row.get_required::<String>("id")?,
-                "cloud_project_id": row.get::<String>("cloud_project_id")?,
-                "loop_item_id": row.get::<String>("loop_item_id")?,
-            }))
-        })
-        .transpose()?
+        selection_on(tx, user, task, &owner, true).await?
     } else {
         None
     };
@@ -518,6 +551,47 @@ pub async fn refresh(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn recovery_checks_device_and_selection_on_the_writer() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let empty = |_: &str| (vec![("id", Cell::I32(0))], vec![]);
+        let writer = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.contains("FROM kinds") {
+                return (vec![("id", Cell::I32(0))], vec![]);
+            }
+            let row = vec![
+                ("id", Cell::Text("selection".into())),
+                ("cloud_project_id", Cell::Text("43".into())),
+                ("loop_item_id", Cell::Text("DEV-10".into())),
+            ];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let replica = MysqlRows::start_results(empty).await;
+        let mysql = brz_mysql::MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &replica.url,
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            selection_after_unlink(&mysql, 19, "device", "task")
+                .await
+                .unwrap()
+                .unwrap()["loop_item_id"],
+            "DEV-10"
+        );
+        assert!(replica.queries().is_empty());
+        let queries = writer.requests();
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|q| q.sql.starts_with("SELECT"))
+                .count(),
+            2
+        );
+    }
 
     #[tokio::test]
     async fn binding_readback_uses_writer_even_when_replica_is_empty() {

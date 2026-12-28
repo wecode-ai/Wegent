@@ -32,6 +32,7 @@ import {
   sameProjectSpace,
   projectTaskBindingEffect,
   needsLocalRestoration,
+  isRestoringLocalIssue,
   retryLocalRestoration,
   subscribeProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskContextChanged,
@@ -247,6 +248,7 @@ export function createWorkbenchCloudProjectContextSource(
     const scope = contextIdentity(address)
     const revision = ++lookupRevision
     const valid = () => current(scope) && revision === lookupRevision && input.active
+    if (address && isRestoringLocalIssue(address)) return clearBound()
     if (!address || !input.active || input.runtimeTaskCreationPending) return
     if (needsLocalRestoration(address)) {
       const message = input.t('workbench.cloud_project_restore_failed')
@@ -946,13 +948,16 @@ export function createWorkbenchCloudProjectContextSource(
           })
         )
         releases.push(
-          subscribeProjectSpaceTaskContextChanged(({ task: address }) => {
-            if (matches(address)) {
-              void resolve()
+          subscribeProjectSpaceTaskContextChanged(
+            ({ task: address }) => {
+              if (matches(address)) void resolve()
+            },
+            address => {
+              if (!matches(address)) return
+              lookupRevision++
+              clearBound()
             }
-          })
-        )
-        releases.push(
+          ),
           subscribeProjectSpaceTaskBindingChanged(change => {
             if (
               change === publication ||

@@ -256,8 +256,27 @@ impl Cloud {
                 encode_segment(item)
             ))
             .json(&body);
-        // The deletion receipt comes from the writer. A subsequent GET can
-        // still see the deleted row on a lagging read replica.
+        self.selection_receipt(request).await
+    }
+
+    async fn selection_after_unlink(
+        &self,
+        address: &RuntimeTaskAddress,
+    ) -> Result<Option<Binding>, String> {
+        let request = self
+            .client
+            .get(format!("{}/runtime-tasks/cloud-selection", self.base))
+            .query(&[
+                ("device_id", &address.device_id),
+                ("task_id", &address.task_id),
+            ]);
+        self.selection_receipt(request).await
+    }
+
+    async fn selection_receipt(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<Option<Binding>, String> {
         let mut receipt = backend_json(self.send(request).await?).await?;
         let next = receipt
             .get_mut("current")
@@ -411,16 +430,20 @@ async fn change_inner(
             .map_err(|_| "Task binding unavailable")?
             .pending_restore
             .is_some();
-    let cloud = if local || restoring {
+    let cloud = if local {
         None
     } else {
         Some(Cloud::new(context).await?)
     };
     let previous_local = task.local(runtime)?;
     let current = if let Some(client) = &cloud {
-        match updated_binding(context)? {
-            Change::Linked(row) if name == UNLINK && !row.local => Some(row),
-            _ => client.current(&task.address).await?.map(|row| row.binding),
+        if restoring {
+            client.selection_after_unlink(&task.address).await?
+        } else {
+            match updated_binding(context)? {
+                Change::Linked(row) if unlink && !row.local => Some(row),
+                _ => client.current(&task.address).await?.map(|row| row.binding),
+            }
         }
     } else {
         previous_local.clone()
@@ -429,8 +452,8 @@ async fn change_inner(
         .as_ref()
         .is_some_and(|b| b.cloud_project_id == project && b.loop_item_id.as_deref() == Some(item));
     let next = if restoring {
-        // The writer already confirmed that no cloud selection survives.
-        None
+        // The original delete committed. Respect any newer selection without replaying it.
+        current
     } else if unlink {
         if let Some(client) = &cloud {
             client

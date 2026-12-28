@@ -133,9 +133,10 @@ test('a committed unlink clears the composer and only retries local restoration'
   const local = { projectStore: 'local', projectId: 'local' } as const
   let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
+  const restoration = Promise.withResolvers<string>()
   const resumeLocalIssue = vi
     .fn()
-    .mockRejectedValueOnce(new Error('busy'))
+    .mockReturnValueOnce(restoration.promise)
     .mockResolvedValue('local')
   const context = (ref: typeof cloud | typeof local) => ({
     project: { id: ref.projectId, project_store: ref.projectStore, name: 'Project' },
@@ -189,6 +190,14 @@ test('a committed unlink clears the composer and only retries local restoration'
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('C'))
     expect(source.prepareSubmission('after').origin?.loopItemId).toBe('C')
     source.removeCloudProjectContext()
+    await waitFor(() => expect(resumeLocalIssue).toHaveBeenCalledOnce())
+    expect(source.prepareSubmission('while restoring').origin).toBeUndefined()
+    expect(source.getSnapshot().boundCloudItem).toBeNull()
+    release()
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
+    expect(source.prepareSubmission('after returning').origin).toBeUndefined()
+    restoration.reject(new Error('busy'))
     await waitFor(() =>
       expect(source.getSnapshot().contextAvailabilityError).toBe(
         'workbench.cloud_project_restore_failed'

@@ -172,6 +172,72 @@ describe('createHttpClient', () => {
     }
   })
 
+  test('orders distinct removals and honors a replacement before a queued removal', async () => {
+    const task = { deviceId: 'device', taskId: 'queue' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const local = { resumeLocalIssue: vi.fn(async () => 'local') }
+    const remove = (item: string) => unlinkProjectTaskContext(api, local, task, project, item)
+    try {
+      for (const replace of [false, true]) {
+        const first = Promise.withResolvers<Response>()
+        fetchMock.mockReset().mockReturnValueOnce(first.promise)
+        if (!replace) fetchMock.mockResolvedValueOnce(Response.json({ current: null }))
+        const pending = Promise.all([remove('B'), remove('A'), remove('A')])
+        if (replace)
+          publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project, itemId: 'C' })
+        first.resolve(Response.json({ current: { cloud_project_id: '42' } }))
+        await pending
+        expect(fetchMock).toHaveBeenCalledTimes(replace ? 1 : 2)
+        expect(projectSpaceForRuntimeTask(task)).toEqual(
+          replace ? project : { projectStore: 'local', projectId: 'local' }
+        )
+        expect(local.resumeLocalIssue).toHaveBeenCalledOnce()
+      }
+      fetchMock
+        .mockRejectedValueOnce(new Error('unavailable'))
+        .mockResolvedValueOnce(Response.json({ current: null }))
+      const results = await Promise.allSettled([remove('C'), remove('B')])
+      expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
+      expect(local.resumeLocalIssue).toHaveBeenCalledTimes(2)
+      expect(projectSpaceForRuntimeTask(task)?.projectStore).toBe('local')
+    } finally {
+      clearTaskProjectSelection(task)
+    }
+  })
+
+  test.each([null, { cloud_project_id: '42' }])(
+    'checks the writer after a timed-out removal with selection %j',
+    async current => {
+      const task = { deviceId: 'device', taskId: 'timeout' }
+      const project = { projectStore: 'backend', projectId: '42' } as const
+      const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+      const local = { resumeLocalIssue: vi.fn(async () => 'local') }
+      const deadline = new AbortController()
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+      try {
+        fetchMock
+          .mockImplementationOnce(
+            (_url, init: RequestInit) =>
+              new Promise((_, reject) =>
+                init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+              )
+          )
+          .mockResolvedValueOnce(Response.json({ current }))
+        const removal = unlinkProjectTaskContext(api, local, task, project, 'B')
+        deadline.abort(new DOMException('expired', 'TimeoutError'))
+        if (current) await expect(removal).rejects.toMatchObject({ name: 'TimeoutError' })
+        else await removal
+        expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET'])
+        expect(fetchMock.mock.calls[1][0]).toContain('/runtime-tasks/cloud-selection?')
+        expect(local.resumeLocalIssue).toHaveBeenCalledTimes(current ? 0 : 1)
+      } finally {
+        timeout.mockRestore()
+        clearTaskProjectSelection(task)
+      }
+    }
+  )
+
   test('deleting a task discards its failed recovery and outstanding receipt', async () => {
     const task = { deviceId: 'device', taskId: 'removed' }
     const project = { projectStore: 'backend', projectId: '42' } as const
