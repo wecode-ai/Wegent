@@ -316,6 +316,11 @@ export async function createDesktopScenario({
         version,
         packageRoot: fixtureRoot,
       })
+      const extraSlug = 'cloud-market-account-install'
+      const extraRelease =
+        checkpoint === 'plugin-account-auth-dws'
+          ? await cloud.publishPluginRelease({ slug: extraSlug, version })
+          : null
       if (checkpoint === 'plugin-account-auth-password') {
         await seedHistoricalAccountAuth(cloud, 'scan', release.releaseId)
       }
@@ -795,7 +800,15 @@ export async function createDesktopScenario({
               control,
               REMOTE_DOCKER_DEVICE_ID,
               cloud.remoteDockerExecutorRuntimeLogPath,
-              { slug, pluginId: release.pluginId, version, local: local.app_device_id }
+              {
+                slug,
+                pluginId: release.pluginId,
+                version,
+                local: local.app_device_id,
+                extraSlug,
+                extraRelease,
+                api,
+              }
             )
           },
         ],

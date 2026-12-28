@@ -10,7 +10,6 @@ import {
   resolveMarketplacePluginLock,
   marketplacePluginLockLabel,
 } from '@/components/plugins/marketplacePluginLock'
-import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
 import { PluginDeviceSummary, type PluginDetailDeviceStatus } from './PluginDeviceReceipts'
 import { pluginUninstallScope } from './pluginUninstall'
 import type { PluginMarketplaceItem, PluginPublicationRequestItem } from '@/types/api'
@@ -169,7 +168,10 @@ export function PluginDetailView(props: PluginDetailViewProps) {
   const trial = canTry ? (prompt?: string) => view.trial(actual, prompt) : undefined
   return (
     <PluginDetailContent
-      plugin={actual ? { ...toInstalledPluginItem(actual), id: plugin.id } : plugin}
+      plugin={
+        actual ? { ...plugin, version: actual.spec.version, enabled: actual.spec.enabled } : plugin
+      }
+      onSkillRun={trial ? name => trial('/' + name) : undefined}
       builtin={props.builtin}
       isExternalSource={props.isExternalSource}
       usableOnThisDevice={Boolean(actual)}
@@ -843,6 +845,11 @@ function PluginDetailContent({
                     {capabilityItems.length}
                   </span>
                 </h2>
+                {remote && (
+                  <p className="text-xs text-text-secondary">
+                    {t('workbench.plugin_view_capabilities')}
+                  </p>
+                )}
                 <div className="overflow-hidden rounded-xl border border-border/30">
                   {capabilityItems.map(item => {
                     const Icon = componentIcon(item.type)

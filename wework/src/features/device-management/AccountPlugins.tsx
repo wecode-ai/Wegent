@@ -84,7 +84,7 @@ function SyncInventory({
       setResult('failed')
     } finally {
       release()
-      if (receipts.hasSubscribers()) void receipts.reload()
+      if (!shared && receipts.hasSubscribers()) void receipts.reload()
     }
   }
   const action = t('workbench.device_management_sync')

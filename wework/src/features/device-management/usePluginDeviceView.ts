@@ -3,11 +3,10 @@ import { createContext, useContext, useState, useMemo, useSyncExternalStore } fr
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
-import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
 import {
-  pluginDeviceSyncDiagnostic,
-  subscribePluginDeviceSync,
-} from '@/features/plugins/pluginDeviceAutoSync'
+  pluginMarketplaceCacheKey,
+  subscribePluginInventoryMutations,
+} from '@/features/plugins/pluginMarketplaceCache'
 import { queuePluginTrial } from '@/features/plugins/pluginTrial'
 import { navigateTo } from '@/lib/navigation'
 import { projectEditingDeviceRevision } from '@/lib/project-editing-capabilities'
@@ -32,20 +31,15 @@ function useResources() {
   const connection = useOptionalCloudConnection()
   const { apiBaseUrl, token, isConnected } = connection
   const owner = resolveWorkbenchOwnership(connection, state.user).key
-  const { device, target, access, directory } = usePluginDeviceSelection()
+  const { device, target, access } = usePluginDeviceSelection()
   const { t } = useTranslation('common')
   const remote = !!target && target.device_type !== 'local'
   const deviceId = device?.device_id
   const revision = projectEditingDeviceRevision(device ?? null)
   const resources = useMemo(() => {
     if (!deviceId || !services || !(access === 'remote' || access === 'peer')) return
-    const inventory = createDeviceInventory(
-      services,
-      deviceId,
-      access,
-      pluginMarketplaceCacheKey(apiBaseUrl, token),
-      key => t(key)
-    )
+    const cacheKey = pluginMarketplaceCacheKey(apiBaseUrl, token)
+    const inventory = createDeviceInventory(services, deviceId, access, cacheKey, key => t(key))
     const account =
       isConnected && apiBaseUrl && token
         ? createDeviceAccount(apiBaseUrl, token, deviceId, false)
@@ -57,19 +51,14 @@ function useResources() {
     }
     // Account installs complete on the native controller. Recheck only the displayed device.
     const observe = (listener: () => void) => {
-      const stop = inventory.observe(listener)
-      const local = directory.localDeviceId
-      let lease = pluginDeviceSyncDiagnostic(local)
-      const unbind = subscribePluginDeviceSync(() => {
-        const next = pluginDeviceSyncDiagnostic(local)
-        if (
-          lease.owner &&
-          !next.owner &&
-          ['install', 'policy', 'auto-update'].includes(lease.owner) &&
-          !inventory.busy()
-        )
-          refresh()
-        lease = next
+      // The inventory rereads plugins on release. Refresh receipts at the same
+      // boundary, including any account changes committed while the device was busy.
+      const stop = inventory.observe(() => {
+        listener()
+        if (!inventory.busy()) void account?.receipts.reload()
+      })
+      const unbind = subscribePluginInventoryMutations(cacheKey, () => {
+        if (!inventory.busy()) refresh()
       })
       return () => {
         stop()
@@ -84,19 +73,7 @@ function useResources() {
       refresh,
       observe,
     }
-  }, [
-    services,
-    owner,
-    deviceId,
-    device?.id,
-    revision,
-    access,
-    apiBaseUrl,
-    token,
-    isConnected,
-    directory.localDeviceId,
-    t,
-  ])
+  }, [services, owner, deviceId, device?.id, revision, access, apiBaseUrl, token, isConnected, t])
   return { device: access === 'unavailable' ? target : device, remote, access, resources, owner }
 }
 
@@ -141,7 +118,7 @@ export function useView(open: (section: Section) => void) {
     () => (item: InstalledPlugin | PluginMarketplaceItem) => {
       const match = lookup(item)
       const state = resolveDeviceState(match, unavailable)
-      const needsSync = match.accountInstalled && needsDeviceSync(state)
+      const needsSync = !unavailable && match.accountInstalled && needsDeviceSync(state)
       const label =
         state === 'loading'
           ? t('common.loading')

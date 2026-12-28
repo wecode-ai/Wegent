@@ -4,9 +4,12 @@ import { devicePluginIndex, pluginIndex, resolveDeviceState } from './pluginDevi
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import {
   clearPluginMarketplaceCache,
+  removePluginMarketplaceInstallation,
+  subscribePluginInventoryMutations,
   getPluginMarketplaceCache,
   setPluginMarketplaceCache,
 } from '@/features/plugins/pluginMarketplaceCache'
+import { commitPluginInventoryInstallation } from '@/features/plugins/pluginInventory'
 import { createDeviceInventory } from './deviceInventorySource'
 import { expect, it, vi } from 'vitest'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
@@ -143,4 +146,28 @@ it('keeps a different cloud package with the same market key out of device membe
   expect(resolveDeviceState(lookup(listing))).toBe('unknown')
   expect(resolveDeviceState(lookup({ ...listing, id: 7 }))).toBe('installed')
   expect(resolveDeviceState(lookup({ ...listing, id: 7 }), 'offline')).toBe('offline')
+})
+
+it('invalidates the selected device on account installation and removal, not catalog refreshes', () => {
+  const cacheKey = 'selected-account'
+  const plugin = installedItem('21', 'wegent', 'search').raw
+  plugin.spec.pluginId = 7
+  const refresh = vi.fn()
+  const stop = subscribePluginInventoryMutations(cacheKey, refresh)
+  try {
+    commitPluginInventoryInstallation(cacheKey, 'local', plugin)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    setPluginMarketplaceCache({ ...getPluginMarketplaceCache(cacheKey)!, fetchedAt: Date.now() })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    removePluginMarketplaceInstallation(cacheKey, {
+      installedIds: ['21'],
+      marketplaceItemIds: [7],
+      pluginKeys: ['search'],
+    })
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(getPluginMarketplaceCache(cacheKey)?.installedPlugins).toEqual([])
+  } finally {
+    stop()
+    clearPluginMarketplaceCache()
+  }
 })

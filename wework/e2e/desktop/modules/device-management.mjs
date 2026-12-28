@@ -66,6 +66,7 @@ export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLo
   await expectRemoteCatalog(control, deviceId, runtimeLog, marketOffset)
   await closeDeviceManagement(control)
   await verifyCloudPlugin(control, fixture)
+  await verifyInstallFromCloudView(control, fixture)
   await control.command('clickWhenEnabled', testId('plugins-search-clear-button'))
   await selectMarketDevice(control, fixture.local)
   await control.command('waitFor', testId('plugins-installed-strip'), { visible: true })
@@ -168,6 +169,36 @@ async function verifyMarketplaceScope(control, { remote, local, offline }) {
 
 // An account install and an actual package on the cloud executor already exist
 // in this checkpoint. Check both membership and the version after a real sync.
+async function verifyInstallFromCloudView(control, { extraSlug, extraRelease, api }) {
+  await control.command('fill', marketSearch, { value: extraSlug })
+  const action = testId('plugin-device-status-' + extraRelease.pluginId)
+  await control.command('clickWhenEnabled', action + '[data-state="absent"]')
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-toggle-"]', {
+    text: '安装到账号',
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', testId('install-plugin-dialog-confirm'))
+  await control.command('waitFor', testId('plugin-operation-notice'), {
+    text: '已添加到账号',
+    timeoutMs: 20000,
+  })
+  const account = await api('/plugins/installed')
+  assert.ok(
+    account.items.some(item => item.spec.source.pluginKey === extraSlug),
+    'Installing in cloud view must persist to the account'
+  )
+  await control.command('clickWhenEnabled', testId('plugin-detail-back-button'))
+  await control.command('waitFor', deviceHeader(CLOUD_DEVICE_ID), { visible: true })
+  await control.command('fill', marketSearch, { value: extraSlug })
+  await control.command(
+    'waitFor',
+    ['pending', 'downloading', 'installing', 'installed']
+      .map(state => action + '[data-state="' + state + '"]')
+      .join(', '),
+    { visible: true }
+  )
+}
+
 async function verifyCloudPlugin(control, { slug, pluginId, version }) {
   await selectMarketDevice(control, CLOUD_DEVICE_ID)
   await openSyncConfirmation(control, CLOUD_DEVICE_ID)
