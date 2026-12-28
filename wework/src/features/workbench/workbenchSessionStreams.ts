@@ -376,9 +376,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
                 projectId: payload.bindingChanged.projectId,
               },
               type: payload.bindingChanged.type,
-              ...(payload.bindingChanged.itemId
-                ? { itemId: payload.bindingChanged.itemId }
-                : {}),
+              ...(payload.bindingChanged.itemId ? { itemId: payload.bindingChanged.itemId } : {}),
             })
           }
           void refreshChangedWork().catch(error =>
