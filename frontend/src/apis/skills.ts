@@ -516,23 +516,6 @@ export async function addSkillToGroups(
   return response.json()
 }
 
-export async function removeSkillFromGroup(skillId: number, groupName: string): Promise<void> {
-  const token = getToken()
-  if (!token) throw new Error('No authentication token')
-
-  const params = new URLSearchParams({ group_name: groupName })
-  const url = `${getApiUrl()}/v1/kinds/skills/${skillId}/bindings/groups?${params}`
-  const response = await fetch(url, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  })
-
-  if (!response.ok) {
-    const error = await response.text()
-    throw new Error(error || 'Failed to remove Skill from group')
-  }
-}
-
 export async function updateMyDefaultSkillBindingExceptions(
   skillId: number,
   exceptions: SkillBindingException[],

@@ -24,3 +24,4 @@ public/fonts/*.woff2
 public/file-viewer/
 # Google Sans woff2 files (downloaded at build time, not checked in)
 public/fonts/google-sans/
+src/app/google-sans-local.css
