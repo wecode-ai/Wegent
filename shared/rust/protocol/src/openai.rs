@@ -155,6 +155,7 @@ impl OpenAIResponsesRequest {
             claude_edit: None,
             stand_in_task_permissions: None,
             stand_in_command_approval: None,
+            issue_review_responsibilities: None,
             verified_dingtalk_source: None,
             direct_owner_id: None,
             owner_stand_in_chat: false,
