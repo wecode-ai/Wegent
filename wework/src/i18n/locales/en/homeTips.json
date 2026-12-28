@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "Open Plugins → Manage plugins → Manage by device, choose a device, then open App sign-in to check the account used there."
+      "text": "Select a device at the top of the plugin marketplace. Open Account plugin sync to check installations or App sign-in to see which accounts the device uses."
     },
     {
       "id": "issue",

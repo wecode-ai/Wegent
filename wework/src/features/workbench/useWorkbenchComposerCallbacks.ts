@@ -274,14 +274,15 @@ export function useApplyQueuedPluginTrialToFreshChat({
         currentRuntimeTask: null,
         standaloneChatKey: nextStandaloneChatKey,
       })
-      const project = trial.targetWorkspace
-        ? null
-        : (trial.targetProject ??
-          (state.currentProject
-            ? findFirstSelectableProject(state.projects, state.runtimeWork, [
-                state.currentProject.id,
-              ])
-            : null))
+      const project =
+        trial.targetDeviceId || trial.targetWorkspace
+          ? null
+          : (trial.targetProject ??
+            (state.currentProject
+              ? findFirstSelectableProject(state.projects, state.runtimeWork, [
+                  state.currentProject.id,
+                ])
+              : null))
 
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
@@ -296,6 +297,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
         dispatch({
           type: 'project_cleared',
           standaloneDeviceId:
+            trial.targetDeviceId ??
             trial.targetWorkspace?.deviceId ??
             getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
           standaloneWorkspacePath: trial.targetWorkspace?.path ?? null,

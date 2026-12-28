@@ -215,6 +215,8 @@ export function renderMarketplacePluginWorkspace({
     return (
       <>
         <PluginDetailView
+          listing={selectedMarketplacePlugin}
+          onInstallAccount={() => installMarketplacePlugin(detailedMarketplacePlugin)}
           builtin={isBundledMarketplacePlugin(selectedMarketplacePlugin)}
           plugin={detailPlugin}
           detailLoading={marketplaceDetailLoading}

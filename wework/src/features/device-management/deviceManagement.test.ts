@@ -1,6 +1,7 @@
 import { createLocalAppServices } from '@/api/local/localServices'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { installedItem } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
+import { devicePluginIndex, pluginIndex, resolveDeviceState } from './pluginDeviceStatus'
+import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import {
   clearPluginMarketplaceCache,
   getPluginMarketplaceCache,
@@ -34,15 +35,15 @@ it('resolves a computer registration to its native IPC identity while pinning ot
     device_id: 'app-record-34',
     runtime_instance_id: 'here',
   }
-  const directory = managementDirectory([remote, local], record)
-  expect(directory.initial).toBe(local)
+  const directory = managementDirectory([remote, local])
+  expect(directory.registrationTarget(record)).toBe(local)
   expect(directory.access(local)).toBe('local')
   expect(directory.access(remote)).toBe('remote')
   expect(managementDirectory([local]).access(remote)).toBe('unavailable')
   expect(managementDirectory([local, { ...remote, id: 14 }]).access(remote)).toBe('unavailable')
   expect(managementDirectory([{ ...remote, status: 'offline' }]).access(remote)).toBe('offline')
   const peer = { ...record, runtime_instance_id: 'other', execution_target_id: 'app-record-34' }
-  expect(managementDirectory([local], peer).access(peer)).toBe('restricted')
+  expect(managementDirectory([local]).access(peer)).toBe('restricted')
   const enabled = { ...peer, runtime_features: { remoteTaskAccess: { version: 1, enabled: true } } }
   expect(managementDirectory([local, enabled]).access(enabled)).toBe('peer')
 })
@@ -81,8 +82,8 @@ it('shares a settled local write with the reopened device and the plugin manager
   const native = createLocalAppServices({ subscribe: vi.fn() })
   const local = vi
     .spyOn(native.projectDevicePluginApi!(deviceId), 'readInstalledPlugins')
-    .mockResolvedValue([before])
-  const remote = { readInstalledPlugins: vi.fn().mockResolvedValue([]) }
+    .mockResolvedValue({ items: [before] })
+  const remote = { readInstalledPlugins: vi.fn().mockResolvedValue({ items: [] }) }
   const services = {
     projectDevicePluginApi: (id: string) =>
       id === deviceId ? native.projectDevicePluginApi!(id) : remote,
@@ -113,7 +114,7 @@ it('shares a settled local write with the reopened device and the plugin manager
   try {
     expect(reopened.source.busy()).toBe(true)
     expect(other.source.busy()).toBe(false)
-    local.mockResolvedValue([after])
+    local.mockResolvedValue({ items: [after] })
     finish()
     await vi.waitFor(() =>
       expect(getPluginMarketplaceCache(cacheKey)?.installedPlugins[0]?.spec.enabled).toBe(false)
@@ -126,4 +127,20 @@ it('shares a settled local write with the reopened device and the plugin manager
     other.close()
     clearPluginMarketplaceCache()
   }
+})
+
+it('keeps a different cloud package with the same market key out of device membership', () => {
+  const actual = installedItem('store-a', 'wegent', 'search').raw
+  actual.spec.sourcePayload = { cloudPluginId: 7 }
+  const desired = installedItem('21', 'wegent', 'search').raw
+  desired.spec.pluginId = 8
+  const lookup = devicePluginIndex(
+    pluginIndex([actual], p => p),
+    pluginIndex([{ plugin: desired, state: 'installed' as const }], r => r.plugin)
+  )
+  const listing = item({ id: 8, name: 'search', latestReleaseId: 50, installedLocally: true })
+  expect(lookup(listing).plugin).toBeUndefined()
+  expect(resolveDeviceState(lookup(listing))).toBe('unknown')
+  expect(resolveDeviceState(lookup({ ...listing, id: 7 }))).toBe('installed')
+  expect(resolveDeviceState(lookup({ ...listing, id: 7 }), 'offline')).toBe('offline')
 })

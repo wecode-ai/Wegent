@@ -174,6 +174,12 @@ export function decodeRuntimeComposerSnapshot(
       storePath: catalogString(store.storePath),
       plugins: catalogArray(store.plugins).map(item => {
         const plugin = catalogRecord(item)
+        const cloudPluginId = plugin.cloudPluginId
+        if (
+          cloudPluginId != null &&
+          (typeof cloudPluginId !== 'number' || !Number.isSafeInteger(cloudPluginId))
+        )
+          throw new Error('Invalid cloud plugin ID')
         const installedPluginId = plugin.installedPluginId
         if (
           installedPluginId != null &&
@@ -186,6 +192,7 @@ export function decodeRuntimeComposerSnapshot(
           marketplace: catalogString(plugin.marketplace),
           pluginPath: catalogString(plugin.pluginPath),
           enabled: enabled(plugin.enabled),
+          cloudPluginId: cloudPluginId as number | null | undefined,
           installedPluginId: installedPluginId as number | null | undefined,
           displayName: text(plugin.displayName),
           description: text(plugin.description),

@@ -1,22 +1,16 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { ActiveDeviceResources, createDeviceAccount } from './deviceAccountSource'
+import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown } from 'lucide-react'
-import { createHttpClient } from '@/api/http'
-import { createPluginApi } from '@/api/plugins'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { localPluginId } from '@/components/plugins/installedPluginMerge'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import {
-  createLocalDevicePluginApi,
-  resolveLocalPluginDeviceRouteId,
-} from '@/features/plugins/pluginDeviceApi'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { DeviceInfo } from '@/types/api'
 import { Inventory, PluginIdentity } from './Inventory'
-import { receiptState } from './deviceManagement'
 
 interface Props {
+  initiallyExpanded?: boolean
   device: DeviceInfo
   access: 'local' | 'peer' | 'remote'
   busy: boolean
@@ -26,7 +20,7 @@ interface Props {
 export function AccountPlugins(props: Props) {
   const { t } = useTranslation('common')
   const { apiBaseUrl, token, isConnected } = useOptionalCloudConnection()
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(props.initiallyExpanded ?? false)
   if (!apiBaseUrl || !token || !isConnected) return null
   return (
     <div className="border-t border-border pt-3">
@@ -59,28 +53,12 @@ function SyncInventory({
   const local = access === 'local'
   const [confirm, setConfirm] = useState(false)
   const [result, setResult] = useState<'pending' | 'requested' | 'failed' | 'busy'>()
-  const { receipts, sync } = useMemo(() => {
-    const api = createPluginApi(
-      createHttpClient({
-        baseUrl: apiBaseUrl,
-        getToken: () => token,
-        redirectOnUnauthorized: false,
-      }),
-      apiBaseUrl
-    )
-    const profile = { apiBaseUrl, token }
-    const resolve = (id: string) => resolveLocalPluginDeviceRouteId(id, profile)
-    const target = local ? createLocalDevicePluginApi(api, resolve, profile) : api
-    return {
-      receipts: createAsyncResource(deviceId, async signal => {
-        const route = local ? await resolve(deviceId) : deviceId
-        signal.throwIfAborted()
-        const { items } = await api.listInstalledPlugins(route)
-        return { items: items.map(plugin => ({ plugin, state: receiptState(plugin, route) })) }
-      }),
-      sync: () => target.syncInstalledPluginsToDevice(deviceId),
-    }
-  }, [apiBaseUrl, token, deviceId, local])
+  const active = useContext(ActiveDeviceResources)
+  const shared = active?.deviceId === deviceId ? active.account : undefined
+  const { receipts, sync } = useMemo(
+    () => shared ?? createDeviceAccount(apiBaseUrl, token, deviceId, local),
+    [shared, apiBaseUrl, token, deviceId, local]
+  )
   const { status } = useSyncExternalStore(receipts.subscribe, receipts.getSnapshot)
   const synchronize = async () => {
     if (busy || receipts.getSnapshot().status !== 'ready') return

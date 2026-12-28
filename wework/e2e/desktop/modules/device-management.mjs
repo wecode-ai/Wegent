@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { testId } from './plugin-regression-fixture.mjs'
-import { readFile, waitForLogPattern } from './shared.mjs'
+import { CLOUD_DEVICE_ID, readFile, waitForLogPattern } from './shared.mjs'
 
 const identity = testId('device-management-identity')
 const inventory = testId('device-plugins-inventory')
@@ -48,14 +48,30 @@ export async function verifyDeviceManagementScope(control, { remote, local, offl
     'Switching to an offline device retained another device’s plugins or connections'
   )
   await closeDeviceManagement(control)
+  await verifyMarketplaceScope(control, { remote, local, offline })
 }
 
 // Run the successful remote read against the packaged connection runtime already
 // used for account authorization. A local catalog cannot satisfy this assertion.
-export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLog) {
+export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLog, fixture) {
   const fromOffset = (await readFile(runtimeLog, 'utf8')).length
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await openDeviceConnections(control, deviceId)
+  await expectRemoteCatalog(control, deviceId, runtimeLog, fromOffset)
+  await closeDeviceManagement(control)
+
+  await openMarketplace(control, deviceId)
+  const marketOffset = (await readFile(runtimeLog, 'utf8')).length
+  await control.command('clickWhenEnabled', testId('plugin-device-auth'))
+  await expectRemoteCatalog(control, deviceId, runtimeLog, marketOffset)
+  await closeDeviceManagement(control)
+  await verifyCloudPlugin(control, fixture)
+  await control.command('clickWhenEnabled', testId('plugins-search-clear-button'))
+  await selectMarketDevice(control, fixture.local)
+  await control.command('waitFor', testId('plugins-installed-strip'), { visible: true })
+}
+
+async function expectRemoteCatalog(control, deviceId, runtimeLog, fromOffset) {
   await control.command('waitFor', catalog, { visible: true })
   await waitForLogPattern(
     runtimeLog,
@@ -64,5 +80,131 @@ export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLo
   )
   await control.command('waitFor', identity, { text: deviceId, visible: true })
   await control.command('waitFor', failure, { visible: false })
+}
+
+const marketSearch = testId('plugins-search-input')
+const forDevice = (id, device) => testId(id) + `[data-device-id="${device}"]`
+const deviceHeader = device => forDevice('plugin-device-header', device)
+const deviceInventory = (device, state) =>
+  forDevice('plugin-device-inventory', device) + `[data-state="${state}"]`
+
+async function openMarketplace(control, device) {
+  await control.command('clickWhenEnabled', testId('plugins-button'))
+  const back = testId('plugin-detail-back-button')
+  await control.command('waitFor', [marketSearch, back].join(', '), { visible: true })
+  await control.command('clickIfPresent', back)
+  await control.command('waitFor', marketSearch, { visible: true })
+  await control.command('waitFor', deviceHeader(device), { visible: true })
+}
+
+async function selectMarketDevice(control, device) {
+  await control.command('clickWhenEnabled', testId('plugin-device-select'))
+  await control.command('clickWhenEnabled', testId('plugin-device-select-option-' + device))
+  await control.command('waitFor', deviceHeader(device), { visible: true })
+}
+
+async function openSyncConfirmation(control, remote) {
+  await control.command('clickWhenEnabled', testId('plugin-device-sync'))
+  await control.command('waitFor', identity, { text: remote, visible: true })
+  await control.command('waitFor', testId('device-plugin-receipts'), { visible: true })
+  await control.command('clickWhenEnabled', testId('device-plugin-sync'))
+  const description = '#device-plugin-sync-confirm-description'
+  await control.command('waitFor', description, { text: remote, visible: true })
+  await control.command('waitFor', description, { text: '所有受管插件', visible: true })
+}
+
+// The last Cloud Work selection is offline. Recover via the marketplace picker,
+// preserving the active search and isolating the local and remote inventories.
+async function verifyMarketplaceScope(control, { remote, local, offline }) {
+  await openMarketplace(control, offline)
+  await control.command('waitFor', deviceHeader(offline), { text: '这台设备已离线', visible: true })
+  await selectMarketDevice(control, local)
+  const localStrip = testId('plugins-installed-strip')
+  await control.command('waitFor', localStrip, { visible: true })
+  const query = 'wework-device-unmatched-query'
+  await control.command('fill', marketSearch, { value: query })
+  await control.command('waitFor', testId('plugins-search-result-count'), {
+    text: '0',
+    visible: true,
+  })
+  await selectMarketDevice(control, remote)
+  assert.equal(await control.command('getValue', marketSearch), query)
+  await control.command('clickWhenEnabled', testId('plugins-search-clear-button'))
+  await control.command('waitFor', deviceInventory(remote, 'ready') + ' ' + localStrip, {
+    visible: true,
+  })
+  await openSyncConfirmation(control, remote)
+  await control.command('clickWhenEnabled', testId('device-plugin-sync-confirm-cancel-button'))
+  await control.command('waitFor', '#device-plugin-sync-confirm-description', { visible: false })
   await closeDeviceManagement(control)
+
+  await control.command('clickWhenEnabled', testId('plugins-manage-button'))
+  await control.command(
+    'waitFor',
+    forDevice('plugin-management-remote-list', remote) + '[aria-busy=false]',
+    {
+      visible: true,
+    }
+  )
+  await control.command('waitFor', deviceHeader(remote), { visible: true })
+  await control.command('clickWhenEnabled', testId('plugin-management-back-button'))
+  await control.command('waitFor', deviceInventory(remote, 'ready'), { visible: true })
+  await selectMarketDevice(control, offline)
+  await control.command('waitFor', deviceHeader(offline), { text: '这台设备已离线', visible: true })
+  const stale = [
+    deviceInventory(remote, 'ready'),
+    localStrip,
+    testId('plugin-device-sync') + ':enabled',
+    testId('plugin-device-auth') + ':enabled',
+  ]
+  assert.equal(
+    Number(await control.command('getElementCount', stale.join(', '), { visible: true })),
+    0,
+    'The offline marketplace exposed another device’s inventory or active controls'
+  )
+  await selectMarketDevice(control, local)
+  await control.command('waitFor', localStrip, { visible: true })
+}
+
+// An account install and an actual package on the cloud executor already exist
+// in this checkpoint. Check both membership and the version after a real sync.
+async function verifyCloudPlugin(control, { slug, pluginId, version }) {
+  await selectMarketDevice(control, CLOUD_DEVICE_ID)
+  await openSyncConfirmation(control, CLOUD_DEVICE_ID)
+  await control.command('clickWhenEnabled', testId('device-plugin-sync-confirm'))
+  await control.command('waitFor', testId('device-management-dialog'), {
+    text: '已发送同步请求',
+    visible: true,
+  })
+  await closeDeviceManagement(control)
+  await control.command('fill', marketSearch, { value: slug })
+  const inventory = deviceInventory(CLOUD_DEVICE_ID, 'ready')
+  await control.command('waitFor', inventory + ` [data-plugin-key="${slug}"]`, { visible: true })
+  const installedAction = testId('plugin-device-status-' + pluginId) + '[data-state="installed"]'
+  await control.command('clickWhenEnabled', installedAction, { visible: true })
+  const detail = forDevice('plugin-detail-device-status', CLOUD_DEVICE_ID)
+  await control.command('waitFor', detail + `[data-state="installed"][data-version="${version}"]`, {
+    text: '已安装',
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
+  await control.command(
+    'clickWhenEnabled',
+    '[role="menuitem"][data-testid^="plugin-detail-uninstall-"]',
+    {
+      text: '从所有设备卸载',
+      visible: true,
+    }
+  )
+  await control.command('waitFor', testId('uninstall-plugin-dialog'), {
+    text: '从所有设备卸载',
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', testId('plugin-uninstall-cancel-button'))
+  await control.command('waitFor', testId('uninstall-plugin-dialog'), { visible: false })
+  await control.command('clickWhenEnabled', testId('plugin-detail-back-button'))
+  await control.command('waitFor', marketSearch, { visible: true })
+  await control.command('fill', marketSearch, { value: slug })
+  await control.command('waitFor', installedAction, { visible: true })
+  await control.command('waitFor', deviceHeader(CLOUD_DEVICE_ID), { visible: true })
 }

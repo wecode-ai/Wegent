@@ -1,3 +1,5 @@
+import { decodeRuntimeComposerSnapshot } from '@wegent/chat-core/runtime-composer-snapshot'
+import { installedPluginsFromRuntimeSnapshot } from '@wegent/chat-core/runtime-composer-plugin-source'
 import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistribution'
 import {
   isCloudManagedInstalledPlugin,
@@ -60,7 +62,7 @@ export function writeDevicePluginEnabled(
 
 /** A name or account installation ID alone is never proof of device membership. */
 function deviceInventory(
-  read: () => Promise<InstalledPlugin[]>,
+  read: () => Promise<{ items: InstalledPlugin[]; partial?: boolean }>,
   write: (id: string, enabled: boolean, assertCurrent: () => void) => Promise<void>,
   revision: () => string | number
 ) {
@@ -81,10 +83,10 @@ function deviceInventory(
         },
       }
       current = snapshot
-      const items = await read()
+      const inventory = await read()
       snapshot.assertCurrent()
-      snapshot.items = new WeakSet(items)
-      return items
+      if (!inventory.partial) snapshot.items = new WeakSet(inventory.items)
+      return inventory
     },
     async setPluginEnabled(plugin: InstalledPlugin, enabled: boolean) {
       if (!current?.items?.has(plugin)) throw new ExpiredPluginInventoryRequest()
@@ -123,7 +125,7 @@ export function createLocalProjectDevicePluginApi(deviceId?: string): ProjectDev
             deviceId !== getKnownLocalExecutorRuntimeInstanceId())
         )
           throw new ExpiredPluginInventoryRequest()
-        return result.items
+        return { items: result.items }
       },
       writeCodexPluginEnabled,
       () =>
@@ -211,7 +213,23 @@ export function createRemoteProjectDevicePluginApi(
     cached = null
   }
   return {
-    ...deviceInventory(installedInventory, setEnabled, () => generation),
+    ...deviceInventory(
+      async () => {
+        ensureSameRuntime(generation)
+        const address = { scope: 'workspace', workspacePath: null, runtime: 'codex' } as const
+        const response = await deviceRequest('runtime.composer.catalog.read', {
+          ...address,
+          pluginsOnly: true,
+        })
+        const snapshot = decodeRuntimeComposerSnapshot({ ...address, deviceId }, response)
+        return {
+          items: installedPluginsFromRuntimeSnapshot(snapshot, key => i18n.t(key)),
+          partial: snapshot.unavailableSources?.includes('codex-marketplaces'),
+        }
+      },
+      setEnabled,
+      () => generation
+    ),
     observeDevice(device) {
       const revision = projectEditingDeviceRevision(device)
       if (revision === deviceRevision) return

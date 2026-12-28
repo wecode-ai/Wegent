@@ -255,7 +255,7 @@ If the Issue summary above the composer cannot read its task count, use its retr
 
 If an installed personal plugin is missing its account association, open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Resync to current account**. Only the owner of the cloud listing can use this action. See [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
-Open **Cloud work → select a device → Plugins & sign-in** or **Plugins → Manage plugins → Manage by device** to [switch devices, check plugin sync and inspect app accounts and Skills](./plugins-and-skills.md#device-management).
+Select a device at the top of **Left sidebar → Plugins → Plugin marketplace** to check its installed plugins. You can also open **Cloud work → select a device → Plugins & sign-in**. See [device sync, app sign-in and Skills](./plugins-and-skills.md#device-management).
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
 

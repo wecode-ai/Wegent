@@ -3,10 +3,12 @@ import { lazy, Suspense, useState } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { DeviceInfo } from '@/types/api'
+import { usePluginDeviceSelection } from './usePluginDeviceSelection'
 
 const DeviceManagementDialog = lazy(() => import('./DeviceManagementDialog'))
 
 export function DeviceManagementButton({ registration }: { registration?: DeviceInfo }) {
+  const { directory, select } = usePluginDeviceSelection()
   const [open, setOpen] = useState(false)
   const { t } = useTranslation('common')
   return (
@@ -21,7 +23,10 @@ export function DeviceManagementButton({ registration }: { registration?: Device
             ? `device-management-open-${registration.device_id}`
             : 'plugin-management-devices'
         }
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (registration) select(directory.registrationTarget(registration))
+          setOpen(true)
+        }}
       >
         <MonitorCog className="size-4" aria-hidden />
         {registration
@@ -36,7 +41,7 @@ export function DeviceManagementButton({ registration }: { registration?: Device
             </span>
           }
         >
-          <DeviceManagementDialog registration={registration} onClose={() => setOpen(false)} />
+          <DeviceManagementDialog onClose={() => setOpen(false)} />
         </Suspense>
       )}
     </>
