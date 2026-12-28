@@ -52,26 +52,30 @@ export function createLocalConnectorAuthRecoverySource() {
   }
   const clearPending = () => invalidate(true)
 
+  const reset = () => {
+    input = null
+    scope = null
+    if (request || pending) invalidate(false)
+  }
+
+  // Ordinary streaming updates have no authorization state to subscribe to.
+  // Clear the previous probe on commit, never during a speculative render.
+  const idleView = {
+    getSnapshot: () => null,
+    subscribe() {
+      reset()
+      return () => undefined
+    },
+  }
+
   function reconcile(
     next: ConnectorAuthRecoveryInput,
-    candidate: ReturnType<typeof latestConnectorAuthMessage>
+    candidate: NonNullable<ReturnType<typeof latestConnectorAuthMessage>>
   ) {
     input = next
-    const messageId = candidate?.message.id
-    const status = candidate?.message.status
-    const hint = candidate?.hint
-    const nextScope = JSON.stringify([
-      next.active !== false,
-      messageId,
-      status,
-      hint?.marketplaceId,
-      hint?.sdkRejection,
-      hint?.pluginKey,
-      hint?.connectorSlug,
-      hint?.instance,
-      hint?.displayName,
-      candidate?.alternatives,
-    ])
+    const { message, hint, alternatives } = candidate
+    const { id: messageId, status } = message
+    const nextScope = JSON.stringify([next.active !== false, messageId, status, hint, alternatives])
     if (scope !== nextScope) {
       scope = nextScope
       version++
@@ -87,7 +91,7 @@ export function createLocalConnectorAuthRecoverySource() {
       pending ||
       request ||
       !messageId ||
-      !hint?.connectorSlug ||
+      !hint.connectorSlug ||
       (status !== 'done' && status !== 'failed') ||
       handled.has(messageId)
     )
@@ -130,7 +134,7 @@ export function createLocalConnectorAuthRecoverySource() {
       try {
         // Probe other accounts before waiting for a local login to sync.
         // Only deferred targets get a second check, sharing one sync budget.
-        const targets = [hint, ...(candidate?.alternatives ?? [])]
+        const targets = [hint, ...(alternatives ?? [])]
         const initialCount = targets.length
         let deadline: number | undefined
         for (const [index, item] of targets.entries()) {
@@ -216,19 +220,17 @@ export function createLocalConnectorAuthRecoverySource() {
     },
     observe(next: ConnectorAuthRecoveryInput) {
       const candidate = latestConnectorAuthMessage(next.messages)
+      if (!candidate) return idleView
       return {
         getSnapshot: () =>
-          next.active !== false && pendingMessageId === candidate?.message.id ? pending : null,
+          next.active !== false && pendingMessageId === candidate.message.id ? pending : null,
         subscribe(listener: () => void) {
           listeners.add(listener)
           reconcile(next, candidate)
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
-              if (listeners.size) return
-              invalidate(false)
-              input = null
-              scope = null
+              if (!listeners.size) reset()
             })
           }
         },

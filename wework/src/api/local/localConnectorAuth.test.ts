@@ -199,6 +199,32 @@ describe('localConnectorAuthHealth cache', () => {
     mocks.requestLocalExecutor.mockResolvedValue({ status: 'ok' })
   })
 
+  test('a committed ordinary reply invalidates a login before the old subscription cleanup', async () => {
+    const recovery = createLocalConnectorAuthRecoverySource()
+    const onResumeSend = vi.fn()
+    const observe = (content: string) =>
+      recovery.observe({
+        messages: [{ id: 'reply', role: 'assistant', status: 'done', content, createdAt: '' }],
+        onResumeSend,
+        t: vi.fn() as unknown as TFunction,
+      })
+    const login = observe('need_login\nconnectorSlug=account')
+    const unsubscribe = login.subscribe(vi.fn())
+    await Promise.resolve()
+    const card = login.getSnapshot()
+    expect(card?.cloud?.slug).toBe('account')
+
+    const ordinary = observe('Read complete')
+    expect(login.getSnapshot()).toBe(card)
+    unsubscribe()
+    const stop = ordinary.subscribe(vi.fn())
+    expect(login.getSnapshot()).toBeNull()
+    await recovery.completePending(card)
+    expect(onResumeSend).not.toHaveBeenCalled()
+    expect(ordinary.getSnapshot()).toBeNull()
+    stop()
+  })
+
   test('checks an unknown rejection against current policy once and honors cancellation', async () => {
     const target = {
       pluginKey: 'gitlab-intra',
