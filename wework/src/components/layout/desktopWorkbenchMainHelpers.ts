@@ -26,12 +26,7 @@ import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPane
 import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import { type DesktopReviewState } from './desktopWorkbenchPaneTypes'
 import type { RuntimeTaskAddress, RuntimeTaskForkRequest } from '@/types/api'
-import { nestWorkbenchProcessingBlocks, projectWorkbenchSubagentActivity } from '@wegent/chat-core'
-import {
-  getProcessingAnchor,
-  getSubagentConversationId,
-} from '@/components/chat/blocks/subagentPresentation'
-import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
+import type { WorkbenchMessage } from '@/types/workbench'
 import type {
   LocalHarnessSessionRegistrationOptions,
   LocalHarnessWorkbenchSession,
@@ -165,44 +160,6 @@ export function findSelectedAssistantPlanContent(
   }
 
   return null
-}
-type ConversationBlocks = NonNullable<WorkbenchMessage['blocks']>
-
-const subagentConversationBlocks = new WeakMap<ConversationBlocks, ConversationBlocks>()
-const noSubagentConversationBlocks: ConversationBlocks = []
-
-function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): ConversationBlocks {
-  if (!blocks?.length) return noSubagentConversationBlocks
-  const cached = subagentConversationBlocks.get(blocks)
-  if (cached) return cached
-
-  const projected = projectWorkbenchSubagentActivity(blocks)
-  // Only subagent nodes are consumed by the sidebar. Ordinary tool blocks
-  // do not need to be deduplicated or assembled into a tree.
-  const result = projected.some(block => block.type === 'subagent')
-    ? nestWorkbenchProcessingBlocks(projected)
-    : noSubagentConversationBlocks
-  subagentConversationBlocks.set(blocks, result)
-  return result
-}
-
-export function collectSubagentConversations(messages: WorkbenchMessage[]) {
-  // The selected assignment survives thread allocation. The list still shows each thread once.
-  const byActivity = new Map<string, SubagentBlock>()
-  const conversations = new Map<string, SubagentBlock>()
-  const collect = (blocks: SubagentBlock['children']) => {
-    for (const block of blocks ?? []) {
-      if (block.type !== 'subagent') continue
-      byActivity.set(getProcessingAnchor(block), block)
-      conversations.set(getSubagentConversationId(block), block)
-      collect(block.children)
-    }
-  }
-
-  for (const message of messages) {
-    collect(readSubagentConversationBlocks(message.blocks))
-  }
-  return { byActivity, conversations: Array.from(conversations.values()) }
 }
 export function createBottomPanelWorkspaceKey({
   currentRuntimeTask,

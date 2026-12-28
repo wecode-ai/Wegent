@@ -66,6 +66,8 @@ export interface WorkbenchSubagentBlock<
 > extends BaseWorkbenchProcessingBlock {
   type: 'subagent'
   anchorBlockId?: string
+  assignmentIndex?: number
+  assignmentGroup?: string
   toolName?: string
   agentType?: string
   agentId?: string
@@ -776,28 +778,33 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
     childIdsByParent.set(parentId, childIds)
   })
 
-  const build = (
-    blockId: string,
+  const buildSiblings = (
+    ids: string[],
     ancestors: ReadonlySet<string>
-  ): WorkbenchProcessingBlock<TFileChanges> => {
-    const block = blockMap.get(blockId)!
-    if (block.type !== 'subagent' || ancestors.has(blockId)) return block
-    const nextAncestors = new Set(ancestors)
-    nextAncestors.add(blockId)
-    return {
-      ...block,
-      children: (childIdsByParent.get(blockId) ?? []).map(childId =>
-        build(childId, nextAncestors)
-      )
-    }
+  ): WorkbenchProcessingBlock<TFileChanges>[] => {
+    // Keep sibling identities independent of nested work and later status grouping.
+    let assignmentIndex = 0
+    let assignmentGroup: string | undefined
+    return ids.map(blockId => {
+      const block = blockMap.get(blockId)!
+      if (block.type !== 'subagent' || ancestors.has(blockId)) return block
+      const nextAncestors = new Set(ancestors)
+      nextAncestors.add(blockId)
+      assignmentGroup ??= block.anchorBlockId ?? block.id
+      return {
+        ...block,
+        assignmentGroup,
+        assignmentIndex: assignmentIndex++,
+        children: buildSiblings(childIdsByParent.get(blockId) ?? [], nextAncestors)
+      }
+    })
   }
 
-  return blockOrder
-    .filter(blockId => {
-      const parentId = parentIds.get(blockId)
-      return !parentId || blockMap.get(parentId)?.type !== 'subagent'
-    })
-    .map(blockId => build(blockId, new Set()))
+  const roots = blockOrder.filter(blockId => {
+    const parentId = parentIds.get(blockId)
+    return !parentId || blockMap.get(parentId)?.type !== 'subagent'
+  })
+  return buildSiblings(roots, new Set())
 }
 
 function sortProcessingBlocksByCreatedAt<TFileChanges>(
