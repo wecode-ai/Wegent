@@ -57,27 +57,33 @@ export async function verifyNativeWindowReveal({ main, observer }) {
     JSON.parse(await observer.command('getWindowFocusSnapshot', 'body')).mainVisible
   const pageVisibility = () => main.command('getDocumentVisibility', 'body')
 
-  for (let cycle = 1; cycle <= 2; cycle += 1) {
-    const visibleBefore = new Set(await windowsWithState('visible'))
-    await main.command('closeMainWindowToTray', 'body')
-    await until(mainVisible, visible => !visible, 'The main window did not hide')
-    await until(pageVisibility, value => value === 'hidden', 'The hidden page stayed visible')
-    const hidden = (await windowsWithState('hidden')).filter(window => visibleBefore.has(window))
-    assert.equal(hidden.length, 1, 'Exactly the main window must have been hidden')
+  try {
+    for (let cycle = 1; cycle <= 2; cycle += 1) {
+      const visibleBefore = new Set(await windowsWithState('visible'))
+      await main.command('closeMainWindowToTray', 'body')
+      await until(mainVisible, visible => !visible, 'The main window did not hide')
+      await until(pageVisibility, value => value === 'hidden', 'The hidden page stayed visible')
+      const hidden = (await windowsWithState('hidden')).filter(window => visibleBefore.has(window))
+      assert.equal(hidden.length, 1, 'Exactly the main window must have been hidden')
 
-    const foreground = await native(
-      `[NativeWindows]::Foreground(); [NativeWindows]::Reveal(${hidden[0]})`
-    )
-    await until(mainVisible, Boolean, 'The native reveal did not show the main window')
-    await until(
-      pageVisibility,
-      value => value === 'visible',
-      `The page stayed hidden after native reveal ${cycle}`
-    )
-    assert.equal(
-      await native('[NativeWindows]::Foreground()'),
-      foreground,
-      'Recovering the page must not take the foreground'
-    )
+      const foreground = await native(
+        `[NativeWindows]::Foreground(); [NativeWindows]::Reveal(${hidden[0]})`
+      )
+      await until(mainVisible, Boolean, 'The native reveal did not show the main window')
+      await until(
+        pageVisibility,
+        value => value === 'visible',
+        `The page stayed hidden after native reveal ${cycle}`
+      )
+      assert.equal(
+        await native('[NativeWindows]::Foreground()'),
+        foreground,
+        'Recovering the page must not take the foreground'
+      )
+    }
+  } catch (error) {
+    // Leave a usable main window so cleanup cannot replace this error.
+    await main.command('restoreMainWindow', 'body').catch(() => {})
+    throw error
   }
 }

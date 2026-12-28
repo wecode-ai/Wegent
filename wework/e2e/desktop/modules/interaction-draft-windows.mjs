@@ -134,13 +134,16 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
     },
     async close() {
       try {
-        await verifyNativeWindowReveal({ main, observer: detached })
-        if (process.platform === 'darwin') {
-          // macOS uses native traffic lights, which the renderer cannot press.
-          await detached.command('contextMenu', PENDING_TAB)
-          await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
-        } else {
-          await verifySeparateWindowClose({ main, detached, tab: PENDING_TAB })
+        try {
+          await verifyNativeWindowReveal({ main, observer: detached })
+        } finally {
+          if (process.platform === 'darwin') {
+            // macOS uses native traffic lights, which the renderer cannot press.
+            await detached.command('contextMenu', PENDING_TAB)
+            await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
+          } else {
+            await verifySeparateWindowClose({ main, detached, tab: PENDING_TAB })
+          }
         }
       } finally {
         control.activateWindow('main')
