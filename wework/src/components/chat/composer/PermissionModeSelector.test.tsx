@@ -48,6 +48,23 @@ describe('PermissionModeSelector', () => {
     expect(onChange).toHaveBeenCalledWith('read-only')
   })
 
+  test('restores a protected restricted mode with manual review even without native approval choices', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        supportedModes={['full-access']}
+        supportedCommandApprovals={[]}
+        protectedModes={['read-only']}
+        onChange={onChange}
+      />
+    )
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    await user.click(screen.getByTestId('permission-mode-read-only'))
+    expect(onChange).toHaveBeenCalledWith('read-only', 'manual')
+  })
+
   test('explains and disables permission modes the execution tool cannot enforce', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()

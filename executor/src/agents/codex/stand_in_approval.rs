@@ -39,107 +39,49 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
         }
 }
 
-fn confirmed_command_grant(request: &ExecutionRequest) -> bool {
-    // A reviewer preference alone (for example after revocation) is not a grant.
-    request.stand_in_task_permissions.is_some_and(|grant| {
-        grant.permission_mode == crate::protocol::StandInPermissionMode::FullAccess
-            && grant.command_approval == Some(StandInCommandApproval::AutomaticConfirmed)
-    })
-}
-
-fn source_review(request: &ExecutionRequest) -> Option<StandInCommandApproval> {
-    use StandInCommandApproval::{Ai, AutomaticConfirmed, Manual};
-    if !uses_source_reviewer(request) {
-        return None;
-    }
+/// Source authorizations constrain the selected command mode independently of the sandbox.
+pub(super) fn requires_owner_review(request: &ExecutionRequest) -> bool {
     let origin = request.extra.get("origin").unwrap_or(&Value::Null);
     let custom = crate::runtime_work::custom_connection_work(origin);
-    let manual = (custom && request.stand_in_task_permissions.is_none())
-        || super::external_work::git_work(request)
+    (custom && request.stand_in_task_permissions.is_none())
         || crate::runtime_work::calendar_confirmation(request) == Some(true)
         // A one-time confirmation also applies to tools outside declared connector actions.
         || (custom
             && origin["askBeforeAct"] == true
             && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
         || source_requires_send_confirmation(origin)
-        || request
-            .stand_in_task_permissions
-            .and_then(|permissions| permissions.command_approval)
-            .or(request.stand_in_command_approval)
-            == Some(Manual);
-    if manual {
-        return Some(Manual);
-    }
-    Some(
-        if confirmed_command_grant(request) && super::codex_has_full_access(request) {
-            AutomaticConfirmed
-        } else {
-            Ai
-        },
-    )
 }
 
-pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
-    if let Some(review) = source_review(request) {
-        // Route confirmed command requests to the client's narrow approval filter.
-        return Some(reviewer_for_command_mode(review.as_str()));
-    }
-    super::codex_full_access_command_approval(request).map(reviewer_for_command_mode)
-}
-
-/// Resolve the source policy once per turn, never per streamed notification.
-#[derive(Clone, Copy)]
-pub(crate) struct CodexApprovalPolicy {
-    pub(crate) automatic_commands: bool,
-    pub(crate) single_approval: bool,
-    pub(super) mcp: super::McpToolApproval,
-}
-
-impl CodexApprovalPolicy {
-    pub(crate) fn resolve(request: &ExecutionRequest) -> Self {
-        use StandInCommandApproval::{AutomaticConfirmed, Manual};
-        let single_approval = crate::runtime_work::stand_in_requires_confirmation(request);
-        let mcp = super::codex_mcp_tool_approval(request);
-        // No provider lookup is needed when neither decision can change.
-        if single_approval && !confirmed_command_grant(request) && uses_source_reviewer(request) {
-            return Self {
-                automatic_commands: false,
-                single_approval,
-                mcp,
-            };
+// Decode persisted grants only here. Preferences without a current grant cannot authorize commands.
+pub(super) fn saved_command_mode(request: &ExecutionRequest) -> &'static str {
+    use StandInCommandApproval::{AutomaticConfirmed, Manual};
+    let grant = request.stand_in_task_permissions;
+    match grant
+        .and_then(|p| p.command_approval)
+        .or(request.stand_in_command_approval)
+    {
+        Some(Manual) => "manual",
+        Some(AutomaticConfirmed)
+            if grant.is_some_and(|p| {
+                p.permission_mode == crate::protocol::StandInPermissionMode::FullAccess
+                    && p.command_approval == Some(AutomaticConfirmed)
+            }) =>
+        {
+            "automatic"
         }
-        let review = source_review(request);
-        Self {
-            automatic_commands: match review {
-                Some(mode) => mode == AutomaticConfirmed,
-                None => {
-                    !super::external_work::git_work(request)
-                        && super::codex_full_access_command_approval(request) == Some("automatic")
-                }
-            },
-            single_approval: single_approval || matches!(review, Some(Manual | AutomaticConfirmed)),
-            mcp,
-        }
-    }
-
-    pub(crate) fn prepare(self, message: &mut Value) -> bool {
-        super::prepare_runtime_notification(message, self.mcp.auto_approve(), self.single_approval)
+        _ => "ai",
     }
 }
+
+pub(super) use super::command_approval::native_reviewer;
+#[cfg(test)]
+use super::CodexApprovalPolicy;
 
 pub(super) fn managed_server_approval_mode(server: &str, reviewer: Option<&str>) -> &'static str {
     if server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME || reviewer != Some("user") {
         "approve"
     } else {
         "writes"
-    }
-}
-
-fn reviewer_for_command_mode(mode: &str) -> &'static str {
-    if mode == "ai" {
-        "auto_review"
-    } else {
-        "user"
     }
 }
 

@@ -146,6 +146,7 @@ pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
+mod command_approval;
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]
@@ -7672,7 +7673,8 @@ pub(crate) const CODEX_READ_ONLY_PERMISSION_PROFILE: &str = ":read-only";
 pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
-    let sandbox_approval = external_work::applies(request)
+    let sandbox_approval = request.extra.contains_key("runtime_command_approval")
+        || external_work::applies(request)
         || (!request.owner_stand_in_chat
             && crate::runtime_work::stand_in_requires_confirmation(request))
         || codex_full_access_command_approval(request).is_some();
@@ -7718,28 +7720,7 @@ fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     }
 }
 
-pub(crate) fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
-    if !codex_has_full_access(request) {
-        return None;
-    }
-    if let Some(permissions) = request.stand_in_task_permissions {
-        return Some(
-            permissions
-                .command_approval
-                .map_or("manual", |mode| mode.as_str()),
-        );
-    }
-    match request
-        .extra
-        .get("runtime_command_approval")
-        .and_then(Value::as_str)
-    {
-        Some(mode @ ("manual" | "ai" | "automatic")) => Some(mode),
-        _ => Some("ai"),
-    }
-}
-
-pub(crate) use stand_in_approval::CodexApprovalPolicy;
+pub(crate) use command_approval::{codex_full_access_command_approval, CodexApprovalPolicy};
 
 pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
     CodexApprovalPolicy::resolve(request).automatic_commands

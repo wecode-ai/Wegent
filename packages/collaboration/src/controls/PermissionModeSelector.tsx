@@ -1,4 +1,8 @@
+import type { UnifiedModel } from '@wegent/chat-core/models'
 import {
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
+  supportedRuntimeCommandApprovals,
   DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   DEFAULT_RUNTIME_PERMISSION_MODE,
   RUNTIME_COMMAND_APPROVAL_MODES,
@@ -18,8 +22,10 @@ import { Radio, RadioGroup, RadioIndicator } from './RadioGroup'
 
 export interface PermissionModeSelectorProps {
   translate: CollaborationTranslate
+  model?: UnifiedModel | null
   value?: RuntimePermissionMode
   supportedModes?: readonly RuntimePermissionMode[]
+  protectedModes?: readonly Exclude<RuntimePermissionMode, 'full-access'>[]
   supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[]
   commandApproval?: RuntimeCommandApprovalMode
   aiCommandApprovalHelp?: string
@@ -47,13 +53,16 @@ export type ComposerPermissionControls = Pick<
 export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
-  supportedModes,
-  supportedCommandApprovals = RUNTIME_COMMAND_APPROVAL_MODES,
+  model,
+  supportedModes: allowedModes,
+  protectedModes,
+  supportedCommandApprovals = supportedRuntimeCommandApprovals(model) ??
+    RUNTIME_COMMAND_APPROVAL_MODES,
   commandApproval: requestedApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
-  aiCommandApprovalHelp,
+  aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(model, t),
   automaticCommandApprovalHelp,
   defaultFullAccessCommandApproval: requestedFullAccessApproval = requestedApproval,
-  onCommandApprovalChange,
+  onCommandApprovalChange: changeApproval,
   disabled = false,
   iconOnly = false,
   showSummary = false,
@@ -61,6 +70,8 @@ export function PermissionModeSelector({
   density = 'compact',
   onChange,
 }: PermissionModeSelectorProps) {
+  const supportedModes = restrictedRuntimePermissionModes(model) ?? allowedModes
+  const onCommandApprovalChange = supportedCommandApprovals.length ? changeApproval : undefined
   const [confirmation, setConfirmation] = useState<'full-access' | 'automatic' | null>(null)
   const triggerContainerRef = useRef<HTMLDivElement>(null)
   const restoreTriggerFocus = useCallback(
@@ -80,15 +91,21 @@ export function PermissionModeSelector({
     ai: t('workbench.command_approval_ai', 'AI 审核高危命令'),
     automatic: t('workbench.command_approval_automatic', '自动执行高危命令'),
   }
-  const commandApproval = supportedCommandApprovals.includes(requestedApproval)
+  const availableApprovals =
+    value === 'full-access'
+      ? supportedCommandApprovals
+      : supportedCommandApprovals.filter(mode => mode !== 'automatic')
+  const commandApproval = availableApprovals.includes(requestedApproval)
     ? requestedApproval
-    : 'manual'
+    : availableApprovals.includes('ai')
+      ? 'ai'
+      : 'manual'
   const defaultFullAccessCommandApproval = supportedCommandApprovals.includes(
     requestedFullAccessApproval
   )
     ? requestedFullAccessApproval
     : commandApproval
-  const showCommandApproval = value === 'full-access' && onCommandApprovalChange
+  const showCommandApproval = availableApprovals.length > 0 && onCommandApprovalChange
   const label = showCommandApproval
     ? `${labels[value]} · ${approvalLabels[commandApproval]}`
     : labels[value]
@@ -100,14 +117,22 @@ export function PermissionModeSelector({
       : labels[value]
   const triggerLabel = iconOnly ? undefined : summary
 
-  const modeAvailable = (mode: RuntimePermissionMode) => supportedModes?.includes(mode) ?? true
+  const protectedMode = (mode: RuntimePermissionMode) =>
+    mode !== 'full-access' && protectedModes?.includes(mode)
+  const modeAvailable = (mode: RuntimePermissionMode) =>
+    protectedMode(mode) || (supportedModes?.includes(mode) ?? true)
   const choose = (mode: RuntimePermissionMode) => {
     if (!modeAvailable(mode)) return
+    if (protectedMode(mode)) return onChange(mode, 'manual')
     if (
       mode === 'full-access' &&
       (value !== 'full-access' || defaultFullAccessCommandApproval !== commandApproval)
     ) {
       setConfirmation('full-access')
+      return
+    }
+    if (mode !== 'full-access' && onCommandApprovalChange && requestedApproval === 'automatic') {
+      onChange(mode, supportedCommandApprovals.includes('ai') ? 'ai' : 'manual')
       return
     }
     onChange(mode)
@@ -168,7 +193,7 @@ export function PermissionModeSelector({
                     separator: true,
                     testId: 'command-approval-separator',
                   },
-                  ...supportedCommandApprovals.map(mode => ({
+                  ...availableApprovals.map(mode => ({
                     label: approvalLabels[mode],
                     checked: commandApproval === mode,
                     testId: `command-approval-${mode}`,

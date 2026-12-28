@@ -1,3 +1,4 @@
+import type { UnifiedModel } from '@/types/api'
 import type { StandInChannelTaskPolicy, StandInTaskPermissions } from '@/api/personalStandIn'
 import { PermissionModeSelector } from '@/components/chat/composer/PermissionModeSelector'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
@@ -5,6 +6,8 @@ import { standInPermissionControls } from '@/lib/standInPermissionControls'
 import { useTranslation } from '@/hooks/useTranslation'
 
 export function StandInTaskPermissionSettings({
+  model,
+  protectedModes,
   value,
   channelPolicy,
   permissionsDisabled,
@@ -12,6 +15,8 @@ export function StandInTaskPermissionSettings({
   onChange,
   onChannelPolicyChange,
 }: {
+  model?: UnifiedModel | null
+  protectedModes?: readonly ('read-only' | 'workspace-write')[]
   value?: StandInTaskPermissions
   channelPolicy?: StandInChannelTaskPolicy
   permissionsDisabled: boolean
@@ -21,7 +26,6 @@ export function StandInTaskPermissionSettings({
 }) {
   const { t } = useTranslation('common')
   const controls = standInPermissionControls(value)
-  const manualReviewLabel = t('standIn.workspace.manual_tool_review')
   const issueCrossDeviceLabel = t('standIn.workspace.issue_cross_device')
   return (
     <>
@@ -32,6 +36,8 @@ export function StandInTaskPermissionSettings({
         description={t('standIn.workspace.task_permissions_help')}
       >
         <PermissionModeSelector
+          model={model}
+          protectedModes={protectedModes}
           value={controls.value}
           commandApproval={controls.commandApproval}
           onChange={(mode, approval) => onChange(controls.change(mode, approval))}
@@ -41,23 +47,6 @@ export function StandInTaskPermissionSettings({
           showChevron
         />
       </SettingsRow>
-      {controls.value !== 'full-access' && (
-        <SettingsRow
-          className="px-0"
-          label={manualReviewLabel}
-          description={t('standIn.workspace.manual_tool_review_help')}
-        >
-          <SettingsSwitch
-            data-testid="stand-in-manual-tool-review"
-            aria-label={manualReviewLabel}
-            checked={controls.commandApproval === 'manual'}
-            disabled={permissionsDisabled}
-            onCheckedChange={manual =>
-              onChange(controls.change(controls.value, manual ? 'manual' : 'ai'))
-            }
-          />
-        </SettingsRow>
-      )}
       <SettingsRow
         className="px-0"
         label={issueCrossDeviceLabel}
