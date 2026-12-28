@@ -355,7 +355,14 @@ pub(crate) fn register(
             async move {
                 let count = match kind {
                     0 => scheduler::check(&automation.scheduler()).await?,
-                    1 => automation.process_pending().await?,
+                    1 => {
+                        let queue = &automation.queue;
+                        if let Some(redis) = queue.redis.as_ref() {
+                            crate::project_coordination::candidates::recover(&queue.mysql, redis)
+                                .await;
+                        }
+                        automation.process_pending().await?
+                    }
                     3 => incoming::recover(&automation, &shutdown).await?,
                     _ => {
                         wegent_project_polling::check(&PollingState {

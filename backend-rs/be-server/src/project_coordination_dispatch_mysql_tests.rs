@@ -1,5 +1,6 @@
 //! Actual transaction/queue persistence; resource admission is covered separately.
 use super::*;
+use crate::project_coordination::mysql_tests::selects;
 use brz_mysql::MysqlService;
 use wegent_project_coordination::project_group_access::authorize_on;
 
@@ -53,19 +54,6 @@ async fn count(mysql: &MysqlService) -> i64 {
         .await
         .unwrap();
     row.get_required("count").unwrap()
-}
-
-// This fixture owns one connection, so the session counter covers the entire batch.
-async fn selects(mysql: &MysqlService) -> u64 {
-    let rows: Vec<brz_mysql::MysqlRow> = mysql
-        .fetch_all("SHOW SESSION STATUS LIKE 'Com_select'", ())
-        .await
-        .unwrap();
-    rows[0]
-        .get_required::<String>("Value")
-        .unwrap()
-        .parse()
-        .unwrap()
 }
 
 async fn verify_profile_batch(mysql: &MysqlService, plan: &groups::GroupAssignment) {
@@ -212,6 +200,7 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     }
     let enabled = persist_binding(
         mysql,
+        None,
         7,
         "1001",
         "101",
@@ -453,6 +442,7 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
 
     persist_binding(
         mysql,
+        None,
         7,
         "1001",
         "101",
