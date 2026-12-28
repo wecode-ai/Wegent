@@ -301,7 +301,7 @@ export function createDesktopScenario({
       control,
       'The workbench did not reload after enabling experimental features'
     )
-    await control.command('waitFor', '[data-testid="workspace-tab-strip"]', {
+    await control.command('waitFor', '[data-testid="desktop-views"]', {
       visible: true,
       timeoutMs: workbenchReadyTimeoutMs,
     })

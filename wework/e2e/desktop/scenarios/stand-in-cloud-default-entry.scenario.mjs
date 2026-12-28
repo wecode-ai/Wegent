@@ -191,6 +191,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       const activeTask = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
       const taskComposer =
         activeTask + ' [data-testid="chat-message-input"][contenteditable="true"]'
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
         timeoutMs: uiTimeoutMs,
       })

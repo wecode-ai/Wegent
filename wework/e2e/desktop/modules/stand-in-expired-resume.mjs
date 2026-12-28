@@ -203,6 +203,10 @@ export function createExpiredResumeStory() {
           await expectIdle(run.result, next.executionState.turnId)
         } else {
           await expectIdle(run.eventReply, eventTurn)
+          await control.command(
+            'clickWhenEnabled',
+            '[data-testid="workspace-tab-select-fixed-task"]'
+          )
           await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
           await control.command('waitFor', ANSWER, { visible: false })
           await open()

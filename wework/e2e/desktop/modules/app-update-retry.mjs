@@ -167,8 +167,7 @@ export async function verifyAppUpdateRetry(
     'The error dialog retry must refresh the catalog and perform the advertised download'
   )
   const headerDrag = '[data-testid="workbench-main-header"] .electron-titlebar-drag-region'
-  const titlebarDrag =
-    '[data-testid="workspace-tab-strip-container"] .electron-titlebar-drag-region'
+  const titlebarDrag = '[data-testid="chrome-titlebar"] [data-testid="macos-titlebar-drag-region"]'
   await control.command('waitFor', headerDrag)
   assert.equal(
     await control.command('getComputedStyleValue', headerDrag, {

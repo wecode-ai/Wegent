@@ -574,6 +574,7 @@ export function createStandInRoleBrowserChecks(reply) {
       await setReadOnlyReviewer('ai')
 
       // 2. Compare an ordinary task and the delegated task side-by-side under Read-Only and Full Access authorization.
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('click', '[data-testid="new-chat-button"]')
       await selectE2EModel(control)
       await control.command('clickWhenEnabled', taskMode)

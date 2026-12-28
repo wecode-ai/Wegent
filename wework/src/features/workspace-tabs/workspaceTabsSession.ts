@@ -1,3 +1,4 @@
+import { isMainWorkspaceTab } from './workspaceDisplayTabs'
 import type { ReactNode } from 'react'
 import { isSettingsRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { isRetiredWorkspaceTabRoute } from '../../../electron/src/host/fixed-workspace-window-restore'
@@ -30,6 +31,7 @@ interface PersistedWorkspaceTabs {
 
 interface WorkspaceTabsState extends PersistedWorkspaceTabs {
   closedTabs: WorkspaceTab[]
+  lastMainTabId?: string
 }
 
 const EMPTY_FIXED_TABS: WorkspaceTab[] = []
@@ -44,8 +46,8 @@ type WorkspaceTabsAction =
     }
   | { type: 'open'; tab: WorkspaceTab }
   | { type: 'receive'; tab: WorkspaceTab }
-  | { type: 'close'; tabId: string; fallback: WorkspaceTab }
-  | { type: 'detach'; tabId: string; fallback: WorkspaceTab }
+  | { type: 'close'; tabId: string; fallback: WorkspaceTab; neighborId?: string }
+  | { type: 'detach'; tabId: string; fallback: WorkspaceTab; neighborId?: string }
   | { type: 'closeOthers'; tabId: string; closeTabIds: string[] }
   | { type: 'restoreClosed'; restored: WorkspaceTab; originalTabId: string }
   | { type: 'move'; sourceId: string; targetId: string }
@@ -186,7 +188,12 @@ function workspaceTabsReducer(
   state: WorkspaceTabsState,
   action: WorkspaceTabsAction
 ): WorkspaceTabsState {
-  const next = reduceTabs(state, action)
+  let next = reduceTabs(state, action)
+  const lastMainTabId =
+    state.activeTabId !== next.activeTabId && isMainWorkspaceTab(state.tabs, state.activeTabId)
+      ? state.activeTabId
+      : state.lastMainTabId
+  if (next.lastMainTabId !== lastMainTabId) next = { ...next, lastMainTabId }
   if (!next.focused) return next
   // Expanding is one-way for this window, even if navigation later returns to one tab.
   const [tab] = next.tabs
@@ -284,20 +291,22 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
         tabs: [...state.tabs.filter(tab => tab.id !== action.tab.id), action.tab],
         activeTabId: action.tab.id,
       }
-    case 'close': {
-      const closingTab = state.tabs.find(tab => tab.id === action.tabId)
-      if (!closingTab || closingTab.fixed) return state
-      const next = closeWorkspaceTab(state.tabs, state.activeTabId, action.tabId, action.fallback)
-      return {
-        ...next,
-        closedTabs: [closingTab, ...state.closedTabs].slice(0, 10),
-      }
-    }
+    case 'close':
     case 'detach': {
-      const next = closeWorkspaceTab(state.tabs, state.activeTabId, action.tabId, action.fallback)
+      const closingTab = state.tabs.find(tab => tab.id === action.tabId)
+      if (!closingTab || (action.type === 'close' && closingTab.fixed)) return state
+      const next = closeWorkspaceTab(
+        state.tabs,
+        action.neighborId ?? state.activeTabId,
+        action.tabId,
+        action.fallback
+      )
       return {
         ...next,
-        closedTabs: state.closedTabs,
+        closedTabs:
+          action.type === 'detach'
+            ? state.closedTabs
+            : [closingTab, ...state.closedTabs].slice(0, 10),
       }
     }
     case 'closeOthers': {

@@ -1016,6 +1016,9 @@
     "workspace_tab_unpin": "取消固定标签页",
     "workspace_tabs": "工作区标签页",
     "workspace_window_expand": "完整版",
+    "assistant_view": "助理",
+    "pending_view": "待处理",
+    "more_tools": "更多工具",
     "workspace_tab_task": "任务",
     "workspace_tab_board": "协作",
     "back_to_collaboration": "返回协作分组",
@@ -6186,6 +6189,16 @@
     "connect": "连接云端后查看通知"
   },
   "standIn": {
+    "assignment": {
+      "unavailable": "执行设备尚未就绪，暂时无法交办工作",
+      "title": "交办工作",
+      "recipient": "交给",
+      "heading": "有什么工作想交给助理？",
+      "help": "在下方说明期望结果、截止时间和跟进要求。工作进展会保留在所选助理的对话中。",
+      "back": "返回对话",
+      "assistants": "个人助理",
+      "teams": "助理团队"
+    },
     "watch": {
       "open": "更新时触发助理",
       "targets": "监听目标",
@@ -7444,7 +7457,7 @@
       "stand_in_proposal_partial_transfer": "该建议的部分设备变更已生效。请继续应用以完成剩余变更，或选择「停止并保留变更」关闭本建议。",
       "load_environment_failed": "未能加载所选设备的项目和工作目录。请检查设备连接，再点击「重新加载」；当前设置尚未更改。",
       "load_projects_failed": "未能加载协作项目。请检查云端连接，再点击「重新加载」。你仍可查看助理的其他配置。",
-      "executor_unavailable": "无法连接执行设备。请确认该设备上的 Wework 正在运行，再点击「重新加载」。",
+      "executor_unavailable": "无法连接执行设备。请确认该设备上的 Wework 正在运行，然后重试。",
       "executor_restarted": "执行设备刚刚重新启动，当前页面的数据已过期。请点击「重新加载」后继续。",
       "executor_update_required": "当前 Wework 与执行设备的版本不兼容。如果使用云设备，请前往云端工作重启设备，然后重新检查版本。",
       "assignment_lookup_failed": "无法读取设备 {{deviceId}} 的助理处理记录：{{error}}",
@@ -7805,6 +7818,9 @@
     "delivering": "回答已保存，等待 AI 接收"
   },
   "interactions": {
+    "return_to": "返回{{name}}",
+    "close_preview": "关闭预览",
+    "view_context": "查看完整上下文",
     "sources": {
       "task": "任务",
       "project": "项目",

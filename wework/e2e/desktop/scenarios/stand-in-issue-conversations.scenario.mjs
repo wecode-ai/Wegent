@@ -829,6 +829,7 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('click', '[data-testid="new-chat-button"]')
       await control.command('waitFor', '[data-testid="stand-in-overview"]', {
         visible: false,

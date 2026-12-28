@@ -5,7 +5,7 @@ import { until } from './plugin-regression-fixture.mjs'
 /** A returning user can use their loaded stand-in immediately after navigation. */
 export async function verifyStandInInstantReturn(control) {
   const workspace = '[data-testid="personal-stand-in-workspace"]'
-  const primary = `${workspace} [data-testid="stand-in-primary-open"]`
+  const primary = '[data-testid="stand-in-role-selector"] [data-testid="stand-in-primary-open"]'
   const composer = `${workspace} [data-testid="stand-in-conversation"] [data-testid="chat-message-input"]`
   const settingsButtonId = 'stand-in-details-open'
   const frame = '[data-testid="stand-in-workbench-frame"]'
@@ -30,6 +30,7 @@ export async function verifyStandInInstantReturn(control) {
     'Closing assistant settings must return focus to the details button'
   )
   await control.command('waitFor', composer)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
   await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
   await control.command('waitFor', workspace, { visible: false })
   await control.command('waitFor', taskFrame, { visible: true, timeoutMs: 3000 })

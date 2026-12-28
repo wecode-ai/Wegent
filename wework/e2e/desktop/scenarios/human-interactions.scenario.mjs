@@ -29,6 +29,7 @@ import {
   handleDismissAllModel,
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
+import { verifyPendingPreview, verifyTaskNavigation } from '../modules/workbench-navigation.mjs'
 import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
 import { writeIssueInteractionIdentities } from '../modules/human-interaction-identity-diagnostics.mjs'
 import { verifyInteractionTime } from '../modules/human-interaction-time.mjs'
@@ -372,6 +373,7 @@ export function createDesktopScenario({
         )
         await control.command('click', '[data-testid="wework-notifications-button"]')
       }
+      if (checkpoint === 'human-interactions') await verifyTaskNavigation(control, uiTimeoutMs)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await captureScreenshot(control, '01-working-in-another-tab.png')
       await control.command('focusMainWindow', 'body')
@@ -442,6 +444,14 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '03-expanded-quick-reply-draft.png')
       await control.command('click', '[data-testid="interaction-notice-dismiss"]')
+      if (checkpoint === 'human-interactions') {
+        await verifyPendingPreview(control, {
+          question: QUESTION,
+          context: CONTEXT,
+          draft: ANSWER,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
       await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('waitFor', '[data-testid="wework-notifications-pending"]', {
         text: QUESTION,

@@ -184,7 +184,7 @@ In the **Codex conversation composer**, describe an operation such as “Create 
 
 <!-- ui-source: dsh/ui-automations/src/AutomationsPage.tsx -->
 
-1. Open **left sidebar → Scheduled**, search existing schedules or create one.
+1. Open **Task → Scheduled** in the sidebar (the alarm clock next to New task), search existing schedules or create one.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
 3. For a new task, choose the location, device, project, model and available reasoning effort. The model determines the execution tool. A continuation uses the existing task’s tool. Directory, accounts and plugins belong to the selected device. ACP tools currently do not support persistent goals for scheduled tasks.
 4. Choose Monday–Friday, daily, weekly, custom or once; set execution time and custom intervals. Recurring Cron schedules offer **Run only on mainland China statutory workdays**. It uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover every make-up workday; Monday–Friday, weekly and custom Cron schedules retain their existing date constraints. Interval and once-only schedules do not offer this option. Notifications support every run, attention-only or none.

@@ -331,7 +331,7 @@ async function verifyBackgroundCompletionRestore({
   )
 
   await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="workspace-tab-strip"]', {
+  await control.command('waitFor', '[data-testid="desktop-views"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')

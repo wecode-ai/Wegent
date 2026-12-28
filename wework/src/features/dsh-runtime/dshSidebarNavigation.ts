@@ -7,6 +7,7 @@ import { getDshSlotEntries, WEWORK_DSH_SLOTS, type WeworkDshSlotEntry } from './
 
 interface WeworkDshSidebarNavigationItemBase extends WeworkDshSlotEntry {
   activeItem?: string
+  placement?: 'shortcut' | 'account' | 'menu'
   experimental?: boolean
   icon?: string
   label: string

@@ -20,6 +20,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
     name: 'Unread specialist',
     enabled: true,
   }
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
   await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
   await rpc('runtime.stand_in.personal.save', {
     userId,
@@ -46,6 +47,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
   console.log('[stand-in-sessions] The assistant and sidebar both show 15 unread messages')
 
   // Remove the device-owned role without reading its conversation.
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
   await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
   const saved = await rpc('runtime.stand_in.personal.save', {
     userId,

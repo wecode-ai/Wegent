@@ -370,6 +370,7 @@ export function createNativeChatStory(options, sessions) {
         // Establish that all foreground replies have been read before leaving the conversation.
         await control.command('focusMainWindow', 'body')
         await control.command('waitFor', badge, { visible: false })
+        await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
         await control.command('click', '[data-testid="new-chat-button"]')
         await control.command('closeMainWindowToTray', 'body')
         releaseChild()
@@ -509,6 +510,7 @@ export function createNativeChatStory(options, sessions) {
         } finally {
           await control.command('setReducedMotion', 'body', { value: 'system' })
         }
+        await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
         await control.command('click', '[data-testid="new-chat-button"]')
         await control.command('closeMainWindowToTray', 'body')
         const acknowledgement = assistantMessage('收到，正在核对。')

@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
           ctx.wework.contributions.register(ctx, 'wework.sidebar.navigation', {
             id: 'automations.navigation',
             activeItem: 'automation',
+            placement: 'shortcut',
             icon: 'alarm-clock',
             labelKey: 'workbench.automation',
             label: '已安排',

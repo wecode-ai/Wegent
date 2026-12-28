@@ -69,6 +69,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import {
+  workspaceTabIds,
   openDirectProjectCreation,
   reloadMainWindow,
   configureFirstProjectExecutionEnvironment,
@@ -88,7 +89,7 @@ const AGENT_WORKFLOW_STEP = '实现'
 const AGENT_NAME = '协作核心 Codex'
 const TERMINAL_STATUS_ISSUE_TITLE = '验证终态任务不再显示执行中'
 const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]'
-const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
+const FIXED_TASK_TAB_SELECT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-tab-select-fixed-task"]`
 const BOARD_SIDEBAR_ICON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-platform-sidebar"] svg`
 
 async function readIssueCreateOwnership(send) {
@@ -137,7 +138,7 @@ async function assertIssueCreateClosed(label) {
 }
 
 async function verifySharedDesktopLayout(control) {
-  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
+  const boardTab = scoped('[data-testid="workspace-tab-select-fixed-board"]')
   const boardSidebar = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-sidebar-frame"]`
   const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
   const frame = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-frame"]`
@@ -171,8 +172,9 @@ async function verifySharedDesktopLayout(control) {
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
   const taskHandle = `${taskSidebar} [data-testid="sidebar-resize-handle"]`
-  const boardCollapse = `${boardSidebar} [data-testid="collaboration-collapse-sidebar"]`
-  const boardSearch = `${boardSidebar} [data-testid="collaboration-issue-search-open"]`
+  const header = '[data-testid="chrome-titlebar"]'
+  const boardCollapse = `${header} [data-testid="collapse-sidebar-button"]`
+  const boardSearch = `${header} [data-testid="collaboration-issue-search-open"]`
   const verifyBoardAlignment = async () => {
     await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
@@ -191,7 +193,7 @@ async function verifySharedDesktopLayout(control) {
     )
     assert.ok(
       collapseBounds.left >= sidebarBounds.left && collapseBounds.right < sidebarBounds.right,
-      'The collapse button must be inside the sidebar'
+      'The collapse button must be inside the sidebar header'
     )
     assert.ok(
       collapseBounds.right <= searchBounds.left + 1,
@@ -199,19 +201,14 @@ async function verifySharedDesktopLayout(control) {
     )
     assert.ok(
       searchBounds.left >= sidebarBounds.left && searchBounds.right < sidebarBounds.right,
-      'The search button must be inside the sidebar'
+      'The search button must be inside the sidebar header'
     )
     assert.ok(
       homeBounds.right < sidebarBounds.right,
       'The navigation row must retain its right inset'
     )
     assert.equal(
-      Number(
-        await control.command(
-          'getElementCount',
-          `${boardSidebar} .collaboration-platform-brand button`
-        )
-      ),
+      Number(await control.command('getElementCount', `${boardCollapse}, ${boardSearch}`)),
       2,
       'The Collaboration header should contain the collapse and search actions'
     )
@@ -260,18 +257,13 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', boardSidebar, { visible: true, timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 420)
   await verifyBoardAlignment()
-  const expand = `${frame} [data-testid="collaboration-expand-sidebar"]`
+  const expand = `${header} [data-testid="expand-sidebar-button"]`
   await control.command('clickWhenEnabled', boardCollapse, { timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 0)
   assert.equal(
-    Number(
-      await control.command(
-        'getElementCount',
-        `${ACTIVE_WORKBENCH_SELECTOR} header [data-testid="collaboration-expand-sidebar"]`
-      )
-    ),
+    Number(await control.command('getElementCount', expand)),
     1,
-    'The expand sidebar control must sit inside the content header row'
+    'The expand sidebar control must sit inside the unified header row'
   )
   await control.command('clickWhenEnabled', expand, { timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 420)
@@ -327,7 +319,7 @@ async function verifySharedDesktopLayout(control) {
 }
 
 async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
-  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
+  const boardTab = scoped('[data-testid="workspace-tab-select-fixed-board"]')
   const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
   const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
@@ -489,12 +481,6 @@ function terminalExecution(execution) {
   return ['completed', 'failed', 'cancelled'].includes(execution.status)
 }
 
-function taskTabIds(snapshot) {
-  return snapshot.testIds.filter(
-    testId => testId === 'workspace-tab-fixed-task' || testId.startsWith('workspace-tab-task-')
-  )
-}
-
 async function waitForFixedTaskTabSnapshot(control, predicate, message, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   let latest = null
@@ -523,11 +509,9 @@ async function verifyTaskTabLoadedCollaborationTask(control, taskId, taskTabIdsB
     `The already-open Tasks tab did not load the runtime task created in Collaboration (${taskId})`,
     timeoutMs
   )
-  const tabSnapshot = JSON.parse(
-    await control.command('snapshot', '[data-testid="workspace-tab-strip"]')
-  )
+  const tabSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.deepEqual(
-    taskTabIds(tabSnapshot),
+    workspaceTabIds(tabSnapshot, 'task'),
     taskTabIdsBefore,
     'The Tasks tab list only refreshed because the test opened another Tasks tab'
   )
@@ -563,7 +547,7 @@ async function verifyTaskTabLoadedCollaborationTask(control, taskId, taskTabIdsB
 
 async function verifyTaskTabRetention(control, resultDir) {
   const composer = `${FIXED_TASK_TAB_CONTENT} ${ACTIVE_COMPOSER_SELECTOR}`
-  const board = '[data-testid="workspace-tab-select-fixed-board"]'
+  const board = scoped('[data-testid="workspace-tab-select-fixed-board"]')
   const draft = 'Keep this unsent draft when switching tabs'
   const taskListReads = async () =>
     (await readFile(join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'), 'utf8'))
@@ -707,10 +691,14 @@ export function createDesktopScenario({
 
       try {
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]', {
-          timeoutMs: workbenchReadyTimeoutMs,
-        })
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command(
+          'waitFor',
+          scoped('[data-testid="workspace-tab-select-fixed-board"]'),
+          {
+            timeoutMs: workbenchReadyTimeoutMs,
+          }
+        )
+        await control.command('click', scoped('[data-testid="workspace-tab-select-fixed-board"]'))
         await control.command('waitFor', scoped('[data-testid="wework-collaboration-platform"]'), {
           timeoutMs: uiTimeoutMs,
         })
@@ -718,7 +706,7 @@ export function createDesktopScenario({
         assert.equal(
           await control.command(
             'getAttribute',
-            '[data-testid="workspace-tab-select-fixed-board"]',
+            scoped('[data-testid="workspace-tab-select-fixed-board"]'),
             { value: 'aria-selected' }
           ),
           'true',
@@ -726,8 +714,9 @@ export function createDesktopScenario({
         )
 
         const platformSnapshot = await snapshot(control)
-        const taskTabIdsBefore = taskTabIds(
-          JSON.parse(await control.command('snapshot', '[data-testid="workspace-tab-strip"]'))
+        const taskTabIdsBefore = workspaceTabIds(
+          JSON.parse(await control.command('snapshot', 'body')),
+          'task'
         )
         assert.ok(
           taskTabIdsBefore.includes('workspace-tab-fixed-task'),
@@ -1461,7 +1450,7 @@ export function createDesktopScenario({
         )
         await capture(control, 'collaboration-shared-core-09-task-tab-refreshed.png')
         await verifyTaskTabRetention(control, resultDir)
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('click', scoped('[data-testid="workspace-tab-select-fixed-board"]'))
         await control.command('waitFor', scoped('[data-testid="wework-collaboration-platform"]'), {
           timeoutMs: uiTimeoutMs,
         })

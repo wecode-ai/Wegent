@@ -134,6 +134,7 @@ export function usePendingProjectIssues(
   return useMemo(
     () => ({
       count: visible.size,
+      first: visible.getPairOrNextHigher(0)?.[1],
       assignmentCount,
       get items() {
         return items()

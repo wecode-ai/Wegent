@@ -409,12 +409,16 @@ priority and account layouts and native window safe areas.
 
 #### Header and trailing action alignment
 
-Start the desktop sidebar header directly below the tab strip so its controls
-line up with the conversation toolbar. Do not add a second top inset.
-Use `text-lg` (16px by default) at medium weight for the brand. Inset it
-`12px` from the rail edge and reserve at least `16px` before the actions.
-Truncate the brand before shrinking the actions. Use the secondary text
-color for resting toolbar icons. Preserve hover, selection and focus feedback.
+Align the sidebar controls with the right-hand title and action row. Fit
+the workspace tabs into that row when additional pages are open. Keep the
+window controls and the sidebar toggle accessible at every width. Collapse
+the launcher label before shrinking its hit target. Use secondary text for
+resting toolbar icons. Preserve hover, selection and focus feedback.
+
+Keep the current view's primary action above the horizontal view switcher.
+Use the neutral list selection treatment for the current view. Associate a
+single pending preview directly with the pending entry and omit it when the
+list is empty or already in view. Keep the preview actionable by keyboard.
 
 - Center a `16px` icon in each `28px` square target. Leave `4px` between
   adjacent targets for a `16px` gap between SVG boxes and a `32px` center
@@ -445,9 +449,9 @@ for wording, icon order, proportions, narrow widths and drill-down.
 
 ### 5.5 Active conversation baseline
 
-- In the desktop workbench, keep the `38px` conversation header inside the
-  pane. Place the sidebar toggle and title on the left and panel controls
-  on the right.
+- Use the shared title row for the active desktop conversation. Keep pane
+  actions adjacent to the title or tabs, with global actions at the end.
+  Split panes retain their own controls for pane-specific operations.
 - Use medium `text-base` (14px by default) for the desktop conversation
   title. Keep the folder in the same secondary color as the resting panel
   controls. Use primary text for the title.
@@ -455,10 +459,10 @@ for wording, icon order, proportions, narrow widths and drill-down.
   Inset outer icon boxes `12px` from the pane edges. Keep a `32px` center
   distance between the expand and folder icons, matching panel toggles.
   Keep the last icon fixed when another panel action appears.
-- Measure from the left edge of the pane. With the sidebar expanded, start
-  the folder at `12px` and title at `36px`. With it collapsed, start the
-  expand icon at `12px`, folder at `44px` and title at `68px`. Without a
-  folder, start the title where the folder would be.
+- Measure the title group from its available leading edge after accounting
+  for native controls and the sidebar launcher. With a folder, inset its
+  icon by 12px and the title by 36px. Without a folder, start the title
+  where the folder would be.
 - Share `workbench-icon-label` with the sidebar. Include button padding in
   the `8px` gap between the folder SVG and title. Keep the project and
   rename targets separate even when the title truncates.

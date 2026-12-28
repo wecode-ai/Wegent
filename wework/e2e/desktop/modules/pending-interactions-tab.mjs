@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
-const TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
+const TAB =
+  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="workspace-tab-select-pending-interactions"]'
 
 export async function verifyPendingInteractionsTab(
   control,
@@ -17,7 +18,7 @@ export async function verifyPendingInteractionsTab(
   const counter = '[data-testid="workspace-tab-pending-count-pending-interactions"]'
   const metrics = JSON.parse(
     await control.command('getElementMetrics', `${readyTab}, ${readyTab} ${counter}`, {
-      text: '待你处理',
+      text: '待处理',
       value: JSON.stringify({
         includeText: true,
         waitForMatch: true,

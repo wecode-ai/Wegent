@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext } from 'react'
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react'
 
 export const WorkspaceTabPortalOwnerContext = createContext<string | null>(null)
 
@@ -109,4 +109,30 @@ export function setActiveWorkspaceTabPortalOwner(ownerId: string | null) {
       syncWorkspaceTabPortalOwnerElement(element, ownerId)
     })
   }
+}
+
+export function usePortalTarget(baseId: string | null, fallbackToGlobal: boolean) {
+  const ownerId = useContext(WorkspaceTabPortalOwnerContext)
+  const scopedId = baseId && ownerId ? getWorkspaceTabPortalTargetId(baseId, ownerId) : null
+  const globalId = baseId && (!scopedId || fallbackToGlobal) ? baseId : null
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      const ids: string[] = []
+      if (scopedId) ids.push(scopedId)
+      if (globalId) ids.push(globalId)
+      return ids.length > 0 ? subscribeToPortalTargetIds(ids, onStoreChange) : () => {}
+    },
+    [scopedId, globalId]
+  )
+
+  const getSnapshot = useCallback(() => {
+    if (scopedId) {
+      const scopedTarget = getPortalTargetElement(scopedId)
+      if (scopedTarget || !globalId) return scopedTarget
+    }
+    return globalId ? getPortalTargetElement(globalId) : null
+  }, [scopedId, globalId])
+
+  return useSyncExternalStore(subscribe, getSnapshot, () => null)
 }

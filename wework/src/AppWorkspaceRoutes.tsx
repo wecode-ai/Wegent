@@ -361,7 +361,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
           data-workspace-tab-content={tab.id}
           id={`workspace-tab-content-${tab.id}`}
           role="tabpanel"
-          aria-labelledby={`workspace-tab-select-${tab.id}`}
+          aria-label={tab.title}
           tabIndex={active ? 0 : -1}
           inert={!active}
           aria-hidden={!active}
@@ -667,7 +667,7 @@ export function AppRoutes({
                 data-workspace-tab-content={tab.id}
                 id={`workspace-tab-content-${tab.id}`}
                 role="tabpanel"
-                aria-labelledby={`workspace-tab-select-${tab.id}`}
+                aria-label={tab.title}
                 tabIndex={tab.id === workspaceTabs.activeTabId ? 0 : -1}
                 inert={tab.id !== workspaceTabs.activeTabId}
                 aria-hidden={tab.id !== workspaceTabs.activeTabId}
@@ -694,12 +694,15 @@ export function AppRoutes({
                     tab.id === workspaceTabs.activeTabId ? onWorkbenchStartupReadyChange : undefined
                   }
                 >
-                  <RuntimeInteractionsPage
-                    active={tab.id === workspaceTabs.activeTabId}
-                    selectedId={new URL(tab.contentRoute, window.location.origin).searchParams.get(
-                      'interaction'
-                    )}
-                  />
+                  <WorkspaceTabPortalOwner ownerId={tab.id}>
+                    <RuntimeInteractionsPage
+                      active={tab.id === workspaceTabs.activeTabId}
+                      selectedId={new URL(
+                        tab.contentRoute,
+                        window.location.origin
+                      ).searchParams.get('interaction')}
+                    />
+                  </WorkspaceTabPortalOwner>
                 </WorkbenchProvider>
               </div>
             </Activity>
