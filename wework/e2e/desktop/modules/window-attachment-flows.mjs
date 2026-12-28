@@ -16,6 +16,7 @@ import {
 } from './conversation-navigation.mjs'
 
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
+import { verifyStandaloneTaskPreview } from './sidebar-hover.mjs'
 import { logDesktopE2eSignal, processExitDiagnostics } from '../process-lifecycle.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -828,6 +829,10 @@ async function verifyBackgroundTaskWindowLifecycle({
   await captureVerificationScreenshot(
     control,
     lifecycleScreenshotName('07-switched-to-new-task.png')
+  )
+  await verifyStandaloneTaskPreview(
+    control,
+    freshTaskRowTestId.replace('runtime-local-task-row-', '')
   )
 
   await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
