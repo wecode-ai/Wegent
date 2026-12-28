@@ -31,6 +31,7 @@ export class PreferencesStore {
   private readonly writes = new Set<Promise<unknown>>()
   private closing?: Promise<void>
   private diagnosticsConsent = new AbortController()
+  private readonly closedWindows = new Set<string>()
 
   constructor(private readonly dataDirectory: string) {}
 
@@ -66,7 +67,7 @@ export class PreferencesStore {
     edit: Record<string, unknown>,
     verify: () => Promise<void>
   ) {
-    return this.save({}, undefined, async current => {
+    return this.save<never>({}, undefined, async current => {
       if (
         !isDeepStrictEqual(current.fixedWorkspaceTabs, previous.fixedWorkspaceTabs) ||
         current.startupWorkspaceTabId !== previous.startupWorkspaceTabId ||
@@ -83,18 +84,23 @@ export class PreferencesStore {
     })
   }
 
-  /** Resolves to `null`, without writing, when the window holds no pinned tab. */
-  async returnWindowTabs(windowLabel: string): Promise<Record<string, unknown> | null> {
-    const { fixedWorkspaceTabs } = await this.read()
-    if (!fixedTabsReturnedFromWindow(fixedWorkspaceTabs, windowLabel)) return null
-    return this.save({}, undefined, async current => {
-      const tabs = fixedTabsReturnedFromWindow(current.fixedWorkspaceTabs, windowLabel)
-      return tabs ? { fixedWorkspaceTabs: tabs } : {}
+  /**
+   * Resolves to `null`, without writing, when the window holds no pinned tab.
+   * The whole edit is queued at once, so closing the store still drains it.
+   */
+  returnWindowTabs(windowLabel: string): Promise<Record<string, unknown> | null> {
+    this.closedWindows.add(windowLabel)
+    return this.save<null>({}, undefined, async current => {
+      const fixedWorkspaceTabs = fixedTabsReturnedFromWindow(
+        current.fixedWorkspaceTabs,
+        windowLabel
+      )
+      return fixedWorkspaceTabs && { fixedWorkspaceTabs }
     })
   }
 
   editQuickPhrase(id: string, edit: Record<string, unknown>, verify: () => Promise<void>) {
-    return this.save({}, undefined, async current => {
+    return this.save<never>({}, undefined, async current => {
       const items = current.quickPhrases === undefined ? edit.defaults : current.quickPhrases
       if (!Array.isArray(items)) throw new Error('Invalid saved phrases')
       const index = items.findIndex(item => item?.id === id)
@@ -113,14 +119,14 @@ export class PreferencesStore {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ): Promise<Record<string, unknown>> {
-    return this.save(patch, expectedTelemetryConsentRevision)
+    return this.save<never>(patch, expectedTelemetryConsentRevision)
   }
 
-  private save(
+  private save<Skipped extends null = never>(
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number,
-    prepare?: (current: Record<string, unknown>) => Promise<Record<string, unknown>>
-  ) {
+    prepare?: (current: Record<string, unknown>) => Promise<Record<string, unknown> | Skipped>
+  ): Promise<Record<string, unknown> | Skipped> {
     const revoking = patch.telemetryEnabled === false || patch.detailedTelemetryEnabled === false
     const consent = this.diagnosticsConsent
     if (revoking) {
@@ -131,7 +137,16 @@ export class PreferencesStore {
     return this.trackWrite(async () => {
       const current = await this.readFile()
       if (this.readFailure) throw this.readFailure
-      if (prepare) patch = await prepare(current)
+      if (prepare) {
+        const prepared = await prepare(current)
+        if (prepared === null) return prepared
+        patch = prepared
+      }
+      // A tab edit based on an older read must not assign a tab to a closed window.
+      for (const windowLabel of this.closedWindows) {
+        const tabs = fixedTabsReturnedFromWindow(patch.fixedWorkspaceTabs, windowLabel)
+        if (tabs) patch = { ...patch, fixedWorkspaceTabs: tabs }
+      }
       const revision =
         Number.isSafeInteger(current.telemetryConsentRevision) &&
         Number(current.telemetryConsentRevision) >= 0

@@ -1318,11 +1318,16 @@ function disposeSystemDragWindow(): void {
   systemDragWindowCreationPromise = null
 }
 
-function disposeCoreDshViews(): void {
-  for (const workspaceWindow of workspaceWindows.values()) {
+function disposeWorkspaceWindows(): void {
+  const windows = [...workspaceWindows.values()]
+  workspaceWindows.clear()
+  for (const workspaceWindow of windows) {
     if (!workspaceWindow.isDestroyed()) workspaceWindow.destroy()
   }
-  workspaceWindows.clear()
+}
+
+function disposeCoreDshViews(): void {
+  disposeWorkspaceWindows()
   disposeSystemDragWindow()
   popoutWindow?.destroy()
   popoutWindow = null
@@ -1429,15 +1434,16 @@ async function openWorkspaceWindow(input: {
   secureDshContents(workspaceWindow.webContents, dshUrl)
   registerDshWindowLabel(workspaceWindow.webContents, input.label)
   observeWorkbenchWindowActivity(workspaceWindow)
-  // Only a user close emits `close`; shutdown and view disposal destroy the
-  // window, so its pinned tabs still reopen in it at the next launch.
+  // Only a user close returns pinned tabs. Windows destroyed by shutdown or a
+  // runtime restart keep them, even after an earlier close was cancelled: they
+  // leave `workspaceWindows` before they are destroyed.
   let closedByUser = false
   workspaceWindow.on('close', () => {
     closedByUser = !isShuttingDown()
   })
   workspaceWindow.on('closed', () => {
-    if (closedByUser) void returnWindowTabsToMain(input.label)
     if (workspaceWindows.get(input.label) === workspaceWindow) {
+      if (closedByUser) void returnWindowTabsToMain(input.label)
       workspaceWindows.delete(input.label)
     }
     menuCapabilities.delete(input.label)
@@ -2814,10 +2820,7 @@ async function shutdown(): Promise<void> {
   trayNativeStatus = null
   // Keep the tray alive until process exit. Explicit destruction removes the
   // macOS status item's saved position, undoing menu bar manager placement.
-  for (const workspaceWindow of workspaceWindows.values()) {
-    if (!workspaceWindow.isDestroyed()) workspaceWindow.destroy()
-  }
-  workspaceWindows.clear()
+  disposeWorkspaceWindows()
   disposeSystemDragWindow()
   popoutWindow?.destroy()
   popoutWindow = null
