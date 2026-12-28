@@ -1,12 +1,29 @@
 # Sourced by test-classify-ci-changes.sh; all assertions share its helpers.
 
-assert_desktop_case "mobile row indexing covers reply-first history and child transcript reads" \
-  'wework_desktop_e2e=true
+for transcript_path in \
+  wework-mobile/src/domain/chatReducer.ts \
+  wework-mobile/src/domain/mobileMessageOrdering.ts \
+  wework-mobile/src/domain/transcriptRows.ts; do
+  assert_desktop_case "mobile transcript ordering covers local, child and cloud messages: $transcript_path" \
+    'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
 wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"native-lifecycle"},{"id":"core-2","name":"Core / shard 2","segments":"remote-task-access"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
-  --pull-request "wework-mobile/src/domain/transcriptRows.ts"
+    --pull-request "$transcript_path"
+done
+
+assert_desktop_case "mobile transcript hydration covers remote reads and cloud continuation" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-2","name":"Core / shard 2","segments":"remote-task-access"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  --pull-request "wework-mobile/src/domain/runtimeTranscriptHydration.ts"
 
 for mobile_subagent_path in \
   wework-mobile/src/components/ConversationAgentsPill.tsx \
