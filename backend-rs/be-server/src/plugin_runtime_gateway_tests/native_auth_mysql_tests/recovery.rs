@@ -231,6 +231,7 @@ pub(super) async fn verify_refresh_relogin(
         let lease = api
             .call(token, "plugin.auth.oauth.begin", execution.clone(), 200)
             .await;
+        assert!(lease.get("code").is_none());
         let automatic = intent(api, token, id, slug).await;
         let enrollment = |migration: &str| json!({"migration_id":migration,"account_id":"account","credential":fresh.to_string()});
         let denied = api
@@ -238,11 +239,14 @@ pub(super) async fn verify_refresh_relogin(
             .await;
         assert_eq!(denied["detail"], "plugin_auth_refresh_in_progress");
         if uncertain {
-            api.call(token, "plugin.auth.oauth.finish", json!({"connection_id":lease["connection_id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}), 200).await;
+            let finished = api.call(token, "plugin.auth.oauth.finish", json!({"connection_id":lease["connection_id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}), 200).await;
+            assert_eq!(finished["state"], "uncertain");
+            assert_eq!(finished["code"], "connector_auth_required");
             let denied = api
                 .call(token, "plugin.auth.enroll", enrollment(&automatic), 409)
                 .await;
             assert_eq!(denied["detail"], "plugin_auth_reconnect_required");
+            assert!(denied.get("code").is_none());
         } else {
             // Even explicit login cannot replace a live refresh lease.
             login(api, token, id, slug).await;
@@ -258,6 +262,7 @@ pub(super) async fn verify_refresh_relogin(
             .call(token, "plugin.auth.oauth.begin", execution.clone(), 409)
             .await;
         assert_eq!(denied["detail"], "plugin_auth_reconnect_required");
+        assert_eq!(denied["code"], "connector_auth_required");
         // Failure atomically creates a source-addressed ticket, even if the
         // caller exits before its supplemental recovery request is sent.
         let pending = api
@@ -583,10 +588,10 @@ struct SocketAuth<'a> {
 }
 
 impl SocketAuth<'_> {
-    async fn call(&self, operation: &str, data: Value, error: Option<&str>) -> Value {
+    async fn exchange(&self, operation: &str, data: &Value) -> Value {
         use wegent_plugin_runtime::plugin_account_auth::{SocketIdentity, exchange};
         // Keep the broker's large dispatch future off the shared test's stack.
-        let result = Box::pin(exchange(
+        Box::pin(exchange(
             &self.state.mysql,
             self.state.redis.as_ref(),
             SocketIdentity {
@@ -596,9 +601,13 @@ impl SocketAuth<'_> {
             },
             "legacy-auth-socket",
             operation,
-            &data,
+            data,
         ))
-        .await;
+        .await
+    }
+
+    async fn call(&self, operation: &str, data: Value, error: Option<&str>) -> Value {
+        let result = self.exchange(operation, &data).await;
         if let Some(error) = error {
             let mut expected = json!({"success":false,"error":error});
             if operation == wegent_plugin_runtime::plugin_account_auth::EXECUTE
@@ -802,7 +811,12 @@ async fn verify_socket_login(socket: &SocketAuth<'_>, exclusive: bool) -> anyhow
             Some("plugin_auth_refresh_in_progress"),
         )
         .await;
-    socket.call(OAUTH_FINISH,json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),None).await;
+    let uncertain = socket.call(OAUTH_FINISH,json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),None).await;
+    assert_eq!(uncertain["code"], "connector_auth_required");
+    let refused = socket.exchange(OAUTH_BEGIN, &target).await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "plugin_auth_reconnect_required");
+    assert_eq!(refused["code"], "connector_auth_required");
     socket.login(id, slug, None).await;
     let ordinary = socket.intent(id, slug).await;
     socket

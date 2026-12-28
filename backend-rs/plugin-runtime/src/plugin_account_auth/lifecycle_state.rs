@@ -202,6 +202,24 @@ pub(super) fn check_after_refusal(reason: &str) -> bool {
     )
 }
 
+pub(super) fn interactive_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        super::EXECUTE | super::OAUTH_BEGIN | super::OAUTH_FINISH
+    )
+}
+
+pub(super) fn mark_chat_check(operation: &str, reply: &mut Value) {
+    // A committed refresh can succeed as a transaction while the provider
+    // rejected the refresh. Keep that distinction for existing callers.
+    if interactive_operation(operation)
+        && (reply["error"].as_str().is_some_and(check_after_refusal)
+            || operation == super::OAUTH_FINISH && reply["state"] == "uncertain")
+    {
+        reply["code"] = json!(AUTH_REQUIRED);
+    }
+}
+
 pub(super) fn selection_required() -> Value {
     json!({"status":"error","managedState":"unavailable","probeOutcome":"confirmed",
         "reasonCode":"plugin_auth_account_selection_required","actionScope":"managed"})

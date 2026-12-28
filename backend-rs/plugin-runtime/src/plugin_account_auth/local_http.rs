@@ -216,12 +216,44 @@ async fn exchange_authorization(
         // Legacy writes keep their lease through cancellation once admitted here.
         return complete_plugin_write(&tracker, async move {
             let result = exchange_write(&app, &principal, &body, &action, None, &mut timing).await;
-            Ok(finish_exchange(result, capability, &timing))
+            Ok(finish_exchange(
+                chat_result(&action, result),
+                capability,
+                &timing,
+            ))
         })
         .await
         .map_err(safe_error)?;
     };
-    finish_exchange(result, capability, &timing)
+    finish_exchange(chat_result(&action, result), capability, &timing)
+}
+
+fn chat_result(
+    operation: &str,
+    mut result: Result<Value, ExchangeFailure>,
+) -> Result<Value, ExchangeFailure> {
+    use super::lifecycle_state;
+    match &mut result {
+        Ok(reply) => lifecycle_state::mark_chat_check(operation, reply),
+        Err(ExchangeFailure::Request(error))
+            if lifecycle_state::interactive_operation(operation) =>
+        {
+            if let Some(reason) = error
+                .detail_message()
+                .filter(|reason| lifecycle_state::check_after_refusal(reason))
+            {
+                *error = FastApiError::json_body(
+                    error.status(),
+                    json!({
+                        "detail": reason, "code": lifecycle_state::AUTH_REQUIRED
+                    }),
+                )
+                .with_header("cache-control", "no-store");
+            }
+        }
+        _ => {}
+    }
+    result
 }
 
 async fn prepare_authorization<'a>(
@@ -269,23 +301,7 @@ async fn read_authorization(
         }),
     )
     .await
-    .map_err(|error| {
-        let error = traced_mysql_error(error, timing);
-        if body.operation == "plugin.auth.execute"
-            && let Some(reason) = error
-                .detail_message()
-                .filter(|reason| super::lifecycle_state::check_after_refusal(reason))
-        {
-            return FastApiError::json_body(
-                error.status(),
-                json!({
-                    "detail": reason, "code": super::lifecycle_state::AUTH_REQUIRED
-                }),
-            )
-            .with_header("cache-control", "no-store");
-        }
-        error
-    })?;
+    .map_err(|error| traced_mysql_error(error, timing))?;
     Ok(outcome.into_response())
 }
 

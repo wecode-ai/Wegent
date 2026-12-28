@@ -63,7 +63,10 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
         post(|Json(input): Json<Value>| async move {
             let mut refusal =
                 json!({"detail":"a_future_reason","pluginKey":"untrusted","extra":"discard"});
-            if input["connector_slug"] == "gitlab-intra" {
+            if matches!(
+                input["connector_slug"].as_str(),
+                Some("gitlab-intra" | "mail")
+            ) {
                 refusal["code"] = json!("connector_auth_required");
             }
             (StatusCode::CONFLICT, Json(refusal))
@@ -116,6 +119,19 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     response("first", "t2", "response.created");
     assert_eq!(run_plugin(&shell, "unmarked").await, rejected);
     assert_eq!(response("first", "t2", "response.failed"), json!({}));
+    response("first", "multi", "response.created");
+    for slug in ["gitlab-intra", "gitlab-intra", "mail"] {
+        assert_eq!(run_plugin(&shell, slug).await, rejected);
+    }
+    let multi = response("first", "multi", "response.completed");
+    assert_eq!(multi["connectorAuth"]["connectorSlug"], "gitlab-intra");
+    assert_eq!(
+        multi["connectorAuth"]["alternatives"],
+        json!([{
+            "code":"connector_auth_required", "pluginKey":"gitlab-intra",
+            "connectorSlug":"mail","marketplaceId":"wegent"
+        }])
+    );
     response("first", "t3", "response.created");
     assert_eq!(run_plugin(&shell, "gitlab-intra").await, rejected);
     assert_eq!(response("first", "t3", "response.incomplete"), json!({}));

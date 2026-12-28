@@ -70,6 +70,7 @@ export function createLocalConnectorAuthRecoverySource() {
       hint?.connectorSlug,
       hint?.instance,
       hint?.displayName,
+      candidate?.alternatives,
     ])
     if (scope !== nextScope) {
       scope = nextScope
@@ -115,15 +116,6 @@ export function createLocalConnectorAuthRecoverySource() {
       })
       return
     }
-    const identifiedTarget = {
-      pluginKey: hint.pluginKey,
-      ...(hint.marketplaceId ? { marketplaceId: hint.marketplaceId } : {}),
-      connectorSlug: hint.connectorSlug,
-      purpose: 'managed_recovery' as const,
-      ...(hint.instance ? { instance: hint.instance } : {}),
-    }
-    const githubCli = isGithubCliTarget(identifiedTarget)
-    const target = githubCli ? GITHUB_CLI_TARGET : identifiedTarget
     const probe = { messageId, version }
     request = probe
     const isCurrent = () =>
@@ -134,48 +126,77 @@ export function createLocalConnectorAuthRecoverySource() {
       !pending &&
       !handled.has(messageId)
     void (async () => {
+      let failure: string | undefined
       try {
-        // Native health resolves the installed manifest and validates the exact instance.
-        const health = await localConnectorAuthHealth(target, {
-          bypassCache: true,
-          chatRecovery: true,
-          sdkRejection: hint.sdkRejection,
-          prepareRuntime: true,
-        })
-        if (!isCurrent()) return
-        handled.add(messageId)
-        if (health?.localSyncPending) return
-        const action = localQrManageActionFromHealth(health)
-        if (action === 'logout' || action === 'wait' || action === 'disabled') return
-        if (action !== 'login') {
-          input?.onError?.(
-            input.t('workbench.plugins_local_auth_health_failed_for', { plugin: hint.displayName })
-          )
-          return
-        }
-        pendingMessageId = messageId
-        pending = {
-          target: {
-            ...target,
-            ...(health.actionScope ? { actionScope: health.actionScope } : {}),
-            ...(health.accountId ? { accountId: health.accountId } : {}),
-            ...(health.connectionId ? { connectionId: health.connectionId } : {}),
-          },
-          ...(githubCli ? { title: input!.t('workbench.github_cli_login_title') } : {}),
-        }
-        publish()
-      } catch (error) {
-        if (!isCurrent()) return
-        handled.add(messageId)
-        input?.onError?.(
-          isLocalConnectorPluginUnavailableError(error)
-            ? input.t('workbench.plugins_local_auth_plugin_missing', {
-                plugin: hint.displayName ?? hint.pluginKey,
+        // Probe other accounts before waiting for a local login to sync.
+        // Only deferred targets get a second check, sharing one sync budget.
+        const targets = [hint, ...(candidate?.alternatives ?? [])]
+        const initialCount = targets.length
+        let deadline: number | undefined
+        for (const [index, item] of targets.entries()) {
+          if (!item.pluginKey || !isCurrent()) return
+          const identifiedTarget = {
+            pluginKey: item.pluginKey,
+            ...(item.marketplaceId ? { marketplaceId: item.marketplaceId } : {}),
+            connectorSlug: item.connectorSlug,
+            purpose: 'managed_recovery' as const,
+            ...(item.instance ? { instance: item.instance } : {}),
+          }
+          const githubCli = isGithubCliTarget(identifiedTarget)
+          const target = githubCli ? GITHUB_CLI_TARGET : identifiedTarget
+          try {
+            const defer = initialCount > 1 && index < initialCount
+            let chatSyncWaitMs: number | undefined
+            if (defer) chatSyncWaitMs = 0
+            else if (index >= initialCount) {
+              deadline ??= performance.now() + 45_000
+              chatSyncWaitMs = Math.max(0, Math.ceil(deadline - performance.now()))
+            }
+            const health = await localConnectorAuthHealth(target, {
+              chatSyncWaitMs,
+              bypassCache: true,
+              chatRecovery: true,
+              sdkRejection: item.sdkRejection,
+              prepareRuntime: true,
+            })
+            if (!isCurrent()) return
+            if (health.localSyncPending) {
+              if (defer && health.probeOutcome === 'reauth_required') targets.push(item)
+              continue
+            }
+            const action = localQrManageActionFromHealth(health)
+            if (action === 'logout' || action === 'wait' || action === 'disabled') continue
+            if (action !== 'login') {
+              failure ??= input?.t('workbench.plugins_local_auth_health_failed_for', {
+                plugin: item.displayName,
               })
-            : input.t('workbench.plugins_local_auth_health_failed_for', {
-                plugin: hint.displayName,
-              })
-        )
+              continue
+            }
+            handled.add(messageId)
+            pendingMessageId = messageId
+            pending = {
+              target: {
+                ...target,
+                ...(health.actionScope ? { actionScope: health.actionScope } : {}),
+                ...(health.accountId ? { accountId: health.accountId } : {}),
+                ...(health.connectionId ? { connectionId: health.connectionId } : {}),
+              },
+              ...(githubCli ? { title: input!.t('workbench.github_cli_login_title') } : {}),
+            }
+            publish()
+            return
+          } catch (error) {
+            if (!isCurrent()) return
+            failure ??= input?.t(
+              isLocalConnectorPluginUnavailableError(error)
+                ? 'workbench.plugins_local_auth_plugin_missing'
+                : 'workbench.plugins_local_auth_health_failed_for',
+              { plugin: item.displayName }
+            )
+          }
+        }
+        handled.add(messageId)
+        if (failure) input?.onError?.(failure)
       } finally {
         if (request === probe) request = null
       }

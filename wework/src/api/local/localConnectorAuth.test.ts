@@ -250,6 +250,77 @@ describe('localConnectorAuthHealth cache', () => {
     unsubscribe()
   })
 
+  test.each(['disabled', 'syncing', 'deferred'])(
+    'finds one actionable account when the first is %s',
+    async scenario => {
+      const syncing = {
+        status: 'need_login',
+        managedState: 'needs_auth',
+        probeOutcome: 'reauth_required',
+        localSyncPending: true,
+      }
+      const disabled = { status: 'need_login', managedState: 'disabled', probeOutcome: 'confirmed' }
+      mocks.requestLocalExecutor.mockImplementationOnce(async (_method, body) => {
+        if (scenario === 'disabled') return disabled
+        if (body.chatSyncWaitMs !== 0) return new Promise(() => {})
+        return syncing
+      })
+      if (scenario === 'deferred') mocks.requestLocalExecutor.mockResolvedValueOnce(disabled)
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'need_login',
+        managedState: 'needs_auth',
+        actionScope: 'managed',
+        probeOutcome: 'reauth_required',
+        accountId: 'A',
+        connectionId: 'connection-A',
+      })
+      const target = (connectorSlug: string) => ({
+        code: 'connector_auth_required' as const,
+        marketplaceId: 'wegent',
+        pluginKey: 'example',
+        connectorSlug,
+      })
+      const recovery = createLocalConnectorAuthRecoverySource()
+      const onResumeSend = vi.fn()
+      const view = recovery.observe({
+        messages: [
+          {
+            id: 'multiple',
+            role: 'assistant',
+            status: 'done',
+            content: '',
+            createdAt: '',
+            connectorAuth: {
+              ...target('first'),
+              alternatives: [
+                { ...target('second'), sdkRejection: 'b'.repeat(43) },
+                ...(scenario === 'deferred' ? [] : [target('third')]),
+              ],
+            },
+          },
+        ],
+        t: vi.fn() as unknown as TFunction,
+        onResumeSend,
+      })
+      const unsubscribe = view.subscribe(() => {})
+      await vi.waitFor(() =>
+        expect(view.getSnapshot()?.target).toMatchObject({
+          connectorSlug: scenario === 'deferred' ? 'first' : 'second',
+          accountId: 'A',
+          connectionId: 'connection-A',
+        })
+      )
+      expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(scenario === 'deferred' ? 3 : 2)
+      if (scenario === 'deferred')
+        expect(mocks.requestLocalExecutor.mock.calls[2][1].chatSyncWaitMs).toBeGreaterThan(0)
+      const pending = view.getSnapshot()
+      await recovery.completePending(pending)
+      await recovery.completePending(pending)
+      expect(onResumeSend).toHaveBeenCalledTimes(1)
+      unsubscribe()
+    }
+  )
+
   test('reuses a recent ok health probe without calling the executor again', async () => {
     const target = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' }
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'ok' })

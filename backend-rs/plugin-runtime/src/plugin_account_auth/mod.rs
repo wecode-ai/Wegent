@@ -593,7 +593,7 @@ pub async fn exchange(
                 notifications::publish_recovery(mysql, redis, user_id, recovery).await;
             }
         }
-        return exchange_reply(outcome);
+        return exchange_reply(operation, outcome);
     }
     let outcome = mysql
         .with_transaction_options(options, async |transaction| {
@@ -631,15 +631,7 @@ pub async fn exchange(
             }
         })
         .await;
-    let mut reply = exchange_reply(outcome);
-    if operation == EXECUTE
-        && reply["error"]
-            .as_str()
-            .is_some_and(lifecycle_state::check_after_refusal)
-    {
-        reply["code"] = json!(lifecycle_state::AUTH_REQUIRED);
-    }
-    reply
+    exchange_reply(operation, outcome)
 }
 
 async fn recovery_socket(
@@ -716,14 +708,16 @@ fn auth_exchange_error(error: connections::AuthFailure) -> brz_mysql::MysqlError
     })
 }
 
-fn exchange_reply(outcome: brz_mysql::MysqlResult<Value>) -> Value {
-    match outcome {
+fn exchange_reply(operation: &str, outcome: brz_mysql::MysqlResult<Value>) -> Value {
+    let mut reply = match outcome {
         Ok(value) => value,
         Err(brz_mysql::MysqlError::InvalidQuery { reason }) if is_refusal(&reason) => {
             refused(&reason)
         }
         Err(_) => refused(EXCHANGE_FAILED),
-    }
+    };
+    lifecycle_state::mark_chat_check(operation, &mut reply);
+    reply
 }
 
 fn is_refusal(reason: &str) -> bool {

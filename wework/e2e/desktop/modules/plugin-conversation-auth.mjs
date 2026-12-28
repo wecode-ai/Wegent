@@ -19,7 +19,10 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
   const runCommand = (body, state) => {
     state.callId = `${state.name}-${state.continuations.length}`
     pendingCommand = state
-    return shellCommandResponse(body, state.callId, state.command)
+    const command = state.continuations.length
+      ? (state.resumeCommand ?? state.command)
+      : state.command
+    return shellCommandResponse(body, state.callId, command)
   }
   return {
     cases,
@@ -56,6 +59,10 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
             return [assistantMessage(`${managed.prompt} completed`)]
           }
           managed.result = result.output
+          if (managed.name === 'sdk-retry') {
+            assert.match(result.output, /connector_auth_required[\s\S]*cloud-account-read/)
+            return [assistantMessage('The second read succeeded in the same turn.')]
+          }
           return [assistantMessage('The managed command could not run.')]
         }
       }
@@ -109,16 +116,30 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
   }
 }
 
-function managedReadCommand(installedId, command) {
-  const request = JSON.stringify({
+function managedReadCommand(installedId, ...commands) {
+  const requests = commands.map(command => ({
     installed_plugin_id: Number(installedId),
-    connector_slug: 'scoped-qr',
-    args: [command],
-  })
-  return `node -e 'const env = process.env; fetch(env.WEGENT_PLUGIN_AUTH_BROKER, {
-    method:"POST", headers:{"content-type":"application/json",authorization:"Bearer "+env.WEGENT_PLUGIN_AUTH_BROKER_TOKEN},
-    body:JSON.stringify(${request})
-  }).then(response=>response.json()).then(result=>console.log(result.error ?? result.stdout))'`
+    connector_slug: command === 'disabled-mail' ? 'mail' : 'scoped-qr',
+    args: [command === 'disabled-mail' ? 'read' : command],
+    ...(['renew-read', 'retry-read'].includes(command) && { account_id: 'qr@example.test' }),
+  }))
+  return `node -e 'const env = process.env; (async()=>{ for (const request of ${JSON.stringify(requests)}) {
+    const response = await fetch(env.WEGENT_PLUGIN_AUTH_BROKER, {
+      method:"POST", headers:{"content-type":"application/json",authorization:"Bearer "+env.WEGENT_PLUGIN_AUTH_BROKER_TOKEN},
+      body:JSON.stringify(request)
+    })
+    const result = await response.json()
+    console.log(result.error ?? result.stdout)
+  }})()'`
+}
+
+async function sendManagedRequest(control, state) {
+  await control.command('click', testId('new-chat-button'))
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+  await selectE2EModel(control)
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: state.prompt })
+  state.release()
+  await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
 }
 
 export async function verifySdkReauthorization({
@@ -129,21 +150,44 @@ export async function verifySdkReauthorization({
   captureScreenshot,
 }) {
   const approved = join(homePath, 'scoped-qr-approved')
-  const state = authModel.begin('sdk-command', 'scoped-qr')
-  state.command = managedReadCommand(installedId, 'renew-read')
   const snapshot = async () => JSON.parse(await control.command('snapshot', 'body'))
   const taskId = page => new URL(page.location).searchParams.get('taskId')
   try {
+    const retried = authModel.begin('sdk-retry', 'scoped-qr')
+    retried.command = managedReadCommand(installedId, 'retry-read', 'retry-read')
+    await writeFile(approved + '.first', 'first')
+    await sendManagedRequest(control, retried)
+    await control.command('waitFor', 'body', {
+      text: 'The second read succeeded in the same turn.',
+      timeoutMs: 15000,
+    })
+    assert.equal(retried.requests, 1)
+    assert.equal(retried.continuations.length, 0)
+    assert.ok(!(await snapshot()).testIds.includes('connector-auth-card'))
+
+    const state = authModel.begin('sdk-command', 'scoped-qr')
+    const mail = async action =>
+      JSON.parse(
+        await control.command('localConnectorAuth', 'body', {
+          value: JSON.stringify({
+            pluginKey: state.pluginKey,
+            connectorSlug: 'mail',
+            action,
+            actionScope: 'managed',
+          }),
+        })
+      )
+    await mail('logout')
+    assert.equal((await mail('health')).managedState, 'disabled')
+    assert.ok(!(await snapshot()).testIds.includes('connector-auth-card'))
+    await captureScreenshot(control, 'plugin-auth-sdk-retried.png', 'body')
+    state.command = managedReadCommand(installedId, 'disabled-mail', 'renew-read')
+    state.resumeCommand = managedReadCommand(installedId, 'renew-read')
     await writeFile(approved + '.pending', 'pending')
     await writeFile(approved + '.renew', 'renew')
-    await control.command('click', testId('new-chat-button'))
-    await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
-    await selectE2EModel(control)
-    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: state.prompt })
-    state.release()
-    await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+    await sendManagedRequest(control, state)
     await control.command('waitFor', testId('connector-auth-card'), { timeoutMs: 15000 })
-    assert.match(state.result, /connector_auth_required/)
+    assert.match(state.result, /plugin_auth_device_not_granted[\s\S]*connector_auth_required/)
     assert.doesNotMatch(state.result, /synthetic_session_expired|private-provider-detail/)
     assert.equal(state.requests, 1)
     assert.equal(state.continuations.length, 0)
@@ -161,9 +205,11 @@ export async function verifySdkReauthorization({
     const resumed = await snapshot()
     assert.equal(taskId(resumed), original)
     assert.ok(!resumed.testIds.includes('connector-auth-card'))
+    assert.equal(retried.continuations.length, 0)
+    await captureScreenshot(control, 'plugin-auth-sdk-resumed.png', 'body')
     state.completed = true
   } finally {
-    for (const suffix of ['.pending', '.renew', '.rotated']) {
+    for (const suffix of ['.first', '.pending', '.renew', '.rotated']) {
       await rm(approved + suffix, { force: true })
     }
   }
@@ -342,6 +388,7 @@ export async function verifyConversationQrAuthorization({
       managed.release()
       await control.command('waitFor', testId('connector-auth-card'), { timeoutMs: 15000 })
       assert.match(managed.result, /plugin_auth_device_not_granted/)
+      await captureScreenshot(control, 'plugin-auth-managed-required.png', 'body')
       await control.command('clickWhenEnabled', testId('connector-auth-cancel'))
       await sendOrdinary()
     } finally {

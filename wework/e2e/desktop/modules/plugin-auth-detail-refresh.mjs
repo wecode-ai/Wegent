@@ -95,6 +95,17 @@ export async function verifyPluginAuthDetailRefresh({
       'Authorization probe window did not return',
       10_000
     )
+    // Restore brings the macOS app to the foreground. Finish that focus
+    // transition before opening menus which dismiss on native deactivation.
+    if (process.platform === 'darwin' && process.env.WEWORK_E2E_BACKGROUND_WINDOW !== '0') {
+      await control.command('blurMainWindow', 'body')
+      await waitForWindowState(
+        control,
+        state => state.visible && !state.focused,
+        'The restored authorization window did not return to the background',
+        5000
+      )
+    }
     const events = join(homePath, 'conversation-qr-events.jsonl')
     const starts = async () =>
       (await readFile(events, 'utf8'))

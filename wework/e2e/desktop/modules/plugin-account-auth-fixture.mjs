@@ -638,11 +638,15 @@ def export():
     rotated = (Path.home() / "scoped-qr-approved.rotated").exists()
     return {"username":"qr@example.test","password":password + ("-updated" if rotated else "")}
 def execute(credential, arguments):
+    first = Path.home() / "scoped-qr-approved.first"
+    if arguments[0] == "retry-read" and first.exists():
+        first.unlink()
+        require_login(reason_code="synthetic_first_refusal")
     if arguments[0] == "renew-read" and credential["password"] == password:
         require_login(reason_code="synthetic_session_expired", message="private-provider-detail")
     return provider.execute(credential, arguments)
 adapter = AccountAuthAdapter(connector_slug="scoped-qr", credential_type="password", export=export,
-    account_id=lambda value:value["username"], execute=execute, allowed_commands=("read","renew-read"))
+    account_id=lambda value:value["username"], execute=execute, allowed_commands=("read","renew-read","retry-read"))
 raise SystemExit(adapter.main(sys.argv[1:]))
 `
   )

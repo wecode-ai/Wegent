@@ -27,6 +27,10 @@ describe("native connector authorization", () => {
         pluginKey: "gitlab-intra",
         connectorSlug: "gitlab-intra",
         ...(event === "response.failed" ? { sdkRejection: "a".repeat(43) } : {}),
+        alternatives: [{
+          code: "connector_auth_required", pluginKey: "mail", connectorSlug: "mail",
+          marketplaceId: "wegent", sdkRejection: "b".repeat(43),
+        }],
       };
       emitResponseApiEvent(
         handlers,

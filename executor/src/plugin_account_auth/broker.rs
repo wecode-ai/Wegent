@@ -67,6 +67,7 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 struct Endpoint {
     sources: source::Registry,
     chats: chat::Registry,
+    rejections: chat::Rejections,
     chat_key: Arc<ring::hmac::Key>,
     url: String,
     token: String,
@@ -464,6 +465,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     let endpoint_value = Endpoint {
         sources: Default::default(),
         chats: Default::default(),
+        rejections: Default::default(),
         chat_key: Arc::new(chat_key),
         url: format!("http://{address}/v1/run"),
         token,
@@ -653,14 +655,13 @@ async fn run_authorized_request<'a, T: super::PluginAuthTransport>(
             if permit.revoking {
                 return Err(AuthError("plugin_auth_disconnected"));
             }
-            let target = chat.map(|session| (session, request.installed_plugin_id, request.connector_slug.clone()));
             let authorized = || {
                 permit.check()?;
                 admit()
             };
-            let run = super::execution::execute_checked(transport, &home, request, checksum.as_deref(), &authorized);
-            match target {
-                Some((session, id, slug)) => session.observe(&home, id, slug, run).await,
+            let run = super::execution::execute_checked(transport, &home, &request, checksum.as_deref(), &authorized);
+            match chat {
+                Some(session) => session.observe(&home, &request, run).await,
                 None => run.await,
             }
         } => result,
@@ -812,16 +813,51 @@ mod tests {
         )
         .await
         .unwrap();
+        let revision = authorization_epoch().unwrap().1;
+        let version = super::super::gateway::ExecutionGeneration {
+            connection_id: "account".into(),
+            credential_generation: 3,
+        };
         let target = json!({
             "purpose":"managed_recovery", "chatRecovery":true,
-            "sdkRejection":chat::rejection_ref(42, "gitlab", "account", 3).unwrap()
+            "sdkRejection":chat::issue(revision, 42, "gitlab", Some("A".into()), chat::Check::Rejected(version)).unwrap()
         });
+        let rejection = chat::resolve(42, "gitlab", &target).unwrap();
+        assert_eq!(
+            rejection.query(),
+            json!({
+                "action":"status","installed_plugin_id":42,"connector_slug":"gitlab",
+                "account_id":"A","connection_id":"account"
+            })
+        );
+        let mut wrong = json!({"status":"need_login", "probeOutcome":"reauth_required",
+            "managedState":"needs_auth", "account_id":"B", "connection_id":"other", "credential_generation":3});
+        assert!(rejection.apply(&mut wrong).is_err());
+        wrong["account_id"] = json!("A");
+        assert!(rejection.apply(&mut wrong).is_err());
+        let mut ungranted = json!({"status":"need_login","probeOutcome":"reauth_required"});
+        let mut explicit = target.clone();
+        explicit["sdkRejection"] = json!(chat::issue(
+            revision,
+            42,
+            "gitlab",
+            Some("A".into()),
+            chat::Check::Status
+        )
+        .unwrap());
+        let before_run = chat::resolve(42, "gitlab", &explicit).unwrap();
+        assert_eq!(before_run.query()["account_id"], "A");
+        assert!(before_run.query().get("connection_id").is_none());
+        before_run.apply(&mut ungranted).unwrap();
+        assert_eq!(ungranted["account_id"], "A");
         let ready = json!({
             "status":"ok", "probeOutcome":"confirmed", "managedState":"ready",
             "actionScope":"managed", "connection_id":"account", "credential_generation":3
         });
         let check = |id, slug: &str, mut status: Value| {
-            chat::apply_sdk_rejection(id, slug, &target, &mut status);
+            if let Ok(rejection) = chat::resolve(id, slug, &target) {
+                rejection.apply(&mut status).unwrap();
+            }
             status
         };
         assert_eq!(check(42, "gitlab", ready.clone())["status"], "need_login");
@@ -838,6 +874,7 @@ mod tests {
             assert_eq!(check(42, "gitlab", changed.clone()), changed);
         }
         authorization_epoch().unwrap().0.clear_owner();
+        assert!(chat::resolve(42, "gitlab", &target).is_err());
         assert_eq!(check(42, "gitlab", ready.clone()), ready);
     }
 

@@ -172,24 +172,28 @@ function nativeCacheSegment(value: unknown): value is string {
   return typeof value === 'string' && value !== '.' && value !== '..' && /^[\w.+-]+$/.test(value)
 }
 
-export function latestConnectorAuthMessage(
-  messages: WorkbenchMessage[]
-): { message: WorkbenchMessage; hint: ConnectorAuthHint } | null {
+export function latestConnectorAuthMessage(messages: WorkbenchMessage[]): {
+  message: WorkbenchMessage
+  hint: ConnectorAuthHint
+  alternatives?: ConnectorAuthHint[]
+} | null {
   const message = messages.at(-1)
   if (!message || (message.role !== 'assistant' && message.role !== 'system')) return null
 
   const native = message.connectorAuth
   if (native) {
-    if (native.code !== 'connector_auth_required' || typeof native.marketplaceId !== 'string')
-      return null
-    const hint = resolveTarget(
-      native.pluginKey,
-      native.connectorSlug,
-      undefined,
-      native.marketplaceId
-    )
-    if (hint && native.sdkRejection) hint.sdkRejection = native.sdkRejection
-    return hint ? { message, hint } : null
+    const hints: ConnectorAuthHint[] = []
+    const additional = Array.isArray(native.alternatives) ? native.alternatives.slice(0, 7) : []
+    for (const item of [native, ...additional]) {
+      if (item?.code !== 'connector_auth_required' || typeof item.marketplaceId !== 'string')
+        continue
+      const hint = resolveTarget(item.pluginKey, item.connectorSlug, undefined, item.marketplaceId)
+      if (!hint) continue
+      if (item.sdkRejection) hint.sdkRejection = item.sdkRejection
+      hints.push(hint)
+    }
+    const [hint, ...alternatives] = hints
+    return hint ? { message, hint, alternatives } : null
   }
 
   const error = message.error

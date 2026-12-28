@@ -69,6 +69,20 @@ import {
 function connectorAuthRequest(
   value: unknown,
 ): import("./api-types").ConnectorAuthRequest | undefined {
+  const primary = connectorAuthTarget(value);
+  if (!primary) return;
+  const { alternatives } = value as Record<string, unknown>;
+  if (!Array.isArray(alternatives)) return primary;
+  // The broker retains at most eight commands. Never walk nested records.
+  const targets = alternatives.slice(0, 7).map(connectorAuthTarget).filter(
+    (target) => target !== undefined,
+  );
+  return targets.length ? { ...primary, alternatives: targets } : primary;
+}
+
+function connectorAuthTarget(
+  value: unknown,
+): import("./api-types").ConnectorAuthTarget | undefined {
   if (!value || typeof value !== "object") return;
   const { code, pluginKey, connectorSlug, marketplaceId, sdkRejection } =
     value as Record<string, unknown>;
@@ -76,16 +90,16 @@ function connectorAuthRequest(
     code === "connector_auth_required" &&
     typeof pluginKey === "string" &&
     typeof connectorSlug === "string" &&
-    typeof marketplaceId === "string"
+    typeof marketplaceId === "string" &&
+    (sdkRejection === undefined ||
+      (typeof sdkRejection === "string" && /^[\w-]{43}$/.test(sdkRejection)))
   ) {
     return {
       code,
       pluginKey,
       connectorSlug,
       marketplaceId,
-      ...(typeof sdkRejection === "string" && /^[\w-]{43}$/.test(sdkRejection)
-        ? { sdkRejection }
-        : {}),
+      ...(sdkRejection !== undefined && { sdkRejection }),
     };
   }
 }
