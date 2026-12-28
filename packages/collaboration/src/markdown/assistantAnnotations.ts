@@ -58,7 +58,11 @@ export function stripUnsupportedContentReferenceCitations(content: string): stri
 }
 
 /** Retain original offsets while excluding opaque markers or all non-prose annotations. */
-export function projectUnsupportedContentReferenceCitations(content: string, proseOnly = false) {
+export function projectUnsupportedContentReferenceCitations(
+  content: string,
+  proseOnly = false,
+  hidden: { start: number; end: number }[] = []
+) {
   const hasAnnotations = proseOnly
     ? /codex-file-citation|codex-followup|†L|\uE200/.test(content)
     : content.includes('\uE200')
@@ -79,9 +83,10 @@ export function projectUnsupportedContentReferenceCitations(content: string, pro
     text += content.slice(cursor, end)
     sources.push({ start, end: text.length, sourceStart: cursor, sourceEnd: end })
   }
-  for (const span of spans) {
+  const excluded = hidden.length ? [...hidden, ...spans].sort((a, b) => a.start - b.start) : spans
+  for (const span of excluded) {
     append(span.start)
-    cursor = span.end
+    cursor = Math.max(cursor, span.end)
   }
   append(content.length)
   return { content: text, sources }

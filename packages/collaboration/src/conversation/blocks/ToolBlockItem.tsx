@@ -1,3 +1,4 @@
+import { connectorAuthText } from '../connectorAuth'
 import {
   CollapsibleRoot,
   CollapsibleTrigger,
@@ -357,7 +358,9 @@ function ProcessTextBlockItem({
 }) {
   const { t } = useConversationTranslation()
 
-  if (!block.content) return null
+  const auth = block.type === 'text' ? connectorAuthText(block, block.content) : null
+  const content = auth?.content ?? block.content
+  if (!content) return null
 
   return (
     <div
@@ -376,7 +379,7 @@ function ProcessTextBlockItem({
     >
       <div className="min-w-0">
         <AssistantMarkdown
-          content={block.content}
+          content={content}
           isStreaming={isRunning}
           variant="process"
           onOpenFile={onOpenWorkspaceFile}

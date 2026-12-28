@@ -5,6 +5,7 @@ export const conversationMessages: Record<
   Record<string, string>
 > = {
   "zh-CN": {
+    "conversation.connector_auth_completed": "已授权，继续任务",
     "conversation.connection_event_received": "已收到连接事件，继续处理",
     "conversation.tool_activity.approval_pending": "等待审批",
     "conversation.tool_activity.approval_declined": "操作已拒绝",
@@ -209,6 +210,7 @@ export const conversationMessages: Record<
     "conversation.plan_card.expand": "全屏查看计划",
     "conversation.plan_card.generating": "正在生成",
     "conversation.plan_card.title": "计划",
+    'conversation.authorization_requested': '此步骤需要账号授权。',
     "conversation.process_text.running": "正在处理",
     "conversation.request_user_input.approval_allow_execpolicy":
       "允许此命令规则",
@@ -418,6 +420,7 @@ export const conversationMessages: Record<
     "conversation.file_changes.review_failed": "加载文件变更失败",
   },
   en: {
+    "conversation.connector_auth_completed": "Authorized. Resuming task.",
     "conversation.connection_event_received":
       "Connection event received; continuing",
     "conversation.tool_activity.command_done": "Ran {{name}}",
@@ -639,6 +642,7 @@ export const conversationMessages: Record<
     "conversation.plan_card.expand": "Open plan full screen",
     "conversation.plan_card.generating": "Generating",
     "conversation.plan_card.title": "Plan",
+    'conversation.authorization_requested': 'This step requires account authorization.',
     "conversation.process_text.running": "Working",
     "conversation.request_user_input.approval_allow_execpolicy":
       "Allow this command rule",

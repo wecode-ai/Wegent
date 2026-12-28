@@ -263,6 +263,8 @@ Open **Left sidebar → Plugins → Manage plugins** to [see the categories avai
 
 On desktop, open **Left sidebar → Plugins → Create → Add MCP server** to connect a local program or HTTP service. Edit, enable, disable or remove it under **Plugins → Manage plugins → MCP**. See [Custom MCP servers](./plugins-and-skills.md#custom-mcp).
 
+When a plugin in a conversation needs a QR scan, the code opens automatically. To reopen it, choose **Above the task composer → Scan to log in → Show QR code**. See [QR sign-in](./plugins-and-skills.md#plugin-authorization-recovery).
+
 Manage local login for installed plugins under **Left sidebar → Plugins → plugin details → App authorization**. For grouped apps, choose **Manage connection** and select the app. Once connected locally, you can **Log out** without waiting for background sync. See [Local authentication and cloud recovery](./plugins-and-skills.md#plugin-authorization-recovery).
 
 Configure a bundled image service or another plugin's defaults under **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration**. Available for installed plugins declaring this entry; see [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration).
