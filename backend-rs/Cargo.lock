@@ -5095,6 +5095,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "brz-mysql",
+ "semver",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -6454,6 +6455,7 @@ dependencies = [
  "wegent-backend-config",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
+ "wegent-database-migrations",
  "wegent-http-compat",
  "wegent-identity",
  "wegent-plugin-package",

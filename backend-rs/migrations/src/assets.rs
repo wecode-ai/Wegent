@@ -86,4 +86,5 @@ pub(super) const REVISIONS: &[&str] = &[
     include_str!("../revisions/bf523619da80.json"),
     include_str!("../revisions/f6b93ce284a1.json"),
     include_str!("../revisions/ab581e36f7c2.json"),
+    include_str!("../revisions/d8279a14c2e6.json"),
 ];

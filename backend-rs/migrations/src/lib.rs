@@ -16,6 +16,7 @@ mod plugin_publication;
 mod rows;
 mod runtime_profiles;
 mod schema_changes;
+mod smart_app_versions;
 
 const VERSION_TABLE: &str =
     "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)";
@@ -148,12 +149,17 @@ async fn initialize(
         );
     }
     let acp_shell = graph.get("7ef1392c6bd0")?;
+    let pending_index = graph.get("ab581e36f7c2")?;
     // Validate before any implicit DDL commit so a corrected schema can retry.
     validate_precreated_tables(mysql, graph, existing).await?;
     tracing::info!(head = graph.head, "initializing fresh MySQL schema");
     // DDL can implicitly commit. Never stamp until every table/index succeeded.
     mysql
         .with_transaction(async |tx| {
+            // A precreated table skips all bootstrap statements, including its indexes.
+            if existing.contains("smart_app_submissions") {
+                legacy::execute(tx, pending_index, false).await?;
+            }
             for table in tables {
                 if existing.contains(&table.table) {
                     continue;
@@ -161,6 +167,9 @@ async fn initialize(
                 for statement in &table.statements {
                     tx.execute(statement, ()).await?;
                 }
+            }
+            if existing.contains("smart_app_releases") {
+                smart_app_versions::backfill(tx).await?;
             }
             legacy::execute(tx, acp_shell, false).await?;
             tx.execute(VERSION_TABLE, ()).await?;

@@ -102,5 +102,8 @@ pub async fn execute(
             }
         }
     }
+    if !down && revision.revision == "d8279a14c2e6" {
+        super::smart_app_versions::backfill(tx).await?;
+    }
     Ok(())
 }

@@ -5,6 +5,7 @@
 use super::*;
 use brz_mysql::MysqlService;
 use wegent_backend_test_support::unique_database_name;
+use wegent_database_migrations::{downgrade, upgrade};
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; invoked by Backend Rust CI"]
@@ -24,7 +25,10 @@ async fn publication_survives_replica_lag() {
             .await
             .unwrap();
     }
-    let result = tokio::spawn(verify(url(&writer), url(&reader))).await;
+    let local = tokio::task::LocalSet::new();
+    let result = local
+        .run_until(local.spawn_local(verify(url(&writer), url(&reader))))
+        .await;
     for name in [&writer, &reader] {
         admin
             .execute(format!("DROP DATABASE {name}"), ())
@@ -35,34 +39,100 @@ async fn publication_survives_replica_lag() {
     result.unwrap();
 }
 
-async fn seed(db: &MysqlService) {
-    let schema: Value =
-        serde_json::from_str(include_str!("../../../../migrations/schema.json")).unwrap();
-    for table in schema["tables"].as_array().unwrap() {
-        if matches!(
-            table["table"].as_str(),
-            Some(
-                "smart_apps"
-                    | "smart_app_releases"
-                    | "smart_app_submissions"
-                    | "resource_members"
-                    | "system_configs"
-                    | "users"
-            )
-        ) {
-            for sql in table["statements"].as_array().unwrap() {
-                db.execute(sql.as_str().unwrap(), ()).await.unwrap();
-            }
-        }
-    }
-    db.execute("INSERT INTO smart_apps (id, owner_user_id, name, status, visibility, icon_storage_key, latest_release_id)
-                VALUES (42, 7, 'demo', 'published', 'restricted', 'icon.webp', 1)", ()).await.unwrap();
+async fn seed_writer(db: &MysqlService) {
+    upgrade(db).await.unwrap();
+    downgrade(db, "f6b93ce284a1").await.unwrap();
+    // The selected release has a newer ID but a lower SemVer than the historical maximum.
     db.execute(
-        "INSERT INTO smart_app_releases (id, smart_app_id, version) VALUES (1, 42, '1.2.5')",
+        "INSERT INTO smart_apps (id, owner_user_id, name, status, visibility, icon_storage_key, latest_release_id)
+         VALUES (42, 7, 'demo', 'published', 'restricted', 'icon.webp', 1),
+                (43, 7, 'drift', 'published', 'public', 'icon.webp', 3),
+                (44, 7, 'broken', 'published', 'public', 'icon.webp', 5),
+                (45, 7, 'first', 'draft', 'public', 'icon.webp', 0)", (),
+    ).await.unwrap();
+    db.execute(
+        "INSERT INTO smart_app_releases (id, smart_app_id, version) VALUES
+         (1, 42, '1.2.5'), (2, 43, '1.2.10'), (3, 43, '1.2.8'),
+         (4, 44, 'invalid'), (5, 44, '1.2.8')",
         (),
     )
     .await
     .unwrap();
+    // Put the maximum and the selected version on different migration pages.
+    db.execute(
+        "INSERT INTO smart_app_releases (smart_app_id, version)
+         WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 512)
+         SELECT 43, CONCAT('1.2.10-rc.', n) FROM seq",
+        (),
+    )
+    .await
+    .unwrap();
+    upgrade(db).await.unwrap();
+}
+
+async fn seed_reader(writer: &MysqlService, reader: &MysqlService) {
+    // Bootstrap from a partial snapshot without a version stamp or pending index.
+    let source: String = writer.fetch_one("SELECT DATABASE()", ()).await.unwrap();
+    for table in ["smart_apps", "smart_app_releases", "smart_app_submissions"] {
+        reader
+            .execute(format!("CREATE TABLE {table} LIKE {source}.{table}"), ())
+            .await
+            .unwrap();
+        reader
+            .execute(
+                format!("INSERT INTO {table} SELECT * FROM {source}.{table}"),
+                (),
+            )
+            .await
+            .unwrap();
+    }
+    reader
+        .execute(
+            "DROP INDEX idx_smart_app_submissions_pending ON smart_app_submissions",
+            (),
+        )
+        .await
+        .unwrap();
+    upgrade(reader).await.unwrap();
+    assert_eq!(pending_index_columns(reader).await, 4);
+    let highest: String = reader
+        .fetch_one(
+            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=43",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(highest, "1.2.10");
+}
+
+async fn pending_index_columns(db: &MysqlService) -> i64 {
+    db.fetch_one(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='smart_app_submissions'
+        AND INDEX_NAME='idx_smart_app_submissions_pending'",
+        (),
+    )
+    .await
+    .unwrap()
+}
+
+async fn verify_index_ownership(db: &MysqlService) {
+    downgrade(db, "f6b93ce284a1").await.unwrap();
+    assert_eq!(pending_index_columns(db).await, 0);
+    db.execute(
+        "CREATE INDEX idx_smart_app_submissions_pending ON smart_app_submissions
+         (smart_app_id, version, owner_user_id, status)",
+        (),
+    )
+    .await
+    .unwrap();
+    upgrade(db).await.unwrap();
+    downgrade(db, "f6b93ce284a1").await.unwrap();
+    assert_eq!(
+        pending_index_columns(db).await,
+        4,
+        "preserve a pre-existing compatible index"
+    );
 }
 
 fn owner() -> SessionUser {
@@ -82,10 +152,10 @@ fn owner() -> SessionUser {
 }
 
 async fn verify(writer_url: String, reader_url: String) {
-    let writer = MysqlService::connect(&writer_url).await.unwrap();
-    let reader = MysqlService::connect(&reader_url).await.unwrap();
-    seed(&writer).await;
-    seed(&reader).await;
+    let writer = wegent_database_migrations::connect(&writer_url).unwrap();
+    let reader = wegent_database_migrations::connect(&reader_url).unwrap();
+    seed_writer(&writer).await;
+    seed_reader(&writer, &reader).await;
     // The current sharing grant and all subsequent writes are invisible on the replica.
     for (db, recipient) in [(&writer, "8"), (&reader, "9")] {
         db.execute(
@@ -116,11 +186,14 @@ async fn verify(writer_url: String, reader_url: String) {
         attachment_http: minio_client::build_client().unwrap(),
     };
 
+    verify_version_drift(&state, &writer).await;
+    verify_first_release(&state, &writer).await;
     let id = verify_submission(&state).await;
     verify_saved_rows(&writer, &reader, id).await;
     verify_interleaved_sharing(&state, &writer).await;
     verify_version_checks(&state).await;
     state.mysql.close().await;
+    verify_index_ownership(&writer).await;
     writer.close().await;
     reader.close().await;
 }
@@ -219,7 +292,15 @@ async fn promote_submission(
     state: &SmartAppsState,
     row: &Submission,
 ) -> Result<(PublishedSmartAppRow, ItemRelease), StatusCode> {
-    let manifest = json!({"name":"demo","version":row.version,"displayName":"Updated demo","description":"Example"});
+    promote_named_submission(state, row, "demo").await
+}
+
+async fn promote_named_submission(
+    state: &SmartAppsState,
+    row: &Submission,
+    name: &str,
+) -> Result<(PublishedSmartAppRow, ItemRelease), StatusCode> {
+    let manifest = json!({"name":name,"version":row.version,"displayName":"Updated demo","description":"Example"});
     let app = checked_app(state, row, &manifest)
         .await
         .map_err(|e| e.status())?;
@@ -323,6 +404,17 @@ async fn verify_revoked_access(state: &SmartAppsState, writer: &MysqlService, re
         .await
         .unwrap();
     assert_eq!(latest, release_id);
+    let highest: String = writer
+        .fetch_one(
+            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=42",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        highest, "1.2.9",
+        "a rejected promotion must not raise the bound"
+    );
     let members: i64 = writer
         .fetch_one(
             "SELECT COUNT(*) FROM resource_members WHERE resource_id=42",
@@ -345,4 +437,76 @@ async fn verify_version_checks(state: &SmartAppsState) {
         assert_eq!(err.status(), StatusCode::CONFLICT);
         assert_eq!(err.body_json()["detail"], expected);
     }
+}
+
+async fn verify_version_drift(state: &SmartAppsState, writer: &MysqlService) {
+    let candidate = |version: &str| {
+        let mut body = request(version);
+        body["smartAppId"] = json!(43);
+        body["name"] = json!("drift");
+        body
+    };
+    for version in ["1.2.9", "1.2.10+build", "1.2.10-rc.999"] {
+        let result = init::initialize(state, owner(), candidate(version)).await;
+        assert!(
+            matches!(result, Err(e) if e.status() == StatusCode::CONFLICT),
+            "must not accept {version} below or equal to 1.2.10"
+        );
+    }
+    let active: i64 = writer
+        .fetch_one("SELECT latest_release_id FROM smart_apps WHERE id=43", ())
+        .await
+        .unwrap();
+    assert_eq!(active, 3, "validation must preserve the selected release");
+    let mut broken = candidate("1.2.11");
+    broken["smartAppId"] = json!(44);
+    broken["name"] = json!("broken");
+    let error = init::initialize(state, owner(), broken).await.unwrap_err();
+    assert_eq!(error.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        error.body_json()["detail"],
+        "Smart app release history needs verification"
+    );
+
+    let row = begin(state, candidate("1.2.11")).await;
+    let (app, release) = promote_named_submission(state, &row, "drift")
+        .await
+        .unwrap();
+    assert_eq!(app.latest_release_id, release.id);
+    let highest: String = writer
+        .fetch_one(
+            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=43",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(highest, "1.2.11");
+
+    // A zero pointer is not evidence of a new draft.
+    writer
+        .execute("UPDATE smart_apps SET latest_release_id=0 WHERE id=43", ())
+        .await
+        .unwrap();
+    let error = init::initialize(state, owner(), candidate("1.2.11+build"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::CONFLICT);
+}
+
+async fn verify_first_release(state: &SmartAppsState, writer: &MysqlService) {
+    let mut body = request("1.0.0-rc.1");
+    body["smartAppId"] = json!(45);
+    body["name"] = json!("first");
+    let row = begin(state, body).await;
+    promote_named_submission(state, &row, "first")
+        .await
+        .unwrap();
+    let highest: String = writer
+        .fetch_one(
+            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=45",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(highest, "1.0.0-rc.1");
 }
