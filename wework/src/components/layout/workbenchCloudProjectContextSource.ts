@@ -31,6 +31,8 @@ import {
   rememberProjectSpaceTaskBinding,
   sameProjectSpace,
   projectTaskBindingEffect,
+  needsLocalRestoration,
+  retryLocalRestoration,
   subscribeProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskContextChanged,
   unlinkProjectTaskContext,
@@ -56,7 +58,10 @@ import {
   type CloudSubmissionContext,
 } from './workbenchCloudProjectContextModel'
 import type { WorkbenchCloudPendingBindings } from './workbenchCloudProjectPendingBindings'
-import { loadWorkbenchCloudMentions } from './workbenchCloudProjectMentions'
+import {
+  loadWorkbenchCloudMentions,
+  workbenchCloudMentionScope,
+} from './workbenchCloudProjectMentions'
 import type { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
 
@@ -73,6 +78,7 @@ interface ContextSnapshot {
   deliveryItem: Omit<LocalWorkItem, 'projectId'> | null
   boundCloudProject: CloudProject | null
   boundCloudItem: CloudLoopItem | null
+  replacingIssue: boolean
   boundRuntimeTaskAddress: RuntimeTaskAddress | null
   pendingCloudProject: CloudProject | null
   pendingTodoItem: CloudLoopItem | null
@@ -102,21 +108,6 @@ function findDefaultProject(
     ? (catalog.byKey.get(projectSpaceKey(reference)) ?? null)
     : catalog.defaultProject
 }
-export function workbenchCloudMentionScope(
-  project: CloudProject | null,
-  item: CloudLoopItem | null
-) {
-  return project
-    ? JSON.stringify([
-        project.project_store,
-        project.id,
-        project.current_user_id,
-        project.access_role,
-        item?.id,
-      ])
-    : null
-}
-
 /** Owns the task's confirmed context, pending association and submission transactions. */
 export function createWorkbenchCloudProjectContextSource(
   initial: CloudProjectContextObservation,
@@ -129,6 +120,7 @@ export function createWorkbenchCloudProjectContextSource(
     deliveryItem: null,
     boundCloudProject: null,
     boundCloudItem: null,
+    replacingIssue: false,
     boundRuntimeTaskAddress: null,
     pendingCloudProject: pending?.project ?? null,
     pendingTodoItem: pending?.item ?? null,
@@ -144,7 +136,6 @@ export function createWorkbenchCloudProjectContextSource(
   let releases: Array<() => void> = []
 
   let lookupRevision = 0
-  let restoreLocal = false
   let mentionRevision = 0
   let dialogRevision = 0
   let lookupKeys: readonly unknown[] | undefined
@@ -236,6 +227,7 @@ export function createWorkbenchCloudProjectContextSource(
     publish({
       boundCloudProject: project,
       boundCloudItem: item,
+      replacingIssue: false,
       contextAvailabilityError: null,
       deliveryItem: item ? cloudItemAsLocalWorkItem(item, runtimeContextAddress(address)) : null,
       ...(execution !== undefined ? { boundRuntimeTaskAddress: execution } : {}),
@@ -246,28 +238,29 @@ export function createWorkbenchCloudProjectContextSource(
       ...(contextAvailabilityError && { todoBindingError: null, contextAvailabilityError }),
       boundCloudProject: null,
       boundCloudItem: null,
+      replacingIssue: false,
       boundRuntimeTaskAddress: null,
       deliveryItem: null,
     })
-  const resolve = async (afterUnlink = false) => {
+  const resolve = async (retry = false) => {
     const address = task()
     const scope = contextIdentity(address)
     const revision = ++lookupRevision
     const valid = () => current(scope) && revision === lookupRevision && input.active
     if (!address || !input.active || input.runtimeTaskCreationPending) return
-    publish({ contextAvailabilityError: null })
-    if (restoreLocal) {
+    if (needsLocalRestoration(address)) {
+      const message = input.t('workbench.cloud_project_restore_failed')
+      if (!retry) return clearBound(message)
+      publish({ contextAvailabilityError: null })
       try {
-        const id = await input.services?.projectSpaceApis?.local?.resumeLocalIssue?.(address)
+        await retryLocalRestoration(address, input.services?.projectSpaceApis?.local)
         if (!valid()) return
-        restoreLocal = false
-        if (id) rememberProjectSpaceTaskBinding(address, { projectId: id, projectStore: 'local' })
       } catch {
-        if (valid())
-          publish({ contextAvailabilityError: input.t('workbench.cloud_project_restore_failed') })
+        if (valid()) clearBound(message)
         return
       }
     }
+    publish({ contextAvailabilityError: null })
     if (!contextApis().length && !address.projectSession && !projectSpaceForRuntimeTask(address)) {
       try {
         const items = await hydrateLocalWorkItems(input.userId)
@@ -275,13 +268,14 @@ export function createWorkbenchCloudProjectContextSource(
           publish({
             boundCloudProject: null,
             boundCloudItem: null,
+            replacingIssue: false,
             deliveryItem:
               items.find(item =>
                 item.runtimeRefs.some(ref => runtimeTaskKey(ref) === runtimeTaskKey(address))
               ) ?? null,
           })
       } catch {
-        if (valid()) publish({ boundCloudProject: null, boundCloudItem: null, deliveryItem: null })
+        if (valid()) clearBound()
       }
       return
     }
@@ -323,7 +317,7 @@ export function createWorkbenchCloudProjectContextSource(
       if (registry.has(address)) clearPending(address)
     } catch (error) {
       if (!valid()) return
-      if (afterUnlink) clearBound()
+      if (snapshot.replacingIssue) clearBound()
       if (
         error instanceof ProjectSpaceTaskContextUnavailableError ||
         isIncompleteProjectSpaceTaskContextLookup(error)
@@ -489,6 +483,7 @@ export function createWorkbenchCloudProjectContextSource(
     }
   }
   const mentions = () => {
+    if (snapshot.replacingIssue) return
     const project = task() ? snapshot.boundCloudProject : snapshot.pendingCloudProject
     const item = task() ? snapshot.boundCloudItem : snapshot.pendingTodoItem
     const api = project ? projectApi(project) : undefined
@@ -512,7 +507,6 @@ export function createWorkbenchCloudProjectContextSource(
     if (scope !== snapshot.taskScope) {
       lookupRevision++
       dialogRevision++
-      restoreLocal = false
       binding = null
       const pending = registry.get(task(), input.paneKey)
       publish({
@@ -522,6 +516,7 @@ export function createWorkbenchCloudProjectContextSource(
         todoBindingError: null,
         boundCloudProject: null,
         boundCloudItem: null,
+        replacingIssue: false,
         boundRuntimeTaskAddress: null,
         deliveryItem: null,
         contextAvailabilityError: null,
@@ -818,7 +813,7 @@ export function createWorkbenchCloudProjectContextSource(
         input.active &&
         !input.runtimeTaskCreationPending
       )
-        void resolve()
+        void resolve(true)
     },
     clearPendingProjectContext() {
       pendingAutoJoin = null
@@ -833,10 +828,10 @@ export function createWorkbenchCloudProjectContextSource(
         return
       }
       lookupRevision++
-      restoreLocal = false
       publish({
         boundCloudProject: project,
         boundCloudItem: item,
+        replacingIssue: false,
         deliveryItem: item ? cloudItemAsLocalWorkItem(item, runtimeContextAddress(task()!)) : null,
       })
     },
@@ -905,7 +900,7 @@ export function createWorkbenchCloudProjectContextSource(
       void associate(item)
     },
     removeCloudProjectContext() {
-      if (!listeners.size) return
+      if (!listeners.size || snapshot.replacingIssue) return
       const address = task(),
         project = snapshot.boundCloudProject
       if (!address) {
@@ -942,7 +937,6 @@ export function createWorkbenchCloudProjectContextSource(
         releases.push(
           registry.subscribe(update => {
             if (!listeners.size || !matches(update.task)) return
-            restoreLocal = false
             registry.confirmBound(update)
 
             lookupRevision++
@@ -954,7 +948,6 @@ export function createWorkbenchCloudProjectContextSource(
         releases.push(
           subscribeProjectSpaceTaskContextChanged(({ task: address }) => {
             if (matches(address)) {
-              restoreLocal = false
               void resolve()
             }
           })
@@ -968,15 +961,17 @@ export function createWorkbenchCloudProjectContextSource(
             )
               return
 
-            restoreLocal = !!change.restorationFailed
-            if (restoreLocal) {
+            if (change.restorationFailed) {
               lookupRevision++
               clearBound(input.t('workbench.cloud_project_restore_failed'))
               return
             }
             const effect = projectTaskBindingEffect(change, snapshot)
             if (effect === 'clear') clearBound()
-            void resolve(effect === 'replace')
+            if (effect === 'replace') {
+              publish({ replacingIssue: true, boundCloudItem: null, deliveryItem: null })
+            }
+            void resolve()
           })
         )
       }

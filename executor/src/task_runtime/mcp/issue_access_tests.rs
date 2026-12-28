@@ -571,11 +571,21 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
 
 #[tokio::test]
 async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
+    exercise_cloud_unlink(false).await;
+}
+
+#[tokio::test]
+async fn cloud_unlink_retries_only_the_interrupted_local_restoration() {
+    exercise_cloud_unlink(true).await;
+}
+
+async fn exercise_cloud_unlink(interrupt: bool) {
     use axum::{
         http::StatusCode,
         routing::{get, post},
         Json, Router,
     };
+    let task_id = if interrupt { "recover" } else { "mine" };
     let linked = Arc::new(AtomicBool::new(false));
     let deleted = Arc::new(AtomicBool::new(false));
     let stale = deleted.clone();
@@ -613,7 +623,7 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
                 let saved = saved.clone();
                 async move {
                     assert_eq!(body["device_id"], "mac");
-                    assert_eq!(body["task_id"], "mine");
+                    assert_eq!(body["task_id"], task_id);
                     assert_eq!(body["expectedProjectId"], "42");
                     let existing = write.swap(true, Ordering::SeqCst);
                     assert_eq!(
@@ -630,7 +640,9 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
                 }
             })
             .delete(move |Json(body): Json<Value>| async move {
-                deleted.store(true, Ordering::SeqCst);
+                if deleted.swap(true, Ordering::SeqCst) {
+                    return Json(json!({"detail":"Already deleted"}));
+                }
                 notify.notify_one();
                 release.notified().await;
                 assert_eq!(body["expectedBindingId"], "link-1");
@@ -649,7 +661,7 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
         device_id: Some("mac".into()),
         extra: serde_json::Map::from_iter([
             ("runtimeDeviceId".into(), json!("mac")),
-            ("runtimeLocalTaskId".into(), json!("mine")),
+            ("runtimeLocalTaskId".into(), json!(task_id)),
         ]),
         ..Default::default()
     };
@@ -658,7 +670,9 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
     let runtime =
         TaskRuntime::new(LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap())
             .unwrap();
-    let context = project_space_request_context(&request).unwrap();
+    let mut context = project_space_request_context(&request).unwrap();
+    let (tx, _) = tokio::sync::broadcast::channel(8);
+    context.set_event_sender(Some(tx.clone()));
     let invoke = |name, args| call_tool_with_context(&runtime, name, args, &context);
     let project = runtime
         .stand_in_store()
@@ -695,7 +709,7 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
     assert_eq!(read["item_id"], "DEV-8");
     assert_eq!(read["item"]["title"], "Stored Issue");
     assert!(matches!(
-        runtime.find_user_task_binding("mac", "mine"),
+        runtime.find_user_task_binding("mac", task_id),
         Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
     ));
     assert_eq!(
@@ -717,6 +731,46 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
     );
     // The replica has not seen the most recent bind. Only the writer knows what survives.
     linked.store(false, Ordering::SeqCst);
+    if interrupt {
+        let db = rusqlite::Connection::open(runtime.stand_in_store().path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER interrupt_restore BEFORE UPDATE OF is_default ON loop_items
+            WHEN OLD.is_default=0 AND NEW.is_default=1 BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+        let mut events = tx.subscribe();
+        receipt.notify_one();
+        let failed = invoke(task_link::UNLINK, cloud.clone()).await;
+        assert_eq!(failed["isError"], true);
+        let event = events.try_recv().unwrap();
+        assert_eq!(event["event"], "project.task.unlinked");
+        assert_eq!(event["payload"]["restorationFailed"], true);
+        assert!(event["payload"]["selectedProject"].is_null());
+        assert!(failed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Cloud link removed"));
+        assert_eq!(
+            result_value(invoke("get_current_context", json!({})).await)["bound"],
+            false
+        );
+        db.execute_batch("DROP TRIGGER interrupt_restore").unwrap();
+        assert_eq!(
+            result_value(invoke(task_link::UNLINK, cloud).await)["state"],
+            "unlinked"
+        );
+        assert_eq!(
+            result_value(invoke("get_current_context", json!({})).await)["item_id"],
+            local["id"]
+        );
+        let recovered = events.try_recv().unwrap();
+        assert_eq!(
+            recovered["payload"]["selectedProject"]["projectId"],
+            project.id
+        );
+        server.abort();
+        return;
+    }
     // A second session selecting the suspended Issue must wait until the
     // deletion receipt has restored it, then observe an idempotent link.
     let second = project_space_request_context(&request).unwrap();

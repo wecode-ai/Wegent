@@ -9,12 +9,12 @@ import {
   type ProjectSpaceApi,
 } from '@/features/todo/projectSpaceSelection'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
+import { workbenchCloudMentionScope } from './workbenchCloudProjectMentions'
 import { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import { workbenchCloudProjectPendingBindings } from './workbenchCloudProjectPendingBindings'
 import {
   createWorkbenchCloudProjectContextSource,
   defaultWorkbenchCloudProject,
-  workbenchCloudMentionScope,
   type CloudProjectContextObservation,
 } from './workbenchCloudProjectContextSource'
 import {
@@ -216,7 +216,8 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
     pendingCloudProject,
     pendingTodoItem,
     prepareSubmission: source.prepareSubmission,
-    removeCloudProjectContext: source.removeCloudProjectContext,
+    removeCloudProjectContext:
+      sameTask && snapshot.replacingIssue ? undefined : source.removeCloudProjectContext,
     projectSpaceContextRetryAction,
     taskBoardAssociation: snapshot.taskBoardAssociation,
     closeTaskBoardAssociation: source.closeTaskBoardAssociation,

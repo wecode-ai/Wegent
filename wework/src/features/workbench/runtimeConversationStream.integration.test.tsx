@@ -10,6 +10,7 @@ import { workbenchCloudProjectPendingBindings } from '@/components/layout/workbe
 import {
   forgetProjectSpaceTaskBinding,
   rememberProjectSpaceTaskBinding,
+  publishProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskBindingChanged,
   projectSpaceForRuntimeTask,
 } from '@/features/todo/projectSpaceSelection'
@@ -130,6 +131,7 @@ test('a committed unlink clears the composer and only retries local restoration'
   const task = { deviceId: 'device', taskId: 'restore' }
   const cloud = { projectStore: 'backend', projectId: 'cloud' } as const
   const local = { projectStore: 'local', projectId: 'local' } as const
+  let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
   const resumeLocalIssue = vi
     .fn()
@@ -146,8 +148,11 @@ test('a committed unlink clears the composer and only retries local restoration'
     t: (key: string) => key,
     services: {
       workspaceRuntimePort: {
-        findCloudContextForTask: async () => ({ project: context(cloud).project, issueId: 'B' }),
-        findIssueForTask: async () => ({ id: 'B', cloud_project_id: 'cloud' }),
+        findCloudContextForTask: async () => ({
+          project: context(cloud).project,
+          issueId: cloudItem,
+        }),
+        findIssueForTask: async () => ({ id: cloudItem, cloud_project_id: 'cloud' }),
         unbindCloudContext,
       },
       projectSpaceApis: {
@@ -156,15 +161,33 @@ test('a committed unlink clears the composer and only retries local restoration'
     },
   } as unknown as CloudProjectContextObservation
   rememberProjectSpaceTaskBinding(task, cloud)
-  const source = createWorkbenchCloudProjectContextSource(
-    input,
-    workbenchCloudProjectPendingBindings(undefined, input.services)
-  )
-  const release = source.subscribe(input, vi.fn())
+  const createSource = () =>
+    createWorkbenchCloudProjectContextSource(
+      input,
+      workbenchCloudProjectPendingBindings(undefined, input.services)
+    )
+  let source = createSource()
+  let release = source.subscribe(input, vi.fn())
   const changes = vi.fn()
   const unsubscribe = subscribeProjectSpaceTaskBindingChanged(changes)
   try {
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('B'))
+    const change = {
+      task,
+      project: cloud,
+      type: 'unbound',
+      itemId: 'B',
+      selectedProject: cloud,
+    } as const
+    expect(source.prepareSubmission('before').origin?.loopItemId).toBe('B')
+    cloudItem = 'C'
+    publishProjectSpaceTaskBindingChanged(change)
+    expect(source.prepareSubmission('during').origin).toBeUndefined()
+    expect(source.getSnapshot().boundCloudProject?.id).toBe('cloud')
+    source.removeCloudProjectContext()
+    expect(unbindCloudContext).not.toHaveBeenCalled()
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('C'))
+    expect(source.prepareSubmission('after').origin?.loopItemId).toBe('C')
     source.removeCloudProjectContext()
     await waitFor(() =>
       expect(source.getSnapshot().contextAvailabilityError).toBe(
@@ -173,7 +196,18 @@ test('a committed unlink clears the composer and only retries local restoration'
     )
     expect(source.getSnapshot().boundCloudItem).toBeNull()
     expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
-    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ type: 'unbound', itemId: 'B' }))
+    expect(changes).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'unbound', itemId: 'C', restorationFailed: true })
+    )
+    release()
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
+    await waitFor(() =>
+      expect(source.getSnapshot().contextAvailabilityError).toBe(
+        'workbench.cloud_project_restore_failed'
+      )
+    )
+    expect(resumeLocalIssue).toHaveBeenCalledTimes(1)
     source.retryProjectSpaceContext()
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
     expect(projectSpaceForRuntimeTask(task)).toEqual(local)

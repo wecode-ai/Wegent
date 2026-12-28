@@ -25,9 +25,11 @@ type TaskKey = (String, String);
 static CHANGES: LazyLock<Mutex<HashMap<TaskKey, Weak<TaskChanges>>>> =
     LazyLock::new(Mutex::default);
 
+#[derive(Debug)]
 struct TaskChanges {
     key: TaskKey,
-    gate: tokio::sync::Mutex<()>,
+    // A failed restoration pins this entry until retry or session release.
+    gate: tokio::sync::Mutex<Option<(String, String)>>,
 }
 
 impl TaskChanges {
@@ -69,6 +71,7 @@ pub(super) struct CurrentTask {
 struct Selection {
     change: Change,
     fallback: Change,
+    pending_restore: Option<Arc<TaskChanges>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -394,13 +397,25 @@ async fn change_inner(
     {
         return Err("Select a local project on the current task's device".into());
     }
-    let cloud = if local {
+    let changes = TaskChanges::for_task(task.identity())?;
+    let mut pending = changes.gate.lock().await;
+    let unlink = name == UNLINK;
+    let restoring = unlink
+        && !local
+        && pending
+            .as_ref()
+            .is_some_and(|(p, i)| p == project && i == item)
+        && task
+            .linked
+            .lock()
+            .map_err(|_| "Task binding unavailable")?
+            .pending_restore
+            .is_some();
+    let cloud = if local || restoring {
         None
     } else {
         Some(Cloud::new(context).await?)
     };
-    let changes = TaskChanges::for_task(task.identity())?;
-    let _change = changes.gate.lock().await;
     let previous_local = task.local(runtime)?;
     let current = if let Some(client) = &cloud {
         match updated_binding(context)? {
@@ -413,8 +428,10 @@ async fn change_inner(
     let same = current
         .as_ref()
         .is_some_and(|b| b.cloud_project_id == project && b.loop_item_id.as_deref() == Some(item));
-    let unlink = name == UNLINK;
-    let next = if unlink {
+    let next = if restoring {
+        // The writer already confirmed that no cloud selection survives.
+        None
+    } else if unlink {
         if let Some(client) = &cloud {
             client
                 .unlink(&task.address, project, item, current.as_ref())
@@ -461,6 +478,7 @@ async fn change_inner(
         Some(binding)
     };
     let switching_store = !local && previous_local.is_some() && !unlink;
+    let mut restoration_error = None;
     let surviving_local = if local {
         next.clone()
     } else if !unlink {
@@ -474,23 +492,31 @@ async fn change_inner(
             .map_err(|e| format!("Cloud link saved but local selection changed: {e}"))?;
         None
     } else if next.is_none() {
-        runtime
+        match runtime
             .stand_in_store()
             .resume_local_issue(&task.address.device_id, &task.address.task_id)
-            .map_err(|e| {
-                format!("Cloud link removed but local selection could not be restored: {e}")
-            })?
-            .map(|row| Binding {
+        {
+            Ok(active) => active.map(|row| Binding {
                 id: row.id,
                 cloud_project_id: row.cloud_project_id,
                 loop_item_id: row.loop_item_id,
                 local: true,
-            })
+            }),
+            Err(error) => {
+                // Commit the empty selection and notify the desktop before returning the failure.
+                restoration_error = Some(error);
+                None
+            }
+        }
     } else {
         task.local(runtime)?
     };
     let selection = {
         let mut selected = task.linked.lock().map_err(|_| "Task binding unavailable")?;
+        *pending = restoration_error
+            .as_ref()
+            .map(|_| (project.to_owned(), item.to_owned()));
+        selected.pending_restore = pending.as_ref().map(|_| changes.clone());
         if !local {
             selected.fallback = next.map_or(Change::Cleared, Change::Linked);
         } else if unlink
@@ -531,9 +557,12 @@ async fn change_inner(
             "type":"event","event":if unlink {"project.task.unlinked"} else {"project.task.linked"},"payload":{
                 "deviceId":task.address.device_id,"taskId":task.address.task_id,
                 "projectId":project,"projectStore":space["project_store"],"itemId":item,
-                "selectedProject":selected_project
+                "selectedProject":selected_project,"restorationFailed":restoration_error.is_some()
             }
         }));
+    }
+    if let Some(error) = restoration_error {
+        return Err(format!("Cloud link removed but local selection could not be restored: {error}. Retry the same unlink to restore locally."));
     }
     Ok(
         json!({"state":if unlink {"unlinked"} else if same && !switching_store {"already_linked"} else {"linked"},"space":space,"item_id":item}),
