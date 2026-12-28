@@ -549,9 +549,9 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql"
-version = "0.0.39"
+version = "0.0.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df8f9d06d95543dfcb2542698e5b92e4d40d445114a5f7c7cab242becc9bb53"
+checksum = "3509dee7ce37f56d6546831ddd7c8306f9b2f7e2e9633eec9d2284a64c48bf80"
 dependencies = [
  "async-stream",
  "brz-ctx",
@@ -572,9 +572,9 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql-derive"
-version = "0.0.39"
+version = "0.0.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ce48241a7f313817625a8aacad8dd823b4ab90d698fdd464f80b8f80ed9225b"
+checksum = "00666396330f124eb7357fa9b8801df00684edee361341ef3e6c50a14b5cbb2a"
 dependencies = [
  "proc-macro2",
  "quote",
