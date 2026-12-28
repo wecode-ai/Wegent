@@ -272,6 +272,27 @@ fn schemas_validate_nested_fields_before_dispatch() {
         let _ = catalog::validate(name, &json!({}));
     }
     assert!(catalog::validate("get_current_context", &json!({})).is_ok());
+    let update = |item: Value| catalog::validate("update_board_item", &json!({"item":item}));
+    assert!(update(json!({"version":1,"status":"pending"})).is_ok());
+    assert!(
+        update(json!({"status":"pending"}))
+            .unwrap_err()
+            .contains("get_board_item")
+    );
+    for version in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("1"),
+        json!(true),
+        Value::Null,
+    ] {
+        assert!(
+            update(json!({"version":version}))
+                .unwrap_err()
+                .contains("item.version")
+        );
+    }
     assert!(
         catalog::validate(
             "send_notification",

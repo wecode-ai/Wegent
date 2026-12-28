@@ -27,19 +27,29 @@ fn target<'a>(context: &'a Context, args: &'a Value) -> ToolResult<&'a str> {
 }
 
 fn result(error: FastApiError) -> ToolResult<Value> {
-    let mut detail = error
-        .body_json()
-        .get_mut("detail")
-        .map(Value::take)
-        .unwrap_or_default();
+    board_error(error, false)
+}
+
+fn board_error(error: FastApiError, update: bool) -> ToolResult<Value> {
+    let mut body = match error.status() {
+        StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => error.body_json(),
+        _ => Value::Null,
+    };
     if error.status() == StatusCode::CONFLICT
         && matches!(
-            detail["code"].as_str(),
+            body["detail"]["code"].as_str(),
             Some("automation_selection_required" | "automation_selection_stale")
         )
     {
+        let mut detail = body["detail"].take();
         detail["retryable"] = json!(false);
         return Ok(json!({"error":detail}));
+    }
+    if update
+        && let Some(hint) =
+            wegent_protocol::issue_update::error_hint(error.status().as_u16(), &body)
+    {
+        return Err(hint);
     }
     match error.status() {
         StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Err("Target is unavailable"),
@@ -180,7 +190,7 @@ pub(super) async fn execute(
                 body,
             ))
             .await
-            .or_else(result)
+            .or_else(|error| board_error(error, !assignment))
         }
         _ => Err("Unknown board operation"),
     }

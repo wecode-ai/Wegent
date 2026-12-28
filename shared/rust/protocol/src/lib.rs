@@ -22,6 +22,7 @@ mod execution;
 pub mod feedback;
 pub mod initiative;
 pub mod issue_creation;
+pub mod issue_update;
 pub use execution::is_runtime_read_method;
 mod openai;
 pub mod pipeline;

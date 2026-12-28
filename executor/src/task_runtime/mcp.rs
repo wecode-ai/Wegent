@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::ExecutionRequest;
+use wegent_protocol::issue_update;
 
 mod assignment_notifications;
 mod batch;
@@ -2669,9 +2670,11 @@ async fn call_backend_tool(
         "create_board_item" => client
             .post(format!("{base}/cloud-projects/{project_id}/loop-items"))
             .json(arguments.get("item").unwrap_or(arguments)),
-        "update_board_item" => client
-            .patch(format!("{base}/loop-items/{}", encode_segment(task_id()?)))
-            .json(arguments.get("item").unwrap_or(arguments)),
+        "update_board_item" => {
+            let item = &arguments["item"];
+            issue_update::check_version(item)?;
+            client.patch(format!("{base}/loop-items/{}", encode_segment(task_id()?))).json(item)
+        },
         "list_human_requests" => client.get(format!("{base}/loop-items/{}/human-requests",encode_segment(task_id()?))),
         "set_human_request_blocking" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"operation":"set_blocking","version":arguments["version"],"blocks_progress":arguments["blocks_progress"],"runtime_device_id":arguments["runtime_device_id"],"runtime_task_id":human_request_runtime_task_id(grant)?})),
         "assign_human_request" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"version":arguments["version"],"recipient_user_id":arguments["recipient_user_id"],"blocks_progress":arguments["blocks_progress"]})),
@@ -3129,6 +3132,13 @@ async fn call_backend_tool(
         .send()
         .await
         .map_err(|error| error.to_string())?;
+    if name == "update_board_item" && !response.status().is_success() {
+        let status = response.status();
+        let body = issue_update_error_body(response).await;
+        let hint = issue_update::error_hint(status.as_u16(), &body)
+            .unwrap_or("Issue update failed. Check the target and requested changes.");
+        return Err(format!("Backend request failed ({status}): {hint}"));
+    }
     let value = backend_json(response).await?;
     if name == "list_spaces" {
         return Ok(Value::Array(
@@ -3183,6 +3193,22 @@ async fn backend_delivery_detail(
             .map_err(|error| error.to_string())?,
     )
     .await
+}
+
+async fn issue_update_error_body(mut response: reqwest::Response) -> Value {
+    if !matches!(response.status().as_u16(), 409 | 422) {
+        return Value::Null;
+    }
+    // Validation responses can include the entire submitted Issue.
+    const MAX_ERROR_BYTES: usize = 64 * 1024;
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if chunk.len() > MAX_ERROR_BYTES - bytes.len() {
+            return Value::Null;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
 async fn backend_json(response: reqwest::Response) -> Result<Value, String> {
@@ -3555,13 +3581,13 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_board_item",
-            &format!("Update Issue fields, not participants (参与者). {}", collaborators::INVITATION_GUIDE),
+            &format!("Update Issue fields, not participants (参与者). {} {}", issue_update::GUIDE, collaborators::INVITATION_GUIDE),
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
                     "item_id": {"type": "string"},
-                    "item": {"type": "object"}
+                    "item": issue_update::item_schema(false)
                 },
                 "required": ["space_id", "item_id", "item"]
             }),
@@ -4628,7 +4654,19 @@ mod tests {
     #[test]
     fn discovered_tools_include_project_space_workflows_and_boundaries() {
         let discovered = tools();
+        let update = discovered
+            .iter()
+            .find(|tool| tool["name"] == "update_board_item")
+            .unwrap();
+        let item = &update["inputSchema"]["properties"]["item"];
+        assert!(item.get("required").is_none());
+        assert_eq!(item["properties"]["version"]["type"], "integer");
+        assert_eq!(item["properties"]["version"]["minimum"], 1);
         for (name, requirements) in [
+            (
+                "update_board_item",
+                vec!["get_board_item", "item.version", "status"],
+            ),
             (
                 "get_current_context",
                 vec![

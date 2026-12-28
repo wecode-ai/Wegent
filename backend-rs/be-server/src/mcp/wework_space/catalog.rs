@@ -3,6 +3,7 @@
 
 use super::*;
 use std::sync::{LazyLock, OnceLock};
+use wegent_protocol::issue_update;
 
 pub(super) fn listing() -> &'static Value {
     static LIST: LazyLock<Value> = LazyLock::new(|| {
@@ -41,6 +42,14 @@ pub(super) fn listing() -> &'static Value {
             tools.push(tool);
         }
         for tool in &mut tools {
+            if tool["name"] == "update_board_item" {
+                tool["inputSchema"]["properties"]["item"] = issue_update::item_schema(true);
+                tool["description"] = json!(format!(
+                    "{}\n\n{}",
+                    tool["description"].as_str().unwrap(),
+                    issue_update::GUIDE
+                ));
+            }
             let title = format!("{}Output", tool["name"].as_str().expect("tool name"));
             tool["outputSchema"] = json!({"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":title,"type":"object"});
         }
@@ -64,6 +73,9 @@ pub(super) fn validate(name: &str, args: &Value) -> Result<(), String> {
         .enumerate()
         .find(|(_, t)| t["name"] == name)
         .ok_or_else(|| format!("Unknown tool: {name}"))?;
+    if name == "update_board_item" {
+        issue_update::check_version(&args["item"])?;
+    }
     let validator = VALIDATORS[index]
         .get_or_init(|| jsonschema::validator_for(&tool["inputSchema"]).expect("valid schema"));
     if !validator.is_valid(args) {

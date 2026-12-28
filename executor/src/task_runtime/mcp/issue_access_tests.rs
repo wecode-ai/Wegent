@@ -282,6 +282,19 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
                             Json(json!({"detail": "Issue write access denied"})),
                         );
                     }
+                    if item_id == "STALE-5" {
+                        return (StatusCode::CONFLICT, Json(json!({"detail":"TODO changed"})));
+                    }
+                    if item_id == "EXPIRED-6" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"detail":"private-input"})));
+                    }
+                    if item_id == "INVALID-7" {
+                        return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
+                            "detail":"Request parameter validation failed",
+                            "errors":[{"loc":["body","version"],"type":"missing",
+                                       "msg":"private-input","input":{"title":"private-input"}}]
+                        })));
+                    }
                     assert_eq!(body, json!({"version": 1, "title": "Updated target"}));
                     (StatusCode::OK, Json(json!({
                         "id": item_id, "cloud_project_id": target_project_id,
@@ -364,6 +377,30 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
         .await,
     );
     assert_eq!(updated["id"], "ISSUE-2");
+    assert_eq!(updated["version"], 2);
+    for (id, item, hint) in [
+        (
+            "ISSUE-2",
+            json!({"status":"pending"}),
+            "Missing item.version",
+        ),
+        ("ISSUE-2", json!({"version":0}), "integer >= 1"),
+        ("STALE-5", json!({"version":1}), "review changes"),
+        ("EXPIRED-6", json!({"version":1}), "Authentication failed"),
+        ("INVALID-7", json!({"version":1}), "Missing item.version"),
+    ] {
+        let failed = call_tool_with_runtime_context(
+            &runtime,
+            "update_board_item",
+            json!({"space_id":target_project_id,"item_id":id,"item":item}),
+            &context,
+        )
+        .await;
+        assert_eq!(failed["isError"], true);
+        let message = failed["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains(hint), "{message}");
+        assert!(!message.contains("private-input"));
+    }
     assert_eq!(updated["cloud_project_id"], target_project_id);
     assert_eq!(updated["title"], "Updated target");
     let comment = result_value(
