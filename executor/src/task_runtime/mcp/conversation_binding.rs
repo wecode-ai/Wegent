@@ -294,6 +294,138 @@ fn emit_binding_changed(
     );
 }
 
+enum ActiveBinding {
+    Local(TaskBinding),
+    Backend(Value),
+}
+
+impl ActiveBinding {
+    fn project_store(&self) -> &'static str {
+        match self {
+            Self::Local(_) => "local",
+            Self::Backend(_) => "backend",
+        }
+    }
+
+    fn space_id(&self) -> String {
+        match self {
+            Self::Local(binding) => binding.cloud_project_id.clone(),
+            Self::Backend(binding) => value_id(binding.get("cloud_project_id")).unwrap_or_default(),
+        }
+    }
+
+    fn item_id(&self) -> Option<String> {
+        match self {
+            Self::Local(binding) => binding.loop_item_id.clone(),
+            Self::Backend(binding) => value_id(binding.get("loop_item_id")),
+        }
+    }
+
+    fn binding_summary(&self) -> Value {
+        match self {
+            Self::Local(binding) => local_binding_summary(binding),
+            Self::Backend(binding) => cloud_binding_summary(binding),
+        }
+    }
+
+    fn matches(&self, space_id: &str, item_id: &str) -> bool {
+        match self {
+            Self::Local(binding) => target_matches_local(binding, space_id, item_id),
+            Self::Backend(binding) => target_matches_cloud(binding, space_id, item_id),
+        }
+    }
+}
+
+/// The conversation can only have one active Issue binding. Local bindings are
+/// resolved before Backend bindings, matching current_context.
+async fn resolve_active_binding(
+    runtime: &TaskRuntime,
+    backend: Option<&BackendConnection>,
+    address: &ConversationAddress,
+) -> Result<Option<ActiveBinding>, String> {
+    if let Some(binding) = find_local_binding(runtime, address).await? {
+        if !is_system_binding(&binding.cloud_project_id) {
+            return Ok(Some(ActiveBinding::Local(binding)));
+        }
+    }
+    if let Some(backend) = backend {
+        if let Some(binding) = fetch_cloud_context(backend, address).await? {
+            let space_id = value_id(binding.get("cloud_project_id")).unwrap_or_default();
+            if !is_system_binding(&space_id) {
+                return Ok(Some(ActiveBinding::Backend(binding)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn confirmation_result(
+    runtime: &TaskRuntime,
+    target_store: &str,
+    space_id: &str,
+    item_id: &str,
+    target_item: &Value,
+    conflict: &ActiveBinding,
+) -> Value {
+    let current_item = match conflict {
+        ActiveBinding::Local(binding) => local_current_item(runtime, binding)
+            .await
+            .as_ref()
+            .map(item_summary),
+        ActiveBinding::Backend(binding) => binding
+            .get("loop_item")
+            .filter(|item| !item.is_null())
+            .map(item_summary),
+    };
+    json!({
+        "bound": false,
+        "requires_confirmation": true,
+        "project_store": target_store,
+        "current": {
+            "project_store": conflict.project_store(),
+            "space_id": conflict.space_id(),
+            "item_id": conflict.item_id(),
+            "binding": conflict.binding_summary(),
+            "item": current_item,
+        },
+        "target": {
+            "space_id": space_id,
+            "item_id": item_id,
+            "item": item_summary(target_item),
+        },
+        "message": "This conversation is already linked to another Issue. No changes were made. Ask the user to confirm, then call again with confirm_replace=true.",
+        "effects": effects_unchanged(),
+    })
+}
+
+async fn unlink_backend_binding(
+    backend: &BackendConnection,
+    address: &ConversationAddress,
+    item_id: &str,
+) -> Result<(), String> {
+    let response = backend
+        .client
+        .delete(format!(
+            "{}/loop-items/{}/tasks",
+            backend.base,
+            encode_segment(item_id)
+        ))
+        .bearer_auth(&backend.token)
+        .json(&json!({
+            "deviceId": address.device_id,
+            "taskId": address.task_id,
+        }))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("Backend unbind request failed ({status}): {text}"));
+    }
+    Ok(())
+}
+
 pub(super) async fn current_context(
     runtime: &TaskRuntime,
     context: &SpaceMcpRequestContext,
@@ -301,51 +433,45 @@ pub(super) async fn current_context(
     fallback_item_id: Option<&str>,
 ) -> Result<Value, String> {
     let address = runtime_address(context)?;
-    if let Some(binding) = find_local_binding(runtime, &address).await? {
-        if is_system_binding(&binding.cloud_project_id) {
-            // Continue to the cloud binding below: the default work-item
-            // binding is personal-task projection, not a project Issue link.
-        } else {
-            let space_id = binding.cloud_project_id.as_str();
-            let item_id = binding.loop_item_id.as_deref();
-            let item = if item_id.is_some() {
-                local_current_item(runtime, &binding)
-                    .await
-                    .ok_or_else(|| format!("Bound Issue {space_id}/{item_id:?} is unavailable"))?
-            } else {
-                Value::Null
-            };
-            let mut value = json!({
-                "bound": item_id.is_some(),
-                "space_id": space_id,
-                "item_id": item_id,
-                "binding": local_binding_summary(&binding),
-            });
-            if item_id.is_some() {
-                value["item"] = item;
-            }
-            match local_space_ref(runtime, context, space_id) {
-                Ok(space) => value["space_ref"] = space,
-                Err(message) => {
-                    value["space_ref_error"] = json!({
-                        "code": "source_unavailable",
-                        "message": message,
-                    });
-                }
-            }
-            return Ok(value);
-        }
-    }
-
-    if let Some(backend) = backend_client_access(
+    let backend = backend_client_access(
         context.backend_url.as_deref(),
         context.auth_token.as_deref(),
     )
-    .await?
-    {
-        if let Some(binding) = fetch_cloud_context(&backend, &address).await? {
-            let space_id = value_id(binding.get("cloud_project_id")).unwrap_or_default();
-            if !is_system_binding(&space_id) {
+    .await?;
+    if let Some(active) = resolve_active_binding(runtime, backend.as_ref(), &address).await? {
+        match active {
+            ActiveBinding::Local(binding) => {
+                let space_id = binding.cloud_project_id.clone();
+                let item_id = binding.loop_item_id.clone();
+                let item = if item_id.is_some() {
+                    local_current_item(runtime, &binding).await.ok_or_else(|| {
+                        format!("Bound Issue {space_id}/{item_id:?} is unavailable")
+                    })?
+                } else {
+                    Value::Null
+                };
+                let mut value = json!({
+                    "bound": item_id.is_some(),
+                    "space_id": space_id,
+                    "item_id": item_id,
+                    "binding": local_binding_summary(&binding),
+                });
+                if item_id.is_some() {
+                    value["item"] = item;
+                }
+                match local_space_ref(runtime, context, &space_id) {
+                    Ok(space) => value["space_ref"] = space,
+                    Err(message) => {
+                        value["space_ref_error"] = json!({
+                            "code": "source_unavailable",
+                            "message": message,
+                        });
+                    }
+                }
+                return Ok(value);
+            }
+            ActiveBinding::Backend(binding) => {
+                let space_id = value_id(binding.get("cloud_project_id")).unwrap_or_default();
                 let item_id = value_id(binding.get("loop_item_id"));
                 let bound = item_id.is_some();
                 let mut value = json!({
@@ -392,10 +518,12 @@ pub(super) async fn bind(
         }
     }
 
+    let backend = backend_client_access(backend_url, auth_token).await?;
     if locally_routed {
         bind_local(
             runtime,
             context,
+            backend.as_ref(),
             &address,
             space_id,
             item_id,
@@ -403,7 +531,7 @@ pub(super) async fn bind(
         )
         .await
     } else {
-        let Some(backend) = backend_client_access(backend_url, auth_token).await? else {
+        let Some(backend) = backend.as_ref() else {
             return Err(
                 "This project requires an authenticated Backend connection. Retry after the connection is restored; do not bypass it with git or provider APIs."
                     .to_owned(),
@@ -411,7 +539,8 @@ pub(super) async fn bind(
         };
         bind_backend(
             context,
-            &backend,
+            backend,
+            runtime,
             &address,
             space_id,
             item_id,
@@ -424,6 +553,7 @@ pub(super) async fn bind(
 async fn bind_local(
     runtime: &TaskRuntime,
     context: &SpaceMcpRequestContext,
+    backend: Option<&BackendConnection>,
     address: &ConversationAddress,
     space_id: &str,
     item_id: &str,
@@ -441,37 +571,31 @@ async fn bind_local(
         .and_then(|item| serde_json::to_value(item).map_err(invalid_json))
         .map_err(|error| error.to_string())?;
 
-    let current = find_local_binding(runtime, address)
-        .await?
-        .filter(|binding| !is_system_binding(&binding.cloud_project_id));
-    let already_bound = current
-        .as_ref()
-        .is_some_and(|binding| target_matches_local(binding, space_id, item_id));
-    let conflict = current.as_ref().filter(|_| !already_bound);
-    if let Some(conflict) = conflict {
-        if confirm_replace {
-            // The caller verified the replacement below through one bind and
-            // one active-binding readback.
-        } else {
-            let current_item = local_current_item(runtime, conflict).await;
-            return Ok(json!({
-                "bound": false,
-                "requires_confirmation": true,
-                "project_store": "local",
-                "current": {
-                    "space_id": conflict.cloud_project_id,
-                    "item_id": conflict.loop_item_id,
-                    "binding": local_binding_summary(conflict),
-                    "item": current_item.as_ref().map(item_summary),
-                },
-                "target": {
-                    "space_id": space_id,
-                    "item_id": item_id,
-                    "item": item_summary(&item),
-                },
-                "message": "This conversation is already linked to another Issue. No changes were made. Ask the user to confirm, then call again with confirm_replace=true.",
-                "effects": effects_unchanged(),
-            }));
+    let existing = resolve_active_binding(runtime, backend, address).await?;
+    let already_bound = existing.as_ref().is_some_and(|binding| {
+        binding.project_store() == "local" && binding.matches(space_id, item_id)
+    });
+    if let Some(ActiveBinding::Local(binding)) = existing.as_ref().filter(|_| already_bound) {
+        // Repeating the same local Issue must not rewrite the binding: the stored
+        // address may carry workflow-stage metadata that a fresh address lacks.
+        let space_ref = local_space_ref(runtime, context, space_id)?;
+        return Ok(bound_result(BoundOutcome {
+            project_store: "local",
+            space_ref,
+            space_id,
+            item_id,
+            binding: local_binding_summary(binding),
+            item,
+            already_bound: true,
+            replaced: false,
+        }));
+    }
+    let conflict = existing.filter(|binding| binding.item_id().is_some() && !already_bound);
+    if let Some(conflict) = conflict.as_ref() {
+        if !confirm_replace {
+            return Ok(
+                confirmation_result(runtime, "local", space_id, item_id, &item, conflict).await,
+            );
         }
     }
 
@@ -487,13 +611,19 @@ async fn bind_local(
             "Binding readback did not match target {space_id}/{item_id}"
         ));
     }
-    let item = local_current_item(runtime, &readback)
-        .await
-        .ok_or_else(|| {
-            format!("Binding readback could not load target Issue {space_id}/{item_id}")
-        })?;
-    let space_ref = local_space_ref(runtime, context, space_id)?;
     emit_binding_changed(context, "local", space_id, item_id);
+    if let Some(ActiveBinding::Backend(old)) = conflict.as_ref() {
+        if let Some(old_item_id) = value_id(old.get("loop_item_id")) {
+            let Some(backend) = backend else {
+                return Err(
+                    "The previous Backend Issue link could not be unlinked because the Backend connection is unavailable"
+                        .to_owned(),
+                );
+            };
+            unlink_backend_binding(backend, address, &old_item_id).await?;
+        }
+    }
+    let space_ref = local_space_ref(runtime, context, space_id)?;
     Ok(bound_result(BoundOutcome {
         project_store: "local",
         space_ref,
@@ -501,7 +631,7 @@ async fn bind_local(
         item_id,
         binding: local_binding_summary(&readback),
         item,
-        already_bound,
+        already_bound: false,
         replaced: conflict.is_some(),
     }))
 }
@@ -509,6 +639,7 @@ async fn bind_local(
 async fn bind_backend(
     context: &SpaceMcpRequestContext,
     backend: &BackendConnection,
+    runtime: &TaskRuntime,
     address: &ConversationAddress,
     space_id: &str,
     item_id: &str,
@@ -534,39 +665,32 @@ async fn bind_backend(
         ));
     }
 
-    let current = fetch_cloud_context(backend, address)
-        .await?
-        .filter(|binding| {
-            value_id(binding.get("cloud_project_id"))
-                .is_some_and(|project_id| !is_system_binding(&project_id))
-        });
-    let already_bound = current
-        .as_ref()
-        .is_some_and(|binding| target_matches_cloud(binding, space_id, item_id));
-    let conflict = current.as_ref().filter(|_| !already_bound);
-    if let Some(conflict) = conflict {
-        if confirm_replace {
-            // The caller verified the replacement below through one bind and
-            // one active-binding readback.
-        } else {
-            return Ok(json!({
-                "bound": false,
-                "requires_confirmation": true,
-                "project_store": "backend",
-                "current": {
-                    "space_id": value_id(conflict.get("cloud_project_id")),
-                    "item_id": value_id(conflict.get("loop_item_id")),
-                    "binding": cloud_binding_summary(conflict),
-                    "item": conflict.get("loop_item").map(item_summary),
-                },
-                "target": {
-                    "space_id": space_id,
-                    "item_id": item_id,
-                    "item": item_summary(&item),
-                },
-                "message": "This conversation is already linked to another Issue. No changes were made. Ask the user to confirm, then call again with confirm_replace=true.",
-                "effects": effects_unchanged(),
-            }));
+    let existing = resolve_active_binding(runtime, Some(backend), address).await?;
+    let already_bound = existing.as_ref().is_some_and(|binding| {
+        binding.project_store() == "backend" && binding.matches(space_id, item_id)
+    });
+    if let Some(ActiveBinding::Backend(binding)) = existing.as_ref().filter(|_| already_bound) {
+        let readback_item = binding
+            .get("loop_item")
+            .filter(|item| !item.is_null())
+            .unwrap_or(&item);
+        return Ok(bound_result(BoundOutcome {
+            project_store: "backend",
+            space_ref: json!({"project_store":"backend","space_id":space_id}),
+            space_id,
+            item_id,
+            binding: cloud_binding_summary(binding),
+            item: readback_item.clone(),
+            already_bound: true,
+            replaced: false,
+        }));
+    }
+    let conflict = existing.filter(|binding| binding.item_id().is_some() && !already_bound);
+    if let Some(conflict) = conflict.as_ref() {
+        if !confirm_replace {
+            return Ok(
+                confirmation_result(runtime, "backend", space_id, item_id, &item, conflict).await,
+            );
         }
     }
 
@@ -599,11 +723,18 @@ async fn bind_backend(
             "Binding readback did not match target {space_id}/{item_id}"
         ));
     }
+    emit_binding_changed(context, "backend", space_id, item_id);
+    if let Some(ActiveBinding::Local(old)) = conflict.as_ref() {
+        if let Some(old_item_id) = old.loop_item_id.as_deref() {
+            runtime
+                .unbind_task(&address.device_id, &address.task_id, Some(old_item_id))
+                .map_err(|error| error.to_string())?;
+        }
+    }
     let readback_item = readback
         .get("loop_item")
         .filter(|item| !item.is_null())
         .unwrap_or(&item);
-    emit_binding_changed(context, "backend", space_id, item_id);
     Ok(bound_result(BoundOutcome {
         project_store: "backend",
         space_ref: json!({"project_store":"backend","space_id":space_id}),
@@ -611,7 +742,7 @@ async fn bind_backend(
         item_id,
         binding: cloud_binding_summary(&readback),
         item: readback_item.clone(),
-        already_bound,
+        already_bound: false,
         replaced: conflict.is_some(),
     }))
 }

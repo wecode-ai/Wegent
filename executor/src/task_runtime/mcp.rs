@@ -1316,9 +1316,8 @@ async fn call_individual_tool(
             return text_result(error, true);
         }
     }
-    if name == "get_current_context" && (default_project_id.is_none() || default_item_id.is_none())
-    {
-        if conversation_binding::has_runtime_address(context) {
+    if name == "get_current_context" {
+        if !is_role_bound(grant) && conversation_binding::has_runtime_address(context) {
             return match conversation_binding::current_context(
                 runtime,
                 context,
@@ -1331,15 +1330,17 @@ async fn call_individual_tool(
                 Err(error) => text_result(error, true),
             };
         }
-        return text_result(
-            json!({
-                "bound": false,
-                "space_id": default_project_id,
-                "item_id": default_item_id,
-            })
-            .to_string(),
-            false,
-        );
+        if default_project_id.is_none() || default_item_id.is_none() {
+            return text_result(
+                json!({
+                    "bound": false,
+                    "space_id": default_project_id,
+                    "item_id": default_item_id,
+                })
+                .to_string(),
+                false,
+            );
+        }
     }
     let requested_project_id = arguments
         .get("space_id")
