@@ -408,7 +408,8 @@ fn foreign_devices_and_forged_personal_contexts_are_rejected() {
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
             let mut source = seed(&handler, "caller");
             let ctx = context("caller");
             let mut target = seed(&handler, "delegated-target");
@@ -974,7 +975,9 @@ fn list_devices_returns_inventory_without_runtime_configuration() {
 async fn personal_account_credentials_require_the_execution_owner() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-    let handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
         backend_url: "https://backend.invalid".into(),
         auth_token: "wg-device-key".into(),

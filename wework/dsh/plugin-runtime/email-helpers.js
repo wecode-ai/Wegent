@@ -8,7 +8,7 @@ export function isValidEmail(value) {
     typeof value === 'string' &&
     value.length > 0 &&
     value.length <= 1024 &&
-    !/[\r\n\0]/.test(value) &&
+    !/\p{Cc}/u.test(value) &&
     EMAIL_PATTERN.test(value)
   )
 }
@@ -16,17 +16,24 @@ export function isValidEmail(value) {
 function parseDisplayName(raw) {
   const trimmed = raw.trim()
   if (!trimmed) return ''
+  if (/\p{Cc}/u.test(trimmed)) return null
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
     let result = ''
+    let escaped = false
     for (let i = 1; i < trimmed.length - 1; i++) {
-      if (trimmed[i] === '\\' && i + 1 < trimmed.length - 1) {
-        result += trimmed[++i]
-      } else if (trimmed[i] === '"') {
+      const ch = trimmed[i]
+      if (escaped) {
+        result += ch
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
         return null
       } else {
-        result += trimmed[i]
+        result += ch
       }
     }
+    if (escaped) return null
     return result.trim()
   }
   if (/[,;<>"]/.test(trimmed)) return null
@@ -38,10 +45,10 @@ export function parseSingleAddress(raw) {
     const address = typeof raw.address === 'string' ? raw.address.trim() : ''
     if (!isValidEmail(address)) return null
     const name = typeof raw.name === 'string' ? raw.name.trim() : ''
-    if (/[\r\n\0]/.test(name)) return null
+    if (/\p{Cc}/u.test(name)) return null
     return { address, name }
   }
-  if (typeof raw !== 'string' || /[\r\n\0]/.test(raw)) return null
+  if (typeof raw !== 'string' || /\p{Cc}/u.test(raw)) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
   const angleMatch = /^(.*)<([^<>]+)>$/.exec(trimmed)

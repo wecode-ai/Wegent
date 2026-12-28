@@ -51,7 +51,7 @@ fn command_mode(request: &ExecutionRequest, source: bool) -> Option<&'static str
     Some(if selected == "manual" { "manual" } else { "ai" })
 }
 
-pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
+pub(crate) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     command_mode(request, stand_in_approval::uses_source_reviewer(request)).map(|mode| {
         if mode == "ai" {
             "auto_review"
