@@ -16,6 +16,7 @@ import { hydrateLocalWorkItems, type LocalWorkItem } from '@/features/todo/todoM
 import {
   createCloudProjectTaskRuntimeApi,
   projectTaskRuntimeApiForProject,
+  unlinkProjectTaskContext,
   type ProjectTaskRuntimeApi,
 } from '@/features/workbench/projectTaskTracking'
 import {
@@ -904,16 +905,17 @@ export function createWorkbenchCloudProjectContextSource(
       const scope = contextIdentity(address)
       // A delayed second click must not remove the next Issue.
       const itemId = snapshot.boundCloudItem?.id
-      const removal = itemId ? api.unbindTask(itemId, address) : api.unbindCloudContext(address)
-      void removal
-        .then(() => {
-          if (!current(scope)) return
-          lookupRevision++
+      const local = input.services?.projectSpaceApis?.local
+      const issue = itemId ? { itemId, projectId: project.id } : undefined
+      void unlinkProjectTaskContext(api, local, address, issue)
+        .then(selectedProject => {
+          if (current(scope)) lookupRevision++
           publishProjectSpaceTaskBindingChanged({
             task: address,
             project: projectSpaceRef(project),
             type: 'unbound',
             itemId,
+            selectedProject,
           })
         })
         .catch(cause => {

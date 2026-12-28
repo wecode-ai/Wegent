@@ -1315,8 +1315,20 @@ export function createDeliveryApi(client: HttpClient) {
         return { item }
       })
     },
-    unbindCloudContext(task: RuntimeTaskAddress): Promise<void> {
-      return client.delete('/v1/runtime-tasks/cloud-context', task)
+    async unbindCloudContext(
+      task: RuntimeTaskAddress,
+      issue?: { projectId: string; itemId: string }
+    ): Promise<string | null | void> {
+      if (!issue) return client.delete<void>('/v1/runtime-tasks/cloud-context', task)
+      const receipt = await client.delete<{ current: { cloud_project_id: string } | null }>(
+        `/v1/loop-items/${encodeURIComponent(issue.itemId)}/tasks`,
+        { ...task, expectedProjectId: issue.projectId }
+      )
+      if (receipt?.current === null) return null
+      const projectId = receipt?.current?.cloud_project_id
+      if (typeof projectId !== 'string' || !projectId)
+        throw new Error('Missing cloud unlink receipt')
+      return projectId
     },
     listCloudProjectMembers(projectId: CloudProjectIdInput): Promise<CloudProjectMember[]> {
       return client.get(`/v1/cloud-projects/${projectId}/members`)

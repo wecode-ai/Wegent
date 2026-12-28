@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { unlinkProjectTaskContext } from '@/features/workbench/projectTaskTracking'
 import { createDeliveryApi } from './deliveries'
 import { createProjectAutomationApi } from './projectAutomations'
 import { createDeviceApi } from './devices'
@@ -66,6 +67,28 @@ describe('createHttpClient', () => {
     } finally {
       window.removeEventListener('wework-notifications-changed', listener)
     }
+  })
+
+  test('resumes a suspended local Issue only on an empty cloud writer receipt', async () => {
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const task = { deviceId: 'device', taskId: 'task' }
+    const local = { resumeLocalIssue: vi.fn(async () => 'local-board') }
+    const unlink = () =>
+      unlinkProjectTaskContext(api, local, task, { projectId: '42', itemId: 'ITEM-2' })
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ current: { cloud_project_id: '43' } }))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ current: null }))
+    await expect(unlink()).resolves.toEqual({ projectId: '43', projectStore: 'backend' })
+    expect(fetchMock.mock.calls[0][0]).toContain('/v1/loop-items/ITEM-2/tasks')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      ...task,
+      expectedProjectId: '42',
+    })
+    await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
+    expect(local.resumeLocalIssue).not.toHaveBeenCalled()
+    await expect(unlink()).resolves.toEqual({ projectId: 'local-board', projectStore: 'local' })
+    expect(local.resumeLocalIssue).toHaveBeenCalledExactlyOnceWith(task)
   })
 
   test('reports an absent cloud task binding without warning or changing the error', async () => {

@@ -1,8 +1,8 @@
 import type { WeworkWorkspaceRuntimePort, WorkspaceRuntimeTaskAddress } from '@wegent/collaboration'
 import { modelSelectionFromRuntimeHandle } from '@wegent/chat-core/runtime-model-selection'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
-import type { RuntimeTaskAddress } from '@/types/api'
-import type { WorkbenchServices } from './workbenchServices'
+import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
+import type { LocalProjectSpaceApi, WorkbenchServices } from './workbenchServices'
 
 const cloudRuntimeApis = new WeakMap<WeworkWorkspaceRuntimePort, ProjectTaskRuntimeApi>()
 
@@ -21,8 +21,10 @@ export interface ProjectTaskRuntimeContext {
 export interface ProjectTaskRuntimeApi {
   findCloudContextForTask(task: RuntimeTaskAddress): Promise<ProjectTaskRuntimeContext>
   bindTask(issueId: string, task: RuntimeTaskAddress, taskTitle?: string | null): Promise<void>
-  unbindTask(issueId: string, task: RuntimeTaskAddress): Promise<void>
-  unbindCloudContext(task: RuntimeTaskAddress): Promise<void>
+  unbindCloudContext(
+    task: RuntimeTaskAddress,
+    issue?: { projectId: string; itemId: string }
+  ): Promise<string | null | void>
   trackProjectTask(
     projectId: string,
     task: RuntimeTaskAddress,
@@ -92,11 +94,8 @@ export function createCloudProjectTaskRuntimeApi(
     async bindTask(issueId, task, taskTitle) {
       await port.bindTask(issueId, toWorkspaceRuntimeTaskAddress(task), taskTitle)
     },
-    unbindTask(issueId, task) {
-      return port.unbindTask(issueId, toWorkspaceRuntimeTaskAddress(task))
-    },
-    unbindCloudContext(task) {
-      return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task))
+    unbindCloudContext(task, issue) {
+      return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task), issue)
     },
     async trackProjectTask(projectId, task, title, description) {
       const result = await port.trackProjectTask(
@@ -110,6 +109,19 @@ export function createCloudProjectTaskRuntimeApi(
   }
   cloudRuntimeApis.set(port, api)
   return api
+}
+
+export async function unlinkProjectTaskContext(
+  api: ProjectTaskRuntimeApi,
+  local: Pick<LocalProjectSpaceApi, 'resumeLocalIssue'> | undefined,
+  task: RuntimeTaskAddress,
+  issue?: { projectId: string; itemId: string }
+): Promise<RuntimeProjectSpaceRef | undefined> {
+  const surviving = await api.unbindCloudContext(task, issue)
+  if (surviving) return { projectId: surviving, projectStore: 'backend' }
+  if (surviving !== null) return undefined
+  const restored = await local?.resumeLocalIssue?.(task)
+  return restored ? { projectId: restored, projectStore: 'local' } : undefined
 }
 
 function localProjectTaskRuntimeApi(

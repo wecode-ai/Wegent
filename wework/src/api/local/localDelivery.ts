@@ -1647,7 +1647,21 @@ export function createLocalDeliveryApi(
         return { item }
       })
     },
-    async unbindCloudContext(task: RuntimeTaskAddress) {
+    async resumeLocalIssue(task: RuntimeTaskAddress) {
+      const result = await request<{ projectId: string | null }>(
+        'runtime_tasks.resume_local_issue',
+        {
+          device_id: task.deviceId,
+          task_id: task.taskId,
+        }
+      )
+      return result.projectId
+    },
+    async unbindCloudContext(
+      task: RuntimeTaskAddress,
+      issue?: { projectId: string; itemId: string }
+    ) {
+      if (issue) return api.unbindTask(issue.itemId, task)
       await request('runtime_tasks.unbind', {
         device_id: task.deviceId,
         task_id: task.taskId,

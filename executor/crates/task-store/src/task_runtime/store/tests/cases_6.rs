@@ -442,16 +442,56 @@ fn suspended_and_archived_issue_links_can_be_removed() {
             .unwrap()
     };
     let link = bind();
+    let other = store
+        .create_task(
+            &project.id,
+            TaskCreate {
+                title: "Other".into(),
+                ..task_input()
+            },
+        )
+        .unwrap();
+    let second = store
+        .bind_task(
+            &project.id,
+            Some(&other.id),
+            None,
+            serde_json::from_value(json!({"deviceId":"device","taskId":"task"})).unwrap(),
+            None,
+        )
+        .unwrap();
+    store
+        .suspend_local_issue("device", "task", Some(&second.id))
+        .unwrap();
+    store.archive_task(&project.id, &other.id).unwrap();
+    assert_eq!(
+        store
+            .resume_local_issue("device", "task")
+            .unwrap()
+            .unwrap()
+            .id,
+        link.id
+    );
+    store.restore_task(&project.id, &other.id).unwrap();
+    assert_eq!(
+        store
+            .resume_local_issue("device", "task")
+            .unwrap()
+            .unwrap()
+            .id,
+        link.id
+    );
+    store
+        .unbind_task("device", "task", Some(&other.id))
+        .unwrap();
     assert!(matches!(
-        store.switch_issue_store("device", "task", None, false),
+        store.suspend_local_issue("device", "task", None),
         Err(TaskRuntimeError::VersionConflict)
     ));
     store
-        .switch_issue_store("device", "task", Some(&link.id), false)
+        .suspend_local_issue("device", "task", Some(&link.id))
         .unwrap();
-    store
-        .switch_issue_store("device", "task", None, false)
-        .unwrap();
+    store.suspend_local_issue("device", "task", None).unwrap();
     assert!(matches!(
         store.find_user_task_binding("device", "task"),
         Err(TaskRuntimeError::TaskNotFound)

@@ -347,7 +347,10 @@ pub(super) async fn change(
     };
     let previous_local = task.local(runtime)?;
     let current = if let Some(client) = &cloud {
-        client.current(&task.address).await?.map(|row| row.binding)
+        match updated_binding(context)? {
+            Change::Linked(row) if name == UNLINK && !row.local => Some(row),
+            _ => client.current(&task.address).await?.map(|row| row.binding),
+        }
     } else {
         previous_local.clone()
     };
@@ -402,24 +405,33 @@ pub(super) async fn change(
         Some(binding)
     };
     let switching_store = !local && previous_local.is_some() && !unlink;
-    let resume_local = !local && unlink && same && next.is_none() && previous_local.is_none();
-    if (!local && !unlink) || resume_local {
+    let surviving_local = if local {
+        next.clone()
+    } else if !unlink {
         runtime
             .stand_in_store()
-            .switch_issue_store(
+            .suspend_local_issue(
                 &task.address.device_id,
                 &task.address.task_id,
                 previous_local.as_ref().map(|row| row.id.as_str()),
-                resume_local,
             )
             .map_err(|e| format!("Cloud link saved but local selection changed: {e}"))?;
-    }
-    let surviving_local = if local {
-        next.clone()
-    } else if unlink {
-        task.local(runtime)?
-    } else {
         None
+    } else if next.is_none() {
+        runtime
+            .stand_in_store()
+            .resume_local_issue(&task.address.device_id, &task.address.task_id)
+            .map_err(|e| {
+                format!("Cloud link removed but local selection could not be restored: {e}")
+            })?
+            .map(|row| Binding {
+                id: row.id,
+                cloud_project_id: row.cloud_project_id,
+                loop_item_id: row.loop_item_id,
+                local: true,
+            })
+    } else {
+        task.local(runtime)?
     };
     let selection = {
         let mut selected = task.linked.lock().map_err(|_| "Task binding unavailable")?;
@@ -435,7 +447,7 @@ pub(super) async fn change(
             // Never revive a grant default that was itself unlinked.
             selected.fallback = Change::Cleared;
         }
-        if !unlink || same {
+        if !local || !unlink || same {
             selected.change = surviving_local
                 .clone()
                 .map_or_else(|| selected.fallback.clone(), Change::Linked);

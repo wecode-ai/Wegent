@@ -841,8 +841,11 @@ export function createWeworkWorkspaceRuntimePort(
     unbindTask(issueId, task) {
       return deliveryApi.unbindTask(issueId, toRuntimeTaskAddress(task))
     },
-    unbindCloudContext(task) {
-      return deliveryApi.unbindCloudContext(toRuntimeTaskAddress(task))
+    unbindCloudContext(task, issue) {
+      const address = toRuntimeTaskAddress(task)
+      return issue
+        ? deliveryApi.unbindCloudContext(address, issue)
+        : deliveryApi.unbindCloudContext(address)
     },
     async trackProjectTask(projectId, task, title, description) {
       const result = await deliveryApi.trackProjectTask(

@@ -709,6 +709,8 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
         result_value(invoke(task_link::NAME, cloud.clone()).await)["state"],
         "linked"
     );
+    // The replica has not seen the most recent bind. Only the writer knows what survives.
+    linked.store(false, Ordering::SeqCst);
     assert_eq!(
         result_value(invoke(task_link::UNLINK, cloud.clone()).await)["state"],
         "unlinked"
@@ -717,6 +719,7 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
         result_value(invoke("get_current_context", json!({})).await)["item_id"],
         local["id"]
     );
+    linked.store(true, Ordering::SeqCst);
     assert_eq!(invoke(task_link::NAME, cloud).await["isError"], true);
     assert_eq!(
         result_value(invoke("get_current_context", json!({})).await)["item_id"],

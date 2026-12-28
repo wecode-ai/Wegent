@@ -121,7 +121,10 @@ fn resume_previous(tx: &Connection, device: &str, task: &str) -> Result<(), Task
          WHERE resource_type='execution' AND device_id=?1 AND task_id=?2 AND is_default=0 AND unlinked_at IS NULL
          AND EXISTS (SELECT 1 FROM loop_items project WHERE project.id=COALESCE(loop_items.cloud_project_id,
                CASE WHEN json_valid(loop_items.metadata) THEN json_extract(loop_items.metadata,'$.project_id') END)
-               AND project.resource_type='project' AND project.deleted_at IS NULL)
+               AND project.resource_type='project' AND project.deleted_at IS NULL
+               AND (loop_items.loop_item_id IS NULL OR EXISTS (
+                  SELECT 1 FROM loop_items issue WHERE issue.id=loop_items.loop_item_id
+                    AND issue.resource_type='task' AND issue.cloud_project_id=project.id AND issue.deleted_at IS NULL)))
          ORDER BY linked_at DESC,rowid DESC LIMIT 1",
         params![device, task],
         |row| row.get::<_,String>(0),
@@ -135,27 +138,40 @@ fn resume_previous(tx: &Connection, device: &str, task: &str) -> Result<(), Task
 impl LocalTaskStore {
     /// A cloud selection suspends the local projection without deleting its link.
     /// Never overwrite a newer local selection while a cloud write was in flight.
-    pub fn switch_issue_store(
+    pub fn suspend_local_issue(
         &self,
         device: &str,
         task: &str,
         expected_local: Option<&str>,
-        resume: bool,
     ) -> Result<(), TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active = get_binding_by_kind(&tx, device, task, false)?;
-        if (resume && active.is_some())
-            || active.as_ref().map(|row| row.id.as_str()) != expected_local
-        {
+        if active.as_ref().map(|row| row.id.as_str()) != expected_local {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        if resume {
-            resume_previous(&tx, device, task)?;
-        } else if let Some(link) = active {
+        if let Some(link) = active {
             release(&tx, &link, true)?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Only the writer's empty cloud selection can resume a suspended local
+    /// link. Preserve any newer local choice made while awaiting the receipt.
+    pub fn resume_local_issue(
+        &self,
+        device: &str,
+        task: &str,
+    ) -> Result<Option<TaskBinding>, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut active = get_binding_by_kind(&tx, device, task, false)?;
+        if active.is_none() {
+            resume_previous(&tx, device, task)?;
+            active = get_binding_by_kind(&tx, device, task, false)?;
+        }
+        tx.commit()?;
+        Ok(active)
     }
 }
