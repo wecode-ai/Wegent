@@ -7,9 +7,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import { ActionMenu } from '../../controls/ActionMenu'
+import { Popover, PopoverContent, PopoverTrigger } from '../../controls/Popover'
+import { controlOption, controlPopup } from '../../controls/recipes'
 import { IconButton } from '../../controls/IconButton'
 import {
   observeAnimationVisibility,
@@ -186,6 +188,33 @@ function GraphCanvas({
   )
 }
 
+function moveMemberFocus(event: KeyboardEvent<HTMLButtonElement>) {
+  const button = event.currentTarget
+  const list = button.parentElement
+  if (!list) return
+  let next: Element | null
+  switch (event.key) {
+    case 'ArrowDown':
+      next = button.nextElementSibling ?? list.firstElementChild
+      break
+    case 'ArrowUp':
+      next = button.previousElementSibling ?? list.lastElementChild
+      break
+    case 'Home':
+    case 'PageUp':
+      next = list.firstElementChild
+      break
+    case 'End':
+    case 'PageDown':
+      next = list.lastElementChild
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  if (next instanceof HTMLButtonElement) next.focus()
+}
+
 // Keep an unscaled target for each member when the fitted buttons become small.
 function MemberMenu({
   nodes,
@@ -196,27 +225,52 @@ function MemberMenu({
 }) {
   const { t } = useConversationTranslation()
   const [open, setOpen] = useState(false)
+  const label = t('subagent.choose_member')
   return (
-    <ActionMenu
-      ariaLabel={t('subagent.choose_member')}
-      testId="subagent-graph-choose-member"
-      placement="top-end"
-      density="dense"
-      icon={Users}
-      showTriggerTooltip
-      onOpenChange={setOpen}
-      items={
-        open
-          ? nodes.map(({ id, name, leader, state }, index) => ({
-              id,
-              testId: 'subagent-graph-member-' + index,
-              label: name,
-              description: leader + ' · ' + t('subagent.status_' + state),
-              onSelect: () => onOpen(id),
-            }))
-          : []
-      }
-    />
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <IconButton
+            aria-label={label}
+            title={label}
+            data-testid="subagent-graph-choose-member"
+            density="compact"
+          >
+            <Users />
+          </IconButton>
+        }
+      />
+      <PopoverContent
+        aria-label={label}
+        side="top"
+        align="end"
+        className={controlPopup + ' w-64'}
+        initialFocus="auto"
+      >
+        {open &&
+          nodes.map(({ id, name, leader, state }, index) => (
+            <Button
+              key={id}
+              variant="unstyled"
+              type="button"
+              data-testid={'subagent-graph-member-' + index}
+              className={controlOption + ' focus-visible:bg-muted'}
+              onKeyDown={moveMemberFocus}
+              onClick={() => {
+                setOpen(false)
+                onOpen(id)
+              }}
+            >
+              <span className="min-w-0">
+                <span className="block truncate">{name}</span>
+                <span className="block truncate text-xs text-text-secondary">
+                  {leader} · {t('subagent.status_' + state)}
+                </span>
+              </span>
+            </Button>
+          ))}
+      </PopoverContent>
+    </Popover>
   )
 }
 
