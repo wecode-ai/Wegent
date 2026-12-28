@@ -1,6 +1,7 @@
 //! Exact legacy catalog identities retained across default publication.
 
 use super::*;
+use crate::sql_support::ID_BATCH;
 
 /// Match InstalledPluginService._safe_kind_name for earlier package installs.
 pub(super) fn kind_name(value: &str) -> String {
@@ -146,11 +147,12 @@ pub(super) async fn existing_modern_catalogs<Q: MysqlExecutor>(
     struct CatalogId {
         id: i64,
     }
-    let marks = vec!["?"; ids.len()].join(",");
     let found: Vec<CatalogId> = query
         .fetch_all(
-            format!("SELECT id FROM plugins FORCE INDEX(PRIMARY) WHERE id IN ({marks})"),
-            ids.into_iter().map(Int).collect::<Vec<_>>(),
+            format!(
+                "SELECT id FROM {ID_BATCH} STRAIGHT_JOIN plugins ON plugins.id=targets.target_id"
+            ),
+            (brz_mysql::Json(ids),),
         )
         .await?;
     Ok(found.into_iter().map(|row| row.id).collect())
@@ -315,6 +317,5 @@ async fn referenced_catalog_ids<Q: MysqlExecutor>(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let marks = vec!["?"; ids.len()].join(",");
-    query.fetch_all(format!("SELECT {KIND_COLUMNS} FROM kinds FORCE INDEX(PRIMARY) WHERE id IN ({marks}) AND user_id=0 AND kind='PluginMarketplaceItem' AND namespace='default' ORDER BY id"),ids.into_iter().map(Int).collect::<Vec<_>>()).await
+    query.fetch_all(format!("SELECT {KIND_COLUMNS} FROM {ID_BATCH} STRAIGHT_JOIN kinds ON kinds.id=targets.target_id WHERE user_id=0 AND kind='PluginMarketplaceItem' AND namespace='default' ORDER BY id"),(brz_mysql::Json(ids),)).await
 }

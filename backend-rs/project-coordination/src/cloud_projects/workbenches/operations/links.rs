@@ -55,7 +55,7 @@ async fn workbench_links(
     let rows:Vec<Record>=state.mysql.fetch_all(
         format!("SELECT JSON_OBJECT('cursor',l.id,'linkId',l.id,'installationId',i.id,'name',i.metadata->>'$.config.name') AS entry
         {ACTIVE}
-        JOIN loop_items l FORCE INDEX(idx_loop_items_user_type_item) ON i.id=l.parent_id
+        JOIN loop_items l ON i.id=l.parent_id
         WHERE i.parent_id=CONCAT(?) AND l.user_id <=> DEFAULT(l.user_id)
         AND l.resource_type='wb_link' AND l.loop_item_id=? AND l.id>?
         AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('resources.link'))
@@ -120,7 +120,7 @@ pub(super) async fn dispatch(
         }
         let (cursor, limit) = page(p)?;
         let rows: Vec<Record> = state.mysql.fetch_all(
-            "SELECT JSON_OBJECT('cursor',id,'resource',metadata) AS entry FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+            "SELECT JSON_OBJECT('cursor',id,'resource',metadata) AS entry FROM loop_items
              WHERE resource_type='wb_link' AND cloud_project_id <=> DEFAULT(cloud_project_id)
                AND path>CONCAT('wb:l:',?,':',HEX(?),':',?) AND path<CONCAT('wb:l:',?,':',HEX(?),':Z')
              ORDER BY path LIMIT ?",
@@ -212,7 +212,7 @@ async fn list_issues(
         field(resource, "id", 255)?,
     );
     let sql=format!("SELECT JSON_OBJECT('issueId',l.loop_item_id,'resource',l.metadata,'cursor',RIGHT(l.storage_prefix,64)) AS entry
-        FROM loop_items l FORCE INDEX(storage_prefix) JOIN loop_items ON loop_items.id=l.loop_item_id AND loop_items.cloud_project_id=CONCAT(?)
+        FROM loop_items l JOIN loop_items ON loop_items.id=l.loop_item_id AND loop_items.cloud_project_id=CONCAT(?)
         WHERE l.resource_type='wb_link' AND l.storage_prefix>CONCAT(?,?) AND l.storage_prefix<CONCAT(?,'Z')
         AND loop_items.resource_type='task' AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
         {scope} ORDER BY l.storage_prefix LIMIT ?");
