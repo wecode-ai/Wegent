@@ -207,11 +207,16 @@ async fn version_exists_tx(
     Ok(row.is_some())
 }
 
+fn scan_timeout_seconds(value: Option<&str>) -> u32 {
+    value
+        .and_then(|raw| raw.parse::<u32>().ok())
+        .unwrap_or(1200)
+        .max(1)
+}
+
 fn scan_timeout() -> std::time::Duration {
-    let seconds = crate::config::env_or_dotenv("PLUGIN_SUBMISSION_SCAN_TIMEOUT_SECONDS")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(1200);
-    std::time::Duration::from_secs(u64::from(seconds))
+    let value = crate::config::env_or_dotenv("PLUGIN_SUBMISSION_SCAN_TIMEOUT_SECONDS");
+    std::time::Duration::from_secs(u64::from(scan_timeout_seconds(value.as_deref())))
 }
 
 fn scan_cutoff() -> chrono::NaiveDateTime {
@@ -644,4 +649,12 @@ fn scan_lease_interval_stays_inside_the_scan_cutoff() {
         Duration::from_secs(1)
     );
     assert!(lease_interval(Duration::from_millis(300)) < Duration::from_millis(300));
+}
+
+#[test]
+fn scan_timeout_never_drops_the_recovery_window_to_zero() {
+    assert_eq!(scan_timeout_seconds(None), 1200);
+    assert_eq!(scan_timeout_seconds(Some("0")), 1);
+    assert_eq!(scan_timeout_seconds(Some("invalid")), 1200);
+    assert_eq!(scan_timeout_seconds(Some("30")), 30);
 }

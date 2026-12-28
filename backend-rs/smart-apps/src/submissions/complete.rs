@@ -291,12 +291,22 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
     init::newer(state, app_id, &version).await?;
 
     let release_key = format!("smart-apps/releases/{app_id}/{version}/{digest}.zip");
-    storage
+    let mut created = Vec::new();
+    if storage
         .put(&release_key, &bytes)
         .await
-        .map_err(storage_error)?;
-    let activated = assets::activate(&storage, &key, app_id, &meta).await?;
-    transaction_outcome::run(&state.mysql,async |tx|{
+        .map_err(storage_error)?
+    {
+        created.push(release_key.clone());
+    }
+    let activated = match assets::activate(&storage, &key, app_id, &meta, &mut created).await {
+        Ok(activated) => activated,
+        Err(error) => {
+            discard_failed_publication(state, app_id, id, &version, &created).await;
+            return Err(error);
+        }
+    };
+    let published = transaction_outcome::run(&state.mysql,async |tx|{
  let created=Local::now().naive_local();
  let published=Local::now().naive_local();
  let sql="INSERT INTO smart_app_releases (smart_app_id, version, manifest_json, release_notes, storage_key, sha256, size_bytes, scan_status, scan_report_json, extensions_json, created_by_user_id, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?, ?, ?)";
@@ -307,8 +317,87 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
      return Err(conflict("Submission is not scanning"));
  }
  Ok(Completion::Commit(()))
- },FastApiError::unhandled).await?;
+ },FastApiError::unhandled).await;
+    if published.is_err() {
+        discard_failed_publication(state, app_id, id, &version, &created).await;
+    }
+    published?;
     Ok((app_id, key))
+}
+
+fn is_referenced(release_exists: bool, icon: &str, screenshots: &[Value], key: &str) -> bool {
+    if key.starts_with("smart-apps/releases/") {
+        return release_exists;
+    }
+    icon == key || screenshots.iter().any(|item| item.as_str() == Some(key))
+}
+
+/// Delete persistent objects created by a failed publication attempt once
+/// nothing references them and no other publication for the app is pending.
+/// The app row lock keeps a retry from starting to use the keys mid-cleanup;
+/// objects a successful release or the catalog still references stay.
+async fn discard_failed_publication(
+    state: &SmartAppsState,
+    app_id: i64,
+    submission_id: i64,
+    version: &str,
+    keys: &[String],
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let Ok(storage) = Storage::new() else {
+        return;
+    };
+    let _ = transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let app: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_apps.icon_storage_key, smart_apps.screenshots_json FROM smart_apps WHERE smart_apps.id = ? FOR UPDATE",
+                    (app_id,),
+                )
+                .await
+                .map_err(db)?;
+            let Some(app) = app else {
+                return Ok(Completion::Rollback(()));
+            };
+            let pending: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.id <> ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
+                    (app_id, submission_id),
+                )
+                .await
+                .map_err(db)?;
+            if pending.is_some() {
+                return Ok(Completion::Rollback(()));
+            }
+            let release: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_app_releases.id FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
+                    (app_id, version),
+                )
+                .await
+                .map_err(db)?;
+            let icon: String = app.get_at(0).map_err(db)?;
+            let Json(screenshots): Json<Value> = app.get_at(1).map_err(db)?;
+            let screenshots = screenshots.as_array().map(Vec::as_slice).unwrap_or_default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            for key in keys {
+                if is_referenced(release.is_some(), &icon, screenshots, key) {
+                    continue;
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let _ = tokio::time::timeout(remaining, storage.delete(key)).await;
+            }
+            Ok(Completion::Rollback(()))
+        },
+        FastApiError::unhandled,
+    )
+    .await;
 }
 
 async fn replace_grants(
@@ -486,4 +575,22 @@ async fn publish_lease_renews_the_scanning_lease_until_dropped() {
     );
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     assert_eq!(refreshes(&db), renewed, "lease kept refreshing after drop");
+}
+
+#[test]
+fn failed_publication_cleanup_keeps_referenced_objects() {
+    let icon = "smart-apps/assets/1/icon-abc.png";
+    let screenshot = "smart-apps/assets/1/screenshot-1-def.png";
+    let screenshots = vec![json!(screenshot)];
+    let release = "smart-apps/releases/1/1.0.0/abcdef.zip";
+    assert!(!is_referenced(false, icon, &screenshots, release));
+    assert!(is_referenced(true, icon, &screenshots, release));
+    assert!(is_referenced(false, icon, &screenshots, icon));
+    assert!(is_referenced(false, icon, &screenshots, screenshot));
+    assert!(!is_referenced(
+        false,
+        icon,
+        &screenshots,
+        "smart-apps/assets/1/icon-new.png"
+    ));
 }

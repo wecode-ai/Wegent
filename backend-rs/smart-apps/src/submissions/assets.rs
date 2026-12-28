@@ -73,7 +73,7 @@ async fn activate_one(
     id: i64,
     name: &str,
     item: &Value,
-) -> Result<String, FastApiError> {
+) -> Result<(String, bool), FastApiError> {
     let key = item["key"]
         .as_str()
         .filter(|k| k.starts_with(prefix) && !k.contains(".."))
@@ -82,11 +82,11 @@ async fn activate_one(
     let data = storage.get(key).await.map_err(storage_error)?;
     let hash = format!("{:x}", Sha256::digest(&data));
     let dest = format!("smart-apps/assets/{id}/{name}-{hash}.{}", extension(mime)?);
-    storage
+    let created = storage
         .put_immutable(&dest, &data, mime)
         .await
         .map_err(storage_error)?;
-    Ok(dest)
+    Ok((dest, created))
 }
 #[derive(Default)]
 pub(super) struct Activated {
@@ -98,6 +98,7 @@ pub(super) async fn activate(
     key: &str,
     id: i64,
     meta: &Value,
+    created: &mut Vec<String>,
 ) -> Result<Activated, FastApiError> {
     let prefix = key
         .rsplit_once('/')
@@ -105,21 +106,27 @@ pub(super) async fn activate(
         .ok_or_else(FastApiError::internal)?;
     let mut assets = Activated::default();
     if let Some(icon) = meta.get("icon") {
-        assets.icon = Some(activate_one(storage, &prefix, id, "icon", icon).await?);
+        let (dest, is_new) = activate_one(storage, &prefix, id, "icon", icon).await?;
+        if is_new {
+            created.push(dest.clone());
+        }
+        assets.icon = Some(dest);
     }
     if let Some(images) = meta["screenshots"].as_array() {
         let mut keys = vec![];
         for (idx, image) in images.iter().enumerate() {
-            keys.push(
-                activate_one(
-                    storage,
-                    &prefix,
-                    id,
-                    &format!("screenshot-{}", idx + 1),
-                    image,
-                )
-                .await?,
-            );
+            let (dest, is_new) = activate_one(
+                storage,
+                &prefix,
+                id,
+                &format!("screenshot-{}", idx + 1),
+                image,
+            )
+            .await?;
+            if is_new {
+                created.push(dest.clone());
+            }
+            keys.push(dest);
         }
         assets.screenshots = Some(keys);
     }
