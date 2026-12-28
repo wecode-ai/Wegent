@@ -23,7 +23,7 @@ const execFileAsync = promisify(execFile)
 const USER = 9001
 const ROLE = 'identity-reviewer'
 const CHAT = '[data-testid="stand-in-conversation"]'
-const INPUT = `${CHAT} [data-testid="chat-message-input"]`
+const INPUT = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const MARKER = 'PROPOSAL_ADD_SECOND_GROUP'
 const WORKSPACE_MARKER = 'PROPOSAL_SWITCH_LOCAL_WORKTREE'
 const WORKSPACE_DELEGATE_MARKER = 'PROPOSAL_WORKTREE_VERIFY_RUN'
@@ -444,6 +444,7 @@ export function createStandInProposalRegression({
             : role
         ),
       }
+      await control.command('waitFor', INPUT, { visible: true })
       await control.command('fill', INPUT, { value: MARKER })
       await control.command('waitFor', `${CHAT} [data-testid="send-message-button"]:enabled`)
       await control.command('press', INPUT, { key: 'Enter' })
@@ -502,6 +503,7 @@ export function createStandInProposalRegression({
             : role
         ),
       }
+      await control.command('waitFor', INPUT, { visible: true })
       await control.command('fill', INPUT, { value: `${MARKER} reject` })
       await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
       await control.command('waitFor', `${CHAT} [data-testid="stand-in-proposal"]`, {

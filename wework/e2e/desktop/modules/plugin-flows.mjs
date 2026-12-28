@@ -799,6 +799,17 @@ async function installOfficialPluginFixture({
   return { installSelector, pluginId, skillPath: await realpath(skillPath) }
 }
 
+async function waitForTrialChip(control, name, displayName) {
+  // The chip renders its label in two spans for middle truncation.
+  const selector = `${ACTIVE_WORKSPACE} ${ACTIVE_COMPOSER_SELECTOR} [data-testid="composer-plugin-chip-${name}"]`
+  await control.command('waitFor', selector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const label = await control.command('getAttribute', selector, {
+    value: 'data-composer-skill-label',
+  })
+  assert.equal(label, displayName)
+  return selector
+}
+
 async function openOfficialPluginChat(control, installSelector) {
   const pluginId = installSelector
     .replace(/^\[data-testid="plugin-marketplace-install-/, '')
@@ -854,21 +865,15 @@ async function openOfficialPluginChat(control, installSelector) {
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await waitForSnapshot(
+  const pluginChipSelector = await waitForTrialChip(
     control,
-    snapshot => snapshot.text.includes(OFFICIAL_PLUGIN_DISPLAY_NAME),
-    'Trying the installed official plugin did not place its reference in the composer',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
+    OFFICIAL_PLUGIN_NAME,
+    OFFICIAL_PLUGIN_DISPLAY_NAME
   )
-  const pluginChipSelector = `[data-testid="composer-plugin-chip-${OFFICIAL_PLUGIN_NAME}"]`
-  await control.command('waitFor', pluginChipSelector)
   const trialReference = await control.command('getAttribute', pluginChipSelector, {
     value: 'data-composer-skill-reference',
   })
-  const trialLabel = await control.command('getAttribute', pluginChipSelector, {
-    value: 'data-composer-skill-label',
-  })
+  const trialLabel = OFFICIAL_PLUGIN_DISPLAY_NAME
   // Display text is not a round-trippable composer document. Keep the real
   // reference when restoring the detail page's suggested prompt.
   assert.ok(trialReference && trialLabel)
@@ -1543,13 +1548,7 @@ async function verifyMarketplacePluginLifecycle({
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await waitForSnapshot(
-    control,
-    snapshot => snapshot.text.includes(PLUGIN_DISPLAY_NAME),
-    'Trying the installed plugin did not place its reference in the composer',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  )
+  await waitForTrialChip(control, PLUGIN_NAME, PLUGIN_DISPLAY_NAME)
   await waitForWorkbenchDebugState(
     control,
     snapshot =>
