@@ -6993,6 +6993,7 @@
       "protected_opencode_model_choose": "选择云端模型",
       "protected_opencode_model_clear": "清除",
       "task_permissions_help": "适用于此助理新建的任务、已连接的看板事项会话，以及委派给它的任务。执行工具需支持所选权限。",
+      "automatic_command_help": "外部事件也可触发。符合条件的 Codex 高危命令无需人工或 AI 审核，来源要求的确认仍然有效。",
       "manual_tool_review": "人工审核工具调用",
       "manual_tool_review_help": "开启后，由你审核需要确认的 Shell 命令和 MCP 调用。默认由 AI 审核。",
       "issue_cross_device": "事项允许跨设备执行",

@@ -339,7 +339,9 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 ## Assistant task permissions
 
-Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Turn on **Review tool calls manually** on the same page to review Shell commands and MCP calls that need approval yourself. AI reviews them by default, and routine built-in tools run directly within their grants. Issue, connector, and device access remain scoped to their existing grants.
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. In Read-only or Workspace mode, turn on **Review tool calls manually** to review Shell commands and MCP calls that need approval yourself. AI reviews them by default, and routine built-in tools run directly within their grants. Issue, connector, and device access remain scoped to their existing grants.
+
+With **Full access**, choose human review, AI review, or **Run risky commands automatically** in the confirmation dialog or permission menu. Once you confirm and save automatic execution, even external events can trigger eligible Codex commands such as deleting files without human or AI review. Mandatory source confirmations, network permissions, and MCP approvals still apply. Legacy automatic settings retain AI review. Saving a lower access level clears automatic execution and requires a new confirmation to enable it again.
 
 When an email or DingTalk connection requires confirmation before sending, the conversation for that source still asks you to confirm the send. Ordinary assistant conversations use the reviewer selected in the assistant settings.
 

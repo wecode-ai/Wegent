@@ -381,7 +381,13 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           userId,
           settings: { ...initial, roles: [...initial.roles, role] },
         })
-        for (const commandMode of ['manual', 'automatic', 'workspace-write', 'read-only']) {
+        for (const commandMode of [
+          'manual',
+          'automatic',
+          'automatic-confirmed',
+          'workspace-write',
+          'read-only',
+        ]) {
           const workspaceWrite = commandMode === 'workspace-write'
           const readOnly = commandMode === 'read-only'
           const grant =
@@ -512,6 +518,9 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               uiTimeoutMs,
               `${label} ${commandMode} completion transcript`
             )
+            if (commandMode === 'automatic-confirmed') {
+              assert.equal(active.reviewRequests, 0, 'Confirmed commands must skip AI review')
+            }
             if (commandMode === 'automatic') {
               assert.ok(active.reviewRequests > 0, 'Legacy automatic settings must use AI review')
               const blocks = [

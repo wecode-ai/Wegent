@@ -23,6 +23,7 @@ export interface PermissionModeSelectorProps {
   supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[]
   commandApproval?: RuntimeCommandApprovalMode
   aiCommandApprovalHelp?: string
+  automaticCommandApprovalHelp?: string
   defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
   disabled?: boolean
@@ -35,7 +36,12 @@ export interface PermissionModeSelectorProps {
 
 export type ComposerPermissionControls = Pick<
   PermissionModeSelectorProps,
-  'value' | 'supportedModes' | 'commandApproval' | 'onChange' | 'onCommandApprovalChange' | 'disabled'
+  | 'value'
+  | 'supportedModes'
+  | 'commandApproval'
+  | 'onChange'
+  | 'onCommandApprovalChange'
+  | 'disabled'
 >
 
 export function PermissionModeSelector({
@@ -45,6 +51,7 @@ export function PermissionModeSelector({
   supportedCommandApprovals = RUNTIME_COMMAND_APPROVAL_MODES,
   commandApproval: requestedApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   aiCommandApprovalHelp,
+  automaticCommandApprovalHelp,
   defaultFullAccessCommandApproval: requestedFullAccessApproval = requestedApproval,
   onCommandApprovalChange,
   disabled = false,
@@ -87,7 +94,11 @@ export function PermissionModeSelector({
     : labels[value]
   const ariaLabel = `${t('workbench.permission_mode', '权限模式')}: ${label}`
   const ModeIcon = value === 'read-only' ? Eye : value === 'full-access' ? ShieldAlert : FolderPen
-  const triggerLabel = iconOnly ? undefined : labels[value]
+  const summary =
+    showCommandApproval && (showSummary || showChevron)
+      ? `${labels[value]} · ${t(`workbench.command_approval_${commandApproval}_short`)}`
+      : labels[value]
+  const triggerLabel = iconOnly ? undefined : summary
 
   const modeAvailable = (mode: RuntimePermissionMode) => supportedModes?.includes(mode) ?? true
   const choose = (mode: RuntimePermissionMode) => {
@@ -116,14 +127,12 @@ export function PermissionModeSelector({
               <>
                 <ModeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span data-permission-summary="" className="hidden truncate">
-                  {labels[value]}
-                  {showCommandApproval &&
-                    ` · ${t(`workbench.command_approval_${commandApproval}_short`)}`}
+                  {summary}
                 </span>
               </>
             ) : triggerLabel && showChevron ? (
               <>
-                <span>{triggerLabel}</span>
+                <span className="truncate">{triggerLabel}</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </>
             ) : (
@@ -137,7 +146,7 @@ export function PermissionModeSelector({
               ? 'max-w-44 shrink-0 rounded-full px-1.5 text-xs text-text-secondary hover:text-text-primary'
               : iconOnly
                 ? 'flex items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
-                : 'flex max-w-32 items-center gap-1.5 rounded-lg px-2 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
+                : `flex ${showChevron && showCommandApproval ? 'max-w-48' : 'max-w-32'} items-center gap-1.5 rounded-lg px-2 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary`
           }
           items={[
             ...(['read-only', 'workspace-write', 'full-access'] as const).map(mode => ({
@@ -187,6 +196,7 @@ export function PermissionModeSelector({
               ? {
                   labels: approvalLabels,
                   aiHelp: aiCommandApprovalHelp,
+                  automaticHelp: automaticCommandApprovalHelp,
                   modes: supportedCommandApprovals,
                   initial:
                     confirmation === 'automatic' ? 'automatic' : defaultFullAccessCommandApproval,
@@ -225,6 +235,7 @@ function FullAccessConfirmDialog({
   commandOptions?: {
     labels: Record<RuntimeCommandApprovalMode, string>
     aiHelp?: string
+    automaticHelp?: string
     modes: readonly RuntimeCommandApprovalMode[]
     initial: RuntimeCommandApprovalMode
   }
@@ -234,8 +245,12 @@ function FullAccessConfirmDialog({
   const approvalTitleId = useId()
   const approvalHelp = {
     manual: t('workbench.command_approval_manual_help', '每次由你决定是否执行'),
-    ai: commandOptions?.aiHelp ?? t('workbench.command_approval_ai_help', '由 Codex 审核并决定是否执行'),
-    automatic: t('workbench.command_approval_automatic_help', '无需逐次确认'),
+    ai:
+      commandOptions?.aiHelp ??
+      t('workbench.command_approval_ai_help', '由 Codex 审核并决定是否执行'),
+    automatic:
+      commandOptions?.automaticHelp ??
+      t('workbench.command_approval_automatic_help', '无需逐次确认'),
   }
   const portalTheme = useCollaborationPortalTheme()
   const dialogRef = useRef<HTMLDivElement>(null)

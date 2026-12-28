@@ -3,6 +3,7 @@ use super::{
     config_override_entry, toml_json_value, toml_key_path, toml_value, CodexLaunchConfig,
     ExecutionRequest,
 };
+use crate::protocol::StandInCommandApproval;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -38,31 +39,92 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
         }
 }
 
+fn confirmed_command_grant(request: &ExecutionRequest) -> bool {
+    // A reviewer preference alone (for example after revocation) is not a grant.
+    request.stand_in_task_permissions.is_some_and(|grant| {
+        grant.permission_mode == crate::protocol::StandInPermissionMode::FullAccess
+            && grant.command_approval == Some(StandInCommandApproval::AutomaticConfirmed)
+    })
+}
+
+fn source_review(request: &ExecutionRequest) -> Option<StandInCommandApproval> {
+    use StandInCommandApproval::{Ai, AutomaticConfirmed, Manual};
+    if !uses_source_reviewer(request) {
+        return None;
+    }
+    let origin = request.extra.get("origin").unwrap_or(&Value::Null);
+    let custom = crate::runtime_work::custom_connection_work(origin);
+    let manual = (custom && request.stand_in_task_permissions.is_none())
+        || super::external_work::git_work(request)
+        || crate::runtime_work::calendar_confirmation(request) == Some(true)
+        // A one-time confirmation also applies to tools outside declared connector actions.
+        || (custom
+            && origin["askBeforeAct"] == true
+            && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
+        || source_requires_send_confirmation(origin)
+        || request
+            .stand_in_task_permissions
+            .and_then(|permissions| permissions.command_approval)
+            .or(request.stand_in_command_approval)
+            == Some(Manual);
+    if manual {
+        return Some(Manual);
+    }
+    Some(
+        if confirmed_command_grant(request) && super::codex_has_full_access(request) {
+            AutomaticConfirmed
+        } else {
+            Ai
+        },
+    )
+}
+
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
-    if uses_source_reviewer(request) {
-        let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        let custom = crate::runtime_work::custom_connection_work(origin);
-        let manual = (custom && request.stand_in_task_permissions.is_none())
-            || super::external_work::git_work(request)
-            || crate::runtime_work::calendar_confirmation(request) == Some(true)
-            // A one-time confirmation also applies to tools outside declared connector actions.
-            || (custom
-                && origin["askBeforeAct"] == true
-                && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
-            || source_requires_send_confirmation(origin)
-            || request
-                .stand_in_task_permissions
-                .and_then(|permissions| permissions.command_approval)
-                .or(request.stand_in_command_approval)
-                == Some(crate::protocol::StandInCommandApproval::Manual);
-        return Some(if manual { "user" } else { "auto_review" });
+    if let Some(review) = source_review(request) {
+        // Route confirmed command requests to the client's narrow approval filter.
+        return Some(reviewer_for_command_mode(review.as_str()));
     }
     super::codex_full_access_command_approval(request).map(reviewer_for_command_mode)
 }
 
-pub(super) fn requires_single_approval(request: &ExecutionRequest) -> bool {
-    crate::runtime_work::stand_in_requires_confirmation(request)
-        || (uses_source_reviewer(request) && native_reviewer(request) == Some("user"))
+/// Resolve the source policy once per turn, never per streamed notification.
+#[derive(Clone, Copy)]
+pub(crate) struct CodexApprovalPolicy {
+    pub(crate) automatic_commands: bool,
+    pub(crate) single_approval: bool,
+    pub(super) mcp: super::McpToolApproval,
+}
+
+impl CodexApprovalPolicy {
+    pub(crate) fn resolve(request: &ExecutionRequest) -> Self {
+        use StandInCommandApproval::{AutomaticConfirmed, Manual};
+        let single_approval = crate::runtime_work::stand_in_requires_confirmation(request);
+        let mcp = super::codex_mcp_tool_approval(request);
+        // No provider lookup is needed when neither decision can change.
+        if single_approval && !confirmed_command_grant(request) && uses_source_reviewer(request) {
+            return Self {
+                automatic_commands: false,
+                single_approval,
+                mcp,
+            };
+        }
+        let review = source_review(request);
+        Self {
+            automatic_commands: match review {
+                Some(mode) => mode == AutomaticConfirmed,
+                None => {
+                    !super::external_work::git_work(request)
+                        && super::codex_full_access_command_approval(request) == Some("automatic")
+                }
+            },
+            single_approval: single_approval || matches!(review, Some(Manual | AutomaticConfirmed)),
+            mcp,
+        }
+    }
+
+    pub(crate) fn prepare(self, message: &mut Value) -> bool {
+        super::prepare_runtime_notification(message, self.mcp.auto_approve(), self.single_approval)
+    }
 }
 
 pub(super) fn managed_server_approval_mode(server: &str, reviewer: Option<&str>) -> &'static str {
@@ -464,6 +526,11 @@ mod tests {
         .unwrap();
         mixed.stand_in_task_permissions = grant;
         assert_eq!(native_reviewer(&mixed), Some("user"));
+        mixed.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::AutomaticConfirmed),
+        });
+        assert!(!CodexApprovalPolicy::resolve(&mixed).automatic_commands);
 
         crate::runtime_work::connection_host::clear_account_manifests();
     }

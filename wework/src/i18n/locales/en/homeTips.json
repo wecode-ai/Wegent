@@ -1286,6 +1286,11 @@
       "id": "assistantConnectorMarketplace",
       "module": "assistants",
       "text": "Under Manage assistant → Connections → Connector marketplace, find an app, select tools and install it. Add credentials if prompted, then ask the assistant what to look up in a private chat."
+    },
+    {
+      "id": "assistantCommandApproval",
+      "module": "assistants",
+      "text": "In Manage assistant → Execution environment → Default task permissions, choose Full access to select human or AI review. If you confirm automatic execution, external events can also trigger commands without review."
     }
   ]
 }
