@@ -9621,6 +9621,73 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
+  test('creates a new task when retrying after a project attachment upload fails', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn(async request => ({
+        accepted: true,
+        deviceId: request.deviceId,
+        taskId: request.taskId,
+        workspacePath: request.workspacePath,
+        runtime: 'claude_code',
+      })),
+    })
+    const uploadLocalAttachmentToCloud = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Upload failed'))
+      .mockResolvedValue(createImageAttachment({ id: 46 }))
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud,
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('send'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
+    )
+    expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+
+    await userEvent.click(screen.getByText('send'))
+
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.createRuntimeTask.mock.calls[0][0].attachmentIds).toEqual([46])
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test('keeps the failed project task when the create request itself fails', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn().mockRejectedValue(new Error('request timed out')),
+    })
+    const services = runtimeServices(runtimeWorkApi)
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
+    )
+    expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+  })
+
   test('uploads local image attachments before creating a cloud runtime task', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       createRuntimeTask: vi.fn(async request => ({
