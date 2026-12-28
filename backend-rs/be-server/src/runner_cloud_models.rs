@@ -12,11 +12,10 @@
 //! interface, so the annotation performs the same call graph as the source
 //! without duplicating the model services.
 
+use crate::permissions::ResourceLookup;
 use serde_json::Value;
 use wegent_identity::user_reader::USER_BY_ID_REFRESH_QUERY;
 use wegent_project_coordination::CloudModelDenial;
-
-use crate::state::AppState;
 
 /// One persisted [`CloudModelReference`](backend/app/schemas/runner_routing.py).
 struct CloudModelReference {
@@ -66,12 +65,12 @@ impl wegent_teams::BotPolicyValidator for RunnerCloudModels {
 }
 
 impl RunnerCloudModels {
-    pub(crate) fn new(app: &AppState) -> Self {
+    pub(crate) fn new(lookup: ResourceLookup<'_>) -> Self {
         Self {
             queue_scan: false,
-            mysql: app.mysql.clone(),
-            redis: app.redis.clone(),
-            resolvers: app.entity_resolvers.clone(),
+            mysql: lookup.mysql.clone(),
+            redis: lookup.redis.cloned(),
+            resolvers: lookup.entity_resolvers.clone(),
         }
     }
 
@@ -112,10 +111,10 @@ impl RunnerCloudModels {
             })
             .collect::<Result<_, crate::http_compat::FastApiError>>()
     }
-    pub(crate) fn for_scan(app: &AppState) -> Self {
+    pub(crate) fn for_scan(lookup: ResourceLookup<'_>) -> Self {
         Self {
             queue_scan: true,
-            ..Self::new(app)
+            ..Self::new(lookup)
         }
     }
 

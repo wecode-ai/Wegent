@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use crate::auth::{TransactionSessionUser, session_auth_error, session_user_in_transaction};
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use crate::transaction_outcome::{Completion, ResponseBodyLease, run_until_response};
+use brz_mysql::MysqlService;
 
 /// A pet `Kind` row, selected with the full labeled source column list;
 /// only `id`, `user_id`, `json`, `created_at`, and `updated_at` are
@@ -226,26 +226,24 @@ fn pet_response(row: &PetKindRow) -> PetResponse {
     }
 }
 
-/// GET /api/users/me/pet: the pet API free function, injecting the
-/// process-lifetime application state.
 #[brz_http_server::get("/api/users/me/pet")]
 async fn get_current_user_pet(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[header("origin")] origin: Option<&str>,
     #[auth] user: TransactionSessionUser,
 ) -> Response {
-    let (result, lease) = pet(state, user.user_name, None).await;
+    let (result, lease) = pet(mysql, user.user_name, None).await;
     render_pet_response(result, origin, |bytes| lease.hold(bytes))
 }
 
 #[brz_http_server::put("/api/users/me/pet")]
 async fn update_current_user_pet(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[header("origin")] origin: Option<&str>,
     #[auth] user: TransactionSessionUser,
     body: serde_json::Value,
 ) -> Response {
-    let (result, lease) = pet(state, user.user_name, Some(body)).await;
+    let (result, lease) = pet(mysql, user.user_name, Some(body)).await;
     render_pet_response(result, origin, |bytes| lease.hold(bytes))
 }
 
@@ -280,12 +278,12 @@ enum PetLookup {
 /// path rolls back after sending the response. A write commits first and
 /// then refreshes the row in the next transaction.
 async fn pet(
-    state: &AppState,
+    mysql: &MysqlService,
     user_name: String,
     update: Option<serde_json::Value>,
 ) -> (Result<PetResponse, FastApiError>, ResponseBodyLease) {
     let (lookup, lease) = run_until_response(
-        &state.mysql,
+        mysql,
         move |tx| {
             Box::pin(async move {
                 let user = session_user_in_transaction(tx, &user_name)
@@ -330,7 +328,7 @@ async fn pet(
         }) => {
             drop(lease);
             run_until_response(
-                &state.mysql,
+                mysql,
                 move |tx| {
                     Box::pin(async move {
                         let row: RefreshedPetKindRow = tx
@@ -532,9 +530,8 @@ mod tests {
             (row.clone(), vec![row])
         })
         .await;
-        let app = crate::app_test_support::app(fixture.mysql.clone());
         let (body, lease) = pet(
-            &app,
+            &fixture.mysql,
             "pet-test".into(),
             Some(json!({"is_visible":false,"experience":0})),
         )
@@ -579,8 +576,7 @@ mod tests {
                 ]
             })
             .await;
-            let app = crate::app_test_support::app(fixture.mysql.clone());
-            let (body, lease) = pet(&app, "pet-test".into(), None).await;
+            let (body, lease) = pet(&fixture.mysql, "pet-test".into(), None).await;
             let response = render_pet_response(body, None, |bytes| lease.hold(bytes));
             let queries = fixture.queries();
             assert!(queries[0].contains("WHERE users.user_name = 'pet-test'"));

@@ -20,7 +20,6 @@
 //! The supervisor keeps every task handle, reaps completed tasks, and logs a
 //! panicking or early-exiting task with its task/subtask/request identity, so
 //! a background failure is never invisible.
-#[cfg(test)]
 use std::sync::Arc;
 use std::sync::Weak;
 use std::time::Duration;
@@ -33,7 +32,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::executor_manager::ExecutorManager;
 use crate::internal_callback::completion::Tables;
-use crate::state::AppState;
+mod resources;
+pub use resources::DispatchResources;
 use wegent_execution_runtime::dispatch_queue::{DispatchQueue, JobContext};
 
 use super::create::dispatch::ExecutionRequest;
@@ -43,28 +43,27 @@ use super::create::sse_sync::{self, Collected};
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(300);
 /// The service handles one background chat-shell consumer owns.
 ///
-/// The supervisor is created inside `AppState` assembly, so it cannot hold a
-/// borrow of the state. The job instead carries the service handles plus the
-/// request-time `Weak<AppState>`; the worker upgrades the weak for the
-/// completion notification path (the same weak the streaming bridge keeps).
+/// Workers retain the storage handles needed to finish admitted writes.
+/// A weak reference allows them to dispatch follow-up work without keeping
+/// the supervisor that owns their queue alive.
 pub(crate) struct ConsumerState<M: Mysql, R: Redis> {
     pub(crate) mysql: M,
     pub(crate) redis: Option<R>,
     pub(crate) tables: Tables,
     pub(crate) executor_manager: ExecutorManager,
-    pub(crate) app: Weak<AppState>,
+    pub(crate) app: Weak<DispatchResources>,
 }
 
 impl ConsumerState<MysqlService, RedisService> {
     /// The production handles for one create request.
     #[must_use]
-    pub(crate) fn from_app(state: &AppState) -> Self {
+    pub(crate) fn from_dispatch(state: &Arc<DispatchResources>) -> Self {
         Self {
-            mysql: state.mysql.clone(),
-            redis: state.redis.clone(),
-            tables: crate::internal_callback::tables(state),
-            executor_manager: state.executor_manager.clone(),
-            app: state.completion_app.get().cloned().unwrap_or_default(),
+            mysql: state.requests.mysql.clone(),
+            redis: state.requests.redis.clone(),
+            tables: crate::internal_callback::tables(&state.requests.task_store),
+            executor_manager: state.hooks.mutations.executor_manager.clone(),
+            app: Arc::downgrade(state),
         }
     }
 }
@@ -155,7 +154,7 @@ pub(crate) enum DispatchJob<M: Mysql, R: Redis> {
     ChatShell(Box<ChatShellJob<M, R>>),
     /// Submit a video job off the HTTP request path, then poll its provider.
     Video {
-        app: Weak<AppState>,
+        app: Weak<DispatchResources>,
         request: Box<ExecutionRequest>,
     },
     /// `chat_session.py:137-170`'s fire-and-forget memory save: the prepared
@@ -179,7 +178,7 @@ pub(crate) enum DispatchJob<M: Mysql, R: Redis> {
     },
 }
 
-/// The production job type (`AppState`'s specialization).
+/// The production job type.
 pub(crate) type DefaultDispatchJob = DispatchJob<MysqlService, RedisService>;
 
 impl<M: Mysql, R: Redis> DispatchJob<M, R> {
@@ -415,9 +414,17 @@ where
                         return Err("Application stopped before executor dispatch".into());
                     };
                     let recovered = if pipeline {
-                        super::create::recover_executor_if_needed(&app, &mut request, None, true)
-                            .await
-                            .map_err(|error| error.to_string())?
+                        super::create::recover_executor_if_needed(
+                            &app.requests.mysql,
+                            &app.requests.task_store,
+                            &app.hooks.mutations.views.attachment_http,
+                            &app.hooks.mutations.executor_manager,
+                            &mut request,
+                            None,
+                            true,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?
                     } else {
                         let Ok(recovered) =
                             super::create::seam::recover_before_dispatch(&app, &mut request, None)
@@ -428,10 +435,16 @@ where
                         recovered
                     };
                     if let Err(error) =
-                        super::create::seam::mark_subtask_running(&app, &request).await
+                        super::create::seam::mark_subtask_running(&app.hooks, &request).await
                     {
                         if recovered {
-                            super::create::discard_recovered_executor(&app, &request).await;
+                            super::create::discard_recovered_executor(
+                                &app.requests.mysql,
+                                &app.requests.task_store,
+                                &app.hooks.mutations.executor_manager,
+                                &request,
+                            )
+                            .await;
                         }
                         if pipeline {
                             return Err(format!("{error:?}"));
@@ -453,7 +466,7 @@ where
                         .await;
                         return Ok(());
                     }
-                    crate::executor_binding::dispatch_request(&app, &request)
+                    crate::executor_binding::dispatch_request(&app.requests.auth, &request)
                 }
             };
             let outcome = match body {
@@ -592,7 +605,6 @@ pub(crate) async fn test_dispatch_start_failure(
     subtask_id: i64,
 ) {
     let app = crate::app_test_support::app(mysql);
-    app.completion_app.set(Arc::downgrade(&app)).ok().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let request = ExecutionRequest {
         task_id,
@@ -606,7 +618,7 @@ pub(crate) async fn test_dispatch_start_failure(
             url: format!("http://{}", listener.local_addr().unwrap()),
             body: ExecutorDispatchBody::Recover(Box::new(request)),
             start: None,
-            consumer: Box::new(ConsumerState::from_app(&app)),
+            consumer: Box::new(ConsumerState::from_dispatch(app.dispatch_resources())),
             task_id,
             subtask_id,
             user_id: 7,
@@ -660,7 +672,7 @@ pub(crate) async fn finalize_executor_failure<M: Mysql, R: Redis>(
     event.message_id = message_id;
     event.error = Some(message.to_owned());
     event.error_code = Some(code.to_owned());
-    if let Some(app) = app.as_ref().filter(|app| app.redis.is_some()) {
+    if let Some(app) = app.as_ref().filter(|app| app.requests.redis.is_some()) {
         if let Err(error) = Box::pin(crate::internal_callback::process_dispatch_failure(
             app, event,
         ))
@@ -676,7 +688,7 @@ pub(crate) async fn finalize_executor_failure<M: Mysql, R: Redis>(
         return;
     }
     let ctx = consumer.redis.as_ref().map(|redis| completion::Completion {
-        app: app.as_deref(),
+        hooks: app.as_deref().map(|app| app.hooks.as_ref()),
         mysql: &consumer.mysql,
         redis,
         tables: consumer.tables,
@@ -708,8 +720,12 @@ pub(crate) async fn finalize_executor_failure<M: Mysql, R: Redis>(
 }
 
 /// Fence replayed handoffs until the video submission can be acknowledged.
-async fn run_pipeline_video(app: &AppState, request: &ExecutionRequest) -> Result<(), String> {
+async fn run_pipeline_video(
+    app: &Arc<DispatchResources>,
+    request: &ExecutionRequest,
+) -> Result<(), String> {
     let redis = app
+        .requests
         .redis
         .as_ref()
         .ok_or("Redis is required for pipeline dispatch")?;
@@ -723,7 +739,7 @@ async fn run_pipeline_video(app: &AppState, request: &ExecutionRequest) -> Resul
         || "Pipeline video execution lease unavailable".to_owned(),
         None,
         |_| async {
-            match super::create::seam::mark_subtask_running(app, request).await {
+            match super::create::seam::mark_subtask_running(&app.hooks, request).await {
                 Ok(()) => crate::background_jobs::video::dispatch(app, request)
                     .await
                     .map_err(|error| error.to_string()),
@@ -760,7 +776,7 @@ where
         redis: job.consumer.redis.as_ref(),
         tables: job.consumer.tables,
         executor_manager: &job.consumer.executor_manager,
-        app: app.as_deref(),
+        app: app.as_ref(),
         forward: job.forward,
         start_data: job.start_data.clone(),
         created_task: job.created_task.clone(),
@@ -794,7 +810,7 @@ where
                     .expect("pipeline acceptance")
                     .receipt = Some(receipt);
                 let (_, subtask_table) = crate::internal_callback::completion::resolve_tables(
-                    consumer_ref.app,
+                    consumer_ref.app.map(|app| app.requests.task_store.as_ref()),
                     consumer_ref.tables,
                     job_ref.task_id,
                 )

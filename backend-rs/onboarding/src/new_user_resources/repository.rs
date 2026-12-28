@@ -4,7 +4,7 @@ use brz_mysql::{MysqlRow, MysqlService, MysqlTransaction};
 use serde_json::Value;
 
 use super::tasks::TaskResources;
-use crate::state::AppState;
+use crate::OnboardingResources;
 
 pub struct Resource {
     pub id: i64,
@@ -29,7 +29,7 @@ const KIND_COLUMNS: &str = wegent_resource_store::owned_kind::KIND_COLUMNS;
 const KIND_REFRESH_COLUMNS: &str = "kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at";
 
 pub(super) async fn permitted(
-    state: &AppState,
+    state: &OnboardingResources,
     user_id: i64,
     namespace: &str,
     required: &str,
@@ -52,7 +52,7 @@ pub(super) async fn permitted(
 }
 
 pub(super) async fn get(
-    state: &AppState,
+    state: &OnboardingResources,
     tasks: &dyn TaskResources,
     user_id: i64,
     kind: &str,
@@ -66,7 +66,7 @@ pub(super) async fn get(
 }
 
 pub(super) async fn get_unchecked(
-    state: &AppState,
+    state: &OnboardingResources,
     tasks: &dyn TaskResources,
     user_id: i64,
     kind: &str,

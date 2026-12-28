@@ -10,14 +10,18 @@
 //! chat-shell call share one request-scoped transaction that rolls back after
 //! the response is released. [`run_until_response`] reproduces that lifetime.
 
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use brz_http_server::{EphemeralBytesArena, Response, ResponseStream, StatusCode};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use crate::auth::{TransactionSessionUser, session_auth_error, session_user_in_transaction};
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+
 use crate::transaction_outcome::{
     Completion as TransactionCompletion, ResponseBodyLease, run_until_response,
 };
@@ -29,12 +33,23 @@ use super::request::{self, CreateRequest, ModelReference};
 /// and render the JSON completion (or the SSE stream).
 #[brz_http_server::post("/api/model-runtime/responses")]
 async fn create_stateless_response(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     #[header("origin")] origin: Option<&str>,
     #[auth] user: TransactionSessionUser,
     body: Value,
 ) -> Response {
-    let (result, lease) = run(state, user.user_name, body).await;
+    let (result, lease) = run(
+        ResourceLookup {
+            mysql,
+            redis: redis.as_ref(),
+            entity_resolvers: resolvers,
+        },
+        user.user_name,
+        body,
+    )
+    .await;
     match result {
         Ok(Outcome::Json(bytes)) => source_cors(
             Response::owned_bytes(StatusCode::OK, lease.hold(bytes))
@@ -64,15 +79,15 @@ enum Outcome {
 
 /// Run the source endpoint body on the request-scoped transaction.
 async fn run(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user_name: String,
     body: Value,
 ) -> (Result<Outcome, FastApiError>, ResponseBodyLease) {
-    let mysql = state.mysql.clone();
-    let redis = state.redis.clone();
-    let entity_resolvers = state.entity_resolvers.clone();
+    let mysql = lookup.mysql.clone();
+    let redis = lookup.redis.cloned();
+    let entity_resolvers = lookup.entity_resolvers.clone();
     run_until_response(
-        &state.mysql,
+        lookup.mysql,
         move |transaction| {
             Box::pin(async move {
                 let user = session_user_in_transaction(transaction, &user_name)
@@ -115,9 +130,9 @@ async fn run(
 /// caller's `model`/`model_config` passthrough.
 async fn resolve_model(
     transaction: &mut brz_mysql::MysqlTransactionService,
-    mysql: &brz_mysql::MysqlService,
-    redis: Option<&brz_redis::RedisService>,
-    entity_resolvers: &crate::permissions::EntityResolvers,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    entity_resolvers: &EntityResolvers,
     user: &crate::auth::UserRow,
     request: &CreateRequest,
 ) -> Result<(String, Option<Value>), FastApiError> {

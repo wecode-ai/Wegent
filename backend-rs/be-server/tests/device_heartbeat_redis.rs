@@ -74,7 +74,7 @@ async fn device_heartbeat_refreshes_presence_for_string_task_ids() {
         &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
     )
     .unwrap();
-    let server = socketio::handlers::build(Arc::clone(&state)).await.unwrap();
+    let server = socketio::handlers::build(&state).await.unwrap();
     let io = server.io().clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -791,7 +791,7 @@ async fn app_registration_recovers_legacy_identities() {
         &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
     )
     .unwrap();
-    let server = socketio::handlers::build(Arc::new(state)).await.unwrap();
+    let server = socketio::handlers::build(&state).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (stop, stopped) = oneshot::channel();

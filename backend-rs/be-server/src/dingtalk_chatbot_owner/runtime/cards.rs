@@ -15,7 +15,7 @@ use wegent_python_compat::json_compat::python_str;
 use wegent_runtime_work::OwnedTranscript;
 
 pub(super) async fn register(session: &Session<'_>, key: &str, address: Value) -> Result<()> {
-    let mysql = &session.state.mysql;
+    let mysql = &session.state.requests.mysql;
     let policy =
         active_dingtalk_channel_config(mysql, session.message.message().channel_id()).await?;
     let (client, _) = dingtalk_credentials(&policy).context("Missing DingTalk client")?;
@@ -60,7 +60,7 @@ async fn clear(session: &Session<'_>, key: &str) {
 }
 
 pub(super) async fn failure(session: &Session<'_>, key: &str, error: &str) -> String {
-    let mysql = &session.state.mysql;
+    let mysql = &session.state.requests.mysql;
     let delivery = RuntimeChannelDelivery {
         telegram: &ChannelCredentials(mysql),
         redis: session.redis,
@@ -149,7 +149,7 @@ pub(super) async fn apply_continuation<M: Sync>(
             .filter(|v| !v.is_null())
             .map(python_str);
         wegent_runtime_work::require_project_execution(
-            &session.state.mysql,
+            &session.state.requests.mysql,
             session.user,
             &project,
             issue.as_deref(),
@@ -161,7 +161,7 @@ pub(super) async fn apply_continuation<M: Sync>(
 }
 
 pub(super) async fn continue_group(
-    state: &AppState,
+    state: &RuntimeResources,
     redis: &RedisService,
     message: &ResolvedChatbotMessage,
     media: &Media,
@@ -198,7 +198,8 @@ pub(super) async fn continue_group(
     let (Some(device), Some(id)) = (device, id) else {
         return Ok("原卡片任务地址无效。".into());
     };
-    let Some(route) = resolve_runtime_route_identity(&state.mysql, user, device).await? else {
+    let Some(route) = resolve_runtime_route_identity(&state.requests.mysql, user, device).await?
+    else {
         return Ok("原卡片任务地址无效。".into());
     };
     let callback = runtime_local_task_callback_key(&route.runtime_device_id, id, None);
@@ -221,7 +222,7 @@ pub(super) async fn continue_group(
         .as_str()
         .context("Missing local workspace")?;
     crate::responses::create::wework::touch_workspace_mapping(
-        state,
+        &state.requests.mysql,
         user,
         &route.runtime_device_id,
         workspace,
@@ -229,6 +230,7 @@ pub(super) async fn continue_group(
     .await
     .map_err(|_| anyhow::anyhow!("Workspace mapping not available"))?;
     let owner: crate::auth::UserRow = state
+        .requests
         .mysql
         .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (user,))
         .await?;
@@ -239,14 +241,20 @@ pub(super) async fn continue_group(
             .parse::<u64>()
             .is_ok_and(|id| id > 0);
     let mut execution = crate::background_jobs::project::runtime_rpc::direct_execution(
-        state,
-        &owner,
-        id,
-        &route.runtime_device_id,
-        media.prompt(),
-        model.as_object().map(|_| model),
-        None,
-        group,
+        state.requests.resource_lookup(),
+        &state.requests.auth,
+        crate::background_jobs::project::runtime_rpc::DirectExecution {
+            user: &owner,
+            task_id: id,
+            device_id: &route.runtime_device_id,
+            message: media.prompt(),
+            selection: model.as_object().map(|_| model),
+            device_manager_execution_id: None,
+            project_group_execution: group,
+            offer: &Default::default(),
+            issue_run: None,
+            feedback_execution_id: None,
+        },
     )
     .await?;
     if group {
@@ -266,7 +274,9 @@ pub(super) async fn continue_group(
     if model.is_object() {
         payload["modelSelection"] = model.clone();
     }
-    let attachments = media.runtime_attachments(state, user).await?;
+    let attachments = media
+        .runtime_attachments(&state.requests.mysql, &state.attachment_upload, user)
+        .await?;
     if !attachments.is_empty() {
         payload["attachments"] = json!(attachments);
         payload["executionRequest"]["attachments"] = json!(attachments);

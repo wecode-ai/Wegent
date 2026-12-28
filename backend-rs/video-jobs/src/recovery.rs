@@ -27,7 +27,7 @@ pub async fn run(state: &Arc<VideoJobs>, context: &JobContext) -> Result<Value> 
         context,
         "wegent:lock:video_recovery",
         Duration::from_secs(120),
-        recover(state, context),
+        || recover(state, context),
     )
     .await?
     .unwrap_or_else(|| json!({"status":"locked"})))

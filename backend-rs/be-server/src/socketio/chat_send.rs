@@ -23,6 +23,11 @@
 //! turn and the ACK. The AI trigger and the socket forwarding are step (b);
 //! this module never publishes `chat:*` frames.
 
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_mysql::{Json, MysqlTransactionService};
@@ -34,12 +39,12 @@ use crate::request_sql::{RequestSql, RouteKey, fetch_optional_as};
 use crate::responses::create::continuation::Continuation;
 use crate::responses::create::resolution::{self, KindRow};
 use crate::responses::create::session::{self, SetupChatSessionInput};
+use crate::responses::dispatch::DispatchResources;
 use crate::socketio::chat_session::ChatSession;
 use crate::socketio::chat_trigger::{self, ChatTurn};
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{CHAT_NAMESPACE, SocketRuntime};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
 use crate::task_creation::{TaskCrdInput, WorkspaceRepository};
 use crate::task_store_statements::active_task_projection_statement;
 use crate::transaction_outcome::{self, Completion};
@@ -277,7 +282,7 @@ fn error_ack_with_message(error: &str, message: &str) -> Value {
 /// `_handle_token_expired`: emit `auth_error` to the socket and answer the
 /// event.
 async fn handle_token_expired(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     socket_id: &str,
 ) -> Value {
@@ -293,7 +298,7 @@ async fn handle_token_expired(
     {
         tracing::warn!(%error, "auth_error local delivery failed");
     }
-    publish_room_event(state, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
+    publish_room_event(redis, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
     error_ack("Token expired")
 }
 
@@ -331,7 +336,7 @@ async fn resolve_scope_on(
     // The deployment's physical `tasks` table template (`tasks` for the base
     // store, `{{tasks}}` for a sharded one). The routing layer expands it to
     // the task id's shard (`tasks_0357`), and the projection aliases follow.
-    store: &dyn crate::task_store::TaskStore,
+    store: &dyn TaskStore,
 ) -> Result<Result<ResolvedScope, Value>, anyhow::Error> {
     // qs148: `db.query(User).filter(User.id == user_id).first()`. The Source
     // reads the ORM row directly, so the deployment `userReader` cache (its
@@ -504,7 +509,8 @@ async fn fetch_bound_team(
 
 /// `is_deep_research_protocol`: the team's first member bot model protocol.
 async fn is_deep_research_protocol(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     team: &KindRow,
 ) -> Result<bool, brz_mysql::MysqlError> {
     let Some(member) = team
@@ -530,10 +536,10 @@ async fn is_deep_research_protocol(
         return Ok(false);
     };
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        erp.as_ref(),
+        lookup.entity_resolvers,
     );
     let Some(bot) = cache
         .get_by_name_and_namespace_row(team.user_id, "Bot", namespace, name)
@@ -601,7 +607,7 @@ async fn resolve_first_available_bot<M: brz_mysql::Mysql, R: brz_redis::Redis>(
 }
 
 pub(crate) async fn pipeline_handoff(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     sql: &mut dyn RequestSql,
     task_id: i64,
     user_id: i64,
@@ -609,8 +615,7 @@ pub(crate) async fn pipeline_handoff(
     is_subscription: bool,
 ) -> brz_mysql::MysqlResult<String> {
     if is_subscription {
-        if state
-            .task_store
+        if task_store
             .lineage_task_on(sql, task_id, user_id)
             .await?
             .is_none()
@@ -619,13 +624,13 @@ pub(crate) async fn pipeline_handoff(
         }
         return super::subscription_handoff::load_message_on(
             sql,
-            state.task_store.table_templates().subtasks,
+            task_store.table_templates().subtasks,
             task_id,
             mode,
         )
         .await;
     }
-    let subtasks = state.task_store.table_templates().subtasks;
+    let subtasks = task_store.table_templates().subtasks;
     // Two bounded reads, matching the automatic pipeline handoff
     // (`task_store_pipeline.rs`): the newest completed assistant turn, then the
     // first user message preceding it. This replaces loading every subtask
@@ -866,7 +871,7 @@ async fn validate_interactive_form_answer_on(
 /// Replace the client sources with the authorized artifact's documents before
 /// any attachment or context resolution.
 async fn apply_artifact_node_scope(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user_id: i64,
     payload: &mut ChatSendPayload,
 ) -> Result<(), Value> {
@@ -890,9 +895,9 @@ async fn apply_artifact_node_scope(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| error_ack("Mind map node ID is required"))?;
     let (name, document_ids) = crate::knowledge_artifacts::resolve_node_scope(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        lookup.entity_resolvers,
         user_id,
         knowledge_base_id,
         artifact_id,
@@ -907,24 +912,6 @@ async fn apply_artifact_node_scope(
         "data": {"knowledge_id": knowledge_base_id, "name": name, "document_ids": document_ids, "scope_restricted": true}
     }]));
     Ok(())
-}
-
-/// `process_context_and_rag`: returns the RAG-enhanced prompt.
-///
-/// With no contexts the Source builds no retrieval prompt and returns the
-/// message unchanged; the retrieval service is step (c).
-async fn process_context_and_rag(
-    state: &AppState,
-    payload: &ChatSendPayload,
-    should_trigger_ai: bool,
-    user_id: i64,
-    message: &str,
-) -> Result<String, Value> {
-    let _ = (state, should_trigger_ai, user_id);
-    if payload.context_items().is_empty() {
-        return Ok(message.to_string());
-    }
-    Ok(message.to_string())
 }
 
 /// The tasks table's row timestamps (`"%Y-%m-%d %H:%M:%S%.6f"`).
@@ -1038,34 +1025,29 @@ pub fn success_ack(
 
 /// The send has just committed, so the replica may not yet have its rows.
 pub(super) async fn refresh_task_from_writer(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     user_id: i64,
 ) -> brz_mysql::MysqlResult<Option<brz_mysql::MysqlRow>> {
-    state
-        .mysql
-        .with_transaction(async |tx| state.task_store.refresh_task_on(tx, task_id, user_id).await)
+    mysql
+        .with_transaction(async |tx| task_store.refresh_task_on(tx, task_id, user_id).await)
         .await
 }
 
 pub(super) async fn refresh_subtask_from_writer(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
 ) -> brz_mysql::MysqlResult<Option<brz_mysql::MysqlRow>> {
-    state
-        .mysql
-        .with_transaction(async |tx| {
-            state
-                .task_store
-                .refresh_subtask_on(tx, task_id, subtask_id)
-                .await
-        })
+    mysql
+        .with_transaction(async |tx| task_store.refresh_subtask_on(tx, task_id, subtask_id).await)
         .await
 }
 
 mod device_rest;
 mod handle;
-pub use handle::handle;
+pub(crate) use handle::handle;
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,7 @@
 
 //! Upload an immutable attempt before taking the issue and draft write locks.
 use super::*;
+use brz_mysql::MysqlService;
 
 pub(super) enum StageError {
     Invalid(&'static str),
@@ -46,15 +47,15 @@ impl StagedManifest {
 
     // A lost commit acknowledgement can still mean success. A locking read
     // waits for the writer and a failed lookup must leave the object intact.
-    pub async fn cleanup(&self, state: &AppState) {
-        let live: MysqlResult<Option<(Option<String>,)>> = state.mysql.fetch_optional(
+    pub async fn cleanup(&self, mysql: &MysqlService, attachment_http: &brz_http::Client) {
+        let live: MysqlResult<Option<(Option<String>,)>> = mysql.fetch_optional(
             "SELECT manifest_object_key FROM loop_items WHERE id=? AND resource_type='delivery' FOR UPDATE",
             (self.draft.id.as_str(),),
         ).await;
         if let Ok(row) = live
             && self.unreferenced(row.and_then(|(key,)| key).as_deref())
         {
-            delivery_update::cleanup(state, &[&self.key]).await;
+            delivery_update::cleanup(attachment_http, &[&self.key]).await;
         }
     }
 
@@ -66,10 +67,11 @@ impl StagedManifest {
 impl Board<'_> {
     pub(super) async fn stage_manifest(
         &self,
+        http: &brz_http::Client,
         id: &str,
         args: &Value,
     ) -> Result<StagedManifest, StageError> {
-        let mysql = &self.state.mysql;
+        let mysql = self.mysql;
         let draft: Delivery = mysql
             .fetch_optional(format!("{DELIVERY} AND id=?"), (self.item, id))
             .await?
@@ -111,11 +113,11 @@ impl Board<'_> {
             "chat":draft.chat().map(|_|"chat.json"), "files":files, "fulfillments":results
         }).to_string();
         let key = attempt_key(&self.prefix(&draft.id));
-        if delivery_storage::write_object(&self.state.attachment_http, &key, data.as_bytes())
+        if delivery_storage::write_object(http, &key, data.as_bytes())
             .await
             .is_err()
         {
-            delivery_update::cleanup(self.state, &[&key]).await;
+            delivery_update::cleanup(http, &[&key]).await;
             return Err(denied(STORE).into());
         }
         Ok(StagedManifest {

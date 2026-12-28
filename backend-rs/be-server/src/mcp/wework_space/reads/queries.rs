@@ -75,7 +75,7 @@ impl Reader<'_> {
             },
         };
         let projects = self
-            .state
+            .projects
             .mysql
             .with_transaction(async |tx| {
                 cloud_projects::collaboration_access::authorized_projects_on(
@@ -164,7 +164,7 @@ impl Reader<'_> {
         let sql = "SELECT version,metadata FROM loop_items WHERE id=? AND kind='board_query' \
             AND created_by_user_id=?";
         let row: Option<(i64, Json<Value>)> = self
-            .state
+            .projects
             .mysql
             .with_transaction(async |tx| tx.fetch_optional(sql, (id, user)).await)
             .await
@@ -181,7 +181,7 @@ impl Reader<'_> {
     }
     async fn guard_valid(&self, guard: &Value) -> ToolResult<bool> {
         let id = self.space_id(&guard["space"])?;
-        let permission = access(self.state, id, self.user.id).await?;
+        let permission = access(&self.projects.mysql, id, self.user.id).await?;
         let provider = permission.project.task_provider();
         if guard
             .get("provider")
@@ -192,7 +192,16 @@ impl Reader<'_> {
         // External visibility belongs to the provider. Legacy snapshots also
         // lack a role guard and need the original per-item permission check.
         if guard.get("ids").is_none() || matches!(provider.as_str(), "github" | "gitlab") {
-            let rows = list(self.state, self.user, id, false).await?;
+            let rows = list(
+                &self.projects.mysql,
+                &self.scan.queue.auth,
+                &self.projects.user_reader,
+                &self.projects.attachment_http,
+                self.user,
+                id,
+                false,
+            )
+            .await?;
             return Ok(still_visible(guard, array(&rows)));
         }
         // Native permissions depend on the current project role. Re-run the
@@ -212,7 +221,7 @@ impl Reader<'_> {
             ));
         }
         let ids: Vec<(String,)> = self
-            .state
+            .projects
             .mysql
             .with_transaction(async |tx| tx.fetch_all(sql.as_str(), (id.to_string(),)).await)
             .await
@@ -227,7 +236,7 @@ impl Reader<'_> {
         for guard in array(&scan.data["guards"]) {
             let permitted = self.guard_valid(guard).await.unwrap_or(false);
             if !permitted {
-                self.state.mysql.execute("DELETE FROM loop_items WHERE id=? AND kind='board_query' AND created_by_user_id=?",(scan.id.as_str(),self.user.id)).await.map_err(unavailable)?;
+                self.projects.mysql.execute("DELETE FROM loop_items WHERE id=? AND kind='board_query' AND created_by_user_id=?",(scan.id.as_str(),self.user.id)).await.map_err(unavailable)?;
                 return Err(SCOPE_CHANGED);
             }
         }
@@ -246,7 +255,7 @@ impl Reader<'_> {
         if bytes.len() > MAX_BYTES {
             return Err(OVER_BUDGET);
         }
-        self.state.mysql.with_transaction(async |tx| {
+        self.projects.mysql.with_transaction(async |tx| {
             if let Some(version)=scan.version {
                 let changed=tx.execute(
                     "UPDATE loop_items SET metadata=?,version=version+1,updated_at=now() \
@@ -283,7 +292,7 @@ impl Reader<'_> {
         source: &mut Value,
     ) -> ToolResult<(Vec<Value>, Value)> {
         let id = self.space_id(space)?;
-        let permission = access(self.state, id, self.user.id).await?;
+        let permission = access(&self.projects.mysql, id, self.user.id).await?;
         if matches!(
             permission.project.task_provider().as_str(),
             "github" | "gitlab"
@@ -295,7 +304,16 @@ impl Reader<'_> {
             return Err("unsupported_filter");
         }
         let mine = filters["participation"] == "mine";
-        let result = list(self.state, self.user, id, mine).await?;
+        let result = list(
+            &self.projects.mysql,
+            &self.scan.queue.auth,
+            &self.projects.user_reader,
+            &self.projects.attachment_http,
+            self.user,
+            id,
+            mine,
+        )
+        .await?;
         let items = if mine {
             array(&result["items"])
         } else {
@@ -303,7 +321,16 @@ impl Reader<'_> {
         };
         let all;
         let board = if mine && filters.get("has_children").is_some() {
-            all = list(self.state, self.user, id, false).await?;
+            all = list(
+                &self.projects.mysql,
+                &self.scan.queue.auth,
+                &self.projects.user_reader,
+                &self.projects.attachment_http,
+                self.user,
+                id,
+                false,
+            )
+            .await?;
             array(&all)
         } else {
             items

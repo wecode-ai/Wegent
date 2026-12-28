@@ -4,13 +4,16 @@
 
 //! Bind the shared request builder to the deployment's execution services.
 
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
 use serde_json::Value;
+use std::sync::Arc;
 use wegent_execution_request::RequestServices;
 use wegent_execution_request::request;
 use wegent_http_compat::FastApiError;
 use wegent_protocol::dispatch::ExecutionRequest;
-
-use crate::AppState;
 
 pub use request::BuildExecutionRequestInput;
 pub(super) use request::model_resolution_error;
@@ -20,36 +23,36 @@ use request::execution_device_id;
 #[cfg(test)]
 use wegent_execution_preparation::resolution::KindRow;
 
-pub(crate) fn services(state: &AppState) -> RequestServices<'_> {
-    RequestServices {
-        device_caller: None,
-        kind_cache_redis: &state.kind_cache_redis,
-        mysql: &state.mysql,
-        redis: &state.redis,
-        task_store: &state.task_store,
-        entity_resolvers: &state.entity_resolvers,
-        erp: state.erp.as_ref(),
-        llm_proxy_credentials: &state.llm_proxy_credentials,
-        repository_tokens: &state.repository_tokens,
-        user_info_extension: &state.user_info_extension,
-        internal_chat: &state.internal_chat,
-        auth: &state.auth,
-    }
-}
-
 pub(crate) async fn authorize_pipeline(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     user: i64,
     team: &wegent_execution_preparation::resolution::KindRow,
     task: Option<(i64, &Value)>,
 ) -> Result<(), FastApiError> {
-    authorize_pipeline_with_admission(state, user, team, task, false).await
+    authorize_pipeline_with_admission(
+        lookup,
+        auth_config,
+        task_store,
+        erp,
+        user,
+        team,
+        task,
+        false,
+    )
+    .await
 }
 
 /// Reuse admission performed on the current request transaction. The caller
 /// still checks the current grant again after the transaction commits.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn authorize_pipeline_with_admission(
-    state: &AppState,
+    mut lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     user: i64,
     team: &wegent_execution_preparation::resolution::KindRow,
     task: Option<(i64, &Value)>,
@@ -74,25 +77,31 @@ pub(super) async fn authorize_pipeline_with_admission(
         {
             false
         } else {
-            crate::background_jobs::robot::managed::authorize_task(state, id, user)
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error,id,"Pipeline project authority check failed");
-                    FastApiError::internal()
-                })?
+            crate::background_jobs::robot::managed::authorize_task(
+                lookup,
+                auth_config,
+                task_store,
+                id,
+                user,
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(%error,id,"Pipeline project authority check failed");
+                FastApiError::internal()
+            })?
         }
     } else if team_admitted || team.user_id == user || team.user_id == 0 {
         true
     } else {
         let cache = crate::task_skills::kinds::KindCacheStore::new(
-            &state.mysql,
-            state.redis.as_ref(),
-            state.erp.as_ref(),
-            &state.entity_resolvers,
+            lookup.mysql,
+            lookup.redis,
+            erp.as_ref(),
+            lookup.entity_resolvers,
         );
         if bound_task.is_some() {
             cache
-                .resolve_bound_team_on(&mut &state.mysql, user, team.id)
+                .resolve_bound_team_on(&mut lookup.mysql, user, team.id)
                 .await
                 .map_err(wegent_execution_preparation::dependency)?
                 .is_some()
@@ -118,7 +127,10 @@ pub(super) async fn authorize_pipeline_with_admission(
 }
 
 async fn authorize_pipeline_turn(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     input: &BuildExecutionRequestInput<'_>,
     marketplace_execution: bool,
 ) -> Result<(), FastApiError> {
@@ -126,7 +138,10 @@ async fn authorize_pipeline_turn(
         || input.team.json.0["spec"]["collaborationModel"] == "pipeline"
     {
         authorize_pipeline_with_admission(
-            state,
+            lookup,
+            auth_config,
+            task_store,
+            erp,
             input.user_id,
             input.team,
             Some((input.task_id, input.task_json)),
@@ -138,27 +153,44 @@ async fn authorize_pipeline_turn(
 }
 
 pub async fn build_execution_request(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[String],
     generation: Option<&Value>,
     marketplace_execution: bool,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input, marketplace_execution).await?;
-    request::build_execution_request(&services(state), input, preload_skills, generation).await
+    authorize_pipeline_turn(
+        state.resource_lookup(),
+        &state.auth,
+        &state.task_store,
+        &state.erp,
+        input,
+        marketplace_execution,
+    )
+    .await?;
+    request::build_execution_request(state, input, preload_skills, generation).await
 }
 
 pub(crate) async fn prepare_chat_turn(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input, false).await?;
-    let runtime_model = super::socket_runtime_model::resolve(state, input, None).await?;
-    request::prepare_chat_turn(&services(state), input, runtime_model).await
+    authorize_pipeline_turn(
+        state.resource_lookup(),
+        &state.auth,
+        &state.task_store,
+        &state.erp,
+        input,
+        false,
+    )
+    .await?;
+    let runtime_model =
+        super::socket_runtime_model::resolve(state.resource_lookup(), input, None).await?;
+    request::prepare_chat_turn(state, input, runtime_model).await
 }
 
 pub(crate) async fn build_chat_execution_request(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
@@ -181,7 +213,7 @@ pub(crate) async fn build_chat_execution_request(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_chat_for_caller(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
@@ -190,47 +222,65 @@ pub(crate) async fn build_chat_for_caller(
     created_git_repository: Option<&Value>,
     device_caller: Option<&crate::user_reader::UserRecord>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input, false).await?;
-    let runtime_model = super::socket_runtime_model::resolve(state, input, model_options).await?;
-    let mut context = services(state);
-    context.device_caller = device_caller;
+    authorize_pipeline_turn(
+        state.resource_lookup(),
+        &state.auth,
+        &state.task_store,
+        &state.erp,
+        input,
+        false,
+    )
+    .await?;
+    let runtime_model =
+        super::socket_runtime_model::resolve(state.resource_lookup(), input, model_options).await?;
     request::build_chat_execution_request(
-        &context,
+        state,
         input,
         is_subscription,
         preload_skills,
         generation,
         runtime_model,
-        created_git_repository,
+        request::ChatContext {
+            created_git_repository,
+            device_caller,
+        },
     )
     .await
 }
 
 pub(crate) async fn build_subscription_execution_request(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[Value],
 ) -> Result<ExecutionRequest, FastApiError> {
-    request::build_subscription_execution_request(&services(state), input, preload_skills).await
+    request::build_subscription_execution_request(state, input, preload_skills).await
 }
 
 /// The reservation handler already verified Team use access before committing
 /// this fresh turn. Compile the same Team snapshot, including pipeline stage 0.
 pub(crate) async fn prepare_reserved_turn(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    let model = super::socket_runtime_model::resolve(state, input, None).await?;
-    request::build_background_execution_request(&services(state), input, model).await
+    let model = super::socket_runtime_model::resolve(state.resource_lookup(), input, None).await?;
+    request::build_background_execution_request(state, input, model).await
 }
 
 pub(crate) async fn build_background_execution_request(
-    state: &AppState,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     lead_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input, false).await?;
-    request::build_background_execution_request(&services(state), input, lead_model).await
+    authorize_pipeline_turn(
+        state.resource_lookup(),
+        &state.auth,
+        &state.task_store,
+        &state.erp,
+        input,
+        false,
+    )
+    .await?;
+    request::build_background_execution_request(state, input, lead_model).await
 }
 
 #[cfg(test)]

@@ -91,7 +91,13 @@ async fn acknowledge_assignment(
     payload: ReceiptInput,
 ) -> Result<Value, FastApiError> {
     // The existing read policy includes project membership and Issue security.
-    state.support.require_issue_read(item_id, user.id).await?;
+    crate::issue_access::require_project_issue_read(
+        state.issues(),
+        &state.attachment_http,
+        item_id,
+        user.id,
+    )
+    .await?;
     let mysql = &state.mysql;
     ensure_active_index(mysql, item_id).await?;
     let assignment: Option<ReceiptRow> = mysql

@@ -1,7 +1,9 @@
 //! Resolve effective rental settings and reuse the ordinary Task creation path.
 use super::model::{self, Execution, Subscription};
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
 use crate::{
-    AppState,
     responses::create::{resolution, session},
     task_creation::{TaskCrdInput, WorkspaceRepository},
 };
@@ -10,8 +12,11 @@ use crate::{
     transaction_outcome::{self, Completion},
 };
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_python_compat::py_json::python_dumps;
 use wegent_task_store::projection::task_column;
 
@@ -157,7 +162,8 @@ async fn load_inputs<M: Mysql>(
 }
 
 pub(super) async fn load(
-    app: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     subscription_id: i64,
     execution_id: i64,
 ) -> Result<Option<ContextData>> {
@@ -165,7 +171,7 @@ pub(super) async fn load(
         subscription,
         source,
         execution,
-    }) = load_inputs(&app.mysql, subscription_id, execution_id).await?
+    }) = load_inputs(mysql, subscription_id, execution_id).await?
     else {
         return Ok(None);
     };
@@ -193,21 +199,20 @@ pub(super) async fn load(
         .as_i64()
         .unwrap_or(0);
     let columns = model::kind_projection();
-    let Some(team): Option<resolution::KindRow> = app.mysql.fetch_optional(
+    let Some(team): Option<resolution::KindRow> = mysql.fetch_optional(
         format!("SELECT {columns} FROM kinds WHERE kinds.id = {team_id} AND kinds.kind = 'Team' AND kinds.is_active = true LIMIT 1"),
         (),
     ).await? else {
         return Ok(None);
     };
-    let Some(user) = load_user(&app.mysql, subscription.user_id).await? else {
+    let Some(user) = load_user(mysql, subscription.user_id).await? else {
         return Ok(None);
     };
     let workspace = if let Some(id) = effective.json.0["_internal"]["workspace_id"]
         .as_i64()
         .filter(|v| *v > 0)
     {
-        let row = app
-            .task_store
+        let row = task_store
             .list_tasks_by_ids(&[id])
             .await?
             .into_iter()
@@ -276,7 +281,10 @@ pub(super) fn title(name: &str, prompt: &str) -> String {
 mod resume;
 
 pub(super) async fn create(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    kind_cache_redis: Option<&RedisService>,
     data: &mut ContextData,
 ) -> Result<(
     session::ChatSessionSetup,
@@ -284,9 +292,16 @@ pub(super) async fn create(
     resolution::KindRow,
 )> {
     if data.bound_task > 0 {
-        return resume::create(app, data).await;
+        return resume::create(lookup, task_store, erp, kind_cache_redis, data).await;
     }
-    let (bots, bot) = super::execution::bots(app, data).await?;
+    let (bots, bot) = super::execution::bots(
+        lookup.mysql,
+        lookup.entity_resolvers,
+        erp,
+        kind_cache_redis,
+        data,
+    )
+    .await?;
     let display = data.spec["displayName"]
         .as_str()
         .filter(|v| !v.is_empty())
@@ -352,14 +367,14 @@ pub(super) async fn create(
     // transaction and commits it when setup returns; `brz-mysql` owns the
     // savepoints, so that transaction is explicit here.
     let mut setup = transaction_outcome::run(
-        &app.mysql,
+        lookup.mysql,
         async |transaction| {
             let setup =
-                session::setup_with_writes(app.task_store.as_ref(), transaction, &input, &writes)
+                session::setup_with_writes(task_store.as_ref(), transaction, &input, &writes)
                     .await?;
             // The assistant insert releases its savepoint before the enclosing
             // session commits. The metrics hook uses the database creation time.
-            if let (Some(redis), Some(created)) = (app.redis.as_ref(), setup.assistant_created_at)
+            if let (Some(redis), Some(created)) = (lookup.redis, setup.assistant_created_at)
                 && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
                     redis,
                     setup.assistant_subtask_id,
@@ -375,13 +390,14 @@ pub(super) async fn create(
     )
     .await
     .map_err(|e| anyhow::anyhow!("Subscription task creation failed: {e:?}"))?;
-    let tables = app.task_store.message_edit_tables(setup.task_id).await?;
-    finish_creation(app, data, &mut setup, &tables, false).await?;
+    let tables = task_store.message_edit_tables(setup.task_id).await?;
+    finish_creation(lookup.mysql, lookup.redis, data, &mut setup, &tables, false).await?;
     Ok((setup, bots, bot))
 }
 
 async fn finish_creation(
-    app: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     data: &mut ContextData,
     setup: &mut session::ChatSessionSetup,
     tables: &wegent_task_store::task_store::MessageEditTables,
@@ -390,7 +406,7 @@ async fn finish_creation(
     // Reload the committed session on the writer before exposing it to
     // execution. Missing or detached rows cannot be linked to a subscription.
     transaction_outcome::run(
-        &app.mysql,
+        mysql,
         async |tx| {
             let task = resume::refresh_task(tx, tables, setup.task_id)
                 .await?
@@ -414,7 +430,7 @@ async fn finish_creation(
     )
     .await?;
     if data.preserve_history && data.bound_task == 0 {
-        app.mysql.with_transaction(async|tx|{tx.execute("UPDATE kinds SET json=JSON_SET(json,'$._internal.bound_task_id',?),updated_at=UTC_TIMESTAMP() WHERE id=? AND kind='Subscription'",(setup.task_id,data.subscription.id)).await?;Ok(())}).await?;
+        mysql.with_transaction(async|tx|{tx.execute("UPDATE kinds SET json=JSON_SET(json,'$._internal.bound_task_id',?),updated_at=UTC_TIMESTAMP() WHERE id=? AND kind='Subscription'",(setup.task_id,data.subscription.id)).await?;Ok(())}).await?;
     }
     let rows = SessionRows {
         task: crate::task_store_statements::task_by_id_labeled_refresh_statement(&tables.tasks)
@@ -431,7 +447,7 @@ async fn finish_creation(
         execution: model::execution_by_id().replacen('?', &data.execution.id.to_string(), 1),
     };
     transaction_outcome::run(
-        &app.mysql,
+        mysql,
         async |tx| {
             let task = resume::refresh_task(tx, tables, setup.task_id)
                 .await?
@@ -470,7 +486,7 @@ async fn finish_creation(
             }
             if data.preserve_history && !setup.existing_subtasks.is_empty() {
                 super::history::initialize(
-                    app,
+                    redis,
                     tx,
                     &rows,
                     setup.task_id,
@@ -517,7 +533,7 @@ async fn finish_creation(
 
     // SQLAlchemy expires the task on commit. The execution link then
     // refreshes only the columns not assigned by _link_task_to_execution.
-    transaction_outcome::run(&app.mysql, async |tx|{
+    transaction_outcome::run(mysql, async |tx|{
         let task = tx.fetch_one(&rows.task, ()).await?;
         setup.task_json = task_document(&task, data.subscription.user_id)?;
         let started = chrono::Utc::now();
@@ -535,7 +551,7 @@ async fn finish_creation(
         Ok(Completion::Commit(()))
     }, || anyhow::anyhow!("failed to link subscription execution")).await?;
     transaction_outcome::run(
-        &app.mysql,
+        mysql,
         async |tx| {
             rows.refresh_dispatch(tx, data, setup).await?;
             Ok(Completion::Rollback(()))
@@ -642,13 +658,12 @@ impl SessionRows {
 }
 
 pub(super) async fn pending_session(
-    app: &AppState,
+    pool: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     data: &ContextData,
 ) -> Result<Option<session::ChatSessionSetup>> {
-    let tables = app.task_store.table_templates();
-    let mysql = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(data.execution.task_id as u64));
+    let tables = task_store.table_templates();
+    let mysql = pool.route(crate::task_routing::ByTaskId(data.execution.task_id as u64));
     let task: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT json FROM {} WHERE id=? AND user_id=? AND kind='Task' AND is_active IN (1,2)",tables.tasks),(data.execution.task_id,data.subscription.user_id)).await?;
     let Some(task) = task else { return Ok(None) };
     let task = task.get_at::<Json<Value>>(0)?.0;

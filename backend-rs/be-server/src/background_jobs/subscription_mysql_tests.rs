@@ -24,7 +24,9 @@ async fn terminal_projection_and_statistics_commit_exactly_once() -> Result<()> 
     ddl(&admin, &format!("CREATE DATABASE {name}")).await?;
     url.set_path(&name);
     let mysql = MysqlService::connect(url.as_str()).await?;
-    let result = AssertUnwindSafe(verify(&mysql)).catch_unwind().await;
+    let result = AssertUnwindSafe(verify(&mysql, url.as_str()))
+        .catch_unwind()
+        .await;
     ddl(&admin, &format!("DROP DATABASE {name}")).await?;
     result.expect("subscription transaction contract panicked")
 }
@@ -39,7 +41,6 @@ async fn ddl(mysql: &MysqlService, sql: &str) -> Result<()> {
 }
 
 async fn seed(mysql: &MysqlService) -> Result<()> {
-    crate::migrations::upgrade(mysql).await?;
     mysql
         .execute(
             "INSERT INTO kinds(user_id,kind,name,namespace,json,is_active,created_at,updated_at) \
@@ -64,7 +65,9 @@ async fn seed(mysql: &MysqlService) -> Result<()> {
     Ok(())
 }
 
-async fn verify(mysql: &MysqlService) -> Result<()> {
+async fn verify(mysql: &MysqlService, url: &str) -> Result<()> {
+    // Use the same DDL budget as startup, keeping the normal pool for concurrent writers.
+    crate::migrations::upgrade(&crate::migrations::connect(url)?).await?;
     seed(mysql).await?;
     let (completed, failed) = tokio::join!(
         state::transition::<_, brz_redis::RedisService>(

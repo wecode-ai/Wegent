@@ -1,0 +1,23 @@
+[package]
+name = "wegent-project-execution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Project agent resolution and revocable execution grants"
+
+[dependencies]
+anyhow.workspace = true
+brz-http.workspace = true
+brz-mysql.workspace = true
+brz-redis.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+wegent-access.workspace = true
+wegent-backend-persistence.workspace = true
+wegent-capabilities.workspace = true
+wegent-device-identity.workspace = true
+wegent-directory.workspace = true
+wegent-execution-preparation.workspace = true
+wegent-project-coordination.workspace = true
+wegent-resource-store.workspace = true

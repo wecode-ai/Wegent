@@ -5,14 +5,21 @@
 //! that builds an `ExecutionRequest`: the responses create path resolves the
 //! identity from the reloaded request user, while native background jobs load
 //! `users.git_info` themselves before enriching the request.
-use crate::{AppState, responses::create::dispatch::ExecutionRequest};
+use crate::repository_tokens::RepositoryTokenResolver;
+use crate::responses::create::dispatch::ExecutionRequest;
 use anyhow::Result;
 use brz_mysql::Json;
+use brz_mysql::MysqlService;
 use serde_json::Value;
+use std::sync::Arc;
 
 use wegent_execution_request::git_identity::{apply_identity, resolve_identity};
 
-pub(crate) async fn enrich(app: &AppState, request: &mut ExecutionRequest) -> Result<()> {
+pub(crate) async fn enrich(
+    mysql: &MysqlService,
+    repository_tokens: &Arc<dyn RepositoryTokenResolver>,
+    request: &mut ExecutionRequest,
+) -> Result<()> {
     if request
         .task_data
         .as_ref()
@@ -20,8 +27,7 @@ pub(crate) async fn enrich(app: &AppState, request: &mut ExecutionRequest) -> Re
     {
         return Ok(());
     }
-    let row: Option<brz_mysql::MysqlRow> = app
-        .mysql
+    let row: Option<brz_mysql::MysqlRow> = mysql
         .fetch_optional("SELECT git_info FROM users WHERE id=?", (request.user_id,))
         .await?;
     let accounts = row
@@ -29,7 +35,7 @@ pub(crate) async fn enrich(app: &AppState, request: &mut ExecutionRequest) -> Re
         .map(|value| value.0)
         .unwrap_or(Value::Null);
     let identity = resolve_identity(
-        app.repository_tokens.as_ref(),
+        repository_tokens.as_ref(),
         &accounts,
         request.git_domain.as_deref(),
     )

@@ -1,12 +1,18 @@
 use super::*;
 
 pub(super) async fn verify(state: &AppState) {
-    let parent = create_issue(state, user(7), input("Reports", None, vec![8]))
-        .await
-        .unwrap();
+    let parent = create_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        input("Reports", None, vec![8]),
+    )
+    .await
+    .unwrap();
     let check = async |actor, issue_ids| {
         progress::progress(
-            state,
+            &state.mysql,
             user(actor),
             &parent.id,
             progress::Batch { issue_ids },
@@ -29,9 +35,16 @@ pub(super) async fn verify(state: &AppState) {
         patch.due_at = Some("2027-01-05".into());
         patch.description = format!("Report by {recipient} at version {}", child.version);
         patch.status = "completed".into();
-        update_issue(state, user(recipient), &child.id, patch)
-            .await
-            .unwrap()
+        update_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(recipient),
+            &child.id,
+            patch,
+        )
+        .await
+        .unwrap()
     };
     let mut children = Vec::new();
     for recipient in [9, 11, 12, 13, 14] {
@@ -39,7 +52,15 @@ pub(super) async fn verify(state: &AppState) {
         body.assignee_id = Some(recipient);
         body.parent_id = Some(parent.id.clone());
         body.due_at = Some("2027-01-05".into());
-        let child = create_issue(state, user(7), body).await.unwrap();
+        let child = create_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(7),
+            body,
+        )
+        .await
+        .unwrap();
         children.push(if children.len() < 3 {
             submit(&child).await
         } else {
@@ -47,7 +68,7 @@ pub(super) async fn verify(state: &AppState) {
         });
     }
     assert_eq!(
-        get_issue(state, user(9), &children[1].id)
+        get_issue(&state.mysql, user(9), &children[1].id)
             .await
             .unwrap_err()
             .status(),
@@ -62,7 +83,15 @@ pub(super) async fn verify(state: &AppState) {
     let mut nested = input("Details", None, vec![]);
     nested.parent_id = Some(children[0].id.clone());
     nested.status = "completed".into();
-    let detail = create_issue(state, user(7), nested).await.unwrap();
+    let detail = create_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        nested,
+    )
+    .await
+    .unwrap();
     let mut references = ids();
     references.extend([children[0].id.clone(), detail.id, "missing".into()]);
     let partial = check(7, references).await.unwrap();
@@ -97,9 +126,16 @@ pub(super) async fn verify(state: &AppState) {
     let child = &children[1];
     let mut reopen = input("Needs revision", Some(child.version), vec![8, 11]);
     reopen.assignee_id = Some(8);
-    let reopened = update_issue(state, user(7), &child.id, reopen)
-        .await
-        .unwrap();
+    let reopened = update_issue(
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
+        user(7),
+        &child.id,
+        reopen,
+    )
+    .await
+    .unwrap();
     verify_reminders(state, &reopened, child.version).await;
     let shared = check(8, ids()).await.unwrap();
     assert_eq!(shared["completed"], 0);
@@ -107,7 +143,8 @@ pub(super) async fn verify(state: &AppState) {
     assert_eq!(shared["items"][0]["assignee_id"], 8);
     assert_eq!(check(7, ids()).await.unwrap()["completed"], 4);
     invitations::remove_collaborator(
-        state,
+        &state.mysql,
+        &state.redis,
         TransactionFlexibleUser::Session("Owner".into()),
         &child.id,
         8,
@@ -124,7 +161,9 @@ async fn verify_reminders(state: &AppState, issue: &Issue, old_version: i64) {
     let key = crate::wework_auth_tokens::uuid4_hex().unwrap();
     let send = |person, version, replayable: bool| {
         comment(
-            state,
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
             user(7),
             &issue.id,
             CommentInput {
@@ -152,7 +191,10 @@ async fn verify_reminders(state: &AppState, issue: &Issue, old_version: i64) {
     }
     assert_eq!(messages().await, before);
     send(11, None, false).await.unwrap();
-    let observed = get_issue(state, user(7), &issue.id).await.unwrap().version;
+    let observed = get_issue(&state.mysql, user(7), &issue.id)
+        .await
+        .unwrap()
+        .version;
     let remind = || send(8, Some(observed), true);
     let receipt = remind().await.unwrap();
     let published = messages().await;
@@ -163,12 +205,22 @@ async fn verify_reminders(state: &AppState, issue: &Issue, old_version: i64) {
         patch.assignee_id = Some(8);
         patch.archived = archived;
         patch.status = status.into();
-        update_issue(state, user(7), &issue.id, patch)
-            .await
-            .unwrap()
-            .version
+        update_issue(
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
+            user(7),
+            &issue.id,
+            patch,
+        )
+        .await
+        .unwrap()
+        .version
     };
-    let mut version = get_issue(state, user(7), &issue.id).await.unwrap().version;
+    let mut version = get_issue(&state.mysql, user(7), &issue.id)
+        .await
+        .unwrap()
+        .version;
     for (status, archived) in [("pending", true), ("completed", false)] {
         version = change(version, status, archived).await;
         assert_eq!(remind().await.unwrap(), receipt);

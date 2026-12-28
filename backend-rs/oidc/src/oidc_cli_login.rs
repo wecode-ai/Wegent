@@ -34,16 +34,17 @@
 //! same recording run, so a warm process issues no HTTP dependency here.
 
 use brz_http_server::StatusCode;
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisKey2, SetExpiration, SetOptions};
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::Arc;
 
 use base64::Engine as _;
 
 use crate::config::OidcConfig;
 use crate::http_compat::FastApiError;
 use crate::oidc_service::{OidcError, OidcService};
-use crate::state::AppState;
 
 /// `CLI_SESSION_KEY_PREFIX` (`app/api/endpoints/oidc.py`).
 const CLI_SESSION_KEY_PREFIX: &str = "cli_login_session:";
@@ -59,11 +60,13 @@ struct CliLoginInitResponse {
 }
 
 /// POST /api/auth/oidc/cli-login: the source's free function, injecting the
-/// process-lifetime application state. The source declares no authentication
+/// provider dependencies. The source declares no authentication
 /// dependency, so the route is public.
 #[brz_http_server::post("/api/auth/oidc/cli-login", access = public)]
 async fn cli_oidc_login_init(
-    #[inject(state)] state: &AppState,
+    #[inject(oidc_config)] oidc_config: &wegent_backend_config::OidcConfig,
+    #[inject(oidc)] oidc: &Arc<crate::oidc_service::OidcService>,
+    #[inject(redis)] redis: &Option<RedisService>,
     body: Value,
 ) -> Result<CliLoginInitResponse, FastApiError> {
     let session_id = bind_session_id(&body)?;
@@ -75,13 +78,13 @@ async fn cli_oidc_login_init(
         ));
     }
     // `cache_manager.set(...)`; a swallowed failure is the source 500.
-    if !store_pending_session(state.redis.as_ref(), &session_id).await {
+    if !store_pending_session(redis.as_ref(), &session_id).await {
         return Err(FastApiError::detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to create login session",
         ));
     }
-    init_login(&state.oidc_config, &state.oidc, &session_id)
+    init_login(oidc_config, oidc, &session_id)
         .await
         .map(|auth_url| CliLoginInitResponse {
             auth_url,
@@ -249,7 +252,7 @@ fn init_error(message: &str) -> FastApiError {
 /// serialized with `orjson.dumps` (compact UTF-8). The source logs and
 /// swallows every failure into `False`, and an unavailable service degrades
 /// the same way.
-async fn store_pending_session(redis: Option<&brz_redis::RedisService>, session_id: &str) -> bool {
+async fn store_pending_session(redis: Option<&RedisService>, session_id: &str) -> bool {
     let Some(redis) = redis else {
         return false;
     };

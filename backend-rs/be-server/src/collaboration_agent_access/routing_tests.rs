@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::AppState;
 use crate::collaboration_agent_access::tests::{patch, session};
 use brz_http_server::StatusCode;
 use serde_json::json;
@@ -33,7 +34,7 @@ fn only_routing_fields_survive_owner_projection() {
 }
 
 async fn read(state: &AppState, actor: &str) -> Result<Value, StatusCode> {
-    read_routing(state, session(state, actor).await, 3001)
+    read_routing(&state.mysql, session(state, actor).await, 3001)
         .await
         .map(|routing| serde_json::to_value(routing).unwrap())
         .map_err(|error| error.status())
@@ -158,7 +159,7 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
         {"entity_type":"user","entity_id":"8","role":"Developer","model_id":"3303"}
     ]});
     update_access(
-        state,
+        &state.mysql,
         session(state, "qa-owner").await,
         3001,
         serde_json::from_value(changes)?,

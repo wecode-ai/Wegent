@@ -1,4 +1,5 @@
 //! An automatic stand-in reservation follows the current human assignment.
+use brz_mysql::MysqlService;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -108,22 +109,18 @@ fn valid_id(id: &str, max: usize) -> bool {
 }
 
 impl Assignment {
-    async fn owned_device(&self, state: &AppState, user: i32) -> Result<i64, FastApiError> {
+    async fn owned_device(&self, mysql: &MysqlService, user: i32) -> Result<i64, FastApiError> {
         if !valid_id(&self.assignment_id, 64)
             || !valid_id(&self.device_id, 256)
             || !valid_id(&self.task_id, 128)
         {
             return Err(invalid("Invalid assignment identity"));
         }
-        crate::device_identity::resolve_owned_device_alias(
-            &state.mysql,
-            user.into(),
-            &self.device_id,
-        )
-        .await
-        .map_err(internal)?
-        .map(|device| device.id)
-        .ok_or_else(|| FastApiError::forbidden("A recipient-owned device is required"))
+        crate::device_identity::resolve_owned_device_alias(mysql, user.into(), &self.device_id)
+            .await
+            .map_err(internal)?
+            .map(|device| device.id)
+            .ok_or_else(|| FastApiError::forbidden("A recipient-owned device is required"))
     }
 
     fn is_current(&self, row: &Issue, user: i32) -> bool {
@@ -135,7 +132,7 @@ impl Assignment {
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/assistant-binding")]
 #[tracing::instrument(skip_all, name = "collaboration.claim_personal_issue_assignment")]
 pub(super) async fn claim(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     issue_id: &str,
     body: Claim,
@@ -144,10 +141,9 @@ pub(super) async fn claim(
         return Err(invalid("Invalid assistant role"));
     }
     let user = user.id;
-    let device_record_id = body.assignment.owned_device(state, user).await?;
+    let device_record_id = body.assignment.owned_device(mysql, user).await?;
     let id = reservation_id(issue_id, &body.assignment.assignment_id);
-    let result = state
-        .mysql
+    let result = mysql
         .with_transaction(async |tx| {
             let Some(row) = locked(tx, issue_id).await? else {
                 return Ok(None);
@@ -186,7 +182,7 @@ fn same_reservation(existing: &Binding, requested: &Binding) -> bool {
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/assistant-replies")]
 #[tracing::instrument(skip_all, name = "collaboration.publish_personal_issue_reply")]
 pub(super) async fn reply(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     issue_id: &str,
     body: Reply,
@@ -195,7 +191,7 @@ pub(super) async fn reply(
         return Err(invalid("Invalid assistant reply"));
     }
     let user = user.id;
-    let device = body.assignment.owned_device(state, user).await?;
+    let device = body.assignment.owned_device(mysql, user).await?;
     let reservation = reservation_id(issue_id, &body.assignment.assignment_id);
     let id = format!(
         "{:x}",
@@ -209,8 +205,7 @@ pub(super) async fn reply(
             .expect("serializing string identifiers")
         )
     );
-    let written = state
-        .mysql
+    let written = mysql
         .with_transaction(async |tx| {
             let Some(row) = locked(tx, issue_id).await? else {
                 return Ok(false);

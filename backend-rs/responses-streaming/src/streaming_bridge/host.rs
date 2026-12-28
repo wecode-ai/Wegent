@@ -26,9 +26,18 @@ pub trait CallbackDispatch: Send + Sync {
     async fn submit(
         &self,
         target: &CallbackDispatchTarget,
-        request: &mut ExecutionRequest,
+        request: Box<ExecutionRequest>,
         request_id: &str,
     ) -> Result<(), FastApiError>;
+}
+
+/// A rejected device turn only needs its persisted identifiers for settlement.
+pub struct DeviceAdmissionFailure<'a> {
+    pub task_id: i64,
+    pub subtask_id: i64,
+    pub user_id: i64,
+    pub message_id: Option<i64>,
+    pub error: &'a str,
 }
 
 pub struct TerminalUpdate<'a> {
@@ -50,11 +59,7 @@ pub trait BridgeHost: Send + Sync {
     fn callback_session(&self) -> Result<CallbackSession, String>;
 
     /// Returns whether the running dispatcher was available to settle the failure.
-    async fn settle_device_admission_failure(
-        &self,
-        request: &ExecutionRequest,
-        error: &str,
-    ) -> bool;
+    async fn settle_device_admission_failure(&self, failure: DeviceAdmissionFailure<'_>) -> bool;
 
     async fn complete(&self, update: TerminalUpdate<'_>) -> MysqlResult<Option<CommittedResult>>;
 

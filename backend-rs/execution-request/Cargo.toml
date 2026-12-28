@@ -14,6 +14,7 @@ brz-json.workspace = true
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock"] }
+futures-util = { workspace = true, features = ["std"] }
 jsonwebtoken.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -41,7 +42,6 @@ wegent-task-views.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-futures-util = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
 wegent-backend-test-support.workspace = true
 wegent-connector-apps = { workspace = true, features = ["test-support"] }

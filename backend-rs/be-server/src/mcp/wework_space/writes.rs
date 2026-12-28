@@ -51,15 +51,27 @@ fn result(error: FastApiError) -> ToolResult<Value> {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn execute(
-    state: &Arc<AppState>,
+    projects: &wegent_project_coordination::ProjectState,
+    scan: &Arc<QueueScan>,
+    automation: &AutomationGateway,
+    issue_notices: &crate::cloud_projects::issue_creation::delivery::Queue,
     user: UserRow,
     context: &Context,
     name: &str,
     args: &Value,
 ) -> ToolResult<Value> {
     if name == batch::COMMENT_NAME {
-        return Box::pin(batch::execute(state, &user, context, name, args.clone())).await;
+        return Box::pin(batch::execute(
+            scan,
+            &projects.user_reader,
+            &user,
+            context,
+            name,
+            args.clone(),
+        ))
+        .await;
     }
     if context.executor && name != "add_board_item_comment" {
         return Ok(member_error(
@@ -72,7 +84,7 @@ pub(super) async fn execute(
         && matches!(name, "create_board_item" | "update_board_item")
     {
         crate::issue_assignment::hierarchy::require_scope(
-            &mut &state.mysql,
+            &mut &projects.mysql,
             project,
             args["item"]["parent_id"].as_str(),
         )
@@ -86,9 +98,11 @@ pub(super) async fn execute(
                 args["item"].as_object().ok_or("item is required")?,
             )?;
             let ctx = brz_http_server::Context::current();
-            let http = state.attachment_http.with_context(&ctx);
+            let http = projects.attachment_http.with_context(&ctx);
             match Box::pin(create_board_item(
-                state,
+                automation,
+                &projects.user_reader,
+                issue_notices,
                 &http,
                 project,
                 Creator::User(Arc::new(user)),
@@ -101,24 +115,44 @@ pub(super) async fn execute(
             }
         }
         "reorder_board_items" => {
-            Box::pin(reorder::execute(state, &user, project, &args["reorder"])).await
+            Box::pin(reorder::execute(
+                &projects.mysql,
+                &scan.queue.auth,
+                &projects.user_reader,
+                &projects.attachment_http,
+                &user,
+                project,
+                &args["reorder"],
+            ))
+            .await
         }
         "add_board_item_comment" => {
             let item = target(context, args)?;
-            access(state, project, user.id).await?;
+            access(&projects.mysql, project, user.id).await?;
             let mut body = json!({"body":args["body"]});
             if !args["mentions"].is_null() {
                 body["mentions"] = args["mentions"].clone();
             }
             Box::pin(crate::project_activity_comments::board_comment(
-                state, &user, project, item, body,
+                &projects.mysql,
+                projects.redis.as_ref(),
+                scan.queue.socketio_redis.as_ref(),
+                &scan.queue.auth,
+                &projects.attachment_http,
+                &user,
+                project,
+                item,
+                body,
             ))
             .await
             .or_else(result)
         }
         "assign_board_item" | "update_board_item" => {
             let item = target(context, args)?;
-            let current = Box::pin(reads::get_item(state, &user, context, project, item)).await?;
+            let current = Box::pin(reads::get_item(
+                projects, scan, &user, context, project, item,
+            ))
+            .await?;
             let assignment = name == "assign_board_item";
             let body = if assignment {
                 json!({"version":current["version"],"assignee_type":args["assignee_type"],"assignee_id":args["assignee_id"],"notify_assignee":args.get("notify_assignee").unwrap_or(&Value::Bool(true))})
@@ -129,7 +163,9 @@ pub(super) async fn execute(
                 args["item"].clone()
             };
             Box::pin(crate::issue_assignment::write_board_item(
-                state,
+                scan,
+                automation,
+                &projects.user_reader,
                 user,
                 project,
                 item,

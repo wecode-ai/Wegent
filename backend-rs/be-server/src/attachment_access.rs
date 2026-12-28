@@ -4,6 +4,7 @@
 
 //! Inject knowledge and task-share access into the attachment routes.
 
+use brz_mysql::MysqlService;
 use std::sync::Arc;
 
 use brz_mysql::MysqlResult;
@@ -15,7 +16,7 @@ use wegent_http_compat::FastApiError;
 
 use crate::state::AppState;
 
-pub(crate) fn build_state(app: &Arc<AppState>) -> anyhow::Result<AttachmentState> {
+pub(crate) fn build_state(app: &AppState) -> anyhow::Result<AttachmentState> {
     Ok(AttachmentState {
         mysql: app.mysql.clone(),
         task_store: Arc::clone(&app.task_store),
@@ -39,15 +40,18 @@ pub(crate) fn build_state(app: &Arc<AppState>) -> anyhow::Result<AttachmentState
     })
 }
 
-pub(crate) fn upload_services(app: &AppState) -> UploadServices<'_> {
+pub(crate) fn upload_services<'a>(
+    mysql: &'a MysqlService,
+    attachment_upload: &'a Arc<dyn crate::attachments::upload::AttachmentUploadBackend>,
+) -> UploadServices<'a> {
     UploadServices {
-        mysql: &app.mysql,
-        attachment_upload: &app.attachment_upload,
+        mysql,
+        attachment_upload,
     }
 }
 
 struct KnowledgeAccess {
-    mysql: brz_mysql::MysqlService,
+    mysql: MysqlService,
     redis: Option<brz_redis::RedisService>,
     resolvers: crate::permissions::EntityResolvers,
 }
@@ -71,7 +75,7 @@ impl KnowledgeAttachmentAccess for KnowledgeAccess {
 }
 
 struct ShareAccess {
-    mysql: brz_mysql::MysqlService,
+    mysql: MysqlService,
     task_store: Arc<dyn wegent_task_store::task_store::TaskStore>,
 }
 

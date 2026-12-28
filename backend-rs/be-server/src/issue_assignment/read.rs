@@ -3,7 +3,11 @@
 
 //! Atomic Issue read cursors and notification acknowledgement.
 use super::*;
+use crate::config::AuthConfig;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
+use std::sync::Arc;
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal,
     transaction_outcome::{Completion, run},
@@ -28,16 +32,31 @@ struct Cursor {
 
 #[brz_http_server::post("/api/v1/loop-items/:item_id/read")]
 async fn mark_read(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     item_id: &str,
     #[auth] principal: TransactionSessionUser,
     body: Option<Value>,
 ) -> Result<ReadResponse, FastApiError> {
-    mark_read_body(state, item_id, principal, body).await
+    mark_read_body(
+        mysql,
+        auth_config,
+        user_reader,
+        attachment_http,
+        item_id,
+        principal,
+        body,
+    )
+    .await
 }
 
 async fn mark_read_body(
-    state: &Arc<AppState>,
+    mut mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    user_reader: &Arc<dyn UserByIdReader>,
+    attachment_http: &brz_http::Client,
     item_id: &str,
     principal: TransactionSessionUser,
     body: Option<Value>,
@@ -48,7 +67,7 @@ async fn mark_read_body(
     )
     .map_err(|error| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     let (actor, external, count) = run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let actor = session_user_in_transaction(tx, &principal.user_name)
                 .await
@@ -93,11 +112,11 @@ async fn mark_read_body(
     .await?;
     if let Some(project) = external {
         let ctx = brz_http_server::Context::current();
-        let http = state.attachment_http.with_context(&ctx);
+        let http = attachment_http.with_context(&ctx);
         let reads = wegent_project_coordination::ExternalIssueReads {
-            mysql: &state.mysql,
+            mysql,
             attachment_http: &http,
-            jwt_key: &state.auth.jwt_key,
+            jwt_key: &auth_config.jwt_key,
         };
         let item = wegent_project_coordination::loop_tasks::external_item(
             &reads, &project, item_id, &actor, true,
@@ -109,12 +128,12 @@ async fn mark_read_body(
         });
     }
     let user = actor.id;
-    let item = repository::refresh_on(&mut &state.mysql, item_id)
+    let item = repository::refresh_on(&mut mysql, item_id)
         .await
         .map_err(assignment_write_error)?;
-    let access = require_item_access(&state.mysql, &item, user).await?;
+    let access = require_item_access(mysql, &item, user).await?;
     Ok(ReadResponse {
-        item: project_response(state, &item, &actor, &access).await?,
+        item: project_response(mysql, user_reader, &item, &actor, &access).await?,
         notifications_marked_read: count,
     })
 }

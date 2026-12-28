@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::state::AppState;
+use crate::background_jobs::robot::QueueContext;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::Value;
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 use wegent_project_notifications::LocalEmit;
 
 pub(crate) use wegent_project_notifications::{
@@ -20,12 +24,30 @@ impl LocalEmit for GatewayEmit {
     }
 }
 
-pub(crate) async fn deliver(state: &AppState, pending: Pending) {
+pub(crate) fn spawn_delivery(queue: &Arc<QueueContext>, pending: Pending) {
+    let queue = queue.clone();
+    tokio::spawn(async move {
+        deliver(
+            &queue.mysql,
+            queue.redis.as_ref(),
+            queue.recipient.as_deref(),
+            pending,
+        )
+        .await;
+    });
+}
+
+pub(crate) async fn deliver(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    pending: Pending,
+) {
     wegent_project_notifications::deliver_with_issue_im_recipient(
-        &state.mysql,
-        state.redis.as_ref(),
+        mysql,
+        redis,
         &GatewayEmit,
-        state.issue_im_recipient.as_deref(),
+        issue_im_recipient,
         pending,
     )
     .await;

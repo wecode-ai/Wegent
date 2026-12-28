@@ -689,7 +689,7 @@ async fn verify_parent_update(mysql: &MysqlService) {
         .await
         .unwrap();
     let board = crate::issue_assignment::board::Board {
-        state: &state,
+        lookup: state.resource_lookup(),
         actor: &actor,
         project: 1001,
     };
@@ -697,7 +697,14 @@ async fn verify_parent_update(mysql: &MysqlService) {
         .with_transaction(async |tx| {
             let schema = crate::issue_write_schema::LoopNodeSchema::load(tx).await?;
             let unlinked = board
-                .update(tx, "child", 1, &json!({"parent_id":null}), Some(&schema))
+                .update(
+                    tx,
+                    &state.user_reader,
+                    "child",
+                    1,
+                    &json!({"parent_id":null}),
+                    Some(&schema),
+                )
                 .await
                 .unwrap();
             assert_eq!(unlinked.parent_id, None);
@@ -705,6 +712,7 @@ async fn verify_parent_update(mysql: &MysqlService) {
             let linked = board
                 .update(
                     tx,
+                    &state.user_reader,
                     "child",
                     2,
                     &json!({"status":"pending","parent_id":"other"}),
@@ -718,6 +726,7 @@ async fn verify_parent_update(mysql: &MysqlService) {
             let updated = board
                 .update(
                     tx,
+                    &state.user_reader,
                     "child",
                     linked.version,
                     &json!({"status":"in_progress","tags":["ready"]}),

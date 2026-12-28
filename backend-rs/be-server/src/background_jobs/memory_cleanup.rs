@@ -1,5 +1,6 @@
 //! Post-commit task memory cleanup across large deletion bursts.
 
+use crate::background_jobs::BackgroundJobsClient;
 use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use wegent_execution_request::memory_context::{
 };
 
 use super::{BackgroundJobRegistry, Completion, SubmitResult};
-use crate::{AppState, responses::dispatch::DispatchJob};
+use crate::responses::dispatch::DispatchJob;
 
 const JOB: &str = "memory.cleanup_deleted_task";
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -33,19 +34,17 @@ impl Cleanup {
 
 pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<AppState>,
+    http: brz_http::Client,
     enabled: bool,
 ) -> anyhow::Result<()> {
     if !enabled {
         return Ok(());
     }
     registry.register_outcome(JOB, move |_, payload| {
-        let state = Arc::clone(&state);
+        let http = http.clone();
         async move {
             let mut cleanup: Cleanup = serde_json::from_value(payload)?;
-            if !memory_context::enabled()
-                || !run_slice(&state.attachment_http, &mut cleanup).await?
-            {
+            if !memory_context::enabled() || !run_slice(&http, &mut cleanup).await? {
                 return Ok(Completion::Success(serde_json::Value::Null));
             }
             // Keep newly discovered work durable and give other tasks a turn.
@@ -61,12 +60,17 @@ pub(super) fn register(
     registry.dedicated_worker(JOB, 4)
 }
 
-pub(crate) async fn enqueue(state: &AppState, owner: i64, task_id: i64) {
+pub(crate) async fn enqueue(
+    background_jobs: &BackgroundJobsClient,
+    responses_dispatch: &Arc<crate::responses::dispatch::ResponsesDispatch>,
+    owner: i64,
+    task_id: i64,
+) {
     if !memory_context::enabled() {
         return;
     }
-    if state.background_jobs.is_enabled(JOB) {
-        let submission = state.background_jobs.submit(
+    if background_jobs.is_enabled(JOB) {
+        let submission = background_jobs.submit(
             JOB,
             Cleanup::new(owner, task_id),
             None,
@@ -83,9 +87,7 @@ pub(crate) async fn enqueue(state: &AppState, owner: i64, task_id: i64) {
         tracing::warn!(task_id, "could not schedule durable memory cleanup");
     }
     // Retain the in-process path when the scheduler is disabled or temporarily unavailable.
-    state
-        .responses_dispatch
-        .submit(DispatchJob::MemoryCleanup { owner, task_id });
+    responses_dispatch.submit(DispatchJob::MemoryCleanup { owner, task_id });
 }
 
 /// Returns true when a time slice ended after making forward progress.
@@ -122,7 +124,7 @@ mod tests {
         let state = crate::app_test_support::app(mysql);
         for enabled in [false, true] {
             let mut registry = BackgroundJobRegistry::default();
-            register(&mut registry, state.clone(), enabled)?;
+            register(&mut registry, state.attachment_http.clone(), enabled)?;
             assert_eq!(registry.registered_names().any(|name| name == JOB), enabled);
         }
         Ok(())

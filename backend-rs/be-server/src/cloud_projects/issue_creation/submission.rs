@@ -12,6 +12,13 @@ use wegent_identity::auth::OptionalSessionUser;
 use wegent_project_coordination::project_store::{self as store, LIVE};
 use wegent_storage::s3_signing::hex_sha256;
 
+struct Feedback<'a> {
+    automation: &'a AutomationGateway,
+    notices: &'a delivery::Queue,
+    events: &'a delivery::Queue<String>,
+    public_feedback_channel: bool,
+}
+
 mod access;
 mod creation;
 mod receipt;
@@ -158,7 +165,7 @@ fn response(status: StatusCode, body: Value) -> Result<Response, FastApiError> {
 }
 
 async fn check_limit(
-    state: &AppState,
+    redis: Option<&RedisService>,
     preview: bool,
     forwarded: Option<&str>,
 ) -> Result<(), FastApiError> {
@@ -178,7 +185,7 @@ async fn check_limit(
         )
     };
     let key = format!("{action}:{}", rate_limit::client_ip(forwarded));
-    if rate_limit::hit(state.redis.as_ref(), limit, &key, "/api/v1/feedback").await {
+    if rate_limit::hit(redis, limit, &key, "/api/v1/feedback").await {
         return Ok(());
     }
     Err(FastApiError::detail(
@@ -190,7 +197,10 @@ async fn check_limit(
 #[brz_http_server::post("/api/v1/feedback", access = optional)]
 #[allow(clippy::too_many_arguments)]
 async fn submit_feedback(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(automation)] automation: &AutomationGateway,
+    #[inject(issue_notices)] notices: &delivery::Queue,
+    #[inject(issue_events)] events: &delivery::Queue<String>,
+    #[inject(public_feedback_channel)] public_feedback_channel: &bool,
     #[inject(attachment_http)] http: RequestHttp<'_>,
     #[auth] user: Option<OptionalSessionUser>,
     #[header("authorization")] authorization: Option<&str>,
@@ -199,7 +209,7 @@ async fn submit_feedback(
     query: Query<Options>,
     body: Body<'_>,
 ) -> Result<Response, FastApiError> {
-    if user.is_none() && (authorization.is_some() || !state.public_feedback_channel) {
+    if user.is_none() && (authorization.is_some() || !*public_feedback_channel) {
         return Err(FastApiError::unauthorized("Invalid feedback credentials"));
     }
     let preview = match query
@@ -213,7 +223,7 @@ async fn submit_feedback(
         "0" | "false" | "no" | "off" | "f" | "n" => false,
         _ => return Err(invalid("Invalid preview flag")),
     };
-    check_limit(state, preview, forwarded).await?;
+    check_limit(automation.queue.redis.as_ref(), preview, forwarded).await?;
     let (form, bundle) = parse(&body, mime).await?;
     form.validate(preview, bundle.is_some())?;
     let id = crate::config::env_or_dotenv("WEWORK_FEEDBACK_PROJECT_ID").unwrap_or_default();
@@ -228,7 +238,12 @@ async fn submit_feedback(
         .ok_or_else(unavailable)?;
     let reporter = user.map(|u| Arc::new(u.0));
     let result = creation::process(
-        state,
+        &Feedback {
+            automation,
+            notices,
+            events,
+            public_feedback_channel: *public_feedback_channel,
+        },
         &http,
         project,
         reporter,
@@ -247,13 +262,23 @@ async fn submit_feedback(
     )
 }
 
-async fn deliver(state: &Arc<AppState>, created: Option<Created>, event: Option<String>) {
+async fn deliver(state: &Feedback<'_>, created: Option<Created>, event: Option<String>) {
     match created {
-        Some(Created::Local(mut saved)) => created_notices(state, &mut saved),
-        Some(Created::External(_, notices, _)) => notices.deliver(state).await,
+        Some(Created::Local(mut saved)) => created_notices(
+            &state.automation.queue.mysql,
+            state.automation.queue.redis.as_ref(),
+            state.automation.queue.socketio_redis.as_ref(),
+            state.notices,
+            &mut saved,
+        ),
+        Some(Created::External(_, notices, _)) => {
+            notices
+                .deliver(&state.automation.queue, state.notices)
+                .await
+        }
         None => {}
     }
     if let Some(id) = event {
-        delivery::submit_event(state, id);
+        delivery::submit_event(state.events, id);
     }
 }

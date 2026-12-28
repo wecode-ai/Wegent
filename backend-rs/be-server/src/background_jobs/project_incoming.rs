@@ -5,7 +5,8 @@
 //! Never inspect provider APIs here. Missing notifications are recoverable
 //! from the committed incoming events by the same scheduler.
 
-use super::{AppState, AutomationGateway, scheduler};
+use super::{AutomationGateway, scheduler};
+use crate::background_jobs::BackgroundJobsClient;
 use crate::cloud_projects::issue_creation::delivery::submit_event;
 use brz_redis::RedisService;
 use std::{
@@ -24,34 +25,40 @@ pub(crate) struct NativeEvents {
     pub(super) generated_prefix: std::sync::OnceLock<bool>,
 }
 
-pub(crate) fn start(state: &Arc<AppState>) {
-    let jobs = &state.background_jobs;
+pub(crate) fn start(
+    jobs: &BackgroundJobsClient,
+    redis: Option<&RedisService>,
+    shutdown: &Arc<crate::shutdown_state::ShutdownState>,
+    events: &Arc<NativeEvents>,
+) {
     if !jobs.configuration().worker_enabled
         || !(jobs.is_enabled(RECOVER) || jobs.is_enabled(super::ALL_INCOMING))
     {
         return;
     }
-    let Some(redis) = state.redis.clone() else {
+    let Some(redis) = redis.cloned() else {
         return;
     };
-    let shutdown = state.shutdown.clone();
-    let state = Arc::downgrade(state);
+    let shutdown = shutdown.clone();
+    let events = Arc::downgrade(events);
     tokio::spawn(async move {
         tokio::select! {
             _ = shutdown.wait() => (),
-            _ = listen(state, redis) => (),
+            _ = listen(events, redis) => (),
         }
     });
 }
 
-async fn listen(state: Weak<AppState>, redis: RedisService) {
+async fn listen(events: Weak<NativeEvents>, redis: RedisService) {
     let mut delay = Duration::from_millis(250);
-    while state.strong_count() > 0 {
+    while events.strong_count() > 0 {
         if let Ok(mut subscription) = redis.subscribe(CHANNEL).await {
             delay = Duration::from_millis(250);
             while let Ok(Some(message)) = subscription.next_message().await {
-                let Some(state) = state.upgrade() else { return };
-                deliver(&state, &message.payload);
+                let Some(events) = events.upgrade() else {
+                    return;
+                };
+                deliver(&events.sender, &message.payload);
             }
             let _ = subscription.close().await;
         }
@@ -61,7 +68,10 @@ async fn listen(state: Weak<AppState>, redis: RedisService) {
     }
 }
 
-fn deliver(state: &AppState, payload: &[u8]) {
+fn deliver(
+    issue_events: &crate::cloud_projects::issue_creation::delivery::Queue<String>,
+    payload: &[u8],
+) {
     if payload.len() > 8192 {
         return;
     }
@@ -73,22 +83,23 @@ fn deliver(state: &AppState, payload: &[u8]) {
     }
     for id in ids {
         if !id.is_empty() && id.len() <= 64 {
-            submit_event(state, id.to_owned());
+            submit_event(issue_events, id.to_owned());
         }
     }
 }
 
-pub(crate) async fn process(state: &AppState, id: &str) {
-    let gateway = AutomationGateway::new(state);
+pub(crate) async fn process(gateway: &AutomationGateway, id: &str) {
     if let Err(error) = scheduler::process_native(&gateway.scheduler(), id).await {
         tracing::warn!(%error,"Project event wake-up deferred to durable recovery");
     }
 }
 
-pub(super) async fn recover(state: &AppState) -> anyhow::Result<usize> {
-    let gateway = AutomationGateway::new(state);
+pub(super) async fn recover(
+    gateway: &AutomationGateway,
+    shutdown: &crate::shutdown_state::ShutdownState,
+) -> anyhow::Result<usize> {
     let scheduler = gateway.scheduler();
-    let events = &state.issue_automation_events;
+    let events = &gateway.events;
     let Some(sender) = events.sender.get() else {
         return Ok(0);
     };
@@ -107,7 +118,7 @@ pub(super) async fn recover(state: &AppState) -> anyhow::Result<usize> {
             // A full channel defers this page, never the next periodic tick.
             // The live Redis reader remains nonblocking.
             tokio::select! {
-                _ = state.shutdown.wait() => return Ok(submitted),
+                _ = shutdown.wait() => return Ok(submitted),
                 result = sender.send(id) => {
                     if result.is_err() {
                         return Ok(submitted);

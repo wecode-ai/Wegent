@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::AppState;
 use crate::device_identity::device_identity_ids;
 use brz_mysql::{MysqlRow, MysqlService};
 
@@ -32,7 +33,15 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         dispatch_protocol_version: 2,
     };
     assert_eq!(
-        pull_execution(&app, &command).await.unwrap(),
+        pull_execution(
+            app.resource_lookup(),
+            &app.auth,
+            app.erp.as_ref(),
+            app.issue_im_recipient.as_deref(),
+            &command
+        )
+        .await
+        .unwrap(),
         json!({"success": true, "task": null, "workspace_cleanup_intents": []}),
     );
     verify_pull_leaves_pending_assignments_for_admission(&app, &command).await;
@@ -79,9 +88,12 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     )
     .await
     .unwrap();
-    let indexed = claim::indexed_rows(&app, &window).await.unwrap();
+    let indexed = claim::indexed_rows(&app.mysql, &window).await.unwrap();
     assert_eq!(
-        indexed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        indexed
+            .iter()
+            .map(|row| row.execution.id)
+            .collect::<Vec<_>>(),
         vec![4, 5]
     );
     window.discard(app.redis.as_ref(), &[4]).await;
@@ -137,7 +149,9 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .unwrap();
     assert_eq!(queued.len(), 6);
     let legacy = claim::select_claimable(
-        &app,
+        app.resource_lookup(),
+        &app.auth,
+        app.issue_im_recipient.as_deref(),
         7,
         "runner",
         Some(&runner),
@@ -147,13 +161,13 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     .await
     .unwrap()
     .unwrap();
-    let candidate = indexed.into_iter().next().unwrap();
+    let candidate = indexed.into_iter().next().unwrap().execution;
     assert_eq!(candidate.id, legacy.id);
     // The first Developer's scope is occupied. The next candidate is a
     // Viewer in the same project and still needs its own authorization.
     assert_eq!(candidate.id, 4);
     verify_offline_pool_failover(&app, &runner, &candidate).await;
-    let prepared = claim::prepare_candidate(&app, &candidate, &runner, "runner")
+    let prepared = claim::prepare_candidate(app.resource_lookup(), &candidate, &runner, "runner")
         .await
         .unwrap()
         .unwrap();
@@ -163,9 +177,16 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .await
         .unwrap();
     assert!(
-        !claim::reserve(&app, &command, &candidate, &prepared, "runner")
-            .await
-            .unwrap()
+        !claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
     );
     mysql
         .execute("UPDATE users SET is_active=true WHERE id=7", ())
@@ -177,9 +198,16 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         (),
     ).await.unwrap();
     assert!(
-        !claim::reserve(&app, &command, &candidate, &prepared, "runner")
-            .await
-            .unwrap()
+        !claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
     );
     mysql.execute(
         "UPDATE resource_members SET role='Developer' WHERE resource_type='Workspace' AND entity_id='7'",
@@ -191,9 +219,16 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         (),
     ).await.unwrap();
     assert!(
-        !claim::reserve(&app, &command, &candidate, &prepared, "runner")
-            .await
-            .unwrap()
+        !claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
     );
     mysql.execute(
         "DELETE FROM resource_members WHERE resource_type='CloudProject' AND resource_id=1001 AND entity_type='user' AND entity_id='7'",
@@ -207,9 +242,16 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .await
         .unwrap();
     assert!(
-        !claim::reserve(&app, &command, &candidate, &prepared, "runner")
-            .await
-            .unwrap()
+        !claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
     );
 
     let saved: MysqlRow = mysql
@@ -236,20 +278,37 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .await
         .unwrap();
     assert!(
-        !claim::reserve(&app, &command, &candidate, &prepared, "runner")
-            .await
-            .unwrap()
+        !claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
     );
     mysql
         .execute("UPDATE kinds SET is_active=true WHERE id=2002", ())
         .await
         .unwrap();
     assert!(
-        claim::reserve(&app, &command, &candidate, &prepared, "runner")
-            .await
-            .unwrap()
+        claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
     );
-    let reserved = unconfirmed_claim(&app, &command).await.unwrap().unwrap();
+    let reserved = unconfirmed_claim(&app.mysql, &command)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(reserved.id, candidate.id);
     assert_eq!(reserved.runtime_task_id, prepared.runtime_task_id);
     let (title,): (String,) = mysql.fetch_one(
@@ -262,7 +321,7 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     verify_group_device_claim(&mysql, &candidate).await;
 }
 
-async fn verify_group_device_claim(mysql: &MysqlService, candidate: &claim::QueueExecutionRow) {
+async fn verify_group_device_claim(mysql: &MysqlService, candidate: &Execution) {
     for sql in [
         "CREATE TABLE namespace (id BIGINT PRIMARY KEY, name VARCHAR(64), level VARCHAR(32), owner_user_id INT, is_active BOOL)",
         "INSERT INTO namespace VALUES (9001,'design','group',7,true)",
@@ -277,7 +336,7 @@ async fn verify_group_device_claim(mysql: &MysqlService, candidate: &claim::Queu
     ] {
         mysql.execute(sql, ()).await.unwrap();
     }
-    let mut execution = candidate.execution();
+    let mut execution = candidate.clone();
     execution.execution_payload = json!({"runner_routing":{
         "execution_policy":{"mode":"fixed","environment_id":"9003"},
         "project_device_offer":"9006","model":{"source":"cloud"}
@@ -317,10 +376,7 @@ async fn verify_group_device_claim(mysql: &MysqlService, candidate: &claim::Queu
     }
 }
 
-async fn verify_project_device_isolation(
-    mysql: &MysqlService,
-    candidate: &claim::QueueExecutionRow,
-) {
+async fn verify_project_device_isolation(mysql: &MysqlService, candidate: &Execution) {
     // Same workspace, same Team and same device, but distinct project grants.
     mysql.execute(
         "INSERT INTO loop_items (id,resource_type,cloud_project_id,status,created_by_user_id,metadata)
@@ -334,7 +390,7 @@ async fn verify_project_device_isolation(
         (),
     ).await.unwrap();
     let runner = async |grant: &str| {
-        let mut execution = candidate.execution();
+        let mut execution = candidate.clone();
         execution.cloud_project_id = "1002".into();
         execution.agent_id = "9007".into();
         execution.execution_payload = json!({"runner_routing":{
@@ -388,20 +444,20 @@ async fn verify_due_redispatch(
         .await
         .unwrap();
     assert_eq!(
-        claim::indexed_rows(app, &new_window)
+        claim::indexed_rows(&app.mysql, &new_window)
             .await
             .unwrap()
             .iter()
-            .map(|row| row.id)
+            .map(|row| row.execution.id)
             .collect::<Vec<_>>(),
         [5]
     );
     assert_eq!(
-        claim::indexed_rows(app, original_window)
+        claim::indexed_rows(&app.mysql, original_window)
             .await
             .unwrap()
             .iter()
-            .map(|row| row.id)
+            .map(|row| row.execution.id)
             .collect::<Vec<_>>(),
         [4]
     );
@@ -422,10 +478,10 @@ async fn verify_due_redispatch(
 async fn verify_offline_pool_failover(
     app: &AppState,
     runner: &crate::device_identity::DeviceKindRow,
-    candidate: &claim::QueueExecutionRow,
+    candidate: &Execution,
 ) {
     use crate::background_jobs::project::runner_failover;
-    let mut execution = candidate.execution();
+    let mut execution = candidate.clone();
     execution.execution_device_id.clear();
     execution.execution_payload = json!({
         "runtime_selection": {"runner_routing": {"execution_policy":{"mode":"project_pool"}}},
@@ -433,7 +489,7 @@ async fn verify_offline_pool_failover(
     .to_string();
     let bound = runner.id.to_string();
     assert!(
-        runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+        runner_failover::permits_on(app.redis.as_ref(), &mut &app.mysql, &execution, &bound)
             .await
             .unwrap()
     );
@@ -446,7 +502,7 @@ async fn verify_offline_pool_failover(
         .await
         .unwrap();
     assert!(
-        !runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+        !runner_failover::permits_on(app.redis.as_ref(), &mut &app.mysql, &execution, &bound)
             .await
             .unwrap()
     );
@@ -460,7 +516,7 @@ async fn verify_offline_pool_failover(
         .await
         .unwrap();
     assert!(
-        !runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+        !runner_failover::permits_on(app.redis.as_ref(), &mut &app.mysql, &execution, &bound)
             .await
             .unwrap()
     );
@@ -477,7 +533,7 @@ async fn verify_offline_pool_failover(
     })
     .to_string();
     assert!(
-        !runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+        !runner_failover::permits_on(app.redis.as_ref(), &mut &app.mysql, &execution, &bound)
             .await
             .unwrap()
     );
@@ -533,7 +589,15 @@ async fn verify_pull_leaves_pending_assignments_for_admission(
         .await
         .unwrap();
     assert_eq!(
-        pull_execution(app, command).await.unwrap(),
+        pull_execution(
+            app.resource_lookup(),
+            &app.auth,
+            app.erp.as_ref(),
+            app.issue_im_recipient.as_deref(),
+            command
+        )
+        .await
+        .unwrap(),
         json!({"success": true, "task": null, "workspace_cleanup_intents": []}),
     );
     let (status, version): (String, i64) = app
@@ -561,7 +625,7 @@ async fn verify_cleanup_intents(app: &AppState) {
         (),
     ).await.unwrap();
     assert_eq!(
-        pull_due(app, 7, "runner").await.unwrap(),
+        pull_due(&app.mysql, 7, "runner").await.unwrap(),
         vec![
             json!({"intent_id":"cleanup-1", "issue_id":"issue-4", "issue_version":2, "action":"release", "runtime_task_ids":["task-4"]}),
             json!({"intent_id":"cleanup-2", "issue_id":"issue-4", "issue_version":3, "action":"retain", "runtime_task_ids":[]}),

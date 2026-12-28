@@ -7,6 +7,7 @@
 //! The source registers four handlers and dispatches them concurrently with
 //! `asyncio.gather`, so their relative order is not contractual. They run here
 //! with database projections before external notifications inside the request.
+use crate::task_view_state::CompletionHooks;
 use brz_mysql::{Mysql, MysqlRow};
 use brz_redis::Redis;
 
@@ -47,13 +48,14 @@ pub(crate) async fn publish_task_completed<M: Mysql, R: Redis>(
     error: Option<&str>,
     subscription_stream: bool,
 ) {
-    let task_table = match super::resolve_tables(ctx.app, ctx.tables, task_id).await {
-        Ok((task_table, _)) => task_table,
-        Err(error) => {
-            tracing::warn!(%error, task_id, "task completion table read failed");
-            return;
-        }
-    };
+    let task_table =
+        match super::resolve_tables(ctx.storage().task_store, ctx.tables, task_id).await {
+            Ok((task_table, _)) => task_table,
+            Err(error) => {
+                tracing::warn!(%error, task_id, "task completion table read failed");
+                return;
+            }
+        };
     let Some(user_id) = resolve_owner_user_id(ctx.mysql, &task_table, task_id).await else {
         tracing::warn!(task_id, "no task owner; TaskCompletedEvent not published");
         return;
@@ -144,7 +146,7 @@ impl TaskCompletedEvent<'_> {
     }
 }
 
-impl wegent_task_mutations::CancelledTaskPublisher for crate::AppState {
+impl wegent_task_mutations::CancelledTaskPublisher for CompletionHooks {
     fn send_device_cancel(
         &self,
         task: i64,
@@ -153,13 +155,20 @@ impl wegent_task_mutations::CancelledTaskPublisher for crate::AppState {
         device: String,
     ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(async move {
-            let Ok(Some(route)) =
-                crate::device_identity::resolve_runtime_route_identity(&self.mysql, user, &device)
-                    .await
+            let Ok(Some(route)) = crate::device_identity::resolve_runtime_route_identity(
+                &self.mutations.views.mysql,
+                user,
+                &device,
+            )
+            .await
             else {
                 return false;
             };
-            let Some(redis) = self.socketio_redis.as_ref().or(self.redis.as_ref()) else {
+            let Some(redis) = self
+                .socketio_redis
+                .as_ref()
+                .or(self.mutations.views.redis.as_ref())
+            else {
                 return false;
             };
             let message = crate::socketio_emit::device_execution_message(
@@ -182,7 +191,7 @@ impl wegent_task_mutations::CancelledTaskPublisher for crate::AppState {
                 event::{EventType, ExecutionEvent},
                 session,
             };
-            if let Some(redis) = self.redis.as_ref() {
+            if let Some(redis) = self.mutations.views.redis.as_ref() {
                 let mut event = ExecutionEvent::new(EventType::Cancelled, task, subtask);
                 event.result = Some(result);
                 if let Err(error) = session::publish_callback_event(redis, subtask, &event).await {
@@ -198,18 +207,18 @@ impl wegent_task_mutations::CancelledTaskPublisher for crate::AppState {
         user_id: i64,
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            let Some(redis) = self.redis.as_ref() else {
+            let Some(redis) = self.mutations.views.redis.as_ref() else {
                 tracing::warn!(
                     "task cancellation subscribers require the application Redis service"
                 );
                 return;
             };
             let ctx = Completion {
-                app: Some(self),
-                mysql: &self.mysql,
+                hooks: Some(self),
+                mysql: &self.mutations.views.mysql,
                 redis,
-                tables: crate::internal_callback::tables(self),
-                executor_manager: &self.executor_manager,
+                tables: crate::internal_callback::tables(&self.mutations.views.task_store),
+                executor_manager: &self.mutations.executor_manager,
             };
             let event = TaskCompletedEvent {
                 task_id,
@@ -247,8 +256,7 @@ async fn local_cancellation_visits_registered_handlers_with_the_known_owner() {
             .await
             .unwrap(),
     );
-    app.completion_app.set(Arc::downgrade(&app)).unwrap();
-    let mutations = crate::task_view_state::mutations(&app);
+    let mutations = app.completion_hooks().mutations.clone();
     mutations
         .cancelled_tasks
         .upgrade()
