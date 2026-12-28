@@ -15,7 +15,7 @@ import {
 } from '@/lib/device-capabilities'
 
 import { getProjectDeviceId } from '@/lib/workbench-device'
-import { getSidebarDeviceIndex } from './sidebarProjectGroups'
+import { getSidebarDeviceIndex } from './sidebarDeviceGroups'
 import { standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 
 import type {

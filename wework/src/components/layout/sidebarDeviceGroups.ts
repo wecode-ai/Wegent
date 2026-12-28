@@ -1,6 +1,10 @@
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
+import type { RuntimeDeviceWorkspace } from '@/types/api'
+import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTree'
 import { getRuntimeProjectLocalOwnerIdentity } from '@/lib/runtime-project-identity'
 import { getRuntimeProjectOwner } from '@/lib/runtime-project-state'
 import {
+  LOCAL_WORKBENCH_DEVICE_ALIAS,
   getProjectDeviceId,
   getWorkbenchDeviceAliasIndex,
   isLocalWorkbenchDeviceAlias,
@@ -43,23 +47,60 @@ export function getSidebarDeviceIndex(devices: DeviceInfo[]): DeviceIndex {
   return resolve
 }
 
-export interface SidebarProjectGroup {
+export interface SidebarDeviceGroup<T> {
   deviceId: string
   cachedName?: string
   local: boolean
-  items: SidebarProject[]
-  after: SidebarProject | null
+  items: T[]
+  after: T | null
 }
 
-// Partition the saved sequence without changing it. A local sidebar entry can
-// refer to a project owned by a different device.
 export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceIndex) {
-  const groups = new Map<string, SidebarProjectGroup>()
-  for (const [index, item] of items.entries()) {
-    const work = item.runtimeProjectWork
-    const owner = work
-      ? getRuntimeProjectOwner(work).deviceId
-      : (getProjectDeviceId(item.project) ?? '')
+  return groupByDevice(
+    items,
+    resolve,
+    item => {
+      const work = item.runtimeProjectWork
+      const owner = work
+        ? getRuntimeProjectOwner(work).deviceId
+        : (getProjectDeviceId(item.project) ?? '')
+      return {
+        owner,
+        workspace: work?.deviceWorkspaces[0],
+      }
+    },
+    ({ runtimeProjectWork: work }, owner) =>
+      Boolean(work && getRuntimeProjectLocalOwnerIdentity(work, owner))
+  )
+}
+
+export function groupSidebarTasks(
+  items: RuntimeSidebarDelegationGroup[],
+  resolve: DeviceIndex,
+  hasLocalSessions: boolean
+) {
+  return groupByDevice(
+    items,
+    resolve,
+    ({ parent: { workspace } }) => ({
+      owner: workspace.deviceId,
+      workspace,
+    }),
+    ({ parent: { workspace } }, owner) =>
+      getLocalRuntimeSourceIdentity(workspace)?.deviceId === owner,
+    hasLocalSessions
+  )
+}
+
+function groupByDevice<T>(
+  items: T[],
+  resolve: DeviceIndex,
+  location: (item: T) => { owner: string; workspace?: RuntimeDeviceWorkspace },
+  isLocalSource: (item: T, owner: string) => boolean,
+  hasLocalSessions = false
+) {
+  const groups = new Map<string, SidebarDeviceGroup<T>>()
+  function ensureGroup(owner: string, item?: T) {
     const device = resolve(owner)
     const deviceId = device?.deviceId ?? owner
     let group = groups.get(deviceId)
@@ -72,15 +113,21 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
       }
       groups.set(deviceId, group)
     }
-    // Local IPC can deliver the catalog before device discovery finishes.
-    if (!device && !group.local && work && getRuntimeProjectLocalOwnerIdentity(work, owner)) {
+    if (!device && !group.local && item !== undefined && isLocalSource(item, owner))
       group.local = true
-    }
-    group.cachedName ??= cachedOwnerName(work, deviceId, resolve)
+    return group
+  }
+  let hasLocalGroup = false
+  for (const [index, item] of items.entries()) {
+    const { owner, workspace } = location(item)
+    const group = ensureGroup(owner, item)
+    hasLocalGroup ||= group.local
+    group.cachedName ??= cachedOwnerName(workspace, group.deviceId, resolve)
     group.items.push(item)
-    // Dropping after the last visible item should stop before the next device's project.
+    // Only globally ordered lists use the next item as a drop anchor.
     group.after = items[index + 1] ?? null
   }
+  if (hasLocalSessions && !hasLocalGroup) ensureGroup(LOCAL_WORKBENCH_DEVICE_ALIAS)
   // Discovery can supply a runtime identity later. Keep the same address-based
   // order and row keys as the cached catalog when that happens.
   return [...groups.values()].sort(
@@ -91,11 +138,10 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
 }
 
 function cachedOwnerName(
-  work: RuntimeProjectWork | undefined,
+  workspace: RuntimeDeviceWorkspace | undefined,
   owner: string,
   resolve: DeviceIndex
 ) {
-  const workspace = work?.deviceWorkspaces[0]
   if (!workspace?.deviceName) return
   const name = workspace.deviceName.trim()
   const executor = workspace.deviceId.trim()
@@ -104,8 +150,8 @@ function cachedOwnerName(
   return (resolve(executor)?.deviceId ?? executor) === owner ? name : undefined
 }
 
-export function labelSidebarProjectGroups(
-  groups: SidebarProjectGroup[],
+export function labelSidebarDeviceGroups(
+  groups: SidebarDeviceGroup<unknown>[],
   devices: DeviceInfo[],
   registeredDeviceNames: RegisteredDeviceNames | undefined,
   labelsByKind: { local: string; other: string; unknown: string }

@@ -190,6 +190,7 @@ export function useDesktopSidebarModel({
     priorityShowPinned,
     showOfflineDeviceItems,
     groupProjectsByDevice,
+    groupTasksByDevice,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -198,6 +199,7 @@ export function useDesktopSidebarModel({
     setPriorityShowPinned,
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -893,8 +895,10 @@ export function useDesktopSidebarModel({
     setArchiveSectionMode,
     showOfflineDeviceItems,
     groupProjectsByDevice,
+    groupTasksByDevice,
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     openProjectCreateDialog,
     projectCreateDialogOpen,
 
