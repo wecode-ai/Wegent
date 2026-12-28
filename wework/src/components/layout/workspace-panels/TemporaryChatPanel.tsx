@@ -39,6 +39,7 @@ import { conversationOutcomePresentation } from './conversationOutcomePresentati
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
+import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { resolveConversationActiveModelState } from './conversationModelControls'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
@@ -444,16 +445,22 @@ export function TemporaryChatPanel({
     ? draftOptions
     : withoutPersistentMode(draftOptions)
   const selectDraftModel = useCallback(
-    (model: UnifiedModel | null) =>
+    (model: UnifiedModel | null) => {
+      const nextOptions =
+        model &&
+        draftSelectedModel &&
+        inferModelFamily(model) === inferModelFamily(draftSelectedModel)
+          ? normalizeModelOptions(model, draftSelectedOptions)
+          : getDefaultModelOptions(model)
+      const commandApproval = draftSelectedOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+      if (model && commandApproval !== undefined) {
+        nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
+      }
       setDraftModel({
         model,
-        options:
-          model &&
-          draftSelectedModel &&
-          inferModelFamily(model) === inferModelFamily(draftSelectedModel)
-            ? normalizeModelOptions(model, draftSelectedOptions)
-            : getDefaultModelOptions(model),
-      }),
+        options: nextOptions,
+      })
+    },
     [draftSelectedModel, draftSelectedOptions, setDraftModel]
   )
   const cloudConnection = useOptionalCloudConnection()
@@ -605,8 +612,14 @@ export function TemporaryChatPanel({
             selectedModel: draftSelectedModel,
             selectedModelOptions: draftSelectedOptions,
             setSelectedModel: selectDraftModel,
-            setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) =>
-              setDraftModel({ model, options }),
+            setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) => {
+              const nextOptions = normalizeModelOptions(model, options)
+              const commandApproval = draftSelectedOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+              if (commandApproval !== undefined) {
+                nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
+              }
+              setDraftModel({ model, options: nextOptions })
+            },
             setSelectedModelOption: (optionId: string, value: string) =>
               setDraftModel(current => ({
                 model: current ? current.model : draftSelectedModel,
