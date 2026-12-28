@@ -224,11 +224,14 @@ fn late_command(status: &str) -> CodexNotification {
 /// A turn that runs no command when the stop is requested. Its worker then
 /// observes one with each of `statuses`, and settles the way the real one does:
 /// it clears the turn's active items before it acknowledges the stop.
-fn turn_with_late_command(
+async fn turn_with_late_command(
     label: &str,
     statuses: &'static [&'static str],
 ) -> (RuntimeWorkRpcHandler, PathBuf) {
     let (handler, root) = running_turn(label, "completed");
+    // A turn that emits command events already has an initialized app-server.
+    // Keep fixture startup outside the stop deadline.
+    handler.codex_app_server.ensure_started().await.unwrap();
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
@@ -272,7 +275,7 @@ fn turn_with_late_command(
 
 #[tokio::test]
 async fn a_command_that_starts_while_the_turn_is_stopping_is_cleaned() {
-    let (handler, root) = turn_with_late_command("cancel-terminal-late", &["inProgress"]);
+    let (handler, root) = turn_with_late_command("cancel-terminal-late", &["inProgress"]).await;
     assert!(!handler.active_turn_has_running_command("task-1"));
 
     let response = cancel(&handler).await;
@@ -285,7 +288,8 @@ async fn a_command_that_starts_while_the_turn_is_stopping_is_cleaned() {
 
 #[tokio::test]
 async fn a_command_that_starts_while_its_message_is_stopping_is_cleaned() {
-    let (handler, root) = turn_with_late_command("cancel-terminal-late-message", &["inProgress"]);
+    let (handler, root) =
+        turn_with_late_command("cancel-terminal-late-message", &["inProgress"]).await;
 
     let response = handler
         .cancel_task_with_timeout(
@@ -302,7 +306,7 @@ async fn a_command_that_starts_while_its_message_is_stopping_is_cleaned() {
 #[tokio::test]
 async fn a_command_that_ends_while_the_turn_is_stopping_keeps_other_terminals() {
     let (handler, root) =
-        turn_with_late_command("cancel-terminal-late-ended", &["inProgress", "completed"]);
+        turn_with_late_command("cancel-terminal-late-ended", &["inProgress", "completed"]).await;
 
     let response = cancel(&handler).await;
 
