@@ -168,9 +168,8 @@ vi.mock('react-native-paper', () => ({
   }),
 }))
 vi.mock('./collaboration/controls', () => ({ styles: { page: {} } }))
-vi.mock('./ConversationDeviceStrip', () => ({
-  ConversationDeviceStrip: 'ConversationDeviceStrip',
-  ConversationDeviceTrigger: 'ConversationDeviceTrigger',
+vi.mock('@/services/devicePins', () => ({
+  devicePinStore: async () => ({ pins: new Set<string>(), save: vi.fn() }),
 }))
 vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'NativeMenu' }))
 vi.mock('react-native-keyboard-controller', () => ({
@@ -407,7 +406,7 @@ describe('new conversation controls', () => {
   })
 
   it('moves search into the header and restores the new-chat dock when dismissed', async () => {
-    const { onSearch, pressable } = await render([computer])
+    const { onSearch, onNewConversation, pressable } = await render([computer])
     expect(renderer.root.findAllByProps({ testID: 'conversation-search' })).toHaveLength(0)
     await act(() => pressable('drawer-search-toggle').props.onPress())
     const search = renderer.root.findByType('TextInput' as never)
@@ -417,7 +416,10 @@ describe('new conversation controls', () => {
     expect(onSearch).toHaveBeenLastCalledWith('project')
     await act(() => pressable('drawer-search-toggle').props.onPress())
     expect(onSearch).toHaveBeenLastCalledWith('')
-    expect(pressable('drawer-new-conversation')).toBeDefined()
+    const quickChat = pressable('drawer-new-conversation')
+    expect(quickChat.findByType('Text' as never).children).toEqual(['向 Wework 提问'])
+    await act(() => quickChat.props.onPress())
+    expect(onNewConversation).toHaveBeenCalledExactlyOnceWith()
     expect(Keyboard.dismiss).toHaveBeenCalledOnce()
   })
 
@@ -433,6 +435,46 @@ describe('new conversation controls', () => {
     expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('app-record-12')
     expect(Keyboard.dismiss).not.toHaveBeenCalled()
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
+  })
+
+  it('switches by full name from the sidebar without refreshing and keeps offline devices disabled', async () => {
+    environment.platform = 'android'
+    const name = 'Studio MacBook Pro with a long name'
+    const { pressable, onSelectDevice, onSelectAllDevices, onRefreshDevices, onRefresh } =
+      await render([
+        computer,
+        { ...computer, device_id: 'laptop', name },
+        { ...computer, device_id: 'offline', status: 'offline' },
+      ])
+    const tap = (id: string) => act(() => pressable(id).props.onPress())
+    await tap('drawer-close')
+    expect(pressable('device-pin-laptop')).toBeUndefined()
+    await tap('device-picker-trigger')
+    await act(() => {
+      expect([...environment.backHandlers].at(-1)?.()).toBe(true)
+    })
+    expect(pressable('device-option-laptop')).toBeUndefined()
+    expect(onSelectDevice).not.toHaveBeenCalled()
+    await tap('device-picker-trigger')
+    expect(pressable('device-option-offline')).toBeUndefined()
+    await tap('device-option-all')
+    expect(onSelectAllDevices).toHaveBeenCalledExactlyOnceWith()
+    expect(sidebarOpen()).toBe(false)
+    await tap('drawer-close')
+    expect(pressable('device-option-laptop')).toBeUndefined()
+    await tap('device-picker-trigger')
+    expect(pressable('device-option-laptop').props.accessibilityLabel).toBe(name)
+    await tap('device-option-laptop')
+    expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('laptop')
+    expect(sidebarOpen()).toBe(false)
+    await tap('drawer-actions')
+    await tap('drawer-toggle-offline-devices')
+    await tap('drawer-close')
+    await tap('device-picker-trigger')
+    expect(pressable('device-option-offline').props.disabled).toBe(true)
+    expect(onSelectAllDevices).toHaveBeenCalledOnce()
+    expect(onRefreshDevices).not.toHaveBeenCalled()
+    expect(onRefresh).not.toHaveBeenCalled()
   })
 
   it('keeps active device selection synchronized with the sidebar across scope switches', async () => {
@@ -471,6 +513,8 @@ describe('new conversation controls', () => {
       expect(results.props.keyboardShouldPersistTaps).toBe('handled')
       expect(renderer.root.findAllByType('KeyboardAvoidingView' as never)).toHaveLength(1)
 
+      const reservedBottom = () => StyleSheet.flatten(viewport.props.style).paddingBottom
+      expect(reservedBottom()).toBe(8)
       await act(() => pressable('drawer-search-toggle').props.onPress())
       const dockBottom = () =>
         StyleSheet.flatten(
@@ -484,6 +528,13 @@ describe('new conversation controls', () => {
       environment.keyboardVisible = false
       await rerender()
       expect(dockBottom()).toBe(environment.safeAreaBottom)
+      expect(reservedBottom()).toBe(environment.safeAreaBottom)
+      const tabInset = platform === 'ios' ? 91 : 0
+      await rerender({ bottomDockOffset: tabInset })
+      expect(dockBottom()).toBe(tabInset)
+      expect(reservedBottom()).toBe(tabInset)
+      await act(() => pressable('drawer-search-toggle').props.onPress())
+      expect(reservedBottom()).toBe(tabInset)
     }
   )
 
@@ -645,6 +696,44 @@ describe('new conversation controls', () => {
     expect(count()).toBe(10004)
     expect(pressable('conversation-1')).toBeDefined()
     expect(readTitle.mock.calls.length).toBeLessThan(100)
+
+    await rerender({ search: '', conversationActions: actions })
+    expect(pressable('conversation-1')).toBeUndefined()
+    await toggle('project-Repo')
+    const projectKey = JSON.stringify([computer.device_id, workspace.workspacePath])
+    const more = 'project-show-more-' + projectKey
+    const less = 'project-show-less-' + projectKey
+    expect(count()).toBe(11)
+    expect(pressable('conversation-5')).toBeDefined()
+    expect(pressable('conversation-6')).toBeUndefined()
+    expect(pressable(less)).toBeUndefined()
+    readTitle.mockClear()
+    await rerender({ search: '', currentAddress: conversations[9999]!.address })
+    expect(pressable('conversation-9999').props.accessibilityState.selected).toBe(true)
+    expect(count()).toBe(12)
+    await rerender({ search: '', currentAddress: null })
+    expect(pressable('conversation-9999')).toBeUndefined()
+    expect(count()).toBe(11)
+    await toggle(more)
+    expect(count()).toBe(21)
+    expect(pressable('conversation-15')).toBeDefined()
+    expect(pressable('conversation-16')).toBeUndefined()
+    await toggle(more)
+    expect(count()).toBe(31)
+    expect(readTitle.mock.calls.length).toBeLessThan(100)
+
+    await rerender({ search: 'match' })
+    expect(count()).toBe(10004)
+    await rerender({ search: '', conversations: conversations.slice(0, 16) })
+    expect(count()).toBe(21)
+    expect(pressable(more)).toBeUndefined()
+    await toggle(less)
+    expect(count()).toBe(11)
+    expect(pressable('conversation-6')).toBeUndefined()
+    await rerender({ search: '', conversations: conversations.slice(0, 6) })
+    expect(count()).toBe(10)
+    expect(pressable(more)).toBeUndefined()
+    expect(pressable(less)).toBeUndefined()
     await rerender({ search: 'unmatched' })
     expect(count()).toBe(4)
     expect(pressable('conversation-0')).toBeUndefined()
@@ -725,7 +814,7 @@ describe('new conversation controls', () => {
     expect(pressable('conversation-Second')).toBeUndefined()
   })
 
-  it('shows real pinned conversations only after expanding the pinned section', async () => {
+  it('shows pinned conversations after expansion and clears their running status on completion', async () => {
     const pinned: ConversationItem = {
       address: { deviceId: computer.device_id, taskId: 'pinned-task' },
       sourceWorkspacePath: '/chat',
@@ -733,14 +822,17 @@ describe('new conversation controls', () => {
       deviceName: computer.name,
       projectName: null,
       updatedAt: 10,
-      running: false,
+      running: true,
       pinned: true,
     }
-    const { pressable } = await render([computer], [], [pinned])
+    const { pressable, rerender } = await render([computer], [], [pinned])
     expect(renderer.root.findAllByProps({ testID: 'conversation-pinned-task' })).toHaveLength(0)
     await act(() => pressable('section-pinned-toggle').props.onPress())
     expect(pressable('conversation-pinned-task')).toBeDefined()
     expect(renderer.root.findAllByProps({ testID: 'conversation-pinned-task' })).toHaveLength(1)
+    expect(pressable('conversation-pinned-task').props.accessibilityValue.text).toBe('运行中')
+    await rerender({ conversations: [{ ...pinned, running: false }] })
+    expect(pressable('conversation-pinned-task').props.accessibilityValue).toBeUndefined()
   })
 
   it('closes transient home controls before Android handles system back', async () => {

@@ -173,7 +173,7 @@ classify_path() {
       changed[wegent_cli]=true
       changed[platform_e2e]=true
       ;;
-    piece-runtime/*)
+    piece-runtime/* | piece-browser/* | examples/activepieces/*)
       changed[platform_e2e]=true
       ;;
     docs/*/wegent/developer-guide/collaboration-permissions.md)

@@ -556,7 +556,7 @@ fn sha256_digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
-fn tool_result(value: &Value) -> Value {
+pub(crate) fn tool_result(value: &Value) -> Value {
     let content = value.get("content").cloned().unwrap_or(Value::Null);
     let is_error = value
         .get("is_error")

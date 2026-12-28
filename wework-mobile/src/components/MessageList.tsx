@@ -54,6 +54,8 @@ import { ErrorNotice } from './errors/ErrorNotice'
 import { ConversationHistoryPlaceholder } from './ConversationHistoryPlaceholder'
 import { MessageContextMenu } from './MessageContextMenu'
 import { FileChangesSummary } from './FileChangesSummary'
+import { conversationMetaColor, messageEdgeInset } from './conversationLayout'
+import { UserMessageBubble, UserMessageLayoutProvider } from './UserMessageBubble'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import type { RequestUserInputHandlers } from './RequestUserInputCard'
 import { useMessageListDiagnostics } from './useMessageListDiagnostics'
@@ -226,7 +228,7 @@ export function MessageList({
     [activeStreaming]
   )
 
-  return (
+  const list = (
     <ConversationFollowingContext.Provider value={reading.following}>
       <KeyboardAwareLegendList<ChatMessage | ConfigurationListItem>
         alignItemsAtEnd={Boolean(configuration)}
@@ -317,6 +319,7 @@ export function MessageList({
           onRefresh && !configuration ? (
             <RefreshControl
               testID="conversation-messages-refresh"
+              progressViewOffset={topInset}
               refreshing={refreshing}
               onRefresh={() => void onRefresh()}
             />
@@ -368,6 +371,7 @@ export function MessageList({
       <MessageContextMenu {...menu} />
     </ConversationFollowingContext.Provider>
   )
+  return <UserMessageLayoutProvider>{list}</UserMessageLayoutProvider>
 }
 
 function MessageSeparator() {
@@ -386,11 +390,9 @@ const Message = memo(
     onLongPress: (message: ChatMessage, event: GestureResponderEvent, filename?: string) => void
     pendingInputKeys: ReadonlySet<string>
   } & RequestUserInputHandlers) {
-    const theme = useTheme()
     const recordOutputCopy = useContext(OutputCopyContext)
 
     if (message.role === 'user') {
-      const tokens = mobileTokens(theme.dark)
       const hasAttachments = Boolean(message.attachments?.length)
       const hasText =
         message.content.trim().length > 0 &&
@@ -401,27 +403,12 @@ const Message = memo(
           style={[styles.userRow, !showBubble && styles.attachmentsOnly]}
           testID={showBubble ? undefined : `message-${message.id}`}
         >
-          {showBubble ? (
-            <Pressable
-              accessibilityHint={message.runtimeGuidance ? '长按管理引导' : '长按可复制消息'}
-              delayLongPress={350}
+          {showBubble && (
+            <UserMessageBubble
+              message={message}
               onLongPress={event => onLongPress(message, event)}
-              onPress={Keyboard.dismiss}
-              style={({ pressed }) => [
-                styles.userBubble,
-                {
-                  backgroundColor: tokens.userBubbleBg,
-                  borderColor: tokens.userBubbleBorder,
-                },
-                pressed && styles.messagePressed,
-              ]}
-              testID={`message-${message.id}`}
-            >
-              <Text style={styles.userBubbleText} variant="bodyMedium">
-                {message.content}
-              </Text>
-            </Pressable>
-          ) : null}
+            />
+          )}
           {message.attachments?.length ? (
             <MessageAttachments
               fromUser
@@ -799,9 +786,9 @@ function ThinkingIndicator({ preview }: { preview: string }) {
   return (
     <Text
       numberOfLines={1}
-      style={[styles.thinkingIndicator, { color: theme.colors.onSurfaceVariant }]}
+      style={[styles.thinkingIndicator, { color: conversationMetaColor(theme) }]}
       testID="thinking-indicator"
-      variant="bodyMedium"
+      variant="bodySmall"
     >
       {preview ? `思考中 · ${preview}` : '思考中'}
     </Text>
@@ -811,12 +798,15 @@ function ThinkingIndicator({ preview }: { preview: string }) {
 const styles = StyleSheet.create({
   center: { flex: 1 },
   list: { flex: 1 },
-  content: { paddingHorizontal: 18, paddingBottom: 20 },
+  content: {
+    paddingHorizontal: 16,
+    paddingBottom: messageEdgeInset,
+  },
   configurationContent: { paddingBottom: 20 },
-  messageSeparator: { height: 22 },
+  messageSeparator: { height: 12 },
   olderMessagesLoader: { minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   emptyContent: { flexGrow: 1 },
-  userRow: { alignSelf: 'flex-end', maxWidth: '78%', gap: 8 },
+  userRow: { alignSelf: 'flex-end', maxWidth: '84%', gap: 6 },
   attachmentsOnly: { width: '100%' },
   attachments: {
     height: attachmentSize,
@@ -841,18 +831,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  userBubble: {
-    paddingHorizontal: 15,
-    paddingVertical: 10,
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  userBubbleText: {
-    fontSize: 15.5,
-    lineHeight: 22.5,
-    letterSpacing: -0.2,
-    includeFontPadding: false,
-  },
   assistant: { width: '100%' },
   assistantActionRow: {
     flexDirection: 'row',
@@ -871,5 +849,5 @@ const styles = StyleSheet.create({
   },
   assistantCopiedLabel: { fontSize: 12.5, fontWeight: '600' },
   messagePressed: { opacity: 0.82 },
-  thinkingIndicator: { opacity: 0.62, marginBottom: 10 },
+  thinkingIndicator: { marginBottom: 10 },
 })

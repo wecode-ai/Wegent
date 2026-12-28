@@ -16,6 +16,7 @@ import {
   Platform,
   Pressable,
   RefreshControl,
+  StyleSheet,
   TextInput,
   View,
   VirtualizedList,
@@ -28,6 +29,8 @@ import { buildConversationList, workspaceKey } from '@/domain/conversationList'
 import {
   buildProjectRows,
   projectRowAt,
+  resizeProjectPreview,
+  revealSelectedConversation,
   toggleProjectRow,
   type ConversationRow,
   type ProjectRows,
@@ -37,6 +40,7 @@ import {
   DRAWER_DOCK_HEIGHT,
   DRAWER_EDGE_INSET,
   DRAWER_HEADER_HEIGHT,
+  conversationListLayout as layout,
   drawerBottomOffset,
   drawerTopPadding,
 } from '@/domain/drawerLayout'
@@ -199,6 +203,8 @@ function drawerKey(item: DrawerItem) {
       return runtimeTaskKey(item.conversation.address)
     case 'project':
       return 'project:' + item.group.key
+    case 'preview':
+      return 'preview:' + item.group.key
     case 'section':
       return item.section + '-title'
     case 'empty':
@@ -214,6 +220,8 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const focused = navigationFocused && (props.active ?? true)
   const recording = useSyncExternalStore(subscribeDiagnostics, diagnosticsEnabled)
   const keyboardVisible = useKeyboardState(state => state.isVisible)
+  const headerTop = drawerTopPadding(insets.top)
+  const bottomInset = props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible)
   const styles = useMemo(() => conversationListStyles(theme.colors, tokens), [theme.colors, tokens])
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const [actionsVisible, setActionsVisible] = useState(false)
@@ -292,7 +300,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           matches.has(workspaceKey(workspace.deviceId, workspace.workspacePath)))
     )
     return {
-      groups: buildConversationList(conversations, workspaces),
+      groups: buildConversationList(conversations, workspaces, Boolean(query)),
       conversationCount: conversations.length,
     }
   }, [props.conversations, props.workspaces, onlineDeviceIds, selectedDeviceId, query])
@@ -339,7 +347,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   )
   if (rows.groups !== groups || rows.scope !== props.devicePinScope)
     setRows(buildProjectRows(groups, rows, query, props.devicePinScope))
-  const drawerItems = useMemo(() => drawerData(rows, collapsedSections), [rows, collapsedSections])
+  const drawerItems = useMemo(
+    () => drawerData(revealSelectedConversation(rows, props.currentAddress), collapsedSections),
+    [rows, props.currentAddress, collapsedSections]
+  )
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const revealScopeRef = useRef<{ kind: 'project' | 'section'; key: string } | null>(null)
 
@@ -431,7 +442,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       automaticOffset
       behavior="height"
       enabled={focused}
-      style={[styles.panel, { paddingTop: drawerTopPadding(insets.top) }]}
+      style={[styles.panel, { paddingTop: headerTop, paddingBottom: bottomInset }]}
       testID="conversation-list-keyboard"
     >
       <View style={styles.header}>
@@ -517,10 +528,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             <Pressable
               accessibilityViewIsModal
               onPress={event => event.stopPropagation()}
-              style={[
-                styles.actionsPositioner,
-                { top: drawerTopPadding(insets.top) + DRAWER_HEADER_HEIGHT - 4 },
-              ]}
+              style={[styles.actionsPositioner, { top: headerTop + DRAWER_HEADER_HEIGHT - 4 }]}
               testID="drawer-actions-menu"
             >
               <LiquidGlassSurface
@@ -593,9 +601,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
         <VirtualizedList<DrawerItem>
           contentContainerStyle={[
             styles.list,
-            props.bottomDockOffset
-              ? { paddingBottom: props.bottomDockOffset + DRAWER_DOCK_HEIGHT + DRAWER_EDGE_INSET }
-              : null,
+            searchVisible && { paddingBottom: DRAWER_EDGE_INSET },
           ]}
           onLayout={
             recording
@@ -741,6 +747,38 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                 </View>
               )
             }
+            if (item.type === 'preview') {
+              const action = (limit?: number) => {
+                const more = limit !== undefined
+                const label = more ? '显示更多' : '收起'
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`${label}「${item.group.name}」的会话`}
+                    onPress={() =>
+                      setRows(current => resizeProjectPreview(current, item.group.key, limit))
+                    }
+                    style={({ pressed }) => [previewStyles.action, pressed && styles.rowPressed]}
+                    testID={`project-${more ? 'show-more' : 'show-less'}-${item.group.key}`}
+                  >
+                    <Text style={styles.sectionActionLabel} variant="bodySmall">
+                      {label}
+                    </Text>
+                    <Ionicons
+                      color={theme.colors.onSurfaceVariant}
+                      name={more ? 'chevron-down' : 'chevron-up'}
+                      size={14}
+                    />
+                  </Pressable>
+                )
+              }
+              return (
+                <View style={previewStyles.row}>
+                  {item.nextLimit !== undefined && action(item.nextLimit)}
+                  {item.less && action()}
+                </View>
+              )
+            }
             if (item.type === 'conversation') {
               const conversation = item.conversation
               const key = runtimeTaskKey(conversation.address)
@@ -810,24 +848,9 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             }
             locations={[0, 0.45, 1]}
             pointerEvents="none"
-            style={[
-              styles.bottomFade,
-              {
-                height:
-                  (props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible)) +
-                  96,
-              },
-            ]}
+            style={[styles.bottomFade, { height: bottomInset + 2 * DRAWER_DOCK_HEIGHT }]}
           />
-          <View
-            style={[
-              styles.bottomDock,
-              {
-                bottom:
-                  props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible),
-              },
-            ]}
-          >
+          <View style={[styles.bottomDock, { bottom: bottomInset }]}>
             <WorkbenchGlassDock
               label="新聊天"
               disabled={!canCreate}
@@ -852,3 +875,15 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     </KeyboardAvoidingView>
   )
 }
+
+const previewStyles = StyleSheet.create({
+  row: { flexDirection: 'row', marginLeft: 44, gap: layout.iconGap },
+  action: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: layout.gutter,
+    paddingHorizontal: layout.horizontalPadding,
+    minHeight: layout.rowHeight,
+    borderRadius: 10,
+  },
+})

@@ -162,7 +162,6 @@ export function useDesktopSidebarModel({
   const sidebarWidth = sidebarWidthProp ?? internalResizable.sidebarWidth
   const resizing = resizingProp ?? internalResizable.resizing
   const handleResizeStart = onResizeStartProp ?? internalResizable.handleResizeStart
-  const usesOverlayTitlebar = false
   const appUpdate = useOptionalAppUpdate()
   const installedReleaseNotes = appUpdate?.installedReleaseNotes ?? null
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
@@ -810,7 +809,6 @@ export function useDesktopSidebarModel({
     onPointerLeave,
     resizing,
     sidebarWidth,
-    usesOverlayTitlebar,
     onToggleSidebar,
     onOpenSearch,
     t,

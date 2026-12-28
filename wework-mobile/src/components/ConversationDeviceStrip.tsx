@@ -263,21 +263,7 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
             ) : null}
           </View>
 
-          <ScrollView
-            ref={scroll}
-            onScrollBeginDrag={() => {
-              viewport.current.browsing = true
-            }}
-            onLayout={event => {
-              viewport.current.height = event.nativeEvent.layout.height
-              revealSelection()
-            }}
-            bounces={false}
-            contentContainerStyle={styles.menuContent}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            style={{ maxHeight: Math.max(120, maxHeight - 44), flexGrow: 0 }}
-          >
+          <View style={styles.allDevices}>
             <Pressable
               accessibilityLabel="显示所有设备任务"
               accessibilityRole="button"
@@ -319,7 +305,23 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
             {devices.length > 0 ? (
               <View style={[styles.divider, { backgroundColor: tokens.separator }]} />
             ) : null}
+          </View>
 
+          <ScrollView
+            ref={scroll}
+            onScrollBeginDrag={() => {
+              viewport.current.browsing = true
+            }}
+            onLayout={event => {
+              viewport.current.height = event.nativeEvent.layout.height
+              revealSelection()
+            }}
+            bounces={false}
+            contentContainerStyle={styles.menuContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            style={styles.deviceList}
+          >
             {orderedDevices.map(device => (
               <DeviceOption
                 key={device.device_id}
@@ -397,7 +399,6 @@ const DeviceOption = memo(function DeviceOption({
         </View>
         <View style={styles.optionCopy}>
           <Text
-            numberOfLines={2}
             style={[
               styles.optionTitle,
               { color: colors.onSurface },
@@ -511,6 +512,8 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '600',
   },
+  allDevices: { paddingHorizontal: 8 },
+  deviceList: { flexGrow: 0, flexShrink: 1 },
   menuContent: {
     paddingHorizontal: 8,
     paddingBottom: 8,

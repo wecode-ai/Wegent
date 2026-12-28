@@ -142,9 +142,9 @@ export function SwipeActionRow(props: SwipeProps & { actions: ReactElement; widt
 const styles = StyleSheet.create({
   row: { width: '100%', overflow: 'hidden', borderRadius: 12 },
   groupedRow: { borderRadius: 0 },
-  actions: { position: 'absolute', top: 3, right: 0, bottom: 3, justifyContent: 'center' },
+  actions: { position: 'absolute', top: 0, right: 0, bottom: 0, justifyContent: 'center' },
   archive: {
-    height: '100%',
+    flex: 1,
     maxHeight: 40,
     borderRadius: 12,
     flexDirection: 'row',

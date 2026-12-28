@@ -5,6 +5,7 @@ import { Text, useTheme } from 'react-native-paper'
 import { fileChangeLabel } from '@/domain/messagePresentation'
 import { mobileTokens } from '@/mobileTokens'
 import type { ChatFileChangesSummary } from '@/types/runtime'
+import { conversationMetaColor } from './conversationLayout'
 import { useMobileFilePreview } from './files/FilePreviewContext'
 
 export function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
@@ -18,24 +19,31 @@ export function FileChangesSummary({ summary }: { summary: ChatFileChangesSummar
       <Pressable
         accessibilityRole="button"
         onPress={() => setExpanded(current => !current)}
-        style={[styles.fileChangesPill, { backgroundColor: tokens.compactTagBg }]}
+        accessibilityState={{ expanded }}
+        hitSlop={6}
+        style={styles.fileChangesToggle}
         testID="file-changes-toggle"
       >
-        <Ionicons color={theme.colors.onSurfaceVariant} name="create-outline" size={15} />
-        <Text style={{ color: theme.colors.onSurface, fontWeight: '500' }} variant="bodyMedium">
+        <Ionicons name="git-compare-outline" size={15} color={conversationMetaColor(theme)} />
+        <Text
+          numberOfLines={1}
+          style={{ color: conversationMetaColor(theme), flexShrink: 1 }}
+          variant="bodySmall"
+        >
+          本轮
           {singleFile ? fileChangeLabel(singleFile, false) : `已编辑 ${summary.fileCount} 个文件`}
         </Text>
-        <Text style={{ color: tokens.additions, fontWeight: '600' }} variant="bodyMedium">
+        <Text style={{ color: tokens.additions, fontWeight: '600' }} variant="bodySmall">
           +{compactCount(summary.additions)}
         </Text>
-        <Text style={{ color: tokens.deletions, fontWeight: '600' }} variant="bodyMedium">
+        <Text style={{ color: tokens.deletions, fontWeight: '600' }} variant="bodySmall">
           −{compactCount(summary.deletions)}
         </Text>
         {summary.files.length ? (
           <Ionicons
-            color={theme.colors.onSurfaceVariant}
+            color={conversationMetaColor(theme)}
             name={expanded ? 'chevron-down' : 'chevron-forward'}
-            size={15}
+            size={16}
           />
         ) : null}
       </Pressable>
@@ -61,7 +69,7 @@ export function FileChangesSummary({ summary }: { summary: ChatFileChangesSummar
               <Text
                 numberOfLines={1}
                 style={[styles.filePath, { color: theme.colors.onSurface }]}
-                variant="bodyMedium"
+                variant="bodySmall"
               >
                 {file.changeType === 'renamed' && file.oldPath
                   ? `${file.oldPath} → ${file.path}`
@@ -91,14 +99,13 @@ function compactCount(value: number): string {
 }
 
 const styles = StyleSheet.create({
-  fileChangesContainer: { alignItems: 'flex-start', marginTop: 8, marginBottom: 10 },
-  fileChangesPill: {
+  fileChangesContainer: { alignItems: 'flex-start', marginTop: 4 },
+  fileChangesToggle: {
+    maxWidth: '100%',
     minHeight: 32,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 11,
-    borderRadius: 11,
   },
   fileChangesList: {
     width: '100%',

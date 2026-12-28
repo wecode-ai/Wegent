@@ -5,6 +5,7 @@ import { Text, useTheme } from 'react-native-paper'
 import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceChanges } from '@/types/workspaceGit'
 import { WorkspaceNotGitRepositoryError } from '@/services/mobileWorkspaceGit'
+import { conversationMetaColor } from './conversationLayout'
 import { LiquidGlassButton } from './LiquidGlass'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
 
@@ -81,7 +82,7 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
       <LiquidGlassButton
         accessibilityLabel={
           current?.status === 'ready'
-            ? `${current.changes.fileCount} 个文件，新增 ${current.changes.additions} 行，删除 ${current.changes.deletions} 行`
+            ? `分支变更，${current.changes.fileCount} 个文件，新增 ${current.changes.additions} 行，删除 ${current.changes.deletions} 行`
             : current?.status === 'error'
               ? '更改加载失败，打开重试'
               : '查看文件更改'
@@ -97,19 +98,19 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
         style={styles.pill}
         testID="conversation-changes"
       >
-        <Text style={[styles.label, { color: theme.colors.onSurfaceVariant }]}>
+        <Text variant="bodySmall" style={{ color: conversationMetaColor(theme) }}>
           {current?.status === 'ready'
-            ? `${current.changes.fileCount} 个文件`
+            ? `分支 ${current.changes.fileCount} 个文件`
             : current?.status === 'error'
               ? '更改 · 加载失败'
               : '更改'}
         </Text>
         {current?.status === 'ready' ? (
           <>
-            <Text style={[styles.label, { color: tokens.additions }]}>
+            <Text variant="bodySmall" style={{ color: tokens.additions }}>
               +{current.changes.additions}
             </Text>
-            <Text style={[styles.label, { color: tokens.deletions }]}>
+            <Text variant="bodySmall" style={{ color: tokens.deletions }}>
               −{current.changes.deletions}
             </Text>
           </>
@@ -120,14 +121,15 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
 }
 
 const styles = StyleSheet.create({
-  touchArea: { minHeight: 44, justifyContent: 'center' },
-  pill: { height: 30, borderRadius: 15, overflow: 'hidden' },
+  touchArea: { maxWidth: '100%', minHeight: 44, justifyContent: 'center' },
+  pill: { borderRadius: 15, overflow: 'hidden' },
   content: {
+    flexWrap: 'wrap',
+    alignContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 12,
-    height: 30,
+    minHeight: 30,
   },
-  label: { fontSize: 12, lineHeight: 17 },
 })

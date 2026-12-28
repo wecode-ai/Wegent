@@ -51,17 +51,19 @@ export async function readSnapshot(path) {
 // A refresh atomically replaces the file. Share the first load and rebuild
 // only on replacement, even when a burst of searches follows a refresh.
 export function bundledDirectory(path) {
+  return onReplacement(path, async () => indexDirectory(await readSnapshot(path)))
+}
+
+export function onReplacement(path, read) {
   let current
   return async () => {
     const info = await stat(path, { bigint: true })
     const key = [info.dev, info.ino, info.size, info.mtimeNs].join(':')
     if (current?.key !== key) {
-      const promise = readSnapshot(path)
-        .then(rows => indexDirectory(rows))
-        .catch(error => {
-          if (current?.promise === promise) current = undefined
-          throw error
-        })
+      const promise = read().catch(error => {
+        if (current?.promise === promise) current = undefined
+        throw error
+      })
       current = { key, promise }
     }
     return current.promise

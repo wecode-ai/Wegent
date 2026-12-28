@@ -319,9 +319,22 @@ describe('messagePresentation', () => {
       false
     )
     expect(processingDurationLabel(blocks, 1_000, 12_000)).toBe('用时 11秒')
-    expect(processingDurationLabel(blocks, 0, undefined, 169_000)).toBe('用时 2分钟 49秒')
-    expect(processingDurationLabel(blocks, 0, undefined, 3_665_000)).toBe('用时 1小时 1分钟 5秒')
+    expect(processingDurationLabel(blocks, 0, undefined, 169_000)).toBe('用时 2分49秒')
+    expect(processingDurationLabel(blocks, 0, undefined, 3_665_000)).toBe('用时 1小时1分5秒')
   })
+
+  it.each([
+    [999, '处理完成'],
+    [154000, '用时 2分34秒'],
+    [664000, '用时 11分4秒'],
+    [3600000, '用时 1小时'],
+    [90061000, '用时 1天1小时1分1秒'],
+  ] as const)(
+    'formats the executor duration %i without rescaling its units',
+    (duration, expected) => {
+      expect(processingDurationLabel([], 0, 100, duration)).toBe(expected)
+    }
+  )
 
   it('matches Wework processing segments and aggregate tool stats', () => {
     const blocks: ChatProcessingBlock[] = [

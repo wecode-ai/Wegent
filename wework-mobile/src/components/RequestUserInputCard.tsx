@@ -15,6 +15,7 @@ import {
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { conversationBody } from './conversationLayout'
 import { ErrorNotice } from './errors/ErrorNotice'
 
 import {
@@ -424,9 +425,7 @@ export function RequestUserInputCard({
                       { backgroundColor: tokens.compactTagBg, borderColor: tokens.cardBorder },
                     ]}
                   >
-                    <Text
-                      style={[styles.summaryAnswerText, { color: theme.colors.onSurfaceVariant }]}
-                    >
+                    <Text style={[conversationBody, { color: theme.colors.onSurfaceVariant }]}>
                       {response.answers[question.id]!.answers.map(
                         answer =>
                           question.options.find(option => option.value === answer)?.label ?? answer
@@ -763,8 +762,7 @@ const styles = StyleSheet.create({
   inlineTitleIcon: { marginTop: 2 },
   inlineTitleText: {
     flex: 1,
-    fontSize: 16.5,
-    lineHeight: 23,
+    ...conversationBody,
     fontWeight: '600',
     letterSpacing: -0.2,
   },
@@ -790,7 +788,7 @@ const styles = StyleSheet.create({
     height: 22,
     borderRadius: 11,
   },
-  inlineOptionLabel: { fontSize: 16, lineHeight: 22, fontWeight: '400' },
+  inlineOptionLabel: { ...conversationBody, fontWeight: '400' },
   inlineFooterLinks: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -812,14 +810,13 @@ const styles = StyleSheet.create({
   },
   summaryStatus: { fontSize: 13.5, fontWeight: '600' },
   summaryQuestion: { gap: 8 },
-  summaryQuestionText: { fontSize: 15.5, lineHeight: 23, fontWeight: '500' },
+  summaryQuestionText: { ...conversationBody, fontWeight: '500' },
   summaryAnswerBox: {
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  summaryAnswerText: { fontSize: 14, lineHeight: 20 },
   answerButton: {
     height: 44,
     borderRadius: 22,
@@ -869,7 +866,7 @@ const styles = StyleSheet.create({
   questions: { gap: 18, paddingBottom: 6 },
   questionGroup: { gap: 10 },
   questionSectionTitle: { fontSize: 12.5, fontWeight: '600', paddingHorizontal: 4 },
-  question: { fontSize: 15.5, lineHeight: 23, fontWeight: '600', paddingHorizontal: 2 },
+  question: { ...conversationBody, fontWeight: '600', paddingHorizontal: 2 },
   optionsGroup: {
     borderRadius: 18,
     borderWidth: 1,
@@ -884,7 +881,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   optionText: { flex: 1, gap: 2 },
-  optionLabel: { fontSize: 15.5, lineHeight: 21, fontWeight: '600' },
+  optionLabel: { ...conversationBody, fontWeight: '600' },
   optionDescription: { fontSize: 13, lineHeight: 18 },
   radio: {
     width: 22,
@@ -901,8 +898,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 13,
-    fontSize: 15.5,
-    lineHeight: 22,
+    ...conversationBody,
     textAlignVertical: 'top',
   },
   actions: {

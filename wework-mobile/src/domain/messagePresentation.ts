@@ -41,6 +41,7 @@ import {
   isGuidanceToolName,
   isPatchApplyToolName,
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
+import { getDurationParts } from '../../../packages/collaboration/src/conversation/blocks/processingDuration'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
 import type { GeneratedImageArtifact } from '../../../packages/chat-core/src/generated-images'
 import { projectImageRows } from './generatedImageRows'
@@ -66,7 +67,7 @@ export type MessageDisplayRow =
       blocks: ChatToolBlock[]
       kind: ToolActivityKind
       label: string
-      failed: boolean
+      failures: number
     }
 
 export interface MessageDisplaySegment {
@@ -78,6 +79,7 @@ export interface MessageDisplaySegment {
 
 export interface ProcessingActivityStats {
   backgroundCommands?: number
+  failures?: number
   command: number
   file: number
   search: number
@@ -87,14 +89,7 @@ export interface ProcessingActivityStats {
 
 const HIDDEN_TOOLS = new Set(['write_stdin', 'functions.write_stdin'])
 type ToolGroup = Extract<MessageDisplayRow, { type: 'tool-group' }>
-const toolSummaries = new WeakMap<
-  ToolGroup,
-  {
-    key: string
-    summary: ReturnType<typeof toolActivitySummary>
-    kinds: Set<ToolActivityKind>
-  }
->()
+const toolSummaries = new WeakMap<ToolGroup, ReturnType<typeof toolActivitySummary>>()
 const editTool = createIndexedEditor<ChatToolBlock>()
 
 function completedGroup(
@@ -104,13 +99,7 @@ function completedGroup(
 ): ToolGroup {
   const prior = previous && toolSummaries.get(previous)
   const later = following && toolSummaries.get(following)
-  const summary = toolActivitySummary(added, prior?.summary, later?.summary)
-  const kinds = new Set(prior?.kinds)
-  if (later) for (const kind of later.kinds) kinds.add(kind)
-  for (const block of added) {
-    const kind = getToolActivityKind(block)
-    if (kind !== 'tool') kinds.add(kind)
-  }
+  const summary = toolActivitySummary(added, prior, later)
   let blocks = previous
     ? added.reduce((rows, tool) => editTool(rows, rows.length, tool), previous.blocks)
     : added
@@ -124,11 +113,11 @@ function completedGroup(
     type: 'tool-group',
     id: previous?.id ?? `tool-group-${added[0]!.id}`,
     blocks,
-    kind: kinds.size === 1 ? kinds.values().next().value! : 'tool',
+    kind: getToolActivityKind(added[0]!),
     label: summary.label,
-    failed: previous?.failed || following?.failed || added.some(block => block.status === 'error'),
+    failures: summary.stats.failedCommands + summary.stats.failedTools,
   }
-  toolSummaries.set(group, { summary, kinds, key: prior?.key ?? toolActivityGroupKey(added[0]!) })
+  toolSummaries.set(group, summary)
   return group
 }
 
@@ -150,7 +139,7 @@ export function buildMessageDisplayRows(
   const hasFileChanges =
     options.hasFileChanges ?? source.some(block => block.type === 'file_changes')
   let completedTools: ChatToolBlock[] = []
-  let completedGroupKey: string | null = null
+  let completedGroupKey: ToolActivityKind | null = null
   let consecutiveFileChanges: ChatFileChangesBlock[] = []
   let groupStart = 0
 
@@ -209,7 +198,7 @@ export function buildMessageDisplayRows(
         continue
       }
 
-      const groupKey = toolActivityGroupKey(block)
+      const groupKey = getToolActivityKind(block)
       if (completedGroupKey && completedGroupKey !== groupKey) flushCompletedTools()
       completedGroupKey = groupKey
       if (!completedTools.length) groupStart = index
@@ -443,8 +432,8 @@ const groupLayouts = new WeakMap<ChatProcessingBlock[], GroupLayout>()
 const editGroup = createIndexedEditor<MessageDisplaySegment>({ stablePositions: true })
 const editRow = createIndexedEditor<MessageDisplayRow>({ stablePositions: true })
 
-function adjacentGroup(row: MessageDisplayRow | undefined, key: string) {
-  return row?.type === 'tool-group' && toolSummaries.get(row)?.key === key ? row : undefined
+function adjacentGroup(row: MessageDisplayRow | undefined, kind: ToolActivityKind) {
+  return row?.type === 'tool-group' && row.kind === kind ? row : undefined
 }
 
 // A settlement can join both adjacent groups, but never moves the source
@@ -467,9 +456,8 @@ function updateToolRows(
   let remove = append ? 0 : 1
   let replacement = incoming
   if (incoming.type === 'tool-group') {
-    const key = toolActivityGroupKey(block)
-    const left = adjacentGroup(rows[index - 1], key)
-    const right = adjacentGroup(rows[index + remove], key)
+    const left = adjacentGroup(rows[index - 1], incoming.kind)
+    const right = adjacentGroup(rows[index + remove], incoming.kind)
     if (left) first--
     remove += Number(!!left) + Number(!!right)
     if (left || right) replacement = completedGroup([block], left, right)
@@ -695,18 +683,24 @@ function extendActivity(
 
   for (const row of rows) {
     if (isProcessingRowRunning(row)) active++
-    if (row.type === 'tool-group')
-      row.blocks.forEach(block => countTool(getToolActivityKind(block), 1))
-    else if (row.type === 'tool') {
-      if (row.background) stats.backgroundCommands = (stats.backgroundCommands ?? 0) + 1
-      countTool(row.kind, 1)
-    } else if (row.type === 'file-changes') {
+    if (row.type === 'file-changes') {
       stats.edit += row.block.fileChanges.fileCount || row.block.fileChanges.files.length
+      continue
     }
+    if (row.type === 'narrative') continue
+    const group = row.type === 'tool-group'
+    const count = group ? row.blocks.length : 1
+    const failures = group ? row.failures : Number(row.block.status === 'error')
+    if (failures) stats.failures = (stats.failures ?? 0) + failures
+    if (!group && row.background) stats.backgroundCommands = (stats.backgroundCommands ?? 0) + 1
+    countTool(row.kind, count)
   }
   if (removed) {
     countTool(removed.kind, -1)
     if (isProcessingRowRunning(removed)) active--
+    if (removed.block.status === 'error' && stats.failures) {
+      if (--stats.failures === 0) delete stats.failures
+    }
   }
   return { stats, active }
 }
@@ -727,10 +721,16 @@ export function processingActivityStats(rows: MessageDisplayRow[]): ProcessingAc
 export function processingSegmentTitle(stats: ProcessingActivityStats): string {
   if (stats.backgroundCommands) return `${stats.backgroundCommands} 条命令在后台运行`
   const toolCount = stats.command + stats.file + stats.search + stats.other
-  const onlyEdits = stats.edit > 0 && toolCount === 0
-  if (onlyEdits) return `编辑 ${stats.edit} 个文件`
-  if (stats.edit > 0) return `调用 ${toolCount} 个工具，编辑 ${stats.edit} 个文件`
-  return `调用 ${toolCount} 个工具`
+  if (!toolCount && stats.edit) return `编辑 ${stats.edit} 个文件`
+  const title =
+    stats.command === toolCount
+      ? `执行 ${toolCount} 条命令`
+      : stats.search === toolCount
+        ? `搜索 ${toolCount} 次`
+        : stats.file === toolCount
+          ? `读取文件 ${toolCount} 次`
+          : `调用 ${toolCount} 个工具`
+  return stats.edit ? `${title} · 编辑 ${stats.edit} 个文件` : title
 }
 
 const imageGroups = new WeakMap<object, ReturnType<typeof projectImageRows>>()
@@ -764,6 +764,9 @@ export function getToolActivityKind(block: ChatToolBlock): ToolActivityKind {
   return isWebSearchToolName(block.toolName) ? 'web' : getDesktopToolActivityKind(block)
 }
 
+// Native unit formatters can rescale minutes to seconds on iOS.
+const durationUnits = { day: '天', hour: '小时', minute: '分', second: '秒' }
+
 export function processingDurationLabel(
   blocks: ChatProcessingBlock[] | undefined,
   messageCreatedAt: number,
@@ -774,21 +777,11 @@ export function processingDurationLabel(
   const first = start?.createdAt ?? messageCreatedAt
   const end = messageCompletedAt ?? last?.completedAt ?? last?.createdAt ?? first
   const durationMs = duration ?? Math.max(0, end - first)
-  return durationMs < 1000 ? '处理完成' : `用时 ${formatMobileDuration(durationMs)}`
-}
-
-function formatMobileDuration(durationMs: number): string {
-  const seconds = Math.floor(Math.max(durationMs, 0) / 1000)
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  const remainingSeconds = seconds % 60
-  const parts: string[] = []
-  if (days > 0) parts.push(`${days}天`)
-  if (hours > 0) parts.push(`${hours}小时`)
-  if (minutes > 0) parts.push(`${minutes}分钟`)
-  if (remainingSeconds > 0 || parts.length === 0) parts.push(`${remainingSeconds}秒`)
-  return parts.join(' ')
+  if (durationMs < 1000) return '处理完成'
+  const elapsed = getDurationParts(durationMs)
+    .map(([value, unit]) => value + durationUnits[unit])
+    .join('')
+  return `用时 ${elapsed}`
 }
 
 export function shouldCollapseCompletedProcessing(
@@ -835,12 +828,6 @@ export function fileChangeLabel(file: ChatFileChangeItem, running: boolean): str
   if (file.changeType === 'deleted') return `已删除 ${filename}`
   if (file.changeType === 'renamed') return `已重命名 ${filename}`
   return `已编辑 ${filename}`
-}
-
-function toolActivityGroupKey(block: ChatToolBlock): string {
-  return normalizeToolName(block.toolName) === 'web_search'
-    ? 'web-search'
-    : getToolActivityKind(block)
 }
 
 function isCompletedPatchTool(block: ChatToolBlock): boolean {

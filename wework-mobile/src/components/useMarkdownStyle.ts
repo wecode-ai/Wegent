@@ -1,4 +1,5 @@
 import { mobileTokens } from '@/mobileTokens'
+import { conversationBody } from './conversationLayout'
 import { useMemo } from 'react'
 import { StyleSheet } from 'react-native'
 import { useTheme } from 'react-native-paper'
@@ -21,18 +22,20 @@ export function useMarkdownStyle({
 }: MarkdownOptions = {}) {
   const theme = useTheme()
   return useMemo<MarkdownStyle>(() => {
-    const secondary = secondaryColor ?? theme.colors.onSurfaceVariant
+    const conversation = variant === 'conversation'
+    const secondary =
+      secondaryColor ??
+      (conversation ? (theme.dark ? '#b0b0b8' : '#63636b') : theme.colors.onSurfaceVariant)
     const textColor = muted ? secondary : theme.colors.onBackground
     const subtleSurface = theme.colors.elevation.level2
-    const conversation = variant === 'conversation'
     const body = conversation
-      ? { fontSize: muted ? 14 : 15.5, lineHeight: muted ? 21 : 23.5 }
+      ? conversationBody
       : { fontSize: muted ? 15 : 17, lineHeight: muted ? 23 : 27 }
     const paragraph = {
       color: textColor,
       ...body,
       marginTop: 0,
-      marginBottom: muted ? 8 : conversation ? 11 : 12,
+      marginBottom: conversation ? (muted ? 6 : 8) : muted ? 8 : 12,
     }
     const heading = (fontSize: number, lineHeight: number, marginBottom: number) => ({
       color: textColor,
@@ -84,13 +87,13 @@ export function useMarkdownStyle({
       em: { color: textColor },
       list: {
         ...paragraph,
-        gapWidth: 8,
+        gapWidth: conversation ? 5 : 8,
         markerColor: secondary,
         ...(conversation
           ? {
               marginLeft: 14,
-              markerMinWidth: 14,
-              itemSpacing: muted ? 3 : 8,
+              markerMinWidth: 12,
+              itemSpacing: muted ? 2 : 3,
               bulletSize: muted ? 3 : 3.2,
               bulletColor: textColor,
             }
@@ -103,14 +106,14 @@ export function useMarkdownStyle({
             }),
       },
       code: {
-        color: theme.colors.onSurface,
+        color: conversation ? textColor : theme.colors.onSurface,
         backgroundColor: plainInlineCode
           ? 'transparent'
           : conversation
             ? inlineCodeBg
             : subtleSurface,
         borderColor: plainInlineCode || conversation ? 'transparent' : theme.colors.outlineVariant,
-        fontSize: conversation ? (muted ? 12.5 : 13.5) : muted ? 14 : 15,
+        fontSize: conversation ? 13 : muted ? 14 : 15,
       },
       codeBlock: {
         color: theme.colors.onSurface,
@@ -158,7 +161,7 @@ export function useMarkdownStyle({
         borderRadius: conversation ? 10 : 8,
         padding: 10,
         marginTop: 0,
-        marginBottom: conversation ? 11 : 12,
+        marginBottom: conversation ? paragraph.marginBottom : 12,
         ...body,
       },
       link: {
@@ -174,8 +177,8 @@ export function useMarkdownStyle({
       },
       table: {
         color: textColor,
-        fontSize: conversation ? 14 : 15,
-        lineHeight: conversation ? 20 : 22,
+        fontSize: conversation ? body.fontSize : 15,
+        lineHeight: conversation ? body.lineHeight : 22,
         headerBackgroundColor: subtleSurface,
         headerTextColor: textColor,
         rowEvenBackgroundColor: theme.colors.background,

@@ -368,7 +368,7 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     fixture.listRef.current = {
       getState: () => ({ scroll: 0, isAtStart: true, listen: () => () => {} }),
     } as unknown as LegendListRef
-    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older' }
+    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older', topInset: 116 }
     await render([user, assistant], options)
     await act(() => list().onUserScroll())
     await act(() => list().onStartReached())
@@ -377,6 +377,7 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     expect(onLoadMoreBefore).not.toHaveBeenCalled()
     await render([user, assistant], { ...options, refreshing: true })
     expect(list().refreshControl.props.refreshing).toBe(true)
+    expect(list().refreshControl.props.progressViewOffset).toBe(116)
     await render([user, assistant, { ...user, id: 'remote' }], { onRefresh })
     expect(list().refreshControl.props.refreshing).toBe(false)
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()

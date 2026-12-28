@@ -9,25 +9,25 @@ import { authorized, busy, readInput, respond } from './protocol.mjs'
 
 // Separate from the invocation service. Only this process has write access
 // to the online library, and it never receives member credentials.
-export async function createInstaller({ key, libraryDir }) {
+export async function createInstaller({ key, libraryDir, personalDir }) {
   if (!/^[!-~]{32,256}$/.test(key ?? '')) throw new Error('Invalid PIECE_RUNTIME_KEY')
   if (!libraryDir || !isAbsolute(libraryDir)) throw new Error('Invalid PIECE_LIBRARY_DIR')
-  const market = await createMarketplace(libraryDir)
+  const market = await createMarketplace(libraryDir, undefined, undefined, personalDir)
   const token = Buffer.from(key)
-  const slots = { search: 12, install: 2, publish: 2 }
+  const slots = { search: 12, install: 2, publish: 2, 'personal/search': 12, 'personal/resolve': 2 }
   const server = createServer(
     { maxHeaderSize: 8192, requestTimeout: 10000, headersTimeout: 5000 },
     async (req, res) => {
       if (req.method === 'GET' && req.url === '/healthz') return respond(res, 200, { ok: true })
-      const route = /^\/v1\/marketplace\/(search|install|publish)$/.exec(req.url)
+      const prefix = '/v1/marketplace/'
+      const operation = req.url.startsWith(prefix) && req.url.slice(prefix.length)
       if (
-        !route ||
+        !Object.hasOwn(slots, operation) ||
         req.method !== 'POST' ||
         !authorized(req.headers['x-wegent-runtime-key'], token)
       ) {
         return respond(res, 404, { error: 'not_found' })
       }
-      const operation = route[1]
       if (!slots[operation]) return busy(res)
       slots[operation]--
       try {
@@ -52,6 +52,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = await createInstaller({
     key: process.env.PIECE_RUNTIME_KEY,
     libraryDir: process.env.PIECE_LIBRARY_DIR,
+    personalDir: process.env.PIECE_PERSONAL_DIR || undefined,
   })
   server.listen(Number(process.env.PORT ?? 8211), process.env.HOST ?? '127.0.0.1')
   process.once('SIGTERM', () => server.close())

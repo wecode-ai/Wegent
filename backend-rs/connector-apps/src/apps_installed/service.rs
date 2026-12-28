@@ -194,7 +194,7 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
             .piece_profile
             .into_value()
             .as_ref()
-            .and_then(crate::profiles::snapshot),
+            .and_then(|value| crate::profiles::snapshot(value, &row.kinds_kind)),
         // `str(spec.get("visibility") or "all")`.
         visibility: if spec.visibility.is_empty() {
             "all".to_string()
@@ -527,7 +527,7 @@ impl SessionError {
 pub(crate) async fn session_headers<M>(
     mysql: &M,
     app: &ConnectorApp,
-    user: &UserRow,
+    user: &(impl AppUser + Sync),
 ) -> Result<(Vec<(String, String)>, Option<String>), SessionError>
 where
     M: Mysql,
@@ -556,22 +556,37 @@ pub(crate) async fn scoped_grants(
         let (grant, _) = verified_grant(mysql, app, user_id).await?;
         grants.insert(app.slug.clone(), grant);
     } else {
-        verify_activation(mysql, app, user_id).await?;
+        verify_activation(mysql, app, user_id, None).await?;
     }
     Ok(grants)
 }
 
-// Unlike credentialed discovery and invocation, local actions do not load a
-// grant. Confirm the catalog replica still describes the writer's activation.
-async fn verify_activation(
+// Local actions have no grant. A personal credential, when required, must
+// still be the same grant that supplied the outbound request headers.
+pub(crate) async fn verify_activation(
     mysql: &impl Mysql,
     app: &ConnectorApp,
     user_id: i64,
+    grant: Option<&Grant>,
 ) -> Result<(), SessionError> {
-    if crate::profiles::managed(app)
-        && !db::current_grant::visible_activation(mysql, app, user_id)
-            .await
-            .map_err(SessionError::Database)?
+    if !crate::profiles::managed(app) {
+        return Ok(());
+    }
+    let credential = match (app.auth_type.as_str(), grant) {
+        ("none", None) => None,
+        ("bearer", Some(grant)) => Some((
+            grant.row.kinds_id,
+            grant
+                .connection
+                .personal_revision
+                .as_deref()
+                .ok_or(SessionError::AuthorizationRequired)?,
+        )),
+        _ => return Err(SessionError::AuthorizationRequired),
+    };
+    if !db::current_grant::visible_activation(mysql, app, user_id, credential)
+        .await
+        .map_err(SessionError::Database)?
     {
         return Err(SessionError::AuthorizationRequired);
     }
@@ -665,7 +680,7 @@ where
     let mut attempted_access = None;
     let mut headers = provider_headers(app)?;
     if app.auth_type == "none" {
-        verify_activation(mysql, app, user.user_id()).await?;
+        verify_activation(mysql, app, user.user_id(), None).await?;
     } else {
         let (grant, access_token) = verified_grant(mysql, app, user.user_id()).await?;
         // Pair the ciphertext with the exact bearer token placed in `headers`.

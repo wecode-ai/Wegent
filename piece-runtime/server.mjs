@@ -3,7 +3,7 @@
 
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { pieceInfo, toolFor, toolsFor } from './catalog.mjs'
 import { releasePath } from './library.mjs'
@@ -110,7 +110,7 @@ function run(input, directories, { signal, timeout }) {
 
 // Discovery never borrows an invocation slot. Share one serialized response
 // per in-flight read only, so the next request sees a publish or withdrawal.
-function discoveryPool(directories, limit) {
+function discoveryPool(directories, readable, limit) {
   if (directories.some(directory => !isAbsolute(directory) || directory.includes('*')))
     throw new Error('Invalid PIECE_LIBRARY_DIR')
   const pending = new Map()
@@ -119,7 +119,7 @@ function discoveryPool(directories, limit) {
     if (!pending.has(digest)) {
       if (pending.size >= limit) return busy(res)
       const input = digest ? { digest } : { listing: true }
-      const read = run(input, directories, { timeout: 6000 })
+      const read = run(input, digest ? readable : directories, { timeout: 6000 })
         .then(answer =>
           answer.ok
             ? { status: 200, body: Buffer.from(JSON.stringify(answer.result)) }
@@ -176,7 +176,12 @@ export function createRuntime({ key, concurrency = 4, libraryDir, marketplaceDir
   }
   const token = Buffer.from(key)
   const directories = [...new Set([libraryDir, marketplaceDir].filter(Boolean))]
-  const discover = discoveryPool(directories, Math.min(4, concurrency))
+  // A private publication is addressable only by its exact digest.
+  // Never list it or charge it against administrative release capacity.
+  const readable = marketplaceDir
+    ? [...directories, join(marketplaceDir, '.personal')]
+    : directories
+  const discover = discoveryPool(directories, readable, Math.min(4, concurrency))
   let active = 0
   const server = createServer(
     { maxHeaderSize: 32768, requestTimeout: 10000, headersTimeout: 5000 },
@@ -192,10 +197,13 @@ export function createRuntime({ key, concurrency = 4, libraryDir, marketplaceDir
         if (input.digest) return discover(res, input.digest)
         return respond(res, 200, { ...pieceInfo(input.piece), tools: toolsFor(input.piece) })
       }
-      if (active >= concurrency) return busy(res)
+      // Reserve one interactive slot when capacity permits. A single slot is shared.
+      const background = req.headers['x-wegent-observation'] === '1'
+      const limit = background ? Math.max(1, concurrency - 1) : concurrency
+      if (active >= limit) return busy(res)
       active++
       try {
-        await dispatch(req, res, input, directories)
+        await dispatch(req, res, input, readable)
       } finally {
         active--
       }

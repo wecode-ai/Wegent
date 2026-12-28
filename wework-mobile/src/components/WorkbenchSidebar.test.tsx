@@ -399,7 +399,7 @@ describe('sidebar connection retry', () => {
 
   it('reveals the restored device on opening and leaves deliberate vertical browsing alone', async () => {
     const other = { ...computer, id: 12, device_id: 'app-record-12' }
-    const { pressable } = await render([computer, other], other.device_id)
+    const { pressable, rerender } = await render([computer, other], other.device_id)
     const strip = () =>
       renderer.root.findByProps({ testID: 'device-picker-sheet' }).findByType(ScrollView)
     const layout = (y: number, height: number) => ({ nativeEvent: { layout: { y, height } } })
@@ -409,6 +409,10 @@ describe('sidebar connection retry', () => {
     expect(scrollDeviceStrip).toHaveBeenCalledExactlyOnceWith({ y: 176, animated: false })
     await act(() => strip().props.onScrollBeginDrag())
     await act(() => pressable('device-pill-app-record-12').props.onLayout(layout(360, 144)))
+    expect(scrollDeviceStrip).toHaveBeenCalledTimes(1)
+    expect(strip().findAllByProps({ testID: 'device-option-all' })).toHaveLength(0)
+    await rerender({ allDevicesSelected: true })
+    expect(pressable('device-option-all').props.accessibilityState.selected).toBe(true)
     expect(scrollDeviceStrip).toHaveBeenCalledTimes(1)
   })
 })

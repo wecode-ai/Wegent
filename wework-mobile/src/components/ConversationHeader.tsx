@@ -213,7 +213,7 @@ function HeaderAction({
 
 const styles = StyleSheet.create({
   header: {
-    height: CONVERSATION_HEADER_HEIGHT,
+    minHeight: CONVERSATION_HEADER_HEIGHT,
     marginHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',

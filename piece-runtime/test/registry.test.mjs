@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { packTar } from 'modern-tar'
-import { listReleases } from '../library.mjs'
+import { listReleases, readRelease } from '../library.mjs'
 import { createMarketplace } from '../marketplace.mjs'
 import { describe } from '../metadata.mjs'
 import { downloadPiece, npmPackages, npmRelease } from '../registry.mjs'
@@ -101,6 +101,10 @@ test('concurrent installs persist offline without executing code or granting any
   const market = await createMarketplace(directory, file)
   const query = { query: 'XaMp', offset: 0, installed: false }
   const request = { package: piece.name, version: piece.version }
+  const personal = () => market('personal/search', { query: query.query, offset: 0 })
+  const before = await personal()
+  assert.equal(before.items[0].available, false)
+  assert.deepEqual(before.items[0].tools, [])
   assert.deepEqual(await market('search', query), {
     total: 1,
     items: [{ ...entry, installed: false }],
@@ -117,6 +121,10 @@ test('concurrent installs persist offline without executing code or granting any
   )
   const installedResult = { total: 1, items: [{ ...entry, installed: true }] }
   assert.deepEqual(await market('search', installedQuery), installedResult)
+  assert.deepEqual(await personal(), before)
+  await assert.rejects(market('personal/resolve', { piece: 'example', version: entry.version }), {
+    status: 422,
+  })
   assert.deepEqual(
     first.actions.map(action => action.name),
     ['lookup']
@@ -159,6 +167,57 @@ test('concurrent installs persist offline without executing code or granting any
   await appendFile(join(installed, id, 'bundle.cjs'), '!')
   await assert.rejects(publish(), { status: 502 })
   assert.deepEqual(await listReleases(directory), [release])
+})
+
+test('adding a trusted capability enables a non-bundled piece without an admin publish', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'piece-catalog-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const { dist } = await mockRegistry(t)
+  const catalog = join(root, 'activepieces.jsonl')
+  const policy = join(root, 'personal.json')
+  const action = {
+    name: 'lookup',
+    displayName: 'Lookup',
+    description: 'Read',
+    requireAuth: false,
+    props: {},
+  }
+  const row = { ...entry, integrity: dist.integrity, auth: [], actions: [action] }
+  const pin = { piece: 'example', version: row.version }
+  const review = {
+    ...pin,
+    integrity: row.integrity,
+    tools: [action.name],
+    bundleSha256: createHash('sha256').update(source).digest('hex'),
+  }
+  await writeFile(catalog, JSON.stringify(row))
+  await writeFile(policy, '[]')
+  const market = await createMarketplace(root, catalog, policy)
+  const item = async () =>
+    (await market('personal/search', { query: 'example', offset: 0 })).items[0]
+  const resolve = () => market('personal/resolve', pin)
+  assert.equal((await item()).available, false)
+  await assert.rejects(resolve(), { status: 422 })
+  await writeFile(policy + '.next', JSON.stringify([review]))
+  await rename(policy + '.next', policy)
+  assert.equal((await item()).available, true)
+  assert.equal(globalThis.fetch.mock.callCount(), 0)
+  const [first, second] = await Promise.all([resolve(), resolve()])
+  assert.deepEqual(first, second)
+  const saved = await readRelease(join(root, '.personal'), first.digest)
+  assert.deepEqual(saved.bytes, Buffer.from(source))
+  assert.deepEqual(await listReleases(root), [])
+  assert.deepEqual(await readdir(join(root, '.installed')), [])
+  const reopened = await createMarketplace(root, catalog, policy)
+  assert.deepEqual(await reopened('personal/resolve', pin), first)
+  await writeFile(
+    catalog + '.next',
+    JSON.stringify({ ...row, integrity: 'sha512-' + Buffer.alloc(64).toString('base64') })
+  )
+  await rename(catalog + '.next', catalog)
+  assert.equal((await item()).available, false)
+  await assert.rejects(resolve(), { status: 422 })
+  assert.equal(globalThis.fetch.mock.callCount(), 1)
 })
 
 test('the pinned npm archive must match the local integrity and the public origin', async t => {

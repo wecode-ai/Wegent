@@ -79,6 +79,7 @@ export interface FilePreviewDialogProps {
   finalFocus?: ComponentProps<typeof DialogSurface>['finalFocus']
   testIds: FilePreviewDialogTestIds
   bodyClassName?: string
+  headerActions?: ReactNode
   overlay?: ReactNode
   children: ReactNode | ((state: FilePreviewDialogRenderState) => ReactNode)
 }
@@ -94,6 +95,7 @@ export function FilePreviewDialog({
   finalFocus,
   testIds,
   bodyClassName = 'flex min-h-0 flex-1 flex-col overflow-hidden',
+  headerActions,
   overlay,
   children,
 }: FilePreviewDialogProps) {
@@ -160,6 +162,7 @@ export function FilePreviewDialog({
               </span>
             ) : null}
           </div>
+          {headerActions}
           <Tooltip label={downloadLabel}>
             <span className="inline-flex">
               <Button

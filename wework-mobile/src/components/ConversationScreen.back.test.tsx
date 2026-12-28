@@ -657,13 +657,23 @@ describe('conversation keyboard layout and model navigation', () => {
     })
     const dock = renderer.root.findByProps({ testID: 'conversation-composer-dock' })
     const list = renderer.root.findByType('MessageList' as never)
+    const header = renderer.root.findByType('Header' as never)
+    const topMask = renderer.root.findByProps({ edge: 'top' })
+    const previousInset = list.props.topInset
+    await act(() => header.props.onLayout({ nativeEvent: { layout: { height: 68 } } }))
+    expect(list.props.topInset - previousInset).toBe(24)
+    expect(topMask.props.height).toBe(list.props.topInset)
     expect(list.props.keyboardOffset).toBe(16)
     expect(dock.props.offset).toEqual({ opened: 16 })
     expect(list.props.contentInsetEndAdjustment).toBe(environment.composerInset)
     await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 124 } } }))
     expect(list.props.contentInsetEndAdjustment.value).toBe(124)
+    const mask = () => dock.findByType('EdgeMask' as never).props
+    const initialFadeHeight = mask().height
+    expect(mask().edge).toBe('bottom')
     await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 188 } } }))
     expect(list.props.contentInsetEndAdjustment.value).toBe(188)
+    expect(mask().height - initialFadeHeight).toBe(64)
     expect(list.props.bottomInset).toBeUndefined()
   })
 
@@ -757,6 +767,7 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(configuration.props.style.position).toBeUndefined()
     expect(configuration.findAllByType('ScrollView' as never)).toHaveLength(0)
     expect(configuration.findAllByType('KeyboardStickyView' as never)).toHaveLength(0)
+    expect(renderer.root.findAllByType('EdgeMask' as never)).toHaveLength(0)
     for (const testID of [
       'new-chat-device',
       'new-chat-project',

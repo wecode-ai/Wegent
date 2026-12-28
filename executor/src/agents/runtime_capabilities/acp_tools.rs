@@ -113,7 +113,17 @@ impl DesktopTools {
         match self.classifier.classify(call) {
             ClassifiedToolCall::LocalFile => self.automatic_files,
             ClassifiedToolCall::ShellCommand => self.automatic_commands,
-            ClassifiedToolCall::McpTool { server } => self.automatic.contains(server),
+            ClassifiedToolCall::McpTool { server } => {
+                // The stand-in server also carries private third-party actions.
+                if server == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+                    && call["rawInput"]["ToolName"].as_str().is_none_or(|tool| {
+                        tool == crate::task_runtime::mcp::stand_in_connectors::CALL
+                    })
+                {
+                    return false;
+                }
+                self.automatic.contains(server)
+            }
             ClassifiedToolCall::Other => false,
         }
     }
@@ -315,6 +325,11 @@ mod tests {
             .insert(WEWORK_BROWSER_MCP_SERVER_NAME.into());
         assert!(tools.approves(&call));
         assert!(!tools.approves(&shell));
+        tools.automatic.insert("wework_stand_in".into());
+        let action = json!({"kind":"execute","name":"call_mcp_tool","rawInput":{
+            "ServerName":"wework_stand_in","ToolName":"call_assistant_connector_tool"
+        }});
+        assert!(!tools.approves(&action));
         tools.automatic_commands = true;
         assert!(!tools.approves(&json!({"kind":"execute"})));
 

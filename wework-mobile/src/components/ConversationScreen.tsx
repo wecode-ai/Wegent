@@ -67,6 +67,7 @@ import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/workt
 import { useConversationDrafts } from '@/hooks/useComposerDraft'
 import pcMessages from '../../../wework/src/i18n/locales/zh-CN/common.json'
 import { ConversationEdgeMask } from './ConversationEdgeMask'
+import { messageEdgeInset } from './conversationLayout'
 import { ConversationChangesPill } from './ConversationChangesPill'
 import { ConversationAgentsPill } from './ConversationAgentsPill'
 import { ConversationHeader, CONVERSATION_HEADER_HEIGHT } from './ConversationHeader'
@@ -243,9 +244,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const quickModelVisible = modelControlLayer === 'quick'
   const composerBottom = 8
   const headerTop = Math.max(insets.top, 8)
-  const messageTopInset = headerTop + headerHeight + 16
-  const topMaskHeight = messageTopInset + 24
-  const bottomMaskHeight = bottomControlHeight + 24
+  const messageTopInset = headerTop + headerHeight + (props.isNew ? 16 : messageEdgeInset)
   const conversationKey = props.currentAddress
     ? `${props.currentAddress.deviceId}:${props.currentAddress.taskId}`
     : `new:${props.selectedWorkspace?.deviceId ?? props.selectedDeviceId ?? ''}:${props.selectedWorkspace?.workspacePath ?? ''}`
@@ -580,18 +579,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
         />
       </KeyboardGestureArea>
 
-      {props.isNew ? null : (
-        <>
-          <ConversationEdgeMask edge="top" height={topMaskHeight} />
-          <KeyboardStickyView
-            pointerEvents="none"
-            offset={{ opened: insets.bottom }}
-            style={[styles.bottomControlDock, { bottom: insets.bottom }]}
-          >
-            <ConversationEdgeMask edge="bottom" height={bottomMaskHeight} />
-          </KeyboardStickyView>
-        </>
-      )}
+      {props.isNew ? null : <ConversationEdgeMask edge="top" height={messageTopInset} />}
       {quickModelVisible ? <QuickModelDismissLayer onDismiss={closeModelControls} /> : null}
 
       <ConversationHeader
@@ -628,6 +616,9 @@ export function ConversationScreen(props: ConversationScreenProps) {
         style={[styles.bottomControlDock, { bottom: insets.bottom }]}
         testID="conversation-composer-dock"
       >
+        {props.isNew ? null : (
+          <ConversationEdgeMask edge="bottom" height={bottomControlHeight + messageEdgeInset} />
+        )}
         <View
           accessibilityElementsHidden={quickModelVisible}
           importantForAccessibility={quickModelVisible ? 'no-hide-descendants' : 'auto'}
@@ -963,7 +954,14 @@ const styles = StyleSheet.create({
   headerOverlay: { position: 'absolute', left: 0, right: 0 },
   bottomControlDock: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   composerLayer: { width: '100%' },
-  contextPills: { flexDirection: 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 },
+  contextPills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    columnGap: 12,
+  },
   collapsedComposer: { position: 'absolute', left: 0, right: 0, opacity: 0 },
   configuration: {
     marginHorizontal: 18,

@@ -11,7 +11,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { ConnectionProviderStatus } from './ConnectionProviderStatus'
 import type { CollaborationProject, TagDraftStore } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Clock, Folder, GitBranch, Mail, MessageSquare } from 'lucide-react'
+import { Clock, Folder, GitBranch, LayoutGrid, Mail, MessageSquare } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -22,13 +22,15 @@ import {
   useSyncExternalStore,
   type Ref,
 } from 'react'
-import { StandInConnectionCatalog } from './StandInConnectionCatalog'
+import { ConnectionRow, StandInConnectionCatalog } from './StandInConnectionCatalog'
+import { AssistantConnectorMarket } from './AssistantConnectorMarket'
 import { ConnectionScopeNavigation } from './connectionScopeNavigation'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { ConnectionFixedTrigger } from './ConnectionScopeFields'
 import { StandInConnectionHeader } from './StandInConnectionHeader'
 import { StandInConnections, type StandInProjectNavigationHandle } from './StandInConnections'
 import {
+  ASSISTANT_MARKET_VIEW,
   connectionConfigurationChanges,
   createConnectionSettingsModel,
   hasConnectionDraft,
@@ -103,6 +105,8 @@ export function StandInConnectionSettings({
     </p>
   )
   const timeTitle = t('standIn.workspace.time_connection')
+  const marketTitle = t('standIn.market.title')
+  const marketSummary = t('standIn.market.summary')
   const projectsTitle = t('standIn.personal.collaboration')
   const unavailableTitle = t('standIn.workspace.connection_unavailable')
   const input = useMemo(
@@ -111,6 +115,7 @@ export function StandInConnectionSettings({
       deviceId,
       locale: i18n.language,
       timeTitle,
+      marketTitle,
       projectsTitle,
       unavailableTitle,
       onScheduleDirtyChange,
@@ -123,6 +128,7 @@ export function StandInConnectionSettings({
       deviceId,
       i18n.language,
       timeTitle,
+      marketTitle,
       projectsTitle,
       unavailableTitle,
       onScheduleDirtyChange,
@@ -251,6 +257,7 @@ export function StandInConnectionSettings({
       requestLeave(action)
     },
   }))
+  const marketOpen = view === ASSISTANT_MARKET_VIEW
   const collaboration = effectiveProjectSource(role.collaboration)
   const calendarPolicy = role.calendar?.policy
   const updatesCurrentScope = hasConnectionDraft(role, savedConfiguration, view)
@@ -263,7 +270,7 @@ export function StandInConnectionSettings({
       : Boolean(view && role.connections?.some(row => row.providerId === view))
   const receiving = view === 'projects' ? collaboration.enabled : role.enabled
   const scopeStatus =
-    view && view !== 'time' && !updatesCurrentScope
+    view && view !== 'time' && !marketOpen && !updatesCurrentScope
       ? !hasScope
         ? 'standIn.workspace.connection_not_configured'
         : !receiving
@@ -277,7 +284,7 @@ export function StandInConnectionSettings({
         data-testid="stand-in-connections-pending"
         className="text-sm text-text-secondary"
       >
-        {t('standIn.workspace.connection_pending')}
+        {t(marketOpen ? 'standIn.market.watchPending' : 'standIn.workspace.connection_pending')}
       </p>
     ) : scopeStatus ? (
       <p
@@ -323,7 +330,36 @@ export function StandInConnectionSettings({
           (updatesCurrentScope ||
             scopeStatus === 'standIn.workspace.connection_receiving_paused') &&
           status}
-        {view ? (
+        {!view && scheduling && (
+          <ConnectionRow
+            testId="stand-in-add-marketplace-connection"
+            icon={LayoutGrid}
+            name={marketTitle}
+            summary={marketSummary}
+            summaryLabel={marketSummary}
+            disabled={disabled}
+            onSelect={() => setView(ASSISTANT_MARKET_VIEW)}
+          />
+        )}
+        {scheduling && (!view || marketOpen) && savedConfiguration && (
+          <AssistantConnectorMarket
+            assistantId={scheduling.roleId}
+            userId={scheduling.userId}
+            role={role}
+            savedConnections={savedConfiguration.connections}
+            onChange={onChange}
+            onBrowse={() => setView(ASSISTANT_MARKET_VIEW)}
+            disabled={disabled}
+            summary={!marketOpen}
+          />
+        )}
+        {marketOpen ? (
+          !savedConfiguration && (
+            <p role="status" className="text-sm text-text-secondary">
+              {t('standIn.market.saveAssistant')}
+            </p>
+          )
+        ) : view ? (
           <>
             {view === 'time' && scheduling ? (
               <div
@@ -546,17 +582,22 @@ export function StandInConnectionSettings({
             {t('standIn.workspace.loading_connections')}
           </p>
         )}
-        {view && !['time', 'projects'].includes(view) && !provider && !loading && !visibleError && (
-          <ControlButton
-            variant="outline"
-            size="sm"
-            type="button"
-            data-testid="stand-in-provider-retry"
-            onClick={() => model.reload()}
-          >
-            {t('standIn.workspace.connection_retry')}
-          </ControlButton>
-        )}
+        {view &&
+          !marketOpen &&
+          !['time', 'projects'].includes(view) &&
+          !provider &&
+          !loading &&
+          !visibleError && (
+            <ControlButton
+              variant="outline"
+              size="sm"
+              type="button"
+              data-testid="stand-in-provider-retry"
+              onClick={() => model.reload()}
+            >
+              {t('standIn.workspace.connection_retry')}
+            </ControlButton>
+          )}
         {visibleError && view !== 'projects' && (
           <div role="alert" className="flex flex-col items-start gap-2.5">
             <p className="text-sm text-error">{visibleError}</p>

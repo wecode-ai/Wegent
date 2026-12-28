@@ -109,7 +109,7 @@ describe('command events and transcript ordering', () => {
         message.completedAt,
         message.durationMs
       )
-    ).toBe('用时 7分钟 30秒')
+    ).toBe('用时 7分30秒')
   })
 
   it.each(['done', 'error'] as const)(

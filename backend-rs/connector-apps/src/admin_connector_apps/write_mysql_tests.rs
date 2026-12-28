@@ -17,10 +17,79 @@ async fn admin_mutations_preserve_ownership_and_grant_boundaries() {
         seed_connector_user(&db).await;
         check_mutations(&db, USER_ID).await;
         crate::oauth::grant::tests::check_pending_authorization(&db, USER_ID).await;
+        crate::profiles::assistant_store::tests::check_retirement(&db, USER_ID).await;
+        check_in_flight_results(&db).await.unwrap();
     })
     .await;
     disconnect(admin, mysql, &name).await;
     result.unwrap();
+}
+
+async fn check_in_flight_results(mysql: &brz_mysql::MysqlService) -> brz_mysql::MysqlResult<()> {
+    use crate::apps_installed::db::current_grant::visible_activation;
+    use crate::personal_credentials::revision;
+    use crate::profiles::assistant_store::namespace;
+    use serde_json::json;
+
+    let mut app = super::oauth_app();
+    app.auth_type = "bearer".into();
+    app.transport = "http".into();
+    app.slug = format!("ap-self-{}", crate::oauth::grant::new_generation().unwrap());
+    app.oauth_epoch = "piece-v1:installed:activation".into();
+    app.imported = Some(
+        serde_json::from_value::<crate::profiles::Profile>(json!({
+            "slug":app.slug,"piece":"docs","name":"Docs","tools":["read"],
+            "assistant":{"id":"watcher","version":"1.0.0"}
+        }))
+        .unwrap()
+        .into(),
+    );
+    app.id = mysql
+        .execute(
+            "INSERT INTO kinds (user_id,kind,name,namespace,json,created_at,updated_at)
+         VALUES (?,'AssistantConnectorApp',?,?,?,NOW(),NOW())",
+            (
+                USER_ID,
+                app.slug.as_str(),
+                namespace("watcher"),
+                json!({"spec":{"enabled":true, "oauthClientEpoch":app.oauth_epoch}}).to_string(),
+            ),
+        )
+        .await?
+        .last_insert_id as i64;
+    let id = mysql.execute(
+        "INSERT INTO kinds (user_id,kind,name,namespace,json,created_at,updated_at)
+         VALUES (?,'ConnectorConnection',?,'system',?,NOW(),NOW())",
+        (USER_ID, app.slug.as_str(),
+         r#"{"spec":{"status":"connected","tokenType":"personal","oauthDisconnectId":"one"}}"#),
+    ).await?.last_insert_id as i64;
+
+    // The same row remains active when the owner replaces a credential.
+    let allowed = async |generation: &str| {
+        let expected = revision(&app, USER_ID, Some(generation));
+        visible_activation(mysql, &app, USER_ID, Some((id, &expected))).await
+    };
+    assert!(allowed("one").await?);
+    mysql
+        .execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.oauthDisconnectId','two') WHERE id=?",
+            (id,),
+        )
+        .await?;
+    assert!(!allowed("one").await?);
+    assert!(allowed("two").await?);
+    mysql
+        .execute("UPDATE kinds SET is_active=0 WHERE id=?", (id,))
+        .await?;
+    assert!(!allowed("two").await?);
+    // Uncredentialed observations still require a live installation.
+    app.auth_type = "none".into();
+    assert!(visible_activation(mysql, &app, USER_ID, None).await?);
+    mysql
+        .execute("DELETE FROM kinds WHERE id=?", (app.id,))
+        .await?;
+    assert!(!visible_activation(mysql, &app, USER_ID, None).await?);
+    Ok(())
 }
 
 async fn check_mutations(mysql: &brz_mysql::MysqlService, admin_id: i64) {

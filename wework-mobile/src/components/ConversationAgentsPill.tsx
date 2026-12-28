@@ -34,6 +34,7 @@ import { mobileTokens } from '@/mobileTokens'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { ChatMessage, ChatSubagentBlock, RuntimeTaskAddress } from '@/types/runtime'
 import { AssistantMarkdown } from './AssistantMarkdown'
+import { conversationMetaColor } from './conversationLayout'
 import { LiquidGlassButton } from './LiquidGlass'
 import { SheetFilePreview } from './files/FilePreviewPresentation'
 import { FileChangesSummary } from './FileChangesSummary'
@@ -121,6 +122,7 @@ function AgentMenu({
   summary: ReturnType<typeof mobileSubagentSummary>
 }) {
   const theme = useTheme()
+  const labelColor = conversationMetaColor(theme)
   const tokens = mobileTokens(theme.dark)
   const [open, setOpen] = useState(false)
   const [presented, setPresented] = useState(false)
@@ -150,8 +152,8 @@ function AgentMenu({
             setOpen(true)
           }}
         >
-          <Ionicons name="people-outline" size={14} color={theme.colors.onSurfaceVariant} />
-          <Text style={[styles.pillLabel, { color: theme.colors.onSurfaceVariant }]}>
+          <Ionicons name="people-outline" size={14} color={labelColor} />
+          <Text variant="bodySmall" style={{ color: labelColor, flexShrink: 1 }}>
             {owners.size} 个智能体
           </Text>
           {active ? <View style={styles.activeDot} /> : null}
@@ -583,16 +585,15 @@ const SubagentConversation = memo(function SubagentConversation({
 })
 
 const styles = StyleSheet.create({
-  touchArea: { minHeight: 44, justifyContent: 'center' },
-  pill: { height: 30, borderRadius: 15, overflow: 'hidden' },
+  touchArea: { maxWidth: '100%', minHeight: 44, justifyContent: 'center' },
+  pill: { borderRadius: 15, overflow: 'hidden' },
   pillContent: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 12,
-    height: 30,
+    minHeight: 30,
   },
-  pillLabel: { fontSize: 12, lineHeight: 17 },
   activeDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#3b8c3c' },
   sheet: { flex: 1 },
   grabberRow: { alignItems: 'center', paddingTop: 10, paddingBottom: 2 },

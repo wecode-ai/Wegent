@@ -394,7 +394,7 @@ export function useFocusRequest(
 /** Scroll a native descendant only for an explicit navigation request. */
 export function useScrollRequest(
   target: RefObject<HTMLElement | null>,
-  selector: string,
+  selector: string | null,
   request: unknown,
   {
     enabled = true,
@@ -418,9 +418,11 @@ export function useScrollRequest(
   }, [onScroll]);
   useEffect(() => {
     const scroll = () => {
-      const node = enabled
-        ? (target.current?.querySelector<HTMLElement>(selector) ?? null)
-        : null;
+      const node = !enabled
+        ? null
+        : selector === null
+          ? target.current
+          : (target.current?.querySelector<HTMLElement>(selector) ?? null);
       observer.current?.("before", node);
       if (!enabled) return;
       node?.scrollIntoView?.({
@@ -765,6 +767,27 @@ function sameGeometry(
 
 function quantizeSize(size: number) {
   return Math.round(size * 64) / 64;
+}
+
+/** Track a child's size, its container size and direct sibling changes without watching scroll. */
+export function observeChildLayout(
+  child: HTMLElement,
+  onChange: (parent: HTMLElement) => void,
+) {
+  const parent = child.parentElement;
+  if (!parent) return;
+  const update = () => onChange(parent);
+  const resize =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+  resize?.observe(parent);
+  resize?.observe(child);
+  if (!resize) update();
+  const siblings = new MutationObserver(update);
+  siblings.observe(parent, { childList: true });
+  return () => {
+    resize?.disconnect();
+    siblings.disconnect();
+  };
 }
 
 /** Width-only consumers have no dependency on scrolling or subtree layout. */

@@ -433,7 +433,7 @@ base Catalog supplied by the current version.
 
 ## Friendly titles
 
-Under **Settings → General → Task runtime**, enable **Use friendly titles** and select an available model. Wework
+Under **Settings → General → AI assistance**, enable **Use friendly titles**. For **Title model**, select **Use the task model when supported** or choose a model that supports standalone text generation. Wework
 then generates a concise title asynchronously for each new task. Creation never waits for that
 model: the task starts with the original user-provided title, and its display name is replaced
 when generation finishes with a brief shimmer.

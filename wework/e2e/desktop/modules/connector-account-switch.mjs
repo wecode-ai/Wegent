@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { pathExists, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import { verifyAssistantConnectors } from './assistant-connector-market.mjs'
 import { switchPersonalPluginAccount } from './plugin-personal-uninstall-flow.mjs'
 import { setCredentialProfileEnabled, verifyPersonalCredentials } from './connector-credentials.mjs'
 
@@ -12,6 +13,9 @@ export async function verifyConnectorAccountSwitch({
   slug,
   mcpUrl,
   authorizeFromSettings,
+  captureScreenshot,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
 }) {
   const owner = await api('/api/users/me')
   const recipient = await api('/api/admin/users', {
@@ -150,6 +154,15 @@ export async function verifyConnectorAccountSwitch({
       'The old account installed its restricted authorization Skill for the new account'
     )
     await verifyPersonalCredentials({ control, status, api, authToken: recipientCloud.authToken })
+    await verifyAssistantConnectors({
+      control,
+      backend,
+      api,
+      authToken: recipientCloud.authToken,
+      captureScreenshot,
+      uiTimeoutMs,
+      modelResponseTimeoutMs,
+    })
     return { oldSyncCompleted: true, restrictedCatalogAbsent: true, restrictedSkillAbsent: true }
   } finally {
     await control.command('releaseLocalExecutorRequestHold', 'body')

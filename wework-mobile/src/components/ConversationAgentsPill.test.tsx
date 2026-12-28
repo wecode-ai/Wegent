@@ -7,7 +7,7 @@ import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/run
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { chatReducer } from '@/domain/chatReducer'
 import { collectMobileSubagents, mobileSubagentSummary } from '@/domain/mobileSubagents'
-import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
+import type { ChatMessage, ChatToolBlock, RuntimeTaskAddress } from '@/types/runtime'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { FilePreviewProvider } from './files/FilePreviewProvider'
 import { ConversationAgentsPill } from './ConversationAgentsPill'
@@ -17,6 +17,21 @@ import { ProcessingTimeline } from './ProcessingTimeline'
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
+  FlatList: ({
+    data,
+    renderItem,
+    initialNumToRender,
+  }: {
+    data: ChatToolBlock[]
+    renderItem: (args: { item: ChatToolBlock }) => React.ReactElement
+    initialNumToRender: number
+  }) => (
+    <>
+      {data.slice(0, initialNumToRender).map(item => (
+        <React.Fragment key={item.id}>{renderItem({ item })}</React.Fragment>
+      ))}
+    </>
+  ),
   Modal: 'Modal',
   Keyboard: { dismiss: vi.fn() },
   Pressable: 'Pressable',
@@ -300,8 +315,14 @@ describe('conversation subagent entry and isolated child view', () => {
     await press('conversation-agents')
     await press('subagent-open-child')
     await press('processing-segment-toggle')
-    await press('tool-group-toggle-tool-group-tool-0')
-    const details = find('tool-group-details-tool-group-tool-0')
+    const firstDetails = () =>
+      renderer.root
+        .findAllByProps({ testID: 'processing-tool-segment' })[0]!
+        .findByProps({ testID: 'processing-segment-details' })
+    const details = firstDetails()
+    expect(details.findByProps({ testID: 'processing-segment-scroll' }).props.data).toHaveLength(
+      tools.length
+    )
     const blocks = () =>
       (renderer.root.findByType(ProcessingTimeline).props.message as ChatMessage).blocks!
     const initial = blocks()
@@ -330,7 +351,7 @@ describe('conversation subagent entry and isolated child view', () => {
       const changed = blocks().filter((item, index) => item !== before[index])
       expect(changed.map(block => block.id)).toEqual([blockId])
       expect(reads).toBe(0)
-      expect(find('tool-group-details-tool-group-tool-0') === details).toBe(true)
+      expect(firstDetails() === details).toBe(true)
     }
     expect(initial.at(-1)).toMatchObject({ content: 'Live child output' })
     expect(initial.at(-2)).toMatchObject({ content: 'Plan' })
@@ -358,7 +379,7 @@ describe('conversation subagent entry and isolated child view', () => {
       )
       await act(() => renderer.update(tree()))
       expect(blocks().at(-1)).toMatchObject({ id: command.id, status, toolOutput: 'OK' })
-      expect(find('tool-group-details-tool-group-tool-0') === details).toBe(true)
+      expect(firstDetails() === details).toBe(true)
       expect(reads).toBe(0)
     }
     expect(pending.at(-1)?.status).toBe('pending')

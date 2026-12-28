@@ -149,6 +149,16 @@ cd executor && uv run pytest
 pnpm --dir frontend test
 ```
 
+### User-facing verification reports
+
+When asked to verify a feature, follow the execution rules above and write for a first-time user in their language.
+
+- Open with one sentence explaining who can do what and what worked. State the prerequisites, tested build and environment, and what failed or remains unverified.
+- Walk through each requested user story from entry point to final result. Group steps by role and stage, such as administrator setup, user configuration, and task use. Number every step in order. Give one short action per step with the exact control label, example input, and visible outcome.
+- For UI flows, pair each key step with a legible screenshot from the running product. Show the request and result in the actual user interface. Review each image against its caption. Clearly label missing screenshots and steps performed through scripts or APIs.
+- Compare expected and actual results using concrete evidence. Include relevant failures and recovery. For account isolation, show what each user could access. For change detection, show the baseline, a change, and a repeat check for duplicates. Label test data, simulations, real integrations, and evidence from earlier builds.
+- Default to a self-contained HTML walkthrough and a ZIP with the report, full-resolution screenshots, and supporting evidence. Redact credentials, personal paths, private sites, and business data throughout. Keep these files out of Git and public PRs. Verify the report opens offline and the ZIP extracts, then link both in the final reply.
+
 ## Git workflow
 
 - Branches: `<type>/<description>` where type is `feature`, `fix`, `refactor`, `docs`, `test`, or `chore`.

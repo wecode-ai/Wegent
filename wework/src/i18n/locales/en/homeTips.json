@@ -1276,6 +1276,16 @@
       "id": "appConnectionCredentials",
       "module": "settings",
       "text": "In Settings → Integrations → External systems → App connections, add credentials for an app your administrator published. After it syncs, name the app and task in a new chat."
+    },
+    {
+      "id": "imagePreviewZoom",
+      "module": "chat",
+      "text": "Open an image in a chat, use the mouse wheel to zoom, then drag to see details. Choose Fit in the zoom menu to see the whole image."
+    },
+    {
+      "id": "assistantConnectorMarketplace",
+      "module": "assistants",
+      "text": "Under Manage assistant → Connections → Connector marketplace, find an app, select tools and install it. Add credentials if prompted, then ask the assistant what to look up in a private chat."
     }
   ]
 }

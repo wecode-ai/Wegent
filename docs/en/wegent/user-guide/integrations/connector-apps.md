@@ -21,9 +21,23 @@ Fixed headers are never returned in plaintext by the administrator API or UI. Le
 
 ## Self-hosted Activepieces connectors
 
-Administrators install and enable connectors in Wegent. Members can connect their accounts and start tasks in Wework without opening Wegent Web. All users and tasks can share one `piece-runtime` service.
+Personal assistants and organization apps share the installer and `piece-runtime`. Members can install reviewed tools in Wework. Administrators use Wegent for organization-wide publication, role selection and shared OAuth client configuration.
 
 The **All** tab searches the entire versioned catalog file bundled with your deployment. Search and installation work without the Activepieces cloud API. When you install a new version, the installer downloads only that version from the public npm registry. You can reopen and configure saved versions offline under **Installed**. Remote tools still need access to their target services.
+
+### Personal connectors for assistants
+
+Members open **My assistants → Assistant details → Manage assistant → Connections → Connector marketplace** and choose tools. Each installation binds an account, an assistant, a pinned version and a set of tools. Credentials are encrypted separately per installation. Other assistants and ordinary tasks cannot use these tools. Members can call them in private chat and optionally watch supported queries for changes.
+
+Enable the installer and runtime once per deployment. The distribution ships two files.
+
+- `directory/activepieces.jsonl` powers local search. A catalog refresh cannot authorize new code.
+- `directory/personal.json` records capabilities reviewed by the platform maintainers. Bundled entries reference an exact image package version. Other entries pin the npm version, archive integrity, extracted code SHA-256 and read-only tools. Remote tools also constrain authentication, host, method and returned fields. The form uses the reviewed credential fields. Members supply their own access token when required. Personal installations do not inherit organization OAuth clients.
+
+To add a compatible list query, review the bundle and its network access in isolation and record these constraints in the policy. A tool may declare a change selector under `changes`. Use `{"path":"/updated_at"}` for one revision, or `{"path":"/data","id":"/id"}` for new list members. Add `"version":"/updated_at"` to detect edits per item. Each snapshot supports up to 128 unique IDs. Watches compare only the rows the query returns and do not traverse all upstream pages. Checks use periodic read-only queries. They do not run native provider triggers.
+
+Mount the entire `/app/directory` directory read-only on the installer so trusted maintainers can replace each file atomically from outside the service. Existing installations keep their pinned version. New installations require matching pins and download the package on demand. Members can reuse the same verified release. Enforce process separation and deployment-level egress controls. Only include reviewed packages in the policy.
+For an internal website, deploy a reviewed page reader with a private Activepieces action. Use the optional publication arguments to place its descriptor in the installer’s `directory/private/`. Each member signs in through a dedicated browser and connects with a personal read key. See `piece-browser/README.md` in the repository.
 
 ### Install a connector and use it in Wework
 

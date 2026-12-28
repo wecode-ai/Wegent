@@ -168,6 +168,10 @@
       "types": "./src/workspace-file-bytes.ts",
       "import": "./src/workspace-file-bytes.ts"
     },
+    "./runtime-sidebar": {
+      "types": "./src/runtime-sidebar.ts",
+      "import": "./src/runtime-sidebar.ts"
+    },
     "./runtime-task-title": {
       "types": "./src/runtime-task-title.ts",
       "import": "./src/runtime-task-title.ts"

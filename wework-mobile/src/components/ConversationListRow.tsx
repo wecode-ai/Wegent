@@ -1,7 +1,16 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react'
-import { Animated, Easing, Keyboard, Pressable, StyleSheet, View } from 'react-native'
-import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native'
+import { Text, useTheme } from 'react-native-paper'
+import { conversationListLayout as layout } from '@/domain/drawerLayout'
 import { mobileTokens } from '@/mobileTokens'
 import type { ConversationItem } from '@/types/runtime'
 import { ConversationMenu, type ConversationMenuActions } from './ConversationMenu'
@@ -38,7 +47,7 @@ export const ConversationListRow = memo(function ConversationListRow({
   const onClose = () => setOpenSwipeKey(current => (current === swipeKey ? null : current))
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
-  const isChild = Boolean(conversation.projectName) && !pinned
+  const isChild = conversation.projectName !== null && !pinned
   const grouped = Boolean(cardPosition)
   const shouldReveal = revealIndex !== undefined
   const revealOpacity = useRef(new Animated.Value(shouldReveal ? 0 : 1)).current
@@ -78,7 +87,7 @@ export const ConversationListRow = memo(function ConversationListRow({
           backgroundColor: 'transparent',
         },
         row: {
-          minHeight: isChild ? 46 : 50,
+          minHeight: layout.rowHeight,
           borderRadius: 12,
           backgroundColor: 'transparent',
           overflow: 'hidden',
@@ -94,14 +103,14 @@ export const ConversationListRow = memo(function ConversationListRow({
           borderRadius: 12,
         },
         content: {
-          minHeight: isChild ? 46 : 50,
+          minHeight: layout.rowHeight,
           width: '100%',
-          paddingVertical: 11,
+          paddingVertical: layout.verticalPadding,
           paddingLeft: grouped ? (isChild ? 42 : 10) : 4,
           paddingRight: grouped ? 10 : 4,
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 10,
+          gap: layout.iconGap,
         },
         iconSlot: {
           width: 22,
@@ -111,9 +120,7 @@ export const ConversationListRow = memo(function ConversationListRow({
         textBlock: { flex: 1, minWidth: 0, gap: 3 },
         title: {
           color: theme.colors.onBackground,
-          fontSize: 17,
-          lineHeight: 23,
-          letterSpacing: -0.35,
+          lineHeight: layout.titleLineHeight,
           fontWeight: isChild ? '400' : '500',
           includeFontPadding: false,
         },
@@ -140,6 +147,7 @@ export const ConversationListRow = memo(function ConversationListRow({
       accessibilityRole="button"
       accessibilityLabel={conversation.title}
       accessibilityState={{ selected, disabled }}
+      accessibilityValue={conversation.running ? { text: '运行中' } : undefined}
       accessibilityActions={onArchive ? [{ name: 'archive', label: '归档' }] : undefined}
       onAccessibilityAction={event => {
         if (event.nativeEvent.actionName === 'archive' && !disabled) onArchive?.()
@@ -156,12 +164,12 @@ export const ConversationListRow = memo(function ConversationListRow({
             <Ionicons
               color={theme.colors.onSurfaceVariant}
               name={pinned ? 'pin-outline' : 'time-outline'}
-              size={18}
+              size={layout.iconSize}
             />
           </View>
         ) : null}
         <View style={styles.textBlock}>
-          <Text numberOfLines={1} style={styles.title} variant="titleMedium">
+          <Text numberOfLines={1} style={styles.title} variant="bodyMedium">
             {conversation.title}
           </Text>
           {grouped && !isChild && conversation.projectName ? (
@@ -170,7 +178,7 @@ export const ConversationListRow = memo(function ConversationListRow({
             </Text>
           ) : null}
         </View>
-        {conversation.running ? <ActivityIndicator color={tokens.accentInk} size={18} /> : null}
+        {conversation.running ? <ActivityIndicator color={tokens.accentInk} size="small" /> : null}
       </View>
     </Pressable>
   )
@@ -178,7 +186,7 @@ export const ConversationListRow = memo(function ConversationListRow({
     <Animated.View
       style={[
         styles.rowOuter,
-        conversation.projectName && styles.projectRow,
+        isChild && styles.projectRow,
         shouldReveal && {
           opacity: revealOpacity,
           transform: [{ translateY: revealTranslateY }],
