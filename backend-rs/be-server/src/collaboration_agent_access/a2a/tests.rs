@@ -336,3 +336,34 @@ async fn verify_batch(state: &AppState, address: &str) -> anyhow::Result<()> {
     assert_eq!(batch().await.unwrap_err().status(), StatusCode::NOT_FOUND);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires separate local Redis writer and stale reader"]
+async fn a2a_receipt_observes_creation_and_cancellation_on_primary() -> anyhow::Result<()> {
+    use brz_redis::Redis;
+
+    let writer = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?;
+    let reader = std::env::var("WEGENT_TEST_REDIS_REPLICA_ADDRESS")?;
+    anyhow::ensure!(
+        writer.starts_with("127.0.0.1:") && reader.starts_with("127.0.0.1:") && writer != reader
+    );
+    let redis = RedisService::noshard(writer, [reader]).await?;
+    let id = wegent_identity::wework_auth_tokens::uuid4_hex().unwrap();
+    let key = format!("a2a:{{7}}:task:{id}");
+    let mut receipt =
+        json!({"digest":"test","context":"test","scope":"test","status":"TASK_STATE_WORKING"});
+    redis.set_ex(key.as_str(), 60, receipt.to_string()).await?;
+    assert!(redis.get::<_, String>(key.as_str()).await?.is_none());
+    tasks::active(Some(&redis), 7, &id).await.unwrap();
+
+    receipt["status"] = json!("TASK_STATE_CANCELED");
+    redis.set_ex(key.as_str(), 60, receipt.to_string()).await?;
+    assert_eq!(
+        tasks::active(Some(&redis), 7, &id)
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
