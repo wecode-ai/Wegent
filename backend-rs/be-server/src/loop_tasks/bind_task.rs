@@ -64,6 +64,8 @@ pub(super) struct LoopItemTaskBind {
     expected_binding_id: Option<String>,
     #[serde(rename = "expectedProjectId", alias = "expected_project_id")]
     expected_project_id: Option<String>,
+    #[serde(default, rename = "returnSelection", alias = "return_selection")]
+    return_selection: bool,
     #[serde(rename = "standInPending", alias = "stand_in_pending")]
     stand_in_pending: Option<bool>,
     #[serde(rename = "standInConversationId", alias = "stand_in_conversation_id")]
@@ -428,6 +430,7 @@ mod tests {
         LoopItemTaskBind {
             expected_binding_id: None,
             expected_project_id: None,
+            return_selection: false,
             stand_in_pending: Some(true),
             stand_in_conversation_id: Some("stand-in-issue-1".to_owned()),
             device_id: "device-1".to_owned(),

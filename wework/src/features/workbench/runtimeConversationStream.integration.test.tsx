@@ -1,5 +1,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { clearTaskProjectSelection } from '@/features/todo/projectTaskSelectionState'
+import { createDeliveryApi } from '@/api/deliveries'
+import type { HttpClient } from '@/api/http'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import type { RuntimeTaskSummary } from '@/types/api'
 import {
@@ -13,6 +16,8 @@ import {
   publishProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskBindingChanged,
   projectSpaceForRuntimeTask,
+  retryLocalRestoration,
+  unlinkProjectTaskContext,
 } from '@/features/todo/projectSpaceSelection'
 import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
 import {
@@ -27,6 +32,53 @@ import { registerRuntimeConversationStream } from './runtimeConversationStreamCo
 import { useRuntimeConversationSnapshot } from './useRuntimeConversationSnapshot'
 import { mergeRuntimeConversationTurns } from './runtimeConversationTurns'
 import type { RuntimeConversationTurn } from '@/types/workbench'
+
+test.each([new TypeError('disconnected'), new SyntaxError('incomplete response')])(
+  'verifies a lost project-only receipt before removing anything else (%s)',
+  async failure => {
+    const task = { deviceId: 'device', taskId: 'lost-project' }
+    const remove = vi.fn().mockRejectedValue(failure)
+    const get = vi.fn().mockResolvedValue({ current: { cloud_project_id: 'next' } })
+    const api = createDeliveryApi({ delete: remove, get } as unknown as HttpClient)
+    const local = { resumeLocalIssue: vi.fn() }
+    const project = { projectStore: 'backend', projectId: 'old' } as const
+    const unlink = () => unlinkProjectTaskContext(api, local, task, project)
+    const results = await Promise.allSettled([
+      unlink(),
+      unlinkProjectTaskContext(api, local, task, project, 'A'),
+    ])
+    expect(results.map(row => row.status)).toEqual(['rejected', 'rejected'])
+    await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
+    await retryLocalRestoration(task, local)
+    expect(remove).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledOnce()
+    expect(local.resumeLocalIssue).not.toHaveBeenCalled()
+    expect(projectSpaceForRuntimeTask(task)?.projectId).toBe('next')
+    forgetProjectSpaceTaskBinding(task, { ...project, projectId: 'next' })
+  }
+)
+
+test('removing a project-only binding honors the surviving cloud Issue', async () => {
+  const task = { deviceId: 'device', taskId: 'project-only' }
+  const remove = vi
+    .fn()
+    .mockResolvedValueOnce({ current: { cloud_project_id: '44' } })
+    .mockResolvedValueOnce(null)
+  const api = createDeliveryApi({ delete: remove } as unknown as HttpClient)
+  const local = { resumeLocalIssue: vi.fn() }
+  const project = { projectStore: 'backend', projectId: '42' } as const
+  const unlink = () => unlinkProjectTaskContext(api, local, task, project)
+  await unlink()
+  expect(remove).toHaveBeenCalledWith(
+    '/v1/runtime-tasks/cloud-context',
+    { ...task, returnSelection: true },
+    expect.anything()
+  )
+  expect(projectSpaceForRuntimeTask(task)).toEqual({ ...project, projectId: '44' })
+  await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
+  expect(local.resumeLocalIssue).not.toHaveBeenCalled()
+  clearTaskProjectSelection(task)
+})
 
 const address = { deviceId: 'device', taskId: 'task' }
 const previous: RuntimeConversationTurn[] = [
@@ -133,6 +185,7 @@ test('a committed unlink clears the composer and only retries local restoration'
   const local = { projectStore: 'local', projectId: 'local' } as const
   let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
+  const readIssue = vi.fn(async () => ({ id: cloudItem, cloud_project_id: 'cloud' }))
   const readCloud = vi.fn(async () => ({
     project: context(cloud).project,
     issueId: cloudItem,
@@ -154,7 +207,7 @@ test('a committed unlink clears the composer and only retries local restoration'
     services: {
       workspaceRuntimePort: {
         findCloudContextForTask: readCloud,
-        findIssueForTask: async () => ({ id: cloudItem, cloud_project_id: 'cloud' }),
+        findIssueForTask: readIssue,
         unbindCloudContext,
       },
       projectSpaceApis: {
@@ -229,7 +282,18 @@ test('a committed unlink clears the composer and only retries local restoration'
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
     readCloud.mockClear()
-    unbindCloudContext.mockRejectedValueOnce(new DOMException('expired', 'TimeoutError'))
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ current: { cloud_project_id: 'cloud' } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ current: null })
+    const deadline = new AbortController()
+    deadline.abort(new DOMException('expired', 'TimeoutError'))
+    const remove = vi.fn().mockRejectedValue(deadline.signal.reason)
+    const api = createDeliveryApi({ get, delete: remove } as unknown as HttpClient)
+    unbindCloudContext.mockImplementation(api.unbindCloudContext)
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
     source.removeCloudProjectContext()
     await waitFor(() =>
       expect(source.getSnapshot().contextAvailabilityError).toBe(
@@ -239,10 +303,29 @@ test('a committed unlink clears the composer and only retries local restoration'
     expect(source.getSnapshot().todoBindingError).toBeNull()
     expect(source.prepareSubmission('after timeout').origin).toBeUndefined()
     expect(readCloud).not.toHaveBeenCalled()
+    readIssue.mockRejectedValueOnce(new Error('offline'))
+    source.retryProjectSpaceContext()
+    await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    expect(readCloud).toHaveBeenCalledOnce()
+    readCloud.mockClear()
     source.retryProjectSpaceContext()
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
     expect(readCloud).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledTimes(2)
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+    source.removeCloudProjectContext()
+    await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    release()
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
+    expect(resumeLocalIssue).toHaveBeenCalledTimes(2)
+    source.retryProjectSpaceContext()
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
+    expect(resumeLocalIssue).toHaveBeenCalledTimes(3)
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(4)
   } finally {
+    vi.restoreAllMocks()
     unsubscribe()
     release()
     forgetProjectSpaceTaskBinding(task, local)

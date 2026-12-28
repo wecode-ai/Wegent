@@ -571,22 +571,40 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
 
 #[tokio::test]
 async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
-    exercise_cloud_unlink(false, false).await;
+    exercise_cloud_unlink(false, None, None).await;
 }
 
 #[tokio::test]
 async fn cloud_unlink_retries_only_the_interrupted_local_restoration() {
-    exercise_cloud_unlink(true, false).await;
-    exercise_cloud_unlink(true, true).await;
+    exercise_cloud_unlink(true, None, None).await;
+    exercise_cloud_unlink(true, Some("DEV-10"), None).await;
+    exercise_cloud_unlink(true, Some(""), None).await;
 }
 
-async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
+#[tokio::test]
+async fn cloud_unlink_recovers_a_lost_response_without_repeating_a_committed_delete() {
+    exercise_cloud_unlink(false, None, Some(true)).await;
+    exercise_cloud_unlink(false, None, Some(false)).await;
+}
+
+async fn exercise_cloud_unlink(
+    interrupt: bool,
+    replacement_item: Option<&str>,
+    lost_commit: Option<bool>,
+) {
+    let replaced = replacement_item.is_some();
     use axum::{
         http::StatusCode,
         routing::{get, post},
         Json, Router,
     };
-    let task_id = if interrupt { "recover" } else { "mine" };
+    let task_id = if lost_commit.is_some() {
+        "missing"
+    } else if interrupt {
+        "recover"
+    } else {
+        "mine"
+    };
     let linked = Arc::new(AtomicBool::new(false));
     let deleted = Arc::new(AtomicBool::new(false));
     let stale = deleted.clone();
@@ -598,7 +616,11 @@ async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
     let read = linked.clone();
     let changed = Arc::new(AtomicBool::new(false));
     let replacement = changed.clone();
-    let latest = json!({"id":"link-2","cloud_project_id":"43","loop_item_id":"DEV-10"});
+    let latest = json!({"id":"link-2","cloud_project_id":"43","loop_item_id":replacement_item.filter(|item| !item.is_empty())});
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let deletes = attempts.clone();
+    let original = saved.clone();
+    let removed = deleted.clone();
     let visible = latest.clone();
     let write = linked.clone();
     let row = saved.clone();
@@ -618,7 +640,9 @@ async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
                             Json(json!({"detail":"Cloud context not found"})),
                         );
                     }
-                    row["loop_item"] = json!({"id":row["loop_item_id"],"title":"Stored Issue"});
+                    if !row["loop_item_id"].is_null() {
+                        row["loop_item"] = json!({"id":row["loop_item_id"],"title":"Stored Issue"});
+                    }
                     (StatusCode::OK, Json(row))
                 }
             }),
@@ -626,8 +650,12 @@ async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
         .route(
             "/api/v1/runtime-tasks/cloud-selection",
             get(move || {
-                let latest = latest.clone();
-                async move { Json(json!({"current":replaced.then_some(latest)})) }
+                let current = if removed.load(Ordering::SeqCst) {
+                    replaced.then(|| latest.clone())
+                } else {
+                    Some(original.clone())
+                };
+                async move { Json(json!({"current":current})) }
             }),
         )
         .route(
@@ -655,12 +683,17 @@ async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
                 }
             })
             .delete(move |Json(body): Json<Value>| async move {
+                assert_eq!(body["expectedBindingId"], "link-1");
+                if let (0, Some(commit)) = (deletes.fetch_add(1, Ordering::SeqCst), lost_commit) {
+                    deleted.store(commit, Ordering::SeqCst);
+                    // The caller gets a truncated successful receipt, with an unknown outcome.
+                    return Json(Value::Null);
+                }
                 if deleted.swap(true, Ordering::SeqCst) {
                     return Json(json!({"detail":"Already deleted"}));
                 }
                 notify.notify_one();
                 release.notified().await;
-                assert_eq!(body["expectedBindingId"], "link-1");
                 // Leave the read replica stale after committing the deletion.
                 Json(json!({"current":null}))
             }),
@@ -746,6 +779,31 @@ async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
     );
     // The replica has not seen the most recent bind. Only the writer knows what survives.
     linked.store(false, Ordering::SeqCst);
+    if let Some(committed) = lost_commit {
+        assert_eq!(
+            invoke(task_link::UNLINK, cloud.clone()).await["isError"],
+            true
+        );
+        assert!(matches!(
+            runtime.find_user_task_binding("mac", task_id),
+            Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
+        ));
+        receipt.notify_one();
+        assert_eq!(
+            result_value(invoke(task_link::UNLINK, cloud).await)["state"],
+            "unlinked"
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            if committed { 1 } else { 2 }
+        );
+        assert_eq!(
+            result_value(invoke("get_current_context", json!({})).await)["item_id"],
+            local["id"]
+        );
+        server.abort();
+        return;
+    }
     if interrupt {
         let db = rusqlite::Connection::open(runtime.stand_in_store().path()).unwrap();
         db.execute_batch(
@@ -784,10 +842,12 @@ async fn exercise_cloud_unlink(interrupt: bool, replaced: bool) {
                 Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
             ));
             linked.store(true, Ordering::SeqCst);
-            assert_eq!(
-                result_value(invoke("get_current_context", json!({})).await)["item_id"],
-                "DEV-10"
-            );
+            let read = result_value(invoke("get_current_context", json!({})).await);
+            if replacement_item == Some("") {
+                assert_eq!(read, json!({"bound":false,"space_id":"43","item_id":null}));
+            } else {
+                assert_eq!(read["item_id"], "DEV-10");
+            }
             server.abort();
             return;
         }

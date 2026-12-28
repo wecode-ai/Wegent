@@ -629,10 +629,9 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         .unwrap()
         .unwrap();
     assert_eq!(current.loop_item_id.as_deref(), Some("EXT-2"));
-    let recovery = selection_after_unlink(&mysql, 7, "device", "session")
-        .await
-        .unwrap()
-        .unwrap();
+    let recover = |expected| selection_after_unlink(&mysql, 7, "device", "session", expected);
+    assert!(recover(Some(&id)).await.unwrap().is_none());
+    let recovery = recover(None).await.unwrap().unwrap().next.unwrap();
     assert_eq!(recovery["loop_item_id"], "EXT-2");
     mysql
         .with_transaction(async |tx| {
@@ -652,12 +651,7 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         .await
         .unwrap();
 
-    assert!(
-        selection_after_unlink(&mysql, 7, "device", "session")
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(recover(Some(&id)).await.unwrap().unwrap().next.is_none());
 
     // Even when no link is visible, the next selection must outrank a revoked link.
     let conditional = serde_json::from_value(json!({

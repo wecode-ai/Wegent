@@ -6,6 +6,7 @@ import { deliveryUpdateForm } from '@wegent/collaboration'
 import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
+import { unlinkCloudTask } from './cloudTaskUnlink'
 import type { ProjectChatAgent } from './projectChatAgents'
 import type { ProjectChatWorkspaceBindingInput } from './projectChatAgents'
 import type { CollaborationIssue } from '@wegent/collaboration'
@@ -1319,37 +1320,7 @@ export function createDeliveryApi(client: HttpClient) {
       task: RuntimeTaskAddress,
       issue?: { projectId: string; itemId: string }
     ): Promise<string | null | void> {
-      const scope = client.getCacheScope?.()
-      const signal = AbortSignal.timeout(45_000)
-      if (!issue) return client.delete<void>('/v1/runtime-tasks/cloud-context', task, { signal })
-      type Receipt = { current: { cloud_project_id: string } | null }
-      let receipt: Receipt
-      try {
-        receipt = await client.delete<Receipt>(
-          `/v1/loop-items/${encodeURIComponent(issue.itemId)}/tasks`,
-          { ...task, expectedProjectId: issue.projectId },
-          { signal }
-        )
-      } catch (error) {
-        if (!signal.aborted || scope !== client.getCacheScope?.()) throw error
-        // A timeout can lose the committed receipt. Only confirmed absence permits resumption.
-        const query = new URLSearchParams({ device_id: task.deviceId, task_id: task.taskId })
-        const selection = await client
-          .get<Receipt>(`/v1/runtime-tasks/cloud-selection?${query}`, {
-            cache: 'no-store',
-            signal: AbortSignal.timeout(5_000),
-          })
-          .catch(cause => {
-            throw new DOMException(String(cause), 'TimeoutError')
-          })
-        if (selection?.current === null) return null
-        throw error
-      }
-      if (receipt?.current === null) return null
-      const projectId = receipt?.current?.cloud_project_id
-      if (typeof projectId !== 'string' || !projectId)
-        throw new Error('Missing cloud unlink receipt')
-      return projectId
+      return unlinkCloudTask(client, task, issue)
     },
     listCloudProjectMembers(projectId: CloudProjectIdInput): Promise<CloudProjectMember[]> {
       return client.get(`/v1/cloud-projects/${projectId}/members`)

@@ -76,13 +76,19 @@ async fn cloud_selection(
     #[auth] account: RuntimeAccount,
     device_id: &str,
     task_id: &str,
+    expected_binding_id: Option<String>,
 ) -> Result<Value, FastApiError> {
-    let current = wegent_project_coordination::loop_tasks::task_binding::selection_after_unlink(
-        mysql, account.id, device_id, task_id,
+    let receipt = wegent_project_coordination::loop_tasks::task_binding::selection_after_unlink(
+        mysql,
+        account.id,
+        device_id,
+        task_id,
+        expected_binding_id.as_deref(),
     )
     .await
-    .map_err(internal)?;
-    Ok(json!({"current":current}))
+    .map_err(internal)?
+    .ok_or_else(binding_changed)?;
+    Ok(json!({"current":receipt.next}))
 }
 
 #[brz_http_server::delete("/api/v1/runtime-tasks/cloud-context")]
@@ -139,7 +145,11 @@ async fn unlink(
     if let Some(id) = item {
         ensure_binding_shadow(issues, http, id, user).await?
     }
-    let return_selection = item.is_some() && body.expected_project_id.is_some();
+    let return_selection = if item.is_some() {
+        body.expected_project_id.is_some()
+    } else {
+        body.return_selection
+    };
     let receipt = run(
         issues.mysql,
         async |tx| {

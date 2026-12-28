@@ -7,6 +7,7 @@ import {
 } from '@/api/deliveries'
 import { canEditCollaborationIssue } from '@wegent/collaboration'
 import { ApiError } from '@/api/http'
+import { isUncertainUnlink, UncertainCloudUnlink } from '@/api/cloudTaskUnlink'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
   ProjectSpaceTaskContextIncompleteError,
@@ -66,6 +67,7 @@ export function projectStoreLocation(
 }
 
 export interface ProjectSpaceTaskChange {
+  manualRetry?: boolean
   task: RuntimeTaskAddress
   project: RuntimeProjectSpaceRef
 }
@@ -78,7 +80,7 @@ export interface ProjectSpaceTaskBindingChange extends ProjectSpaceTaskChange {
 }
 
 type LocalRestorer = Pick<LocalProjectSpaceApi, 'resumeLocalIssue'>
-type InvalidateContext = (task: RuntimeTaskAddress, reason: 'restoring' | 'timeout') => void
+type InvalidateContext = (task: RuntimeTaskAddress, reason: 'restoring' | 'uncertain') => void
 const invalidationListeners = new Set<InvalidateContext>()
 const projectSpaceTaskContextListeners = new Set<(change: ProjectSpaceTaskChange) => void>()
 const projectSpaceTaskBindingListeners = new Set<(change: ProjectSpaceTaskBindingChange) => void>()
@@ -251,21 +253,31 @@ export async function retryLocalRestoration(task: RuntimeTaskAddress, local?: Lo
   const pending = pendingRestorations.get(key)
   if (!pending) return
   if (pending.retry) return pending.retry
-  if (!local?.resumeLocalIssue) throw new Error('Local Issue restoration unavailable')
-  pending.retry = local
-    .resumeLocalIssue(task)
-    .then(projectId => {
-      if (pendingRestorations.get(key) !== pending) return
-      pendingRestorations.delete(key)
-      if (projectId)
-        publishProjectSpaceTaskContextChanged({
-          task,
-          project: { projectId, projectStore: 'local' },
-        })
-    })
-    .finally(() => {
-      pending.retry = undefined
-    })
+  const recover = async () => {
+    const surviving = await pending.uncertain?.verify()
+    if (pendingRestorations.get(key) !== pending) return
+    if (surviving) {
+      publishProjectSpaceTaskContextChanged({
+        task,
+        manualRetry: true,
+        project: { projectId: surviving, projectStore: 'backend' },
+      })
+      return
+    }
+    if (!local?.resumeLocalIssue) throw new Error('Local Issue restoration unavailable')
+    const projectId = await local.resumeLocalIssue(task)
+    if (pendingRestorations.get(key) !== pending) return
+    pendingRestorations.delete(key)
+    if (projectId)
+      publishProjectSpaceTaskContextChanged({
+        task,
+        manualRetry: true,
+        project: { projectId, projectStore: 'local' },
+      })
+  }
+  pending.retry = recover().finally(() => {
+    pending.retry = undefined
+  })
   return pending.retry
 }
 
@@ -277,6 +289,8 @@ export function unlinkProjectTaskContext(
   itemId?: string
 ) {
   const key = runtimeTaskKey(task)
+  const outstanding = pendingRestorations.get(key)?.uncertain
+  if (outstanding && project.projectStore === 'backend') return Promise.reject(outstanding)
   const target = JSON.stringify([project.projectStore, project.projectId, itemId])
   let queue = pendingUnlinks.get(key)
   if (!queue) {
@@ -288,13 +302,16 @@ export function unlinkProjectTaskContext(
   const current = () => pendingUnlinks.get(key) === queue
   const change = { type: 'unbound', task, project, itemId } as const
   const remove = async () => {
+    if (queue.failure) throw queue.failure
     if (!current()) return
     const issue = itemId ? { itemId, projectId: project.projectId } : undefined
     const surviving = await api.unbindCloudContext(task, issue).catch(error => {
-      if (current() && error?.name === 'TimeoutError') {
-        // The timed-out operation already checked the writer. Leave a retry to the user.
+      if (current() && isUncertainUnlink(error)) {
+        queue.failure = error
+        if (error instanceof UncertainCloudUnlink)
+          pendingRestorations.set(key, { uncertain: error })
         pendingUnlinks.delete(key)
-        for (const listener of invalidationListeners) listener(task, 'timeout')
+        for (const listener of invalidationListeners) listener(task, 'uncertain')
       }
       throw error
     })

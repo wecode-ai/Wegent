@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   needsLocalRestoration,
+  retryLocalRestoration,
   findProjectSpaceContextForTaskInStores,
   rememberProjectSpaceTaskBinding,
   subscribeProjectSpaceTaskBindingChanged,
@@ -99,7 +100,7 @@ describe('createHttpClient', () => {
     })
     await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
     expect(local.resumeLocalIssue).not.toHaveBeenCalled()
-    await unlink()
+    await retryLocalRestoration(task, local)
     const board = { projectId: 'local-board', projectStore: 'local' } as const
     expect(projectSpaceForRuntimeTask(task)).toEqual(board)
     forgetProjectSpaceTaskBinding(task, board)
@@ -195,7 +196,7 @@ describe('createHttpClient', () => {
         expect(local.resumeLocalIssue).toHaveBeenCalledOnce()
       }
       fetchMock
-        .mockRejectedValueOnce(new Error('unavailable'))
+        .mockResolvedValueOnce(Response.json({ detail: 'Binding changed' }, { status: 409 }))
         .mockResolvedValueOnce(Response.json({ current: null }))
       const results = await Promise.allSettled([remove('C'), remove('B')])
       expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
@@ -225,9 +226,12 @@ describe('createHttpClient', () => {
           )
           .mockResolvedValueOnce(Response.json({ current }))
         const removal = unlinkProjectTaskContext(api, local, task, project, 'B')
+        const queued = current && unlinkProjectTaskContext(api, local, task, project, 'A')
         deadline.abort(new DOMException('expired', 'TimeoutError'))
-        if (current) await expect(removal).rejects.toMatchObject({ name: 'TimeoutError' })
-        else await removal
+        if (queued) {
+          await expect(removal).rejects.toMatchObject({ name: 'TimeoutError' })
+          await expect(queued).rejects.toMatchObject({ name: 'TimeoutError' })
+        } else await removal
         expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET'])
         expect(fetchMock.mock.calls[1][0]).toContain('/runtime-tasks/cloud-selection?')
         expect(local.resumeLocalIssue).toHaveBeenCalledTimes(current ? 0 : 1)

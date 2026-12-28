@@ -140,12 +140,29 @@ pub async fn selection_after_unlink(
     user: i32,
     device: &str,
     task: &str,
-) -> MysqlResult<Option<Value>> {
+    expected: Option<&str>,
+) -> MysqlResult<Option<UnlinkReceipt>> {
     mysql
         .with_transaction(async |tx| {
             let aliases = owned_device_aliases_on(tx, user, device).await?;
             let owner = selection_owner(&binding_device_literals(aliases));
-            selection_on(tx, user, task, &owner, false).await
+            let next = selection_on(tx, user, task, &owner, false).await?;
+            // A different current selection does not prove that the old link was removed.
+            if let (Some(expected), Some(row)) = (expected, &next)
+                && row["id"] != expected
+            {
+                let access = project_access(user);
+                let retained: Option<String> = tx
+                    .fetch_optional(
+                        format!("SELECT id FROM loop_items WHERE {owner} AND id=? AND {access}"),
+                        (user, task, expected),
+                    )
+                    .await?;
+                if retained.is_some() {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(UnlinkReceipt { next }))
         })
         .await
 }
@@ -166,7 +183,7 @@ async fn selection_on(
         Ok(serde_json::json!({
             "id": row.get_required::<String>("id")?,
             "cloud_project_id": row.get::<String>("cloud_project_id")?,
-            "loop_item_id": row.get::<String>("loop_item_id")?,
+            "loop_item_id": row.get::<String>("loop_item_id")?.filter(|item| !item.is_empty()),
         }))
     })
     .transpose()
@@ -576,9 +593,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            selection_after_unlink(&mysql, 19, "device", "task")
+            selection_after_unlink(&mysql, 19, "device", "task", None)
                 .await
                 .unwrap()
+                .unwrap()
+                .next
                 .unwrap()["loop_item_id"],
             "DEV-10"
         );

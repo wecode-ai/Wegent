@@ -1,3 +1,4 @@
+import type { UncertainCloudUnlink } from '@/api/cloudTaskUnlink'
 import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
 
 // Cache reads can evict or rediscover a project during a write. Only confirmed
@@ -6,13 +7,17 @@ export class UnlinkQueue {
   readonly requests = new Map<string, Promise<void>>()
   tail?: Promise<void>
   restoring = false
+  failure?: DOMException
   cancel!: () => void
   readonly cancelled = new Promise<void>(resolve => {
     this.cancel = resolve
   })
 }
 export const pendingUnlinks = new Map<string, UnlinkQueue>()
-export const pendingRestorations = new Map<string, { retry?: Promise<void> }>()
+export const pendingRestorations = new Map<
+  string,
+  { retry?: Promise<void>; uncertain?: UncertainCloudUnlink }
+>()
 export const projectSpaceByRuntimeTask = new Map<string, RuntimeProjectSpaceRef>()
 
 export function runtimeTaskKey(task: RuntimeTaskAddress): string {

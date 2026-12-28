@@ -1,3 +1,4 @@
+import { isUncertainUnlink } from '@/api/cloudTaskUnlink'
 import { track } from '@/telemetry/client'
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
@@ -924,7 +925,7 @@ export function createWorkbenchCloudProjectContextSource(
       const local = input.services?.projectSpaceApis?.local
       void unlinkProjectTaskContext(api, local, address, projectSpaceRef(project), itemId).catch(
         cause => {
-          if (current(scope) && cause?.name !== 'TimeoutError')
+          if (current(scope) && !isUncertainUnlink(cause))
             publish({
               todoBindingError:
                 cause instanceof Error
@@ -949,13 +950,13 @@ export function createWorkbenchCloudProjectContextSource(
             void resolve()
           }),
           subscribeProjectSpaceTaskContextChanged(
-            ({ task: address }) => {
-              if (matches(address)) void resolve()
+            ({ task: address, manualRetry }) => {
+              if (matches(address)) void resolve(manualRetry)
             },
             (address, reason) => {
               if (!matches(address)) return
               lookupRevision++
-              clearBound(reason === 'timeout' ? contextLoadError() : undefined)
+              clearBound(reason === 'uncertain' ? contextLoadError() : undefined)
             }
           ),
           subscribeProjectSpaceTaskBindingChanged(change => {
