@@ -234,6 +234,7 @@ export function createWorkbenchCloudProjectContextSource(
       ...(execution !== undefined ? { boundRuntimeTaskAddress: execution } : {}),
     })
   }
+  const contextLoadError = () => input.t('workbench.cloud_project_context_load_failed')
   const clearBound = (contextAvailabilityError?: string) =>
     publish({
       ...(contextAvailabilityError && { todoBindingError: null, contextAvailabilityError }),
@@ -291,6 +292,7 @@ export function createWorkbenchCloudProjectContextSource(
           break
         } catch (error) {
           if (
+            retry ||
             attempt === 50 ||
             error instanceof ProjectSpaceTaskContextUnavailableError ||
             !valid() ||
@@ -325,7 +327,7 @@ export function createWorkbenchCloudProjectContextSource(
         isIncompleteProjectSpaceTaskContextLookup(error)
       )
         publish({
-          contextAvailabilityError: input.t('workbench.cloud_project_context_load_failed'),
+          contextAvailabilityError: contextLoadError(),
         })
       logRuntimeTaskCreateStage(
         'project-space-context-failed',
@@ -437,7 +439,7 @@ export function createWorkbenchCloudProjectContextSource(
         const unreported = failures.filter(failure => !reported.has(failure))
         if (unreported.length) {
           unreported.forEach(failure => reported.add(failure))
-          deferred.catalogError = input.t('workbench.cloud_project_context_load_failed')
+          deferred.catalogError = contextLoadError()
           if (deferred.target)
             registry.setBindingError(runtimeTaskKey(deferred.target), deferred.catalogError)
           for (const taskKey of deferred.parallelTracking.keys())
@@ -922,7 +924,7 @@ export function createWorkbenchCloudProjectContextSource(
       const local = input.services?.projectSpaceApis?.local
       void unlinkProjectTaskContext(api, local, address, projectSpaceRef(project), itemId).catch(
         cause => {
-          if (current(scope))
+          if (current(scope) && cause?.name !== 'TimeoutError')
             publish({
               todoBindingError:
                 cause instanceof Error
@@ -945,17 +947,15 @@ export function createWorkbenchCloudProjectContextSource(
             apply(update.task, update.project, update.item)
             clearPending(update.task)
             void resolve()
-          })
-        )
-        releases.push(
+          }),
           subscribeProjectSpaceTaskContextChanged(
             ({ task: address }) => {
               if (matches(address)) void resolve()
             },
-            address => {
+            (address, reason) => {
               if (!matches(address)) return
               lookupRevision++
-              clearBound()
+              clearBound(reason === 'timeout' ? contextLoadError() : undefined)
             }
           ),
           subscribeProjectSpaceTaskBindingChanged(change => {

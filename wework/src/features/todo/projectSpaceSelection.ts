@@ -78,7 +78,8 @@ export interface ProjectSpaceTaskBindingChange extends ProjectSpaceTaskChange {
 }
 
 type LocalRestorer = Pick<LocalProjectSpaceApi, 'resumeLocalIssue'>
-const restorationListeners = new Set<(task: RuntimeTaskAddress) => void>()
+type InvalidateContext = (task: RuntimeTaskAddress, reason: 'restoring' | 'timeout') => void
+const invalidationListeners = new Set<InvalidateContext>()
 const projectSpaceTaskContextListeners = new Set<(change: ProjectSpaceTaskChange) => void>()
 const projectSpaceTaskBindingListeners = new Set<(change: ProjectSpaceTaskBindingChange) => void>()
 
@@ -231,13 +232,13 @@ export function publishProjectSpaceTaskContextChanged(change: ProjectSpaceTaskCh
 
 export function subscribeProjectSpaceTaskContextChanged(
   listener: (change: ProjectSpaceTaskChange) => void,
-  onRestoring?: (task: RuntimeTaskAddress) => void
+  invalidate?: InvalidateContext
 ) {
   projectSpaceTaskContextListeners.add(listener)
-  if (onRestoring) restorationListeners.add(onRestoring)
+  if (invalidate) invalidationListeners.add(invalidate)
   return () => {
     projectSpaceTaskContextListeners.delete(listener)
-    if (onRestoring) restorationListeners.delete(onRestoring)
+    if (invalidate) invalidationListeners.delete(invalidate)
   }
 }
 
@@ -291,9 +292,9 @@ export function unlinkProjectTaskContext(
     const issue = itemId ? { itemId, projectId: project.projectId } : undefined
     const surviving = await api.unbindCloudContext(task, issue).catch(error => {
       if (current() && error?.name === 'TimeoutError') {
-        // The server may still commit. Discard queued work and refresh before another edit.
+        // The timed-out operation already checked the writer. Leave a retry to the user.
         pendingUnlinks.delete(key)
-        for (const listener of projectSpaceTaskContextListeners) listener(change)
+        for (const listener of invalidationListeners) listener(task, 'timeout')
       }
       throw error
     })
@@ -308,7 +309,7 @@ export function unlinkProjectTaskContext(
       // The deletion is final. Invalidate the composer before waiting for local IPC.
       queue.restoring = true
       forgetProjectSpaceTaskBinding(task, project)
-      for (const listener of restorationListeners) listener(task)
+      for (const listener of invalidationListeners) listener(task, 'restoring')
       if (!current()) return
       try {
         const restored = await local.resumeLocalIssue(task)

@@ -133,6 +133,10 @@ test('a committed unlink clears the composer and only retries local restoration'
   const local = { projectStore: 'local', projectId: 'local' } as const
   let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
+  const readCloud = vi.fn(async () => ({
+    project: context(cloud).project,
+    issueId: cloudItem,
+  }))
   const restoration = Promise.withResolvers<string>()
   const resumeLocalIssue = vi
     .fn()
@@ -149,10 +153,7 @@ test('a committed unlink clears the composer and only retries local restoration'
     t: (key: string) => key,
     services: {
       workspaceRuntimePort: {
-        findCloudContextForTask: async () => ({
-          project: context(cloud).project,
-          issueId: cloudItem,
-        }),
+        findCloudContextForTask: readCloud,
         findIssueForTask: async () => ({ id: cloudItem, cloud_project_id: 'cloud' }),
         unbindCloudContext,
       },
@@ -223,6 +224,24 @@ test('a committed unlink clears the composer and only retries local restoration'
     expect(source.getSnapshot().contextAvailabilityError).toBeNull()
     expect(unbindCloudContext).toHaveBeenCalledTimes(1)
     expect(resumeLocalIssue).toHaveBeenCalledTimes(2)
+
+    cloudItem = 'D'
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
+    readCloud.mockClear()
+    unbindCloudContext.mockRejectedValueOnce(new DOMException('expired', 'TimeoutError'))
+    source.removeCloudProjectContext()
+    await waitFor(() =>
+      expect(source.getSnapshot().contextAvailabilityError).toBe(
+        'workbench.cloud_project_context_load_failed'
+      )
+    )
+    expect(source.getSnapshot().todoBindingError).toBeNull()
+    expect(source.prepareSubmission('after timeout').origin).toBeUndefined()
+    expect(readCloud).not.toHaveBeenCalled()
+    source.retryProjectSpaceContext()
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
+    expect(readCloud).toHaveBeenCalledOnce()
   } finally {
     unsubscribe()
     release()
