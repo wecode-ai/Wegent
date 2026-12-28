@@ -1448,7 +1448,8 @@ export function useWorkbenchRuntimeMessaging({
       const sourcePosition = options.sideSource
         ? getWorkbenchDeviceAliasIndex(state.devices).get(options.sideSource.deviceId)
         : undefined
-      const targetDevices = sourcePosition == null ? state.devices : [state.devices[sourcePosition]]
+      const sourceDevice = sourcePosition == null ? undefined : state.devices[sourcePosition]
+      const targetDevices = sourceDevice ? [sourceDevice] : state.devices
       const submission: ConversationLaunchProperties = {
         entry_point: options.origin?.type ?? options.entryPoint,
         launch_id: crypto.randomUUID(),
@@ -1464,6 +1465,16 @@ export function useWorkbenchRuntimeMessaging({
       const reportPreflightFailure = (stage: ConversationLaunchFailureStage) =>
         trackLaunchFailure(submission, stage)
 
+      // The peer App HTTP contract cannot inherit an ACP session. Reject before uploading files.
+      if (
+        options.sideSource?.runtime === 'acp' &&
+        sourceDevice?.device_type === 'app' &&
+        isRemoteTaskDevice(sourceDevice)
+      ) {
+        reportPreflightFailure('device_incompatible')
+        reportSendBlocked(i18n.t('operation_errors.remote_app_side_source'), undefined, options)
+        return false
+      }
       if (!options.ephemeral && activeDeviceId) {
         const device = findWorkbenchDevice(state.devices, activeDeviceId)
         const request = options.taskCreateRequest

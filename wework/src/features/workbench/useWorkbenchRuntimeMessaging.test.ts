@@ -1018,7 +1018,8 @@ function messagingFixture(
     isConfiguredModelUnavailable?: boolean
   } = {},
   taskSelectionState: Partial<RuntimeTaskModelSelectionControls> = {},
-  stateOverrides: Partial<typeof initialWorkbenchState> = {}
+  stateOverrides: Partial<typeof initialWorkbenchState> = {},
+  uploadLocalAttachmentToCloud?: (file: Attachment) => Promise<Attachment>
 ) {
   const address = { deviceId: 'cancel-device', taskId: 'cancel-task' }
   const store = new RuntimeTaskLifecycleStore('messaging-cancellation-test')
@@ -1052,7 +1053,10 @@ function messagingFixture(
         listRuntimeWork,
       },
     } as unknown as Options['executorClient'],
-    services: { taskApi: {} } as unknown as Options['services'],
+    services: {
+      taskApi: {},
+      attachmentApi: { uploadLocalAttachmentToCloud },
+    } as unknown as Options['services'],
     runtimeTasks: { isCurrentRuntimeTask: () => false } as Options['runtimeTasks'],
     lifecycleStore: store,
     projectExecutionMode: 'default',
@@ -2406,7 +2410,41 @@ describe('runtimeThreadId', () => {
   })
 })
 
+function peerAppDevice(): DeviceInfo {
+  return {
+    ...device('app', 'app'),
+    execution_target_id: 'peer-target',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+}
+
 describe('resolveTemporaryChatSource', () => {
+  test('rejects an unsupported peer App side source before uploading an image', async () => {
+    const upload = vi.fn().mockResolvedValue(attachment({ id: 42, local_path: undefined }))
+    const { messaging, prepare, createRuntimeTask } = messagingFixture(
+      {},
+      {},
+      { devices: [peerAppDevice()] },
+      upload
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    const result = await messaging.createTemporaryRuntimeTask('', {
+      source: {
+        deviceId: 'peer-target',
+        runtime: 'acp',
+        taskId: 'source',
+        workspacePath: '/project',
+      },
+      attachments: [attachment()],
+      onError,
+    })
+    expect(upload).not.toHaveBeenCalled()
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(result).toBe(false)
+    expect(onError).toHaveBeenCalledWith(i18n.t('operation_errors.remote_app_side_source'))
+  })
+
   test.each(['local', 'uploaded'])('starts a side chat with only a %s image', async source => {
     const { messaging, prepare, createRuntimeTask } = messagingFixture()
     prepare.mockResolvedValue(true)
@@ -2769,11 +2807,7 @@ describe('prepareRuntimeAttachmentsForDevice', () => {
 
   test('uploads to an enabled peer App but keeps local App attachments on the device', async () => {
     const app = device('app', 'app')
-    const peer = {
-      ...app,
-      execution_target_id: 'peer-target',
-      runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
-    } as const
+    const peer = peerAppDevice()
     const image = attachment()
     const uploaded = attachment({ id: 42, local_path: undefined })
     const upload = vi.fn().mockResolvedValue(uploaded)

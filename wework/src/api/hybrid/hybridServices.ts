@@ -157,15 +157,7 @@ async function uploadLocalAttachmentToCloud(
     throw new Error(`Attachment ${attachment.filename} has no local file path`)
   }
 
-  const payload = {
-    name: attachment.filename,
-    bytes: Array.from(await readElectronLocalFile(localPath)),
-  }
-  if (!payload) {
-    throw new Error(`Attachment file is unavailable: ${attachment.filename}`)
-  }
-
-  const file = new File([Uint8Array.from(payload.bytes)], attachment.filename || payload.name, {
+  const file = new File([await readElectronLocalFile(localPath)], attachment.filename, {
     type: attachment.mime_type || 'application/octet-stream',
   })
   return uploadAttachment(file)
