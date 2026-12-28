@@ -46,6 +46,7 @@ export function assertStartupRecoverySender(senderId: number, splashWebContentsI
 
 export class StartupRecoveryService {
   private operation: Promise<void> | null = null
+  private pendingMutation: Promise<void> | null = null
   private readonly timeoutMs: number
 
   constructor(
@@ -91,9 +92,11 @@ export class StartupRecoveryService {
   private async runOnce(mode: StartupRecoveryMode, signal: AbortSignal): Promise<void> {
     this.dependencies.log(`startup-recovery-${mode}-cleanup`, 'started')
     try {
+      signal.throwIfAborted()
+      await this.awaitPendingMutation(signal)
       if (mode !== 'retry') {
         await waitForSignal(
-          Promise.resolve().then(() => this.dependencies.prepareCleanup(signal)),
+          this.trackMutation(() => this.dependencies.prepareCleanup(signal)),
           signal
         )
         signal.throwIfAborted()
@@ -147,7 +150,7 @@ export class StartupRecoveryService {
     }
     signal.throwIfAborted()
     await waitForSignal(
-      Promise.resolve().then(() => this.dependencies.relaunch(signal)),
+      this.trackMutation(() => this.dependencies.relaunch(signal)),
       signal
     )
     this.dependencies.log('startup-recovery-relaunch', 'completed')
@@ -160,9 +163,10 @@ export class StartupRecoveryService {
     signal: AbortSignal
   ): Promise<void> {
     const step = `startup-recovery-clear-${name}`
+    signal.throwIfAborted()
     this.dependencies.log(step, 'started')
     try {
-      await waitForSignal(Promise.resolve().then(cleanup), signal)
+      await waitForSignal(this.trackMutation(cleanup), signal)
       this.dependencies.log(step, 'completed')
     } catch (error) {
       this.dependencies.log(step, 'failed', {
@@ -175,8 +179,10 @@ export class StartupRecoveryService {
   private async disablePluginOnce(name: string, signal: AbortSignal): Promise<void> {
     this.dependencies.log('startup-recovery-disable-plugin', 'started', { plugin: name })
     try {
+      signal.throwIfAborted()
+      await this.awaitPendingMutation(signal)
       await waitForSignal(
-        Promise.resolve().then(() => this.dependencies.disablePlugin(name)),
+        this.trackMutation(() => this.dependencies.disablePlugin(name)),
         signal
       )
       this.dependencies.log('startup-recovery-disable-plugin', 'completed', { plugin: name })
@@ -189,10 +195,30 @@ export class StartupRecoveryService {
     }
     signal.throwIfAborted()
     await waitForSignal(
-      Promise.resolve().then(() => this.dependencies.relaunch(signal)),
+      this.trackMutation(() => this.dependencies.relaunch(signal)),
       signal
     )
     this.dependencies.log('startup-recovery-relaunch', 'completed')
     this.dependencies.shutdown()
+  }
+
+  private async awaitPendingMutation(signal: AbortSignal): Promise<void> {
+    const pending = this.pendingMutation
+    if (!pending) return
+    await waitForSignal(pending, signal)
+    signal.throwIfAborted()
+  }
+
+  private trackMutation<T>(operation: () => T | Promise<T>): Promise<T> {
+    const task = Promise.resolve().then(operation)
+    const settled = task.then(
+      () => undefined,
+      () => undefined
+    )
+    this.pendingMutation = settled
+    void settled.then(() => {
+      if (this.pendingMutation === settled) this.pendingMutation = null
+    })
+    return task
   }
 }

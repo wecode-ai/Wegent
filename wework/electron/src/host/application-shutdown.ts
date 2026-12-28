@@ -26,6 +26,7 @@ export class ApplicationShutdownCoordinator {
   private stoppingServices = false
   private exiting = false
   private servicesPromise: Promise<void> | null = null
+  private serviceStop: Promise<void> | null = null
   private splashClosePromise: Promise<void> | null = null
   private exitPromise: Promise<void> | null = null
   private readonly stepTimeoutMs: number
@@ -90,7 +91,7 @@ export class ApplicationShutdownCoordinator {
     this.notifyState()
     this.dependencies.cancelStartupPresentation()
     const attempt = this.runBoundedStep('Desktop services did not stop', () =>
-      this.dependencies.stopServices()
+      this.startServiceStop()
     )
       .then(() => {
         this.servicesStopped = true
@@ -105,6 +106,19 @@ export class ApplicationShutdownCoordinator {
       })
     this.servicesPromise = attempt
     return attempt
+  }
+
+  private startServiceStop(): Promise<void> {
+    if (this.serviceStop) return this.serviceStop
+    const stop = Promise.resolve().then(() => this.dependencies.stopServices())
+    this.serviceStop = stop
+    void stop.then(
+      () => undefined,
+      () => {
+        if (this.serviceStop === stop) this.serviceStop = null
+      }
+    )
+    return stop
   }
 
   private notifyState(): void {

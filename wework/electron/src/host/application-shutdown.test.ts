@@ -79,9 +79,15 @@ describe('ApplicationShutdownCoordinator', () => {
     expect(exit).toHaveBeenCalledOnce()
   })
 
-  test('bounds stalled service teardown so recovery can retry', async () => {
+  test('keeps a stalled service teardown single-flight across timed-out retries', async () => {
     const { dependencies, coordinator } = createFixture({ stepTimeoutMs: 20 })
-    dependencies.stopServices.mockImplementationOnce(() => new Promise<void>(() => {}))
+    let finishStop: (() => void) | null = null
+    dependencies.stopServices.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishStop = resolve
+        })
+    )
 
     await expect(coordinator.prepare(true)).rejects.toThrow(
       'Desktop services did not stop within 20ms'
@@ -90,8 +96,14 @@ describe('ApplicationShutdownCoordinator', () => {
     expect(coordinator.isExiting).toBe(false)
     expect(dependencies.closeStartupSplash).not.toHaveBeenCalled()
 
+    await expect(coordinator.prepare(true)).rejects.toThrow(
+      'Desktop services did not stop within 20ms'
+    )
+    expect(dependencies.stopServices).toHaveBeenCalledOnce()
+
+    finishStop?.()
     await coordinator.prepare(true)
-    expect(dependencies.stopServices).toHaveBeenCalledTimes(2)
+    expect(dependencies.stopServices).toHaveBeenCalledOnce()
     expect(coordinator.isShuttingDown).toBe(true)
     expect(coordinator.isExiting).toBe(false)
   })
