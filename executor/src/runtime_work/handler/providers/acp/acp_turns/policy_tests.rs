@@ -621,3 +621,74 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
     assert_eq!(custom["tool_input"], json!({"key": "val"}));
     assert_eq!(custom["tool_output"], "line 1\nline 2");
 }
+
+#[test]
+fn acp_allows_personal_direct_human_issue_assignment_while_blocking_restricted_dispatches() {
+    let personal_origin = json!({
+        "type": "issue_dispatch",
+        "cloudProjectId": "project-1",
+        "loopItemId": "ISSUE-42",
+        "projectStore": "backend",
+        "dispatchId": "direct-human:1001",
+        "roundId": "direct",
+        "assignmentId": "1001",
+        "humanAssignmentId": "human-assignment-1",
+    });
+    let mut request = ExecutionRequest::default();
+    request
+        .extra
+        .insert("origin".into(), personal_origin.clone());
+    request.extra.insert(
+        "runtime_permission_profile".into(),
+        json!(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE),
+    );
+    assert!(validate_acp_execution_policy(&request, false, false).is_ok());
+    assert!(crate::agents::codex_has_full_access(&request));
+
+    for (key, value) in [
+        ("runtime_permission_profile", json!(":workspace")),
+        ("runtimePermissionProfile", json!(":read-only")),
+        ("enable_tools", json!(false)),
+        ("standInDelegation", json!({"sourceTaskId": "primary"})),
+        ("standInSchedule", json!({"continuation": true})),
+        ("standInAutomatic", json!(true)),
+        ("source", json!({"source": "im"})),
+        ("automation_info", json!({"ruleId": "rule-1"})),
+    ] {
+        let mut restricted = request.clone();
+        if key == "runtimePermissionProfile" {
+            restricted.extra.remove("runtime_permission_profile");
+        }
+        restricted.extra.insert(key.into(), value);
+        assert!(
+            validate_acp_execution_policy(&restricted, false, false).is_err(),
+            "{key}"
+        );
+    }
+
+    for (key, value) in [
+        ("initiatedBy", json!("stand_in")),
+        ("standInId", json!("review")),
+        ("dispatchRole", json!("executor")),
+        ("projectStore", json!("independent")),
+        ("publicConversation", json!(true)),
+        ("askBeforeAct", json!(true)),
+        ("project_coordination", json!({"batchId": "b1"})),
+        ("humanAssignmentId", json!(" ")),
+        ("loopItemId", Value::Null),
+        ("cloudProjectId", Value::Null),
+    ] {
+        let mut restricted = request.clone();
+        restricted.extra.get_mut("origin").unwrap()[key] = value;
+        assert!(
+            validate_acp_execution_policy(&restricted, false, false).is_err(),
+            "{key}"
+        );
+    }
+
+    let mut bare_dispatch = ExecutionRequest::default();
+    bare_dispatch
+        .extra
+        .insert("origin".into(), json!({"type": "issue_dispatch"}));
+    assert!(validate_acp_execution_policy(&bare_dispatch, false, false).is_err());
+}
