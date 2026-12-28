@@ -35,15 +35,10 @@ fn board_error(error: FastApiError, update: bool) -> ToolResult<Value> {
         StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => error.body_json(),
         _ => Value::Null,
     };
-    if error.status() == StatusCode::CONFLICT
-        && matches!(
-            body["detail"]["code"].as_str(),
-            Some("automation_selection_required" | "automation_selection_stale")
-        )
+    if let Some(outcome) =
+        wegent_protocol::issue_update::automation_conflict(error.status().as_u16(), &mut body)
     {
-        let mut detail = body["detail"].take();
-        detail["retryable"] = json!(false);
-        return Ok(json!({"error":detail}));
+        return Ok(outcome);
     }
     if update
         && let Some(hint) =

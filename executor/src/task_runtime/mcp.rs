@@ -3134,7 +3134,10 @@ async fn call_backend_tool(
         .map_err(|error| error.to_string())?;
     if name == "update_board_item" && !response.status().is_success() {
         let status = response.status();
-        let body = issue_update_error_body(response).await;
+        let mut body = issue_update_error_body(response).await;
+        if let Some(outcome) = issue_update::automation_conflict(status.as_u16(), &mut body) {
+            return Ok(outcome);
+        }
         let hint = issue_update::error_hint(status.as_u16(), &body)
             .unwrap_or("Issue update failed. Check the target and requested changes.");
         return Err(format!("Backend request failed ({status}): {hint}"));

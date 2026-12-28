@@ -59,16 +59,25 @@ fn validation_hint(error: &Value) -> Option<&'static str> {
     }
 }
 
+/// Automation choices are structured tool results, not version conflicts.
+pub fn automation_conflict(status: u16, body: &mut Value) -> Option<Value> {
+    if status != 409
+        || !matches!(
+            body["detail"]["code"].as_str(),
+            Some("automation_selection_required" | "automation_selection_stale")
+        )
+    {
+        return None;
+    }
+    let mut detail = body["detail"].take();
+    detail["retryable"] = json!(false);
+    Some(json!({"error": detail}))
+}
+
 pub fn error_hint(status: u16, body: &Value) -> Option<&'static str> {
     match status {
         401 => Some("Authentication failed. Sign in again before updating this Issue."),
         403 => Some("Issue write access denied. Check your project and Issue permissions."),
-        409 if body["detail"]["code"] == "automation_selection_required" => {
-            Some("automation_selection_required: Choose a matching project automation.")
-        }
-        409 if body["detail"]["code"] == "automation_selection_stale" => {
-            Some("automation_selection_stale: Reload project rules and review the automation selection.")
-        }
         409 => Some("Issue version conflict. Read the latest Issue with get_board_item and review changes before resubmitting. Do not automatically overwrite."),
         422 => Some(body["errors"].as_array().and_then(|errors| errors.iter().take(8).find_map(validation_hint))
             .unwrap_or("Invalid item. Check the Issue fields and their types before resubmitting.")),
