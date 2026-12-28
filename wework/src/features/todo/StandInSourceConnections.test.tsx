@@ -636,6 +636,105 @@ test('TemporaryConnectionApprovals defensively filters non-string resourceKinds 
   expect(screen.getByTestId('temporary-connection-confirm')).toBeEnabled()
 })
 
+test('TemporaryConnectionApprovals waits for optimistic cloud task creation before listing approvals', async () => {
+  let taskExistsOnExecutor = false
+  let pendingApproval = false
+  const list = vi.fn(async () => {
+    if (!taskExistsOnExecutor) {
+      throw Object.assign(new Error('Conversation unavailable'), {
+        code: 'connection_approval_unavailable',
+      })
+    }
+    return pendingApproval
+      ? [
+          {
+            approvalId: 'approval-after-create',
+            name: '@example/cloud-connector',
+            version: '0.1.0',
+            sha256: 'd'.repeat(64),
+            scope: 'task:task-new',
+          },
+        ]
+      : []
+  })
+  const api: TemporaryConnectionApprovalApi = {
+    list,
+    resolve: vi.fn(async () => ({})),
+  }
+  const address = { deviceId: 'cloud-1', taskId: 'task-new' }
+
+  const view = render(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating
+      task={{ optimistic: true, status: 'creating' }}
+      waiting
+    />
+  )
+
+  expect(list).not.toHaveBeenCalled()
+  expect(screen.queryByTestId('temporary-connection-list-retry')).not.toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // A failed optimistic launch never created an executor task and must stay silent.
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ optimistic: true, status: 'failed' }}
+      waiting={false}
+    />
+  )
+  expect(list).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // Archived tasks are rejected by the executor and must not trigger list calls.
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ status: 'archived' }}
+      waiting={false}
+    />
+  )
+  expect(list).not.toHaveBeenCalled()
+
+  // Once creation is accepted by the executor, the initial list runs and succeeds cleanly.
+  taskExistsOnExecutor = true
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ optimistic: true, status: 'running' }}
+      waiting
+    />
+  )
+  await waitFor(() => {
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+  expect(list).toHaveBeenCalledWith('cloud-1', 'task-new')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // When the turn settles with a pending connector, refresh displays the confirmation control.
+  pendingApproval = true
+  view.rerender(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={address}
+      creating={false}
+      task={{ optimistic: false, status: 'failed' }}
+      waiting={false}
+      latestMessage={{ id: 'assistant-1', role: 'assistant', status: 'done' }}
+    />
+  )
+  expect(await screen.findByTestId('temporary-connection-confirm')).toBeEnabled()
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
 test('outbound confirmation policy follows provider.actions and uses channel for dialog copy', async () => {
   const dynamicActionProvider: ConnectionProviderDescriptor = {
     id: '@example/connection-chat/room',

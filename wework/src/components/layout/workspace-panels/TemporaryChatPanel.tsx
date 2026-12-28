@@ -1776,6 +1776,8 @@ export function TemporaryChatPanel({
             <TemporaryConnectionApprovals
               api={services.temporaryConnectionApprovalApi}
               address={active && !readOnly ? address : null}
+              creating={opening || paneStatus.isCreatingTask}
+              task={taskLifecycle?.task}
               waiting={isWaitingForAssistant}
               latestMessage={presentation.messages.at(-1)}
             />
