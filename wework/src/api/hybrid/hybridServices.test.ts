@@ -272,6 +272,39 @@ test('rejects a side chat before the remote App HTTP transport can discard the s
   expect(fetch).toHaveBeenCalledTimes(2)
 })
 
+test('sends image-only turns through both peer App HTTP endpoints', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_type: 'app',
+    device_id: 'peer',
+    name: 'Peer',
+    status: 'online',
+    execution_target_id: 'peer-target',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const sent = new Map<string, unknown>()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (!init.body) return Response.json({ items: [app] })
+    sent.set(new URL(url).pathname.split('/').at(-1)!, JSON.parse(String(init.body)))
+    return Response.json({ accepted: true })
+  })
+  const { runtimeWorkApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+  const turn = {
+    address: { ...task, deviceId: app.execution_target_id },
+    message: '',
+    attachmentIds: [42],
+  }
+  await runtimeWorkApi!.sendRuntimeMessage(turn)
+  await runtimeWorkApi!.interruptAndSendRuntimeMessage(turn)
+  for (const endpoint of ['send', 'interrupt-and-send']) {
+    expect(sent.get(endpoint)).toMatchObject({ ...turn, message: expect.stringMatching(/\S/) })
+  }
+  await runtimeWorkApi!.sendRuntimeMessage({ ...turn, message: 'Describe it' })
+  expect(sent.get('send')).toMatchObject({ ...turn, message: 'Describe it' })
+})
+
 test('routes peer App composer catalog and plugin image reads to canonical execution_target_id', async () => {
   status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
   const app = {

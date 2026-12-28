@@ -369,7 +369,7 @@ When the conversation and right workspace are side by side, drag the divider or 
 
 ### Create a temporary chat directly
 
-Open **right workspace → new-tab menu → Temporary chat** to ask a separate question without selecting reply text first. This entry appears when the workbench supports temporary chats. The side chat has its own composer. Check drafts before closing or switching panels.
+Open **right workspace → new-tab menu → Temporary chat** to ask a separate question without selecting reply text first. This entry appears when the workbench supports temporary chats. The side chat has its own composer. You can send images without text in your first message or a follow-up. Check drafts before closing or switching panels.
 
 When the main chat is editable, hover over a message you sent or a completed reply in the side chat and choose **Add to main chat draft** next to Copy below the message. To forward just one sentence, select it and choose the same action. The text starts on a new line after any existing draft. Both drafts are preserved. An expanded side chat returns to split view so you can edit the main draft before sending.
 
