@@ -57,6 +57,8 @@ async function findUserId(api: ApiClient, userName: string): Promise<number> {
   return user!.id
 }
 
+const initialLeaderPrompt = 'Share scope E2E leader bot.'
+
 async function createGroupTeam(
   api: ApiClient,
   prefix: string,
@@ -69,7 +71,7 @@ async function createGroupTeam(
     name: `${prefix}-${suffix}-bot`,
     shell_name: 'Chat',
     agent_config: agentConfig,
-    system_prompt: 'Share scope E2E leader bot.',
+    system_prompt: initialLeaderPrompt,
     namespace: botNamespace,
     is_active: true,
   })
@@ -669,6 +671,10 @@ test.describe('Agent share scope', () => {
 
       const prompt = dialog.getByTestId('simple-prompt-textarea')
       await expect(prompt).toBeVisible({ timeout: 15000 })
+      await expect(prompt, 'Wait for the leader bot prompt to load').toHaveValue(
+        initialLeaderPrompt,
+        { timeout: 15000 }
+      )
       await prompt.fill('Updated by a group editor with only Team permission.')
       await dialog.getByRole('button', { name: /^(Save|保存)$/ }).click()
       await expect(dialog).toBeHidden({ timeout: 30000 })
