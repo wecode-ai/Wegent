@@ -7,90 +7,24 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use url::Url;
 
-async fn verify_oauth_storage(mysql: &brz_mysql::MysqlService) -> Result<()> {
-    const PREVIOUS: &str = "f6b93ce284a1";
-    // A DBA can install the final DDL before the release runs its versioned migrations.
-    mysql
-        .execute("UPDATE alembic_version SET version_num='a48dce2fe173'", ())
-        .await?;
-    mysql
-        .execute(
-            "ALTER TABLE oauth_model_sessions ALTER INDEX idx_grant_refresh INVISIBLE",
-            (),
-        )
-        .await?;
-    ensure!(super::upgrade(mysql).await.is_err());
-    ensure!(
-        super::current(mysql).await? == std::collections::BTreeSet::from([PREVIOUS.to_owned()])
-    );
-    mysql
-        .execute(
-            "ALTER TABLE oauth_model_sessions ALTER INDEX idx_grant_refresh VISIBLE",
-            (),
-        )
-        .await?;
-    super::upgrade(mysql).await?;
-    super::downgrade(mysql, PREVIOUS).await?;
-    mysql.execute(
-        "INSERT INTO oauth_reviews(owner_id,client_kind_id,version,status,purpose,updated_at)
-         VALUES (41,0,'devA','pending','test','2026-12-01'),(42,0,'deva','pending','test','2026-12-01')", ()
-    ).await?;
-    mysql
-        .execute(
-            "INSERT INTO oauth_model_usage(client_kind_id,grant_id,tokens,completed_at)
-         VALUES (9,7,NULL,NOW()),(9,7,0,NOW())",
-            (),
-        )
-        .await?;
-    super::upgrade(mysql).await?;
-    let (developers,): (i64,) = mysql
-        .fetch_one(
-            "SELECT COUNT(*) FROM oauth_reviews WHERE client_id=CONCAT('dev:',owner_id)
-         AND reviewer_id=0 AND updated_at='2026-12-01'",
-            (),
-        )
-        .await?;
-    ensure!(developers == 2);
-    let values: Vec<(i64,)> = mysql
-        .fetch_all("SELECT tokens FROM oauth_model_usage ORDER BY id", ())
-        .await?;
-    ensure!(values == [(-1,), (0,)]);
-    super::downgrade(mysql, PREVIOUS).await?;
-    let (restored,): (i64,) = mysql
-        .fetch_one(
-            "SELECT COUNT(*) FROM oauth_reviews WHERE client_id IS NULL AND fingerprint IS NULL
-         AND developer_version IS NULL AND reviewer_id IS NULL AND updated_at='2026-12-01'",
-            (),
-        )
-        .await?;
-    ensure!(restored == 2);
-    let values: Vec<(Option<i64>,)> = mysql
-        .fetch_all("SELECT tokens FROM oauth_model_usage ORDER BY id", ())
-        .await?;
-    ensure!(values == [(None,), (Some(0),)]);
-    Ok(())
-}
-
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL and Redis"]
 async fn delegated_oauth_permissions() -> Result<()> {
     wegent_identity::sensitive_data::use_test_key();
     super::isolated(async |mysql|{
         super::upgrade(mysql).await?;
-        verify_oauth_storage(mysql).await?;
-        super::downgrade(mysql,"b591ac08e2d4").await?;
-        mysql.execute("INSERT INTO oauth_model_grants(user_id, review_version, access_hash, refresh_hash, expires_at, refresh_until)
-            VALUES(3,'app','a','ra',NOW(),NOW()+INTERVAL 1 DAY),
-                  (3,'app','b','rb',NOW(),NOW()+INTERVAL 2 DAY),
-                  (4,'app','c','rc',NOW(),NOW()+INTERVAL 3 DAY)",()).await?;
+        // Simulate manual provisioning before the versioned upgrade.
+        mysql.execute("UPDATE alembic_version SET version_num='a48dce2fe173'",()).await?;
+        mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id DROP DEFAULT",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id SET DEFAULT 0",()).await?;
+        // A longer unique key would allow duplicate grants for the same user and review.
+        mysql.execute("ALTER TABLE oauth_model_grants DROP INDEX uniq_user_review,
+            ADD UNIQUE KEY uniq_user_review(user_id,review_version,id DESC)",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("ALTER TABLE oauth_model_grants DROP INDEX uniq_user_review,
+            ADD UNIQUE KEY uniq_user_review(user_id,review_version)",()).await?;
         super::upgrade(mysql).await?;
-        let counts: (i64,i64) = mysql.fetch_one("SELECT COUNT(DISTINCT g.id), COUNT(*) FROM oauth_model_grants g
-            JOIN oauth_model_sessions s ON s.grant_id=g.id WHERE s.refresh_until<=g.cleanup_after",()).await?;
-        ensure!(counts==(2,3));
-        super::downgrade(mysql,"b591ac08e2d4").await?;
-        let restored: (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM oauth_model_grants WHERE
-            (user_id=3 AND access_hash IN ('a','b')) OR (user_id=4 AND access_hash='c')",()).await?;
-        ensure!(restored.0==3);
         super::downgrade(mysql,"a48dce2fe173").await?;
         super::upgrade(mysql).await?;
         for (id,role) in [(1,"admin"),(2,"user"),(3,"user")] {
