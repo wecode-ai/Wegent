@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS, WORKBENCH_READY_TIMEOUT_MS, withTimeout } from './shared.mjs'
 import { pendingFixture } from './native-reply-recovery.mjs'
+import { verifyNativeWindowReveal } from './native-window-reveal.mjs'
+import { verifySeparateWindowClose } from './separate-window-close.mjs'
 
 const PENDING_TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
 const PENDING_PAGE = '[data-testid="runtime-interactions-page"]'
@@ -132,8 +134,17 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
     },
     async close() {
       try {
-        await detached.command('contextMenu', PENDING_TAB)
-        await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
+        try {
+          await verifyNativeWindowReveal({ main, observer: detached })
+        } finally {
+          if (process.platform === 'darwin') {
+            // macOS uses native traffic lights, which the renderer cannot press.
+            await detached.command('contextMenu', PENDING_TAB)
+            await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
+          } else {
+            await verifySeparateWindowClose({ main, detached, tab: PENDING_TAB })
+          }
+        }
       } finally {
         control.activateWindow('main')
         await control.command('waitFor', PENDING_TAB, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
