@@ -23,5 +23,7 @@ wegent-task-store = { workspace = true }
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["std"] }
+jsonwebtoken = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 wegent-backend-test-support = { workspace = true }

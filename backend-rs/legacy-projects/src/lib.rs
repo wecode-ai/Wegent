@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use wegent_http_compat as http_compat;
 use wegent_identity::auth;
+use wegent_identity::flexible_auth;
 use wegent_python_compat::json_compat;
 #[cfg(test)]
 use wegent_task_store::task_store;
