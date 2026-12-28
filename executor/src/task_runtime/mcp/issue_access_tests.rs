@@ -1557,6 +1557,12 @@ async fn conversation_binding_checks_both_stores_when_local_project_only_binding
         .unwrap();
     let context = trusted_context(url);
 
+    let active = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(active["bound"], true);
+    assert_eq!(active["item_id"], "CLOUD-1");
+
     let confirmation = result_value(
         call_tool_with_runtime_context(
             &runtime,
@@ -1754,4 +1760,61 @@ async fn backend_binding_fails_when_concurrent_writer_replaces_cloud_binding() {
     assert_eq!(current["space_id"], "12");
     assert_eq!(current["item_id"], "CLOUD-OTHER");
     server.abort();
+}
+
+#[tokio::test]
+async fn current_context_keeps_local_issue_binding_when_backend_is_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "LOCALONLY");
+    let issue = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "Local Issue".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+    runtime
+        .bind_task(
+            &project.id,
+            Some(&issue.id),
+            RuntimeTaskAddress {
+                device_id: "trusted-device".to_owned(),
+                task_id: "trusted-task".to_owned(),
+                task_title: None,
+                backend_task_id: None,
+                model_selection: None,
+                execution_context: None,
+                workflow_node_id: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let mut context = SpaceMcpRequestContext::new(
+        None,
+        Some("http://127.0.0.1:1".to_owned()),
+        Some("unit-token".to_owned()),
+    );
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], true);
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["item_id"], issue.id);
 }
