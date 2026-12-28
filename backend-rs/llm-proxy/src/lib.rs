@@ -53,7 +53,7 @@ use wegent_access::permissions;
 use wegent_http_compat as http_compat;
 use wegent_identity::auth;
 use wegent_identity::runtime_model_auth::{
-    InferenceGrant, IssueModelRun, TransactionRuntimeModelUser,
+    DeviceModelBinding, InferenceGrant, IssueModelRun, TransactionRuntimeModelUser,
 };
 use wegent_python_compat::json_compat;
 
@@ -76,6 +76,13 @@ pub type IssueGrantCheck<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = brz_mysql::MysqlResult<bool>> + Send + 'a>>;
 
 pub struct LlmProxyState {
+    pub auth: wegent_identity::config::AuthConfig,
+    pub check_device_execution: for<'a> fn(
+        &'a mut brz_mysql::MysqlTransactionService,
+        &'a wegent_identity::runtime_model_auth::DeviceModelBinding,
+        Option<&'a brz_redis::RedisService>,
+        Option<&'a str>,
+    ) -> IssueGrantCheck<'a>,
     pub check_issue_grant: for<'a> fn(
         &'a mut brz_mysql::MysqlTransactionService,
         &'a IssueModelRun,
@@ -253,6 +260,36 @@ struct ProxyRequestContext {
     body_json: Value,
 }
 
+// The device authenticates through the normal personal model path. This
+// optional assertion can only narrow access, never select a model or actor.
+struct TaskRestriction {
+    binding: DeviceModelBinding,
+    task: String,
+}
+
+fn task_denied() -> FastApiError {
+    FastApiError::detail(StatusCode::FORBIDDEN, "Collaboration task access denied")
+}
+
+fn task_restriction(
+    auth: &wegent_identity::config::AuthConfig,
+    principal: &TransactionRuntimeModelUser,
+    value: Option<String>,
+) -> Result<Option<TaskRestriction>, FastApiError> {
+    let Some(value) = value else { return Ok(None) };
+    if !matches!(principal, TransactionRuntimeModelUser::PersonalKeyHash(_)) {
+        return Err(task_denied());
+    }
+    let (scope, task) = value.split_once('~').ok_or_else(task_denied)?;
+    let binding = DeviceModelBinding::verify_scope(auth, scope)
+        .filter(|b| b.execution.turn.is_none() && !task.is_empty())
+        .ok_or_else(task_denied)?;
+    Ok(Some(TaskRestriction {
+        binding,
+        task: task.to_owned(),
+    }))
+}
+
 /// `proxy_llm_responses`.
 async fn proxy_llm_responses<'a>(
     state: &LlmProxyState,
@@ -282,6 +319,11 @@ async fn proxy_llm_responses<'a>(
         deadline,
         resolve_request_in_transaction(
             state,
+            task_restriction(
+                &state.auth,
+                &principal,
+                headers.first(wegent_protocol::collaboration::TASK_RESTRICTION_HEADER),
+            )?,
             principal,
             || parse_request_body(body()),
             model_headers,
@@ -422,6 +464,7 @@ fn validate_delegated_body(body: &Value) -> Result<(), FastApiError> {
 /// Resolve the caller and the Model on one request-scoped transaction.
 async fn resolve_request_in_transaction(
     state: &LlmProxyState,
+    restriction: Option<TaskRestriction>,
     principal: TransactionRuntimeModelUser,
     parse_body: impl FnOnce() -> Result<(Value, String), FastApiError> + Send,
     mut model_headers: ModelHeaders,
@@ -439,6 +482,19 @@ async fn resolve_request_in_transaction(
                 principal,
             )
             .await?;
+            if let Some(task) = restriction
+                && (task.binding.execution.owner != i64::from(identity.0.id)
+                    || !(state.check_device_execution)(
+                        transaction,
+                        &task.binding,
+                        None,
+                        Some(&task.task),
+                    )
+                    .await
+                    .map_err(|_| FastApiError::unhandled())?)
+            {
+                return Err(task_denied());
+            }
             if delegated {
                 let owner = if model_headers.model_type.as_deref() == Some("user") {
                     identity.0.id
@@ -454,6 +510,16 @@ async fn resolve_request_in_transaction(
                     InferenceGrant::Issue(run) => {
                         provided_model = run.model_grant.is_some();
                         (state.check_issue_grant)(transaction, &run, identity.0.id, model).await
+                    }
+                    InferenceGrant::Device(device) => {
+                        provided_model = device.binding.project_model_grant.is_some();
+                        (state.check_device_execution)(
+                            transaction,
+                            &device.binding,
+                            state.redis.as_ref(),
+                            None,
+                        )
+                        .await
                     }
                     InferenceGrant::Project(grant) => {
                         provided_model = true;

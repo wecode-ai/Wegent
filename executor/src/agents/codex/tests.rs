@@ -3036,13 +3036,13 @@ fn fork_launch_config_owns_its_route_with_or_without_a_running_source() {
         }),
         ..ExecutionRequest::default()
     };
-    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must not require an in-memory source route");
     let source = build_codex_launch_config(&request).expect("source route should register");
     bind_local_proxy_thread(&source, "fork-router-source-thread")
         .expect("source thread should bind");
     request.model_config["model_id"] = json!("selected-model");
-    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must accept the current model independently of the source route");
     let token = |config: &CodexLaunchConfig| {
         config
@@ -4218,7 +4218,7 @@ fn fork_launch_config_recreates_missing_local_model_route_for_restored_thread() 
         ..ExecutionRequest::default()
     };
 
-    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread")
+    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread", None)
         .expect("restored thread should recreate a missing local route");
 
     assert_eq!(

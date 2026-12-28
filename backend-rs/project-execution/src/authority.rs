@@ -30,12 +30,21 @@ enum IssueSource<'a> {
     Locked(&'a Node),
 }
 
+/// Retain the record resolved by the authorization check. Admission compares
+/// the preflight and transaction results before persisting this identity.
+pub struct ExecutionGrant {
+    context: serde_json::Value,
+    pub coordinator: Option<i64>,
+}
+
 pub async fn authorized(
     resources: ResourceLookup<'_>,
     credential_key: &str,
     row: &Execution,
 ) -> Result<bool> {
-    preflight(resources, credential_key, row, None, None).await
+    preflight(resources, credential_key, row, None, None)
+        .await
+        .map(|grant| grant.is_some())
 }
 
 pub async fn authorized_for_claim(
@@ -44,7 +53,7 @@ pub async fn authorized_for_claim(
     row: &Execution,
     project_reads: &authority::ProjectReads,
     claimant: ClaimingDevice<'_>,
-) -> Result<bool> {
+) -> Result<Option<ExecutionGrant>> {
     preflight(
         resources,
         credential_key,
@@ -61,7 +70,7 @@ fn preflight<'a>(
     row: &'a Execution,
     project_reads: Option<&'a authority::ProjectReads>,
     claimant: Option<ClaimingDevice<'a>>,
-) -> BoxFuture<'a, Result<bool>> {
+) -> BoxFuture<'a, Result<Option<ExecutionGrant>>> {
     Box::pin(async move {
         let mut query = resources.mysql;
         check_authority(
@@ -73,7 +82,6 @@ fn preflight<'a>(
             claimant,
         )
         .await
-        .map(|context| context.is_some())
     })
 }
 
@@ -83,10 +91,8 @@ pub async fn authorized_for_claim_on(
     row: &Execution,
     issue: &Node,
     claimant: ClaimingDevice<'_>,
-) -> Result<bool> {
-    check_locked(resources, tx, row, issue, Some(claimant))
-        .await
-        .map(|context| context.is_some())
+) -> Result<Option<ExecutionGrant>> {
+    check_locked(resources, tx, row, issue, Some(claimant)).await
 }
 
 pub async fn authorized_on(
@@ -107,7 +113,11 @@ pub fn authorized_context_on<'a>(
     row: &'a Execution,
     issue: &'a Node,
 ) -> BoxFuture<'a, Result<Option<serde_json::Value>>> {
-    check_locked(resources, tx, row, issue, None)
+    Box::pin(async move {
+        Ok(check_locked(resources, tx, row, issue, None)
+            .await?
+            .map(|g| g.context))
+    })
 }
 
 fn check_locked<'a>(
@@ -116,7 +126,7 @@ fn check_locked<'a>(
     row: &'a Execution,
     issue: &'a Node,
     claimant: Option<ClaimingDevice<'a>>,
-) -> BoxFuture<'a, Result<Option<serde_json::Value>>> {
+) -> BoxFuture<'a, Result<Option<ExecutionGrant>>> {
     Box::pin(async move {
         // Team readiness must see the same grants and must not borrow a second
         // pool connection while this execution holds the writer.
@@ -140,9 +150,9 @@ async fn check_authority(
     source: IssueSource<'_>,
     project_reads: Option<&authority::ProjectReads>,
     claimant: Option<ClaimingDevice<'_>>,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<Option<ExecutionGrant>> {
     match require_on(resources, query, row, source, project_reads, claimant).await {
-        Ok(context) => Ok(Some(context)),
+        Ok(grant) => Ok(Some(grant)),
         Err(error) if infrastructure(&error) => Err(error),
         Err(_) => Ok(None),
     }
@@ -171,7 +181,7 @@ async fn require_on(
     source: IssueSource<'_>,
     project_reads: Option<&authority::ProjectReads>,
     claimant: Option<ClaimingDevice<'_>>,
-) -> Result<serde_json::Value> {
+) -> Result<ExecutionGrant> {
     let access = authority::execution_access_with_reads_on(
         query,
         &row.cloud_project_id,
@@ -215,7 +225,7 @@ async fn require_on(
     {
         bail!("Collaboration dispatch is no longer active");
     }
-    binding::require_execution_binding_on(
+    let coordinator = binding::require_execution_binding_on(
         query,
         &row.cloud_project_id,
         row.assigner_user_id,
@@ -223,6 +233,10 @@ async fn require_on(
     )
     .await?;
     group_on(resources, query, row, access.workspace_id, &context).await?;
+    let grant = ExecutionGrant {
+        context,
+        coordinator,
+    };
     agent_use_on(
         resources,
         query,
@@ -239,7 +253,7 @@ async fn require_on(
     };
     let check_bound = row.execution_environment != "wegent" && !bound.is_empty();
     if !check_bound && claimant.is_none() {
-        return Ok(context);
+        return Ok(grant);
     }
 
     let selection = row.selection();
@@ -266,7 +280,7 @@ async fn require_on(
         {
             bail!("Device authorization revoked");
         }
-        return Ok(context);
+        return Ok(grant);
     } else {
         authority::execution_environment_ids_with_reads_on(
             query,
@@ -289,7 +303,7 @@ async fn require_on(
     if let Some(claimant) = claimant {
         require_device(row, &environments, claimant.owner_id, claimant.record)?;
     }
-    Ok(context)
+    Ok(grant)
 }
 
 fn require_device(

@@ -411,6 +411,38 @@ GitHub/GitLab personal and repository sources use a stricter native boundary: lo
 
 ## Resources and execution
 
+### Cloud model authorization during device execution
+
+Ordinary conversations keep the selected model’s existing personal authentication. In Codex collaboration tasks on supported devices, manual follow-ups, reply predictions and manual context compaction also use the current account's model permissions. For cloud models the Executor checks the account, backend and gateway before using the current device key. Only automated dispatch can use a project model grant. Callbacks retain the scoped task JWT. Executors without this capability keep their short-lived model credential. Redelivery preserves the claim scope. A new claim invalidates the previous scope even on the same device.
+
+```mermaid
+sequenceDiagram
+    participant E as Executor
+    participant G as Model gateway
+    participant D as Database
+    alt Ordinary conversation
+        E->>G: Current account credential
+    else Manual follow-up, reply prediction or context compaction
+        E->>G: Current account credential plus separate dispatch scope and task ID
+        G->>D: Check device ownership, assignment and project permissions
+    else Automated dispatch
+        E->>G: Device key and signed execution scope
+        G->>D: Check assignment, actor and granted model
+    end
+    G->>D: Check model access in the same transaction
+    G-->>E: Call the model only after all checks pass
+```
+
+A key rotation for the same account and backend preserves an active run's original model principal and resource. A manager continuation also requires a live root dispatch and the registered activity for that round. Cancellation, revocation, account changes or device instance mismatches block subsequent requests. CP15 and CP16 checks at claim, runtime and termination remain in force.
+
+Automatic manager inference requires a registered turn. A claim alone cannot authorize it. After a manager submits a final decision, only an already open turn matching that decision receipt may generate its closing text. A receipt cannot start a new automatic turn.
+
+For each cloud inference during manual follow-up, reply prediction and context compaction, the gateway consumes the task restriction locally. It verifies the signed assignment, task, device owner, current project execution rights and Issue visibility of the owner and assigner, group assignment and resource grants. The restriction never grants model access. The caller can use only a model available to their own account. Personal login and tool credentials stay out of collaboration callbacks. Each project operation retains its own authorization. Ordinary conversations skip all collaboration reads.
+
+For native providers the backend validates the same task scope before launch. The Executor resolves the model from its own device catalog. Cloud image descriptions retain the task restriction and may send device credentials only to the same trusted gateway. Coordination device IDs must agree at preflight and inside the claim transaction. Each inference checks the bound record, owner and current project binding generation.
+
+Manual messages, predictions and context compaction register no server turn and send no heartbeat. Only automatic manager turns register to authorize final decision completion. A running manager turn signals liveness every three minutes and closes on completion. Redis collects abandoned records after fifteen minutes without a signal. Signals cannot renew a JWT, reopen a closed turn or replace per-request authorization. A delayed close cannot affect a newer turn.
+
 Assignments to Wegent Agents store the project binding ID. Discovery and assignment check the runtime of every Bot, including those in previously authorized Teams. At each Chat pipeline handoff the server verifies the execution, Task ownership and current grants before connecting to the board with the new stage’s credentials. CP01–CP20 remain unchanged.
 
 Managed Team pipeline executions retain the first assistant ID. During handoff and after acceptance, project-space MCP checks the first and latest assistants against the same Task, account and Team. Only the latest pending or running assistant can use board tools. A pending handoff must name that assistant. Managers must also match the current manager turn, and members retain executor permissions. Cancelling the latest turn cannot restore an older credential. `test_wework_space_batch_connections.py` covers both roles across handoff and acceptance.

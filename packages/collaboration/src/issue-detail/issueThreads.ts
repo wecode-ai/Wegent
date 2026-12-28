@@ -12,7 +12,7 @@ export function groupIssueTimelineThreads(
   messages: ProjectChatMessage[]
 ): IssueActivityThreadModel<ProjectChatMessage>[] {
   const publishedResults = new Set<string>()
-  const startsByActivity = new Map<string, ProjectChatMessage>()
+  const firstStartByActivity = new Map<string, ProjectChatMessage>()
   const byId = new Map(messages.map(message => [message.messageId, message]))
   for (const message of messages) {
     const activityId = message.metadata.collaboration_execution_activity_id
@@ -35,7 +35,12 @@ export function groupIssueTimelineThreads(
     )
       continue
     if (message.metadata.collaboration_turn_start === true) {
-      startsByActivity.set(activityId, message)
+      // A manual follow-up can reference the same execution. Keep its status,
+      // task link and replies on the original start regardless of arrival order.
+      const first = firstStartByActivity.get(activityId)
+      if (!first || message.sequenceNumber < first.sequenceNumber) {
+        firstStartByActivity.set(activityId, message)
+      }
       continue
     }
     if (
@@ -47,7 +52,7 @@ export function groupIssueTimelineThreads(
   }
   const movedActivities = new Map<string, string>()
   const startExecutions = new Map<string, ProjectChatMessage>()
-  for (const [activityId, start] of startsByActivity) {
+  for (const [activityId, start] of firstStartByActivity) {
     const activity = byId.get(activityId)
     if (activity) {
       movedActivities.set(activityId, start.messageId)

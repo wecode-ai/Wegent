@@ -14,7 +14,9 @@ use tokio::sync::OnceCell;
 use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 mod group;
+mod inference;
 pub(crate) use group::authorized_teams;
+pub use inference::{execution_device_on, execution_issue_metadata_on};
 
 pub(crate) const SUPPORTED_TEAM: &str = include_str!("../../../shared/data/collaboration-team.sql");
 
@@ -379,12 +381,22 @@ async fn load_project_record_on(
 }
 
 /// Devices need an approved grant in both the workspace and the project.
-const DEVICE_GRANTS_QUERY: &str = "SELECT resource_id \nFROM resource_members \
-    WHERE resource_type = 'Device' AND status = 'approved' \
+macro_rules! device_grants_query {
+    ($filter:literal) => {
+        concat!(
+            "SELECT resource_id \nFROM resource_members \
+    WHERE ",
+            $filter,
+            "resource_type = 'Device' AND status = 'approved' \
     AND `role` IN ('Owner', 'Maintainer', 'Developer') \
     AND ((entity_type = 'workspace' AND entity_id = ?) \
       OR (entity_type = 'project' AND entity_id = ?)) \
-    GROUP BY resource_id HAVING COUNT(DISTINCT entity_type) = 2";
+    GROUP BY resource_id HAVING COUNT(DISTINCT entity_type) = 2"
+        )
+    };
+}
+const DEVICE_GRANTS_QUERY: &str = device_grants_query!("");
+const DEVICE_GRANT_QUERY: &str = device_grants_query!("resource_id = ? AND ");
 
 /// `execution_environment_ids` (`runner_routing.py:81-87`): the explicit
 /// project/workspace device consent plus, for one agent, its legacy
@@ -646,23 +658,37 @@ pub async fn require_issue_with_priority_on(
     if issue.cloud_project_id != project.id {
         bail!("Issue is not in this project")
     }
-    let security = issue.metadata.0["security_level"]
+    require_issue_reader_on(
+        query,
+        project,
+        &issue.id,
+        &issue.metadata.0,
+        user,
+        priority,
+        issue.created_by_user_id == user || issue.assignee_user_id == user,
+    )
+    .await
+}
+
+async fn require_issue_reader_on(
+    query: &mut impl MysqlExecutor,
+    project: &Node,
+    id: &str,
+    metadata: &serde_json::Value,
+    user: i64,
+    priority: i64,
+    participant: bool,
+) -> Result<()> {
+    let security = metadata["security_level"]
         .as_str()
         .filter(|v| matches!(*v, "open" | "related"))
         .unwrap_or_else(|| default_issue_scope(project));
-    if priority <= 1
-        || security == "open"
-        || issue.created_by_user_id == user
-        || issue.assignee_user_id == user
-    {
+    if priority <= 1 || security == "open" || participant {
         return Ok(());
     }
-    let related = crate::loop_tasks::loop_repository::is_related_item_on(
-        query,
-        &issue.id,
-        i32::try_from(user)?,
-    )
-    .await?;
+    let related =
+        crate::loop_tasks::loop_repository::is_related_item_on(query, id, i32::try_from(user)?)
+            .await?;
     if !related {
         bail!("Issue is not accessible")
     }

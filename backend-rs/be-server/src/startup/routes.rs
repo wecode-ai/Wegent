@@ -332,6 +332,8 @@ pub async fn build(app: &AppState) -> Result<brz_http_server::Router<AppAuthenti
 
     let llm_responses_proxy = crate::llm_proxy::routes(
         Arc::new(crate::llm_proxy::LlmProxyState {
+            auth: app.auth.clone(),
+            check_device_execution: crate::socketio::device_model::check,
             check_issue_grant: crate::personal_issues::agent_runs::check_issue_grant,
             project_model_grant_sql:
                 crate::loop_item_executions::agent_offer::project_model_grant_sql(),

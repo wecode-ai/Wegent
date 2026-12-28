@@ -319,7 +319,7 @@ async fn select_target(
         {
             continue;
         }
-        if let Some(reason) = claim::claim_blocker(
+        if let claim::Eligibility::Blocked(reason) = claim::eligibility(
             lookup,
             auth_config,
             device.user_id,

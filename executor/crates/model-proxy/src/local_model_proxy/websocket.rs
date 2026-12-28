@@ -46,7 +46,9 @@ pub(super) async fn handle_upgrade(
         registry
             .routes
             .get(&token)
-            .filter(|route| !route.harness && supports_websocket(&route.upstream))
+            .filter(|route| {
+                !route.harness && !route.expired() && supports_websocket(&route.upstream)
+            })
             .map(|route| route.upstream.clone())
     }
     // Codex handles 426 by switching to POST. POST can recover a persisted

@@ -70,7 +70,7 @@ pub(super) struct ClaimPreparation {
     pub(super) runtime_turn_id: String,
     pub(super) intent: Value,
     pub(super) profile: Option<Value>,
-    runner: Option<i64>,
+    pub(super) runner: Option<i64>,
 }
 
 impl ClaimPreparation {
@@ -105,8 +105,9 @@ impl ClaimPreparation {
 pub(super) async fn prepare_candidate(
     mut lookup: ResourceLookup<'_>,
     execution: &model::Execution,
+    coordinator: Option<i64>,
     runner: &DeviceKindRow,
-    runtime_device_id: &str,
+    command: &super::device_pull::PullCommand<'_>,
 ) -> anyhow::Result<Option<ClaimPreparation>> {
     let mut intent = execution.intent();
     let route = model::runtime_selection(&intent);
@@ -140,7 +141,31 @@ pub(super) async fn prepare_candidate(
         } else {
             intent.clone()
         };
-        bind_model(&mut intent, route, selected, runner.id, runtime_device_id);
+        bind_model(
+            &mut intent,
+            route,
+            selected,
+            runner.id,
+            command.runtime_device_id,
+        );
+    }
+    // The reservation CAS advances this version once. Redelivery reads the
+    // persisted marker, while reclaiming even on the same runner replaces it.
+    if let Some(fields) = intent.as_object_mut() {
+        fields.remove("model_coordinator");
+    }
+    if command.device_model_auth {
+        if let Some(device) = coordinator {
+            intent["model_coordinator"] = json!(device);
+        }
+        intent["model_claim"] = json!(
+            execution
+                .version
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("Invalid execution version"))?
+        );
+    } else if let Some(fields) = intent.as_object_mut() {
+        fields.remove("model_claim");
     }
     Ok(Some(claim_preparation(
         execution.id,
@@ -256,14 +281,17 @@ pub(super) async fn reserve(
         if runner.json["spec"]["runtimeInstanceId"].as_str() != Some(command.runtime_instance_id) {
             return Ok(Some("instance_changed"));
         }
-        if !robot_authority::authorized_for_claim_on(
+        let Some(grant) = robot_authority::authorized_for_claim_on(
             lookup,
             query,
             &row,
             &issue,
             robot_authority::ClaimingDevice { owner_id: command.owner_user_id, record: &runner },
-        ).await.map_err(claim_error)? {
+        ).await.map_err(claim_error)? else {
             return Ok(Some("authorization"));
+        };
+        if command.device_model_auth && grant.coordinator != prepared.intent["model_coordinator"].as_i64() {
+            return Ok(Some("coordinator_changed"));
         }
         if !runner_recovery::session_matches_on(&mut query, &row, runner.id).await.map_err(claim_error)? {
             return Ok(Some("session"));
@@ -646,7 +674,7 @@ fn queue_sql(placeholders: &str) -> String {
 }
 
 mod eligibility;
-pub(crate) use eligibility::claim_blocker;
+pub(crate) use eligibility::{Eligibility, eligibility};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CandidateSource {
@@ -665,7 +693,7 @@ pub(super) async fn select_claimable(
     runner: Option<&DeviceKindRow>,
     rows: Vec<QueueExecutionRow>,
     source: CandidateSource,
-) -> anyhow::Result<Option<model::Execution>> {
+) -> anyhow::Result<Option<(model::Execution, Option<i64>)>> {
     let Some(runner) = runner else {
         return Ok(None);
     };
@@ -693,7 +721,7 @@ pub(super) async fn select_claimable(
         let reads = project_reads
             .entry(execution.cloud_project_id.clone())
             .or_default();
-        let blocker = claim_blocker(
+        let eligibility = eligibility(
             lookup,
             auth_config,
             owner_user_id,
@@ -704,19 +732,20 @@ pub(super) async fn select_claimable(
             source,
         )
         .await?;
-        let reason = match blocker {
-            Some(reason) => reason,
-            None if !super::device_pull::workday::eligible(
-                lookup.mysql,
-                lookup.redis,
-                issue_im_recipient,
-                &execution,
-            )
-            .await? =>
+        let reason = match eligibility {
+            Eligibility::Blocked(reason) => reason,
+            Eligibility::Ready { .. }
+                if !super::device_pull::workday::eligible(
+                    lookup.mysql,
+                    lookup.redis,
+                    issue_im_recipient,
+                    &execution,
+                )
+                .await? =>
             {
                 "workday"
             }
-            None => return Ok(Some(execution)),
+            Eligibility::Ready { coordinator } => return Ok(Some((execution, coordinator))),
         };
         tracing::debug!(
             execution_id = execution.id,
