@@ -1,4 +1,5 @@
-import { AvatarThemeStatus } from './context'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { avatarThemeChanges, AvatarThemeStatus } from './context'
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import {
   createAsyncResource,
@@ -55,6 +56,9 @@ export function AvatarThemeProvider({
         : null,
     [style]
   )
+  useDOMEvent<MessageEvent<unknown>>(resource && avatarThemeChanges, 'message', event => {
+    if (resource && event.data === resource.key) void resource.reload()
+  })
   const snapshot = useSyncExternalStore(
     resource?.subscribe ?? subscribeIdleResource,
     resource?.getSnapshot ?? getIdleResourceSnapshot,

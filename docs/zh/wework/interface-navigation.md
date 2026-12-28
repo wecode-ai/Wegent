@@ -177,7 +177,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 添加附件、选择 Skill / 插件     | 任务输入区 → + 或能力选择入口                                                              | 见[与 AI 协作](./tasks.md)和[插件与 Skills](./plugins-and-skills.md)                                                                                                                                                                                            |
 | 预览和编辑图片 | 桌面任务输入区或对话 → 图片缩略图 | 见[图片预览](./tasks.md#image-preview)。 |
 | 切换只读、工作区、完整访问权限  | 输入框左侧工具区 → 快捷短语右边的权限图标                                                  | Codex 和 Antigravity 对话在完整访问下可选择[高危命令的处理方式](./settings.md#command-approval) |
-| 按轮次查看子代理 | 任务对话 → 子代理摘要 → 右侧工作区 → 子代理 → 轮次标题 → 关系图右下角的缩小或放大 | 见[子代理活动](./tasks.md#subagent-activity)。 |
+| 按轮次查看子代理 | 任务对话 → 多代理摘要（或点行内子代理 → 返回关系图）→ 右侧工作区 → 子代理 → 仅当目标轮次已折叠时点击轮次标题 → 关系图右下角的缩小、放大或选择子代理（图缩得较小时显示） | 见[子代理活动](./tasks.md#subagent-activity)。 |
 | 查看文件 / 编辑文件             | 右侧工作区 → 文件                                                                                                                | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)                                                                                                                                                                                          |
 | 刷新文件预览 | 右侧工作区 → 打开的文件 → 刷新预览 | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)。 |
 | 大文件翻页 | 右侧工作区 → 文件 → 大文本底部 → 上一页、下一页或末页 | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)。 |

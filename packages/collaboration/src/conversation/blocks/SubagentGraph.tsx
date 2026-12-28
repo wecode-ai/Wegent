@@ -1,5 +1,5 @@
 import Panzoom, { type PanzoomEventDetail, type PanzoomObject } from '@panzoom/panzoom'
-import { Check, CircleAlert, CirclePause, Mail, Minus, Plus } from 'lucide-react'
+import { Check, CircleAlert, CirclePause, Mail, Minus, Plus, Users } from 'lucide-react'
 import {
   memo,
   useCallback,
@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import { ActionMenu } from '../../controls/ActionMenu'
 import { IconButton } from '../../controls/IconButton'
 import {
   observeAnimationVisibility,
@@ -46,10 +47,12 @@ const defaultMaxScale = 8
 function GraphCanvas({
   layout,
   anchor,
+  memberMenu,
   children,
 }: {
   layout: Layout
   anchor: { left: number; top: number }
+  memberMenu: ReactNode
   children: ReactNode
 }) {
   const { translate } = useConversationTranslation()
@@ -159,6 +162,7 @@ function GraphCanvas({
         </div>
       </div>
       <div className={diagramToolbar + ' bottom-1 right-1'}>
+        {fit > 0 && fit * zoom < 0.75 && memberMenu}
         <IconButton
           density="compact"
           aria-label={translate('workbench.diagram_zoom_out')}
@@ -179,6 +183,40 @@ function GraphCanvas({
         </IconButton>
       </div>
     </div>
+  )
+}
+
+// Keep an unscaled target for each member when the fitted buttons become small.
+function MemberMenu({
+  nodes,
+  onOpen,
+}: {
+  nodes: { id: string; name: string; leader: string; state: string }[]
+  onOpen: OpenSubagent
+}) {
+  const { t } = useConversationTranslation()
+  const [open, setOpen] = useState(false)
+  return (
+    <ActionMenu
+      ariaLabel={t('subagent.choose_member')}
+      testId="subagent-graph-choose-member"
+      placement="top-end"
+      density="dense"
+      icon={Users}
+      showTriggerTooltip
+      onOpenChange={setOpen}
+      items={
+        open
+          ? nodes.map(({ id, name, leader, state }, index) => ({
+              id,
+              testId: 'subagent-graph-member-' + index,
+              label: name,
+              description: leader + ' · ' + t('subagent.status_' + state),
+              onSelect: () => onOpen(id),
+            }))
+          : []
+      }
+    />
   )
 }
 
@@ -229,7 +267,11 @@ export const SubagentGraph = memo(
     }
 
     return (
-      <GraphCanvas layout={layout} anchor={anchor}>
+      <GraphCanvas
+        layout={layout}
+        anchor={anchor}
+        memberMenu={<MemberMenu nodes={nodes} onOpen={onOpen} />}
+      >
         <svg aria-hidden="true" className="absolute inset-0 size-full">
           {nodes.map(({ id, path, state }) => (
             <path

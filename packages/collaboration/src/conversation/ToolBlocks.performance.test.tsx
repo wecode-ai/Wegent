@@ -650,6 +650,32 @@ it('keeps a resumed child in its original turn and focuses the latest row from a
   })
   expect(hidden.turns).toHaveLength(0)
   expect(hidden.counts).toEqual(counts)
+
+  const open = vi.fn()
+  const showTurns = (target?: ReturnType<typeof focusTarget>) =>
+    render(
+      <>
+        {turns.map((turn, i) => (
+          <SubagentTurnGraph
+            key={turn.id}
+            turn={turn}
+            latest={i === 0}
+            focusRequest={target?.turnId === turn.id ? { ...target, request: {} } : undefined}
+            onOpenSubagent={open}
+          />
+        ))}
+      </>
+    )
+  showTurns()
+  const groups = container.querySelectorAll('[data-testid="subagent-overview-group"]')
+  const member = '[data-testid="subagent-overview-item"]'
+  expect(groups[0].querySelector(member)).not.toBeNull()
+  expect(groups[1].querySelector(member)).toBeNull()
+  showTurns(focusTarget('spawn'))
+  const restored = groups[1].querySelector<HTMLButtonElement>(member)!
+  expect(document.activeElement).toBe(restored)
+  act(() => restored.click())
+  expect(open).toHaveBeenCalledWith('settled')
 })
 
 it('shows all branches in one graph and returns to a resumed member', () => {

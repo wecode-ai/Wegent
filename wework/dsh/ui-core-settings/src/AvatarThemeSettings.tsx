@@ -35,7 +35,8 @@ import { DesktopHostError, invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSegmentedControl } from '@/components/settings/settings-ui'
-import { AvatarThemeStatus } from '@/features/appearance/context'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { avatarThemeChanges, AvatarThemeStatus } from '@/features/appearance/context'
 import { useAppearance } from '@/features/appearance/useAppearance'
 import type { AppearanceConfig } from '@/features/appearance/types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -109,6 +110,9 @@ export function AvatarThemeSettings() {
       ),
     [desktop]
   )
+  useDOMEvent<MessageEvent<unknown>>(desktop ? avatarThemeChanges : null, 'message', event => {
+    if (isImportedAvatarStyle(event.data)) void catalogue.reload()
+  })
   const list = useSyncExternalStore(
     catalogue.subscribe,
     catalogue.getSnapshot,
@@ -169,12 +173,14 @@ export function AvatarThemeSettings() {
       setDraft({ ...draft, overwrite: true })
       return
     }
+    avatarThemeChanges?.postMessage('custom:' + draft.name)
     setDraft(undefined)
     await Promise.all([catalogue.reload(), custom === draft.name && active.reload?.()])
     setNotice(t('workbench.avatar_theme_imported', { name: draft.name }))
   }
   const uninstall = async () => {
     await invokeDesktopHost('avatarThemes.remove', { name: remove })
+    avatarThemeChanges?.postMessage('custom:' + remove)
     if (custom === remove) change(defaultSubagentAvatarStyle)
     setRemove('')
     await catalogue.reload()

@@ -79,7 +79,7 @@ pnpm --filter wework components:audit
 
 在 Storybook 的 `Business/SubagentAvatar` 中切换工作状态，预览机器人、默认小黄鸭、启动动作和替换图案。Web 与桌面共用 `@wegent/collaboration/conversation`，宿主需加载 `@wegent/collaboration/styles.css`。
 
-- 要让新内置头像出现在 Wework 的 **设置 → 个人 → 外观 → 子智能体头像** 中，在 [subagentAvatars](../../../packages/collaboration/src/conversation/avatars/SubagentAvatar.tsx) 注册组件，并在中英文 `common.json` 中添加 `workbench.appearance_subagent_avatar_<id>`。已保存的选择使用注册时的 ID。
+- 要让新内置头像出现在 Wework 的 **设置 → 个人 → 外观 → 子智能体头像** 中，在 [subagentAvatars](../../../packages/collaboration/src/conversation/avatars/SubagentAvatar.tsx) 注册组件，并在中英文 `common.json` 中添加 `workbench.appearance_subagent_avatar_<id>`。已保存的选择使用注册时的 ID。要支持导出，还需在 [builtInThemes](../../../packages/collaboration/src/conversation/avatars/builtInThemes.ts) 中用相同的 ID 注册清单和精灵图。
 - 单独使用时，在有尺寸的容器内放入 `<DuckAvatar state="working" assignmentIndex={1} />`。传入 `isLeader` 显示领巾，成员按从零开始的分派序号轮换配饰。
 - 替换整套头像时，用下方的 `TeamTheme` 包住会话和侧栏的共同父节点。将图案组件定义在模块顶层，避免消息更新时重新挂载头像。组件还可以用 `seed` 区分成员，用 `assignmentIndex` 选择配饰。保留宿主提供的尺寸、点击行为和状态文案，自定义动画应尊重系统的减少动态效果设置。
 
