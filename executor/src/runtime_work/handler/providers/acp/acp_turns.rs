@@ -1230,8 +1230,8 @@ fn acp_tool_name(update: &Value) -> &str {
 fn acp_tool_input(update: &Value) -> Option<&Value> {
     update
         .get("rawInput")
-        .or_else(|| update.get("args"))
         .filter(|value| !value.is_null())
+        .or_else(|| update.get("args").filter(|value| !value.is_null()))
 }
 
 fn acp_tool_output(update: &Value) -> Option<String> {

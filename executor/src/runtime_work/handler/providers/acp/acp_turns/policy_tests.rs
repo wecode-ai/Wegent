@@ -563,6 +563,7 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
             "name": "custom_tool",
             "status": "in_progress",
             "title": "Custom Tool",
+            "rawInput": null,
             "args": {"key": "val"},
             "content": [
                 {"type": "diff", "path": "x.txt"},

@@ -236,6 +236,16 @@ describe('shared tool output without a desktop host', () => {
         url: 'https://antigravity.google',
       }),
     ])
+
+    render(
+      <ToolBlockItem
+        block={{ ...search, id: 'acp-web-search-error', status: 'error', toolOutput: 'Quota exceeded' }}
+        forceExpanded
+      />
+    )
+    expect(
+      container.querySelector('[data-testid="web-search-error-output"]')?.textContent
+    ).toBe('Quota exceeded')
   })
   it('does not expose a working ignore button without a runtime handler', () => {
     const request: ToolBlock = {
