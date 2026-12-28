@@ -69,10 +69,13 @@ sequenceDiagram
     participant Runtime as Owning executor
     Composer->>Chat: Submit text or images from this draft
     Chat->>Chat: Show the message or enqueue it before attachment preparation
+    opt Remote executor or enabled peer App
+        Chat->>Chat: Upload local files and retain their attachment IDs
+    end
     alt First message
         Chat->>Runtime: Create side task with source, attachments and required message field
     else Follow-up
-        Chat->>Runtime: Send or guide with the original text and attachments
+        Chat->>Runtime: Send or guide with attachments (peer App HTTP sends require a message label when text is empty)
     end
     Runtime-->>Chat: Report acceptance, queue state or failure
 ```

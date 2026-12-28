@@ -95,6 +95,7 @@ import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudMod
 import { LOCAL_MODEL_NAME_PREFIX } from '@/features/model-settings/localModelSettings'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import { isAppDeviceRegistration, isCurrentAppDeviceId } from '@/lib/app-device-registration'
+import i18n from '@/i18n'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
@@ -139,6 +140,13 @@ import type {
 import type { Automation } from '@/types/automation'
 import type { DeviceInfo } from '@/types/devices'
 import { mergeProjectPluginCatalogs } from '@/features/plugins/projectPluginCatalog'
+
+// Peer App HTTP sends require a message even when the turn contains only uploaded files.
+function peerAppMessage(data: RuntimeSendRequest): RuntimeSendRequest {
+  return !data.message && data.attachmentIds?.length
+    ? { ...data, message: i18n.t('workbench.message_sequence_attached_files') }
+    : data
+}
 
 async function uploadLocalAttachmentToCloud(
   attachment: Attachment,
@@ -674,6 +682,10 @@ export function createHybridWorkbenchServices(
             throw error
           }
         },
+        sendRuntimeMessage: (data: RuntimeSendRequest) =>
+          cloudServices.runtimeWorkApi!.sendRuntimeMessage(peerAppMessage(data)),
+        interruptAndSendRuntimeMessage: (data: RuntimeSendRequest) =>
+          cloudServices.runtimeWorkApi!.interruptAndSendRuntimeMessage(peerAppMessage(data)),
         listRuntimeWork: (requestOptions?: RuntimeWorkListRequestOptions) =>
           cloudServices.runtimeWorkApi!.listRuntimeWork({
             ...requestOptions,

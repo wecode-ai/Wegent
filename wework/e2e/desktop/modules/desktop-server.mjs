@@ -1037,6 +1037,7 @@ class DesktopE2EServer {
         'workspace_selection_streaming',
         'memory',
         'concurrent_memory',
+        'side_chat_image_only',
         'side_chat_attachment',
         'side_chat_guidance',
         'cloud_initial',
@@ -4850,6 +4851,17 @@ class DesktopE2EServer {
       this.writeSse(response, [
         responseCreated(responseId),
         assistantMessage(DROPPED_PATH_COMPLETION_TEXT),
+        responseCompleted(responseId),
+      ])
+      return
+    }
+
+    if (this.scenario === 'side_chat_image_only') {
+      this.recordScenarioRequest(this.scenario, modelRequest)
+      const turn = this.scenarioRequests.get(this.scenario).length
+      this.writeSse(response, [
+        responseCreated(responseId),
+        assistantMessage(`Side image received ${turn}`),
         responseCompleted(responseId),
       ])
       return

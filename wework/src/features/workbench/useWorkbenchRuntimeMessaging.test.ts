@@ -2767,6 +2767,26 @@ describe('prepareRuntimeAttachmentsForDevice', () => {
     }
   )
 
+  test('uploads to an enabled peer App but keeps local App attachments on the device', async () => {
+    const app = device('app', 'app')
+    const peer = {
+      ...app,
+      execution_target_id: 'peer-target',
+      runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+    } as const
+    const image = attachment()
+    const uploaded = attachment({ id: 42, local_path: undefined })
+    const upload = vi.fn().mockResolvedValue(uploaded)
+    await expect(
+      prepareRuntimeAttachmentsForDevice('app', [app], [], [image], upload)
+    ).resolves.toEqual({ attachmentIds: [], attachments: [image] })
+    expect(upload).not.toHaveBeenCalled()
+    await expect(
+      prepareRuntimeAttachmentsForDevice('peer-target', [peer], [], [image], upload)
+    ).resolves.toEqual({ attachmentIds: [42], attachments: [uploaded] })
+    expect(upload).toHaveBeenCalledTimes(1)
+  })
+
   test('resolves attachments by remote alias and rejects an ambiguous target before upload', async () => {
     const remote = { ...device('primary', 'remote'), execution_target_id: 'target' }
     const upload = vi.fn().mockResolvedValue(attachment({ id: 42, local_path: undefined }))

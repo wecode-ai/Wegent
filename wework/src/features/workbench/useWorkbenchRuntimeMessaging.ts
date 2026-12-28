@@ -22,6 +22,7 @@ import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import {
   WEWORK_MIN_EXECUTOR_VERSION,
   isDeviceBelowWeWorkVersion,
+  isRemoteTaskDevice,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
 import { modelSelectionKey } from '@/lib/model-ui'
@@ -197,7 +198,7 @@ function runtimeAttachmentsUseRemoteFilesystem(
   const position = getWorkbenchDeviceAliasIndex(devices).get(deviceId)
   if (position === null) throw new Error(i18n.t('standIn.errors.executor_ambiguous'))
   const device = position === undefined ? undefined : devices[position]
-  return device?.device_type === 'cloud' || device?.device_type === 'remote'
+  return Boolean(device && isRemoteTaskDevice(device))
 }
 
 async function prepareRuntimeAttachmentRecordsForDevice(
