@@ -247,22 +247,20 @@ fn upload_cutoff() -> chrono::NaiveDateTime {
 fn pending_conflict(
     status: &str,
     updated_at: chrono::NaiveDateTime,
-    artifact_uploaded_at: Option<chrono::NaiveDateTime>,
     scan_cutoff: chrono::NaiveDateTime,
     upload_cutoff: chrono::NaiveDateTime,
 ) -> bool {
     match status {
         "scanning" => updated_at > scan_cutoff,
-        "uploading" => match artifact_uploaded_at {
-            Some(uploaded) => uploaded > upload_cutoff,
-            None => updated_at > upload_cutoff,
-        },
+        // `updated_at` records both the init time and the upload receipt time.
+        "uploading" => updated_at > upload_cutoff,
         _ => false,
     }
 }
 
 async fn active_scan(
     state: &SmartAppsState,
+    uid: i64,
     app_id: i64,
     version: &str,
 ) -> Result<bool, FastApiError> {
@@ -270,8 +268,8 @@ async fn active_scan(
     let row: Option<MysqlRow> = state
         .mysql
         .fetch_optional(
-            "SELECT smart_app_submissions.id AS smart_app_submissions_id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.version = ? AND smart_app_submissions.status = 'scanning' AND smart_app_submissions.updated_at > ? LIMIT 1",
-            (app_id, version, cutoff),
+            "SELECT smart_app_submissions.id AS smart_app_submissions_id FROM smart_app_submissions WHERE smart_app_submissions.owner_user_id = ? AND smart_app_submissions.status = 'scanning' AND smart_app_submissions.updated_at > ? AND smart_app_submissions.smart_app_id = ? AND smart_app_submissions.version = ? LIMIT 1",
+            (uid, cutoff, app_id, version),
         )
         .await
         .map_err(db)?;
@@ -285,36 +283,52 @@ struct Reclaimed {
 
 async fn reclaim_pending(
     tx: &mut impl MysqlTransaction,
+    uid: i64,
     app_id: i64,
     version: &str,
 ) -> Result<Vec<Reclaimed>, FastApiError> {
+    // Look up the caller's pending submissions through the existing
+    // `(owner_user_id, status)` index, then lock only the rows for this version.
+    let candidates: Vec<MysqlRow> = tx
+        .fetch_all(
+            "SELECT smart_app_submissions.id, smart_app_submissions.smart_app_id, smart_app_submissions.version FROM smart_app_submissions WHERE smart_app_submissions.owner_user_id = ? AND smart_app_submissions.status IN ('uploading', 'scanning')",
+            (uid,),
+        )
+        .await
+        .map_err(db)?;
+    let mut ids = Vec::new();
+    for row in candidates {
+        let candidate_app: i64 = row.get_at(1).map_err(db)?;
+        let candidate_version: String = row.get_at(2).map_err(db)?;
+        if candidate_app == app_id && candidate_version == version {
+            ids.push(row.get_at::<i64>(0).map_err(db)?);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let locked = ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
     let sql = format!(
-        "SELECT {} FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.version = ? AND smart_app_submissions.status IN ('uploading', 'scanning') FOR UPDATE NOWAIT",
+        "SELECT {} FROM smart_app_submissions WHERE smart_app_submissions.id IN ({locked}) AND smart_app_submissions.status IN ('uploading', 'scanning') FOR UPDATE NOWAIT",
         columns("smart_app_submissions", FIELDS, false)
     );
-    let rows: Vec<MysqlRow> = tx
-        .fetch_all(sql, (app_id, version))
-        .await
-        .map_err(|error| {
-            if error.database_code() == Some(3572) {
-                conflict("Smart app version is uploading")
-            } else {
-                db(error)
-            }
-        })?;
+    let rows: Vec<MysqlRow> = tx.fetch_all(sql, ()).await.map_err(|error| {
+        if error.database_code() == Some(3572) {
+            conflict("Smart app version is uploading")
+        } else {
+            db(error)
+        }
+    })?;
     let cutoff = scan_cutoff();
     let uploaded_cutoff = upload_cutoff();
     for row in &rows {
         let status: String = row.get_at(4).map_err(db)?;
         let updated_at: chrono::NaiveDateTime = row.get_at(11).map_err(db)?;
-        let artifact_uploaded_at: Option<chrono::NaiveDateTime> = row.get_at(12).map_err(db)?;
-        if pending_conflict(
-            &status,
-            updated_at,
-            artifact_uploaded_at,
-            cutoff,
-            uploaded_cutoff,
-        ) {
+        if pending_conflict(&status, updated_at, cutoff, uploaded_cutoff) {
             return Err(conflict("Smart app version is uploading"));
         }
     }
@@ -467,7 +481,7 @@ async fn initialize(
     };
     if let Some(app_id) = existing {
         newer(state, app_id, &request.version).await?;
-        if active_scan(state, app_id, &request.version).await? {
+        if active_scan(state, uid, app_id, &request.version).await? {
             return Err(conflict("Smart app version is uploading"));
         }
     }
@@ -510,7 +524,7 @@ async fn initialize(
                 if version_exists_tx(tx, app_id, &request.version).await? {
                     return Err(conflict("Smart app version already exists"));
                 }
-                let reclaimed = reclaim_pending(tx, app_id, &request.version).await?;
+                let reclaimed = reclaim_pending(tx, uid, app_id, &request.version).await?;
                 let sql = "INSERT INTO smart_app_submissions (smart_app_id, owner_user_id, version, status, staging_storage_key, sha256, size_bytes, metadata_json, error_message, created_at, updated_at) VALUES (?, ?, ?, 'uploading', ?, ?, ?, ?, '', ?, ?)";
                 let result = tx
                     .execute(
@@ -585,49 +599,30 @@ fn pending_conflict_tracks_upload_and_scan_receipts() {
     assert!(pending_conflict(
         "uploading",
         recent,
-        None,
         scan_cutoff,
         upload_cutoff
     ));
     assert!(!pending_conflict(
         "uploading",
         upload_expired,
-        None,
-        scan_cutoff,
-        upload_cutoff
-    ));
-    assert!(pending_conflict(
-        "uploading",
-        recent,
-        Some(recent),
-        scan_cutoff,
-        upload_cutoff
-    ));
-    assert!(!pending_conflict(
-        "uploading",
-        upload_expired,
-        Some(upload_expired),
         scan_cutoff,
         upload_cutoff
     ));
     assert!(pending_conflict(
         "scanning",
         recent,
-        None,
         scan_cutoff,
         upload_cutoff
     ));
     assert!(!pending_conflict(
         "scanning",
         scan_expired,
-        None,
         scan_cutoff,
         upload_cutoff
     ));
     assert!(!pending_conflict(
         "rejected",
         recent,
-        Some(recent),
         scan_cutoff,
         upload_cutoff
     ));

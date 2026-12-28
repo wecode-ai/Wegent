@@ -31,6 +31,31 @@ fn published_release_key(row: Option<MysqlRow>) -> Result<Option<String>, FastAp
         .transpose()
 }
 
+const CLEANUP_KEY: &str = "cleanupKeys";
+
+fn cleanup_keys(metadata: &Value) -> Vec<String> {
+    metadata
+        .get(CLEANUP_KEY)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn with_cleanup_keys(metadata: &Value, keys: &[String]) -> Value {
+    let mut updated = metadata.clone();
+    if let Some(object) = updated.as_object_mut() {
+        if keys.is_empty() {
+            object.remove(CLEANUP_KEY);
+        } else {
+            object.insert(CLEANUP_KEY.to_owned(), json!(keys));
+        }
+    }
+    updated
+}
+
 async fn delete_objects(
     storage: &Storage,
     keys: &[String],
@@ -61,30 +86,25 @@ async fn store_cleanup_keys(
     }
     let row: Option<MysqlRow> = tx
         .fetch_optional(
-            "SELECT smart_app_submissions.cleanup_keys_json FROM smart_app_submissions WHERE smart_app_submissions.id = ? FOR UPDATE",
+            "SELECT smart_app_submissions.metadata_json FROM smart_app_submissions WHERE smart_app_submissions.id = ? FOR UPDATE",
             (submission_id,),
         )
         .await
         .map_err(db)?;
-    let mut merged: Vec<String> = row
-        .and_then(|row| row.get_at::<Json<Value>>(0).ok())
-        .and_then(|Json(value)| value.as_array().cloned())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let Json(metadata): Json<Value> = match row {
+        Some(row) => row.get_at(0).map_err(db)?,
+        None => Json(json!({})),
+    };
+    let mut merged = cleanup_keys(&metadata);
     for key in keys {
         if !merged.iter().any(|existing| existing == key) {
             merged.push(key.clone());
         }
     }
+    let updated = with_cleanup_keys(&metadata, &merged);
     tx.execute(
-        "UPDATE smart_app_submissions SET cleanup_keys_json = ? WHERE smart_app_submissions.id = ?",
-        (python_json_value(&json!(merged)), submission_id),
+        "UPDATE smart_app_submissions SET metadata_json = ? WHERE smart_app_submissions.id = ?",
+        (python_json_value(&updated), submission_id),
     )
     .await
     .map_err(db)?;
@@ -98,6 +118,7 @@ async fn store_cleanup_keys(
 /// use the keys mid-cleanup.
 pub(super) async fn discard_failed_publication(
     state: &SmartAppsState,
+    uid: i64,
     app_id: i64,
     submission_id: i64,
     version: &str,
@@ -113,6 +134,7 @@ pub(super) async fn discard_failed_publication(
         }
         if discard_failed_publication_with(
             &state.mysql,
+            uid,
             app_id,
             submission_id,
             version,
@@ -176,6 +198,7 @@ async fn record_failed_cleanup(
 
 async fn discard_failed_publication_with(
     mysql: &brz_mysql::MysqlService,
+    uid: i64,
     app_id: i64,
     submission_id: i64,
     version: &str,
@@ -200,8 +223,8 @@ async fn discard_failed_publication_with(
             };
             let pending: Option<MysqlRow> = tx
                 .fetch_optional(
-                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.id <> ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
-                    (app_id, submission_id),
+                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.owner_user_id = ? AND smart_app_submissions.smart_app_id = ? AND smart_app_submissions.id <> ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
+                    (uid, app_id, submission_id),
                 )
                 .await
                 .map_err(db)?;
@@ -237,13 +260,14 @@ async fn discard_failed_publication_with(
 
 /// Delete deferred keys from earlier failed publications once the app has no
 /// pending submission, so a retry can no longer reuse them.
-pub(super) async fn flush_deferred_cleanup(state: &SmartAppsState, app_id: i64) {
+pub(super) async fn flush_deferred_cleanup(state: &SmartAppsState, uid: i64, app_id: i64) {
     let storage = Storage::new().ok();
-    flush_deferred_cleanup_with(&state.mysql, app_id, storage.as_ref()).await;
+    flush_deferred_cleanup_with(&state.mysql, uid, app_id, storage.as_ref()).await;
 }
 
 async fn flush_deferred_cleanup_with(
     mysql: &brz_mysql::MysqlService,
+    uid: i64,
     app_id: i64,
     storage: Option<&Storage>,
 ) {
@@ -262,8 +286,8 @@ async fn flush_deferred_cleanup_with(
             };
             let pending: Option<MysqlRow> = tx
                 .fetch_optional(
-                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
-                    (app_id,),
+                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.owner_user_id = ? AND smart_app_submissions.smart_app_id = ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
+                    (uid, app_id),
                 )
                 .await
                 .map_err(db)?;
@@ -272,8 +296,8 @@ async fn flush_deferred_cleanup_with(
             }
             let rows: Vec<MysqlRow> = tx
                 .fetch_all(
-                    "SELECT smart_app_submissions.id, smart_app_submissions.version, smart_app_submissions.cleanup_keys_json FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND JSON_LENGTH(smart_app_submissions.cleanup_keys_json) > 0",
-                    (app_id,),
+                    "SELECT smart_app_submissions.id, smart_app_submissions.version, smart_app_submissions.metadata_json FROM smart_app_submissions WHERE smart_app_submissions.owner_user_id = ? AND smart_app_submissions.smart_app_id = ?",
+                    (uid, app_id),
                 )
                 .await
                 .map_err(db)?;
@@ -287,14 +311,11 @@ async fn flush_deferred_cleanup_with(
             for row in rows {
                 let id: i64 = row.get_at(0).map_err(db)?;
                 let version: String = row.get_at(1).map_err(db)?;
-                let Json(keys): Json<Value> = row.get_at(2).map_err(db)?;
-                let keys: Vec<String> = keys
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
+                let Json(metadata): Json<Value> = row.get_at(2).map_err(db)?;
+                let keys = cleanup_keys(&metadata);
+                if keys.is_empty() {
+                    continue;
+                }
                 let release: Option<MysqlRow> = tx
                     .fetch_optional(
                         "SELECT smart_app_releases.storage_key FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
@@ -309,9 +330,10 @@ async fn flush_deferred_cleanup_with(
                     Some(storage) => delete_objects(storage, &candidates, deadline).await,
                     None => candidates,
                 };
+                let updated = with_cleanup_keys(&metadata, &remaining);
                 tx.execute(
-                    "UPDATE smart_app_submissions SET cleanup_keys_json = ? WHERE smart_app_submissions.id = ?",
-                    (python_json_value(&json!(remaining)), id),
+                    "UPDATE smart_app_submissions SET metadata_json = ? WHERE smart_app_submissions.id = ?",
+                    (python_json_value(&updated), id),
                 )
                 .await
                 .map_err(db)?;
@@ -414,7 +436,7 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
         "smart-apps/releases/1/1.0.0/abc.zip".to_owned(),
         "smart-apps/assets/1/icon-new.png".to_owned(),
     ];
-    let stored = serde_json::to_string(&keys).unwrap();
+    let stored = json!({"filename": "app.zip", "cleanupKeys": keys}).to_string();
     let db = MysqlRows::start_results_with_text_updates(move |sql| {
         if sql.contains("FROM smart_apps") {
             let row = vec![
@@ -441,23 +463,23 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
                 vec![],
             );
         }
-        if sql.contains("smart_app_submissions.cleanup_keys_json")
+        if sql.contains("smart_app_submissions.metadata_json")
             && sql.contains("smart_app_submissions.version")
         {
             let row = vec![
                 ("smart_app_submissions_id", Sql::I64(9)),
                 ("smart_app_submissions_version", Sql::Text("1.0.0".into())),
                 (
-                    "smart_app_submissions_cleanup_keys_json",
+                    "smart_app_submissions_metadata_json",
                     Sql::Text(stored.clone()),
                 ),
             ];
             return (row.clone(), vec![row]);
         }
-        if sql.contains("SELECT smart_app_submissions.cleanup_keys_json") {
+        if sql.contains("SELECT smart_app_submissions.metadata_json") {
             let row = vec![(
-                "smart_app_submissions_cleanup_keys_json",
-                Sql::Text("[]".into()),
+                "smart_app_submissions_metadata_json",
+                Sql::Text("{\"filename\":\"app.zip\"}".into()),
             )];
             return (row.clone(), vec![row]);
         }
@@ -466,7 +488,7 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
     .await;
 
     let settled =
-        discard_failed_publication_with(&db.mysql, 1, 9, "1.0.0", &keys, Some(&storage)).await;
+        discard_failed_publication_with(&db.mysql, 7, 1, 9, "1.0.0", &keys, Some(&storage)).await;
     assert!(
         settled,
         "the cleanup transaction must record the deferred keys"
@@ -478,12 +500,12 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
     assert!(
         db.requests()
             .iter()
-            .any(|query| query.sql.contains("SET cleanup_keys_json = ?")),
+            .any(|query| query.sql.contains("SET metadata_json = ?")),
         "deferred keys must be retained on the failed submission"
     );
 
     pending.store(false, Ordering::SeqCst);
-    flush_deferred_cleanup_with(&db.mysql, 1, Some(&storage)).await;
+    flush_deferred_cleanup_with(&db.mysql, 7, 1, Some(&storage)).await;
     let deleted = deleted.lock().unwrap().clone();
     assert_eq!(
         deleted.len(),
@@ -510,7 +532,7 @@ async fn deferred_cleanup_releases_old_objects_after_a_different_digest_retry() 
     .unwrap();
     let old_release = "smart-apps/releases/1/1.0.0/old.zip";
     let old_icon = "smart-apps/assets/1/icon-old.png";
-    let stored = serde_json::to_string(&vec![old_release, old_icon]).unwrap();
+    let stored = json!({"cleanupKeys": [old_release, old_icon]}).to_string();
     let db = MysqlRows::start_results_with_text_updates(move |sql| {
         if sql.contains("FROM smart_apps") {
             let row = vec![
@@ -532,14 +554,14 @@ async fn deferred_cleanup_releases_old_objects_after_a_different_digest_retry() 
             )];
             return (row.clone(), vec![row]);
         }
-        if sql.contains("smart_app_submissions.cleanup_keys_json")
+        if sql.contains("smart_app_submissions.metadata_json")
             && sql.contains("smart_app_submissions.version")
         {
             let row = vec![
                 ("smart_app_submissions_id", Sql::I64(9)),
                 ("smart_app_submissions_version", Sql::Text("1.0.0".into())),
                 (
-                    "smart_app_submissions_cleanup_keys_json",
+                    "smart_app_submissions_metadata_json",
                     Sql::Text(stored.clone()),
                 ),
             ];
@@ -549,7 +571,7 @@ async fn deferred_cleanup_releases_old_objects_after_a_different_digest_retry() 
     })
     .await;
 
-    flush_deferred_cleanup_with(&db.mysql, 1, Some(&storage)).await;
+    flush_deferred_cleanup_with(&db.mysql, 7, 1, Some(&storage)).await;
     let deleted = deleted.lock().unwrap().clone();
     assert_eq!(
         deleted.len(),
@@ -566,7 +588,7 @@ async fn failed_publication_cleanup_reports_keys_when_the_database_is_down() {
     let mysql =
         brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap();
     let keys = vec!["smart-apps/releases/1/1.0.0/abc.zip".to_owned()];
-    let recorded = discard_failed_publication_with(&mysql, 1, 9, "1.0.0", &keys, None).await;
+    let recorded = discard_failed_publication_with(&mysql, 7, 1, 9, "1.0.0", &keys, None).await;
     assert!(
         !recorded,
         "a failed cleanup transaction must report the unrecorded keys to the caller"
@@ -577,10 +599,10 @@ async fn failed_publication_cleanup_reports_keys_when_the_database_is_down() {
 async fn deferred_cleanup_keeps_retrying_recording_after_the_request_returns() {
     use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Sql};
     let db = MysqlRows::start_results_with_text_updates(|sql| {
-        if sql.contains("SELECT smart_app_submissions.cleanup_keys_json") {
+        if sql.contains("SELECT smart_app_submissions.metadata_json") {
             let row = vec![(
-                "smart_app_submissions_cleanup_keys_json",
-                Sql::Text("[]".into()),
+                "smart_app_submissions_metadata_json",
+                Sql::Text("{\"filename\":\"app.zip\"}".into()),
             )];
             return (row.clone(), vec![row]);
         }
@@ -599,6 +621,6 @@ async fn deferred_cleanup_keeps_retrying_recording_after_the_request_returns() {
     assert!(
         db.requests()
             .iter()
-            .any(|query| query.sql.contains("SET cleanup_keys_json = ?"))
+            .any(|query| query.sql.contains("SET metadata_json = ?"))
     );
 }

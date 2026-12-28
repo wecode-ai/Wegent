@@ -246,6 +246,7 @@ async fn complete(
             } else {
                 cleanup::discard_failed_publication(
                     state,
+                    uid,
                     attempt.app_id,
                     id,
                     &attempt.version,
@@ -280,6 +281,7 @@ async fn complete(
             if !unrecorded.is_empty() {
                 let remaining = cleanup::discard_failed_publication(
                     state,
+                    uid,
                     app_id,
                     id,
                     &attempt.version,
@@ -294,11 +296,11 @@ async fn complete(
                     );
                 }
             }
-            cleanup::flush_deferred_cleanup(state, app_id).await;
+            cleanup::flush_deferred_cleanup(state, uid, app_id).await;
             return Err(error);
         }
     };
-    cleanup::flush_deferred_cleanup(state, app_id).await;
+    cleanup::flush_deferred_cleanup(state, uid, app_id).await;
     let refreshed: MysqlRow = state
         .mysql
         .fetch_one(crate::smart_apps_download::db::FIND_SMART_APP, (app_id,))
