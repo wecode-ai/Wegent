@@ -65,8 +65,8 @@ pub async fn owned_device_aliases_on<T: MysqlTransaction>(
 
 const LIVE: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 // Match the functional index, including both legacy DATETIME sentinels.
-// Numeric timestamps keep the indexed expression independent of connection charset.
-pub(super) const LINKED: &str = "IF(loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN (19700101000000,19700101000001),1,0)=1";
+// An explicit cast prevents MySQL from rewriting numeric sentinels as charset-specific strings when rebuilding the index.
+pub(super) const LINKED: &str = "IF(loop_items.unlinked_at IS NULL OR CAST(loop_items.unlinked_at AS UNSIGNED) IN (19700101000000,19700101000001),1,0)=1";
 
 pub async fn reserve_on(
     tx: &mut impl MysqlTransaction,

@@ -24,6 +24,7 @@ def binding_database(mysql_url):
         sa.Column("task_user_id", sa.Integer),
         sa.Column("device_id", sa.String(255)),
         sa.Column("task_id", sa.String(255)),
+        sa.Column("sort_order", sa.Integer, nullable=False, server_default="0"),
         sa.Column("linked_at", sa.DateTime),
         sa.Column("unlinked_at", sa.DateTime),
         sa.Column("deleted_at", sa.DateTime),
@@ -125,4 +126,12 @@ def test_rust_cloud_context_alias_sql_selects_the_newest_active_binding(
     assert dict(_context(engine, 19, ["electron-app", "app-record-7"])) == {
         "id": "3",
         "device_id": "electron-app",
+    }
+
+    # A reactivated link can have the same second-level timestamp and a smaller ID.
+    with engine.begin() as db:
+        db.execute(bindings.update().where(bindings.c.id == "2").values(sort_order=1))
+    assert dict(_context(engine, 19, ["electron-app", "app-record-7"])) == {
+        "id": "2",
+        "device_id": "app-record-7",
     }

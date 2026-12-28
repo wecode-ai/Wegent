@@ -198,7 +198,6 @@ pub fn cloud_context_binding_statement(
 ) -> (String, Vec<StatementArg>) {
     let placeholders = vec!["?"; device_ids.len()].join(", ");
     let sql = include_str!("cloud_context_binding.sql")
-        .replace("{linked}", crate::loop_tasks::task_binding::LINKED)
         .replace("{columns}", CLOUD_CONTEXT_COLUMNS)
         .replace("{device_ids}", &placeholders);
     let mut args = vec![StatementArg::Int(i64::from(user_id))];

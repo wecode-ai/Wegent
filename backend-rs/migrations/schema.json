@@ -458,7 +458,7 @@
         "CREATE INDEX idx_loop_items_project_type ON loop_items (cloud_project_id, resource_type)",
         "CREATE INDEX idx_loop_items_status ON loop_items (status) COMMENT 'a48dce2fe173:replaced'",
         "CREATE INDEX idx_project_automation_state ON loop_items (cloud_project_id, resource_type, deleted_at, status)",
-        "CREATE INDEX idx_loop_items_current_task ON loop_items (resource_type, task_user_id, task_id, (IF(unlinked_at IS NULL OR unlinked_at IN (19700101000000,19700101000001),1,0)), sort_order, linked_at, id, device_id, deleted_at)",
+        "CREATE INDEX idx_loop_items_current_task ON loop_items (resource_type, task_user_id, task_id, (IF(unlinked_at IS NULL OR CAST(unlinked_at AS UNSIGNED) IN (19700101000000,19700101000001),1,0)), sort_order, linked_at, id, device_id, deleted_at)",
         "CREATE INDEX idx_loop_items_task_binding ON loop_items (resource_type, task_user_id, task_id, device_id)",
         "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)",
         "CREATE INDEX ix_loop_items_assignee_team_id ON loop_items (assignee_team_id)",
