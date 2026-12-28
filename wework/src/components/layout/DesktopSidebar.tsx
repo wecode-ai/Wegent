@@ -3,7 +3,7 @@ import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTr
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { SidebarDeviceList } from './SidebarDeviceList'
 import { useSidebarDeviceLabels, useTaskDeviceActions } from './useSidebarDevices'
-import { getSidebarDeviceIndex, groupSidebarTasks } from './sidebarDeviceGroups'
+import { getSidebarDeviceIndex, indexSidebarTasks, orderSidebarGroups } from './sidebarDeviceGroups'
 import { standaloneTaskTargets } from '@/lib/workbench-device'
 import { memo, useMemo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -208,17 +208,16 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
   const deviceIndex = getSidebarDeviceIndex(devices)
   const hasLocalSessions = standaloneLocalHarnessSessions.length > 0
   const taskTargets = standaloneTaskTargets(devices)
-  const taskGroups = useMemo(
+  const taskIndex = useMemo(
     () =>
       priorityFilterActive
-        ? []
-        : groupSidebarTasks(
-            regularChatDelegationGroups,
-            deviceIndex,
-            hasLocalSessions,
-            taskTargets
-          ),
-    [priorityFilterActive, regularChatDelegationGroups, deviceIndex, hasLocalSessions, taskTargets]
+        ? null
+        : indexSidebarTasks(regularChatDelegationGroups, deviceIndex, hasLocalSessions),
+    [priorityFilterActive, regularChatDelegationGroups, deviceIndex, hasLocalSessions]
+  )
+  const taskGroups = useMemo(
+    () => (taskIndex ? orderSidebarGroups(taskIndex, taskTargets, deviceIndex) : []),
+    [taskIndex, taskTargets, deviceIndex]
   )
   const showTaskGroups = taskGroups.length > 1 || taskTargets.size > 0
   const taskLabels = useSidebarDeviceLabels(

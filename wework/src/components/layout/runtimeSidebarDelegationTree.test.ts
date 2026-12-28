@@ -18,7 +18,8 @@ import { runtimeProjectToProject } from '@/lib/runtime-project'
 import {
   getSidebarDeviceIndex,
   groupSidebarProjects,
-  groupSidebarTasks,
+  indexSidebarTasks,
+  orderSidebarGroups,
   labelSidebarDeviceGroups,
 } from './sidebarDeviceGroups'
 import { createRuntimeSidebarProjectStatusSource } from './runtimeSidebarProjectStatus'
@@ -59,10 +60,11 @@ test('offers an empty cloud device for its first task without duplicating occupi
     device === cloud ? { ...device, status: 'offline' } : device
   )
   expect(standaloneTaskTargets(disconnected).has('cloud')).toBe(false)
-  expect(groupSidebarTasks([], resolve, true, targets).map(group => group.deviceId)).toEqual([
-    'local',
-    'cloud',
-  ])
+  expect(
+    orderSidebarGroups(indexSidebarTasks([], resolve, true), targets, resolve).map(
+      group => group.deviceId
+    )
+  ).toEqual(['local', 'cloud'])
 })
 
 function makeItem(
@@ -315,14 +317,14 @@ describe('buildRuntimeSidebarDelegationGroups', () => {
       { ...makeDevice('dispatcher', 'remote'), socket_device_id: 'dispatcher-dev' },
       makeDevice('other-dev', 'other'),
     ])
-    const partitions = groupSidebarTasks(groups, resolve, true)
+    const partitions = orderSidebarGroups(indexSidebarTasks(groups, resolve, true))
     expect(partitions.map(group => group.deviceId)).toEqual([
       'local-device',
       'dispatcher',
       'other-dev',
     ])
     expect(partitions[1].items[0].children).toEqual([remoteChild])
-    expect(groupSidebarTasks(groups.slice(1), resolve, false)).toHaveLength(1)
+    expect(orderSidebarGroups(indexSidebarTasks(groups.slice(1), resolve, false))).toHaveLength(1)
 
     // When dispatcher-dev's parent is absent, an unrelated task with the same ID on worker-dev
     // must NOT capture remoteChild.

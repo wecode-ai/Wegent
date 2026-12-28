@@ -56,7 +56,7 @@ export interface SidebarDeviceGroup<T> {
 }
 
 export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceIndex) {
-  return groupByDevice(
+  const groups = groupByDevice(
     items,
     resolve,
     item => {
@@ -72,13 +72,13 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
     ({ runtimeProjectWork: work }, owner) =>
       Boolean(work && getRuntimeProjectLocalOwnerIdentity(work, owner))
   )
+  return orderSidebarGroups(groups)
 }
 
-export function groupSidebarTasks(
+export function indexSidebarTasks(
   items: RuntimeSidebarDelegationGroup[],
   resolve: DeviceIndex,
-  hasLocalSessions: boolean,
-  targets?: ReadonlySet<string>
+  hasLocalSessions: boolean
 ) {
   return groupByDevice(
     items,
@@ -89,8 +89,7 @@ export function groupSidebarTasks(
     }),
     ({ parent: { workspace } }, owner) =>
       getLocalRuntimeSourceIdentity(workspace)?.deviceId === owner,
-    hasLocalSessions,
-    targets
+    hasLocalSessions
   )
 }
 
@@ -99,8 +98,7 @@ function groupByDevice<T>(
   resolve: DeviceIndex,
   location: (item: T) => { owner: string; workspace?: RuntimeDeviceWorkspace },
   isLocalSource: (item: T, owner: string) => boolean,
-  hasLocalSessions = false,
-  targets?: ReadonlySet<string>
+  hasLocalSessions = false
 ) {
   const groups = new Map<string, SidebarDeviceGroup<T>>()
   function ensureGroup(owner: string, item?: T) {
@@ -130,11 +128,23 @@ function groupByDevice<T>(
     // Only globally ordered lists use the next item as a drop anchor.
     group.after = items[index + 1] ?? null
   }
-  targets?.forEach(id => ensureGroup(id))
   if (hasLocalSessions && !hasLocalGroup) ensureGroup(LOCAL_WORKBENCH_DEVICE_ALIAS)
+  return groups
+}
+
+export function orderSidebarGroups<T>(
+  groups: ReadonlyMap<string, SidebarDeviceGroup<T>>,
+  targets?: ReadonlySet<string>,
+  resolve?: DeviceIndex
+) {
+  const ordered = [...groups.values()]
+  targets?.forEach(deviceId => {
+    if (!groups.has(deviceId))
+      ordered.push({ deviceId, local: Boolean(resolve?.(deviceId)?.local), items: [], after: null })
+  })
   // Discovery can supply a runtime identity later. Keep the same address-based
   // order and row keys as the cached catalog when that happens.
-  return [...groups.values()].sort(
+  return ordered.sort(
     (a, b) =>
       Number(b.local) - Number(a.local) ||
       (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0)
