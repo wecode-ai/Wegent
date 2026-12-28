@@ -24,7 +24,7 @@ struct PluginId {
 pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
     user_id: i64,
     active: Option<i64>,
-    cursor: i64,
+    cursor: Option<i64>,
     plugin_ids: &[i64],
 ) -> (String, Vec<StatementArg>) {
     let names = legacy::installation_names();
@@ -40,7 +40,13 @@ pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
         Some(value) => format!("is_active={value}"),
         None => "is_active IS NULL".to_owned(),
     };
-    args.push(Int(cursor));
+    // A synthetic lower bound competes with the account lookup on dense pages.
+    let seek = if let Some(after) = cursor {
+        args.push(Int(after));
+        " AND id>?"
+    } else {
+        ""
+    };
     let names = vec!["?"; names.len()].join(",");
     let keys = vec!["?"; keys.len()].join(",");
     let plugins = if plugin_ids.is_empty() {
@@ -51,11 +57,9 @@ pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
     // MySQL 8.0.25 sorts the full range for parameterized equality prefixes.
     // Only typed i64 index-prefix values are literals; the cursor stays bound.
     // Candidate tests are projections, never residual filters before LIMIT.
-    // MySQL can scan other accounts via PRIMARY on dense pages. Unlike FORCE INDEX,
-    // the optimizer hint is ignored if the account index is missing.
     (
         format!(
-            "SELECT /*+ INDEX(kinds ix_kinds_user_kind_ns_active) */ id,COALESCE(name IN ({names}) OR JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.pluginKey')) IN ({keys}) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId')) AS SIGNED) IN ({plugins}),false) AS candidate FROM kinds WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {active_filter} AND id>? ORDER BY id LIMIT {PAGE_SIZE}"
+            "SELECT id,COALESCE(name IN ({names}) OR JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.pluginKey')) IN ({keys}) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId')) AS SIGNED) IN ({plugins}),false) AS candidate FROM (SELECT id FROM kinds WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {active_filter}{seek} ORDER BY id LIMIT {PAGE_SIZE}) page STRAIGHT_JOIN kinds USING(id) ORDER BY id"
         ),
         args,
     )
@@ -99,7 +103,7 @@ pub(in crate::plugins_installed::builtin_cloud) async fn scan<Q: MysqlExecutor, 
     let mut ids = BTreeSet::new();
     let mut active = None;
     loop {
-        let mut cursor = 0;
+        let mut cursor = None;
         loop {
             let page: Vec<Candidate> = bounded(
                 query,
@@ -108,12 +112,12 @@ pub(in crate::plugins_installed::builtin_cloud) async fn scan<Q: MysqlExecutor, 
             )
             .await?;
             let Some(last) = page.last() else { break };
-            cursor = last.id;
+            cursor = Some(last.id);
             pages += 1;
             returned_rows += page.len();
             ids.extend(
                 page.into_iter()
-                    .filter(|row| row.candidate)
+                    .filter(|row| row.id > 0 && row.candidate)
                     .map(|row| row.id),
             );
         }
