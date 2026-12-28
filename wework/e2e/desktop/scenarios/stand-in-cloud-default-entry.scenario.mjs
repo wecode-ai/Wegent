@@ -1,6 +1,6 @@
 import { verifyRecipientInference, evidenceQuestion } from '../modules/assistant-a2a.mjs'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { modelApplicationContextText } from '../modules/application-context-model.mjs'
 import { sendPrompt } from '../modules/conversation-navigation.mjs'
@@ -14,7 +14,10 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
-import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
+import {
+  readPersistedRuntimeWorkTask,
+  waitForCompletedRuntimeTaskThread,
+} from '../modules/runtime-task-evidence.mjs'
 import { fetchJson, selectE2EModel } from '../modules/shared.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import {
@@ -329,9 +332,10 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         text: peerReply,
         timeoutMs: modelResponseTimeoutMs,
       })
-      const peerIndex = join(dirname(cloud.remoteCodexHome), 'runtime-work/index.json')
+      const peerThread = () =>
+        readPersistedRuntimeWorkTask(dirname(cloud.remoteCodexHome), primaryTask)?.thread_id
       const threadOnA = await until(
-        async () => JSON.parse(await readFile(peerIndex, 'utf8')).tasks[primaryTask]?.thread_id,
+        peerThread,
         Boolean,
         'Device A did not persist a Codex thread for the message sent from device B',
         modelResponseTimeoutMs
@@ -464,11 +468,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         threadOnB,
         'Device B must retain its original conversation after recovery'
       )
-      assert.equal(
-        JSON.parse(await readFile(peerIndex, 'utf8')).tasks[primaryTask]?.thread_id,
-        threadOnA,
-        'Device A must retain its original conversation'
-      )
+      assert.equal(peerThread(), threadOnA, 'Device A must retain its original conversation')
       assert.equal(recovered.groupVisibility, 'private')
       await openStandInSettings(control)
       await control.command('clickWhenEnabled', visibility + '[aria-checked="false"]')

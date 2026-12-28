@@ -10,7 +10,6 @@ export const evidenceQuestion = 'A2A_SELECT_PUBLISHED_REVIEW'
 // The group owner can read the member's published work, never their private chat.
 async function prepareGroupOwner(cloud, member) {
   const admin = client(cloud)
-  await admin.request('/api/admin/setup-complete', 'POST')
   const credentials = { user_name: 'reviewer-' + process.pid, password: randomUUID() }
   const user = await admin.request(
     '/api/admin/users',
@@ -24,14 +23,20 @@ async function prepareGroupOwner(cloud, member) {
   )
   const login = await admin.request('/api/auth/login', 'POST', credentials)
   const sender = client({ backendUrl: cloud.backendUrl, authToken: login.access_token })
-  const group = await sender.request('/api/groups', 'POST', { name: 'review-' + process.pid }, 201)
-  await sender.request(
-    '/api/groups/' + group.name + '/members',
-    'POST',
-    { user_id: member, role: 'Developer' },
-    201
-  )
+  const groupName = 'review-' + process.pid
   await cloud.executeDatabaseTransaction([
+    {
+      sql: `INSERT INTO namespace(name,display_name,owner_user_id,visibility,description,level,is_active)
+           VALUES (%s,%s,%s,'private','','group',TRUE)`,
+      params: [groupName, groupName, user.id],
+    },
+    { sql: 'SET @review_group=LAST_INSERT_ID()' },
+    {
+      sql: `INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,\`role\`,status,invited_by_user_id,requested_at,created_at,updated_at)
+           VALUES ('Namespace',@review_group,'user',%s,'Owner','approved',%s,NOW(),NOW(),NOW()),
+                  ('Namespace',@review_group,'user',%s,'Developer','approved',%s,NOW(),NOW(),NOW())`,
+      params: [String(user.id), user.id, String(member), user.id],
+    },
     {
       sql: `INSERT INTO kinds(user_id,kind,name,namespace,is_active,json,created_at,updated_at)
            VALUES (%s,'KnowledgeBase','reviews','default',TRUE,JSON_OBJECT(),NOW(),NOW())`,
@@ -50,7 +55,7 @@ async function prepareGroupOwner(cloud, member) {
     },
   ])
   const groups = await sender.request(endpoint + '/cards?groups=true')
-  const { groupId } = groups.items.find(item => item.name === group.name)
+  const { groupId } = groups.items.find(item => item.name === groupName)
   const cards = await sender.request(endpoint + '/cards?groupId=' + groupId)
   const { address, userId } = cards.items.find(item => item.userId === String(member))
   assert.ok(address)
