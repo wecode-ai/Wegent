@@ -11,7 +11,7 @@ use crate::runtime_work::{
 use crate::runtime_work::lifecycle::*;
 use wegent_protocol::chat_errors::error_info;
 
-fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
+pub(super) fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
     if let Some(handle) = link.runtime_handle.as_object_mut() {
         if handle.remove("startupFailure").is_some() {
             handle.remove("lastError");

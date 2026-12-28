@@ -593,6 +593,51 @@ describe('local transcript startup ordering', () => {
     expect(ensure).not.toHaveBeenCalled()
   })
 
+  test('ACP continuation infers ACP runtime when an issue task address omits runtime', async () => {
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ accepted: true, taskId: 'issue-acp-task' })
+    const services = createLocalAppServices({
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      available: async () => status,
+      ensure,
+      request,
+    })
+    const modelSelection = {
+      modelName: 'acp:["antigravity","gemini-4-hydrogen"]',
+      modelType: 'runtime' as const,
+      options: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-hydrogen',
+        reasoning: 'high',
+      },
+    }
+
+    await expect(
+      services.runtimeWorkApi!.sendRuntimeMessage({
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'issue-acp-task',
+          workspacePath: '/test/workspace',
+          runtimeHandle: { modelSelection },
+        },
+        message: 'Continue the issue task',
+        modelId: modelSelection.modelName,
+        modelType: modelSelection.modelType,
+        modelOptions: modelSelection.options,
+      })
+    ).resolves.toMatchObject({ accepted: true })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          bot: [expect.objectContaining({ shell_type: 'Acp' })],
+          model_config: expect.objectContaining({ model_id: 'gemini-4-hydrogen' }),
+        }),
+      })
+    )
+    expect(ensure).not.toHaveBeenCalled()
+  })
+
   test('persisted transcript reads do not prepare or restart a pending model catalog', async () => {
     saveLocalModelConfig({
       id: 'restored-model',

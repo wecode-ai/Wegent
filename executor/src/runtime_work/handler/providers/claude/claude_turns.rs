@@ -818,6 +818,7 @@ impl RuntimeWorkRpcHandler {
                 terminal_status,
                 |link| super::personal_pipeline::current_pipeline_stage(link, request),
                 |link| {
+                    super::lifecycle::clear_preparation_failure(link);
                     if let Some(launched) = native_launch.as_deref() {
                         let previous = &mut link.runtime_handle["executorSession"];
                         if previous["runtimeTaskId"] == id.as_str()

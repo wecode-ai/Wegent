@@ -693,6 +693,14 @@ export async function verifyAntigravityScopedEvents({
     'unsupported_execution_policy',
     JSON.stringify(delegatedFailed.task)
   )
+  const delegatedTranscript = await rpc('runtime.tasks.transcript', { taskId: delegatedTaskId })
+  const failedTurn = (delegatedTranscript.turns ?? []).find(turn => turn.status === 'failed')
+  assert.ok(
+    failedTurn?.error?.includes(
+      'This ACP agent cannot enforce the selected workspace restrictions'
+    ),
+    `Rejected ACP startup failure must be visible in transcript: ${JSON.stringify(delegatedTranscript)}`
+  )
   assert.equal(
     modelFixture.requests.length,
     requestsBeforeDelegated,

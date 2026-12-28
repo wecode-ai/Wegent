@@ -1091,6 +1091,154 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', inBoard(testId('ai-chat-modal-close')))
       await control.command('waitFor', issueModal, { visible: false, timeoutMs: uiTimeoutMs })
 
+      // Verify a direct human-assigned cloud Issue (origin.type === 'issue_dispatch' with
+      // humanAssignmentId / direct-human dispatchId) runs on Antigravity and accepts an
+      // immediate follow-up in the same panel without losing ACP runtime context.
+      const cloudHeaders = {
+        Authorization: 'Bearer ' + cloud.authToken,
+        'Content-Type': 'application/json',
+      }
+      const humanWorkspace = await fetchJson(cloud.backendUrl + '/api/v1/workspaces', {
+        method: 'POST',
+        headers: cloudHeaders,
+        body: JSON.stringify({ name: `Antigravity human assignment space ${nonce}` }),
+        signal: AbortSignal.timeout(uiTimeoutMs),
+      })
+      const humanProject = await fetchJson(
+        `${cloud.backendUrl}/api/v1/workspaces/${humanWorkspace.id}/projects`,
+        {
+          method: 'POST',
+          headers: cloudHeaders,
+          body: JSON.stringify({
+            name: `Antigravity human assignment project ${nonce}`,
+            task_provider: 'local',
+          }),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }
+      )
+      const humanIssueTitle = `Antigravity direct human Issue ${nonce}`
+      const humanIssue = await fetchJson(
+        `${cloud.backendUrl}/api/v1/cloud-projects/${humanProject.id}/loop-items`,
+        {
+          method: 'POST',
+          headers: cloudHeaders,
+          body: JSON.stringify({
+            title: humanIssueTitle,
+            description: `Direct human Issue Antigravity verification ${nonce}`,
+            assignee_user_id: userId,
+            notify_assignee: false,
+          }),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }
+      )
+      const humanIssueDetail = await fetchJson(
+        `${cloud.backendUrl}/api/v1/loop-items/${humanIssue.id}`,
+        {
+          headers: { Authorization: 'Bearer ' + cloud.authToken },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }
+      )
+      const expectedHumanBinding = humanIssueDetail.human_task_binding
+      assert.ok(
+        expectedHumanBinding?.humanAssignmentId,
+        `Direct human Issue must populate human_task_binding: ${JSON.stringify(humanIssueDetail)}`
+      )
+      assert.match(expectedHumanBinding.dispatchId, /^direct-human:/)
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${humanProject.id}/issues/${humanIssue.id}`,
+      })
+      await control.command('waitFor', inBoard(testId('collaboration-issue-detail')), {
+        text: humanIssueTitle,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await openIssueLinkedTasks(control, inBoard)
+      await control.command('clickWhenEnabled', inBoard(testId('cloud-todo-create-task')))
+      await control.command('waitFor', issueTaskPanel, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', issueTool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', issueTool, { text: 'Antigravity', timeoutMs: uiTimeoutMs })
+      await selectModel(control, issueTaskPanel, model, undefined, { assertOnlyProvider: true })
+      const humanIssueInitialReply = `ANTIGRAVITY_HUMAN_ISSUE_${nonce}`
+      await send(
+        control,
+        `${issueTaskPanel} ${testId('chat-message-input')}[contenteditable="true"]`,
+        `${issueTaskPanel} ${testId('send-message-button')}`,
+        replyPrompt(humanIssueInitialReply)
+      )
+      await control.command('waitFor', `${issueModal} ${ASSISTANT}`, {
+        text: humanIssueInitialReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', `${issueModal} ${STOP}`, { visible: false })
+      const humanTaskBinding = await until(
+        async () => {
+          const rows = await fetchJson(
+            `${cloud.backendUrl}/api/v1/loop-items/${humanIssue.id}/tasks`,
+            {
+              headers: { Authorization: 'Bearer ' + cloud.authToken },
+              signal: AbortSignal.timeout(uiTimeoutMs),
+            }
+          )
+          return rows.find(
+            binding => binding.human_assignment_id === expectedHumanBinding.humanAssignmentId
+          )
+        },
+        Boolean,
+        'Direct human Issue Antigravity task must bind back to the human assignment',
+        uiTimeoutMs
+      )
+      assert.equal(humanTaskBinding.dispatch_id, expectedHumanBinding.dispatchId)
+      const { task: humanRuntimeTask } = await rpc('runtime.tasks.get', {
+        taskId: humanTaskBinding.task_id,
+      })
+      assert.equal(humanRuntimeTask?.runtime, 'acp')
+      assert.equal(humanRuntimeTask?.runtimeHandle?.origin?.type, 'issue_dispatch')
+      assert.equal(
+        humanRuntimeTask?.runtimeHandle?.origin?.humanAssignmentId,
+        expectedHumanBinding.humanAssignmentId
+      )
+      assert.equal(
+        humanRuntimeTask?.runtimeHandle?.origin?.dispatchId,
+        expectedHumanBinding.dispatchId
+      )
+      const humanTaskHandle = await until(
+        () => readHandle(humanTaskBinding.task_id),
+        row => Boolean(row?.executorSession?.sessionId),
+        'Direct human Issue Antigravity task must persist its native ACP session',
+        uiTimeoutMs
+      )
+      assert.equal(humanTaskHandle.providerInstanceId, PROVIDER)
+      assert.equal(humanTaskHandle.executorSession.modelId, model.model_id)
+
+      // Send a manual follow-up in the same open modal immediately after creation.
+      await control.command('waitFor', `${boundIssueTaskPanel}[aria-busy="false"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const humanIssueFollowUpReply = `ANTIGRAVITY_HUMAN_ISSUE_FOLLOWUP_${nonce}`
+      await send(
+        control,
+        `${boundIssueTaskPanel} ${testId('chat-message-input')}[contenteditable="true"]`,
+        `${boundIssueTaskPanel} ${testId('send-message-button')}`,
+        replyPrompt(humanIssueFollowUpReply)
+      )
+      await control.command('waitFor', `${issueModal} ${ASSISTANT}`, {
+        text: humanIssueFollowUpReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', `${issueModal} ${STOP}`, { visible: false })
+      assert.equal(
+        readHandle(humanTaskBinding.task_id)?.executorSession?.sessionId,
+        humanTaskHandle.executorSession.sessionId,
+        'Follow-up in a direct human Issue Antigravity task must stay in the same ACP session'
+      )
+      await control.command('clickWhenEnabled', inBoard(testId('ai-chat-modal-close')))
+      await control.command('waitFor', issueModal, { visible: false, timeoutMs: uiTimeoutMs })
+
       for (const marker of [
         reply,
         firstReply,
@@ -1098,6 +1246,8 @@ export function createDesktopScenario({
         assistantReply,
         issueReply,
         issueTaskReply,
+        humanIssueInitialReply,
+        humanIssueFollowUpReply,
       ]) {
         assert.ok(
           modelFixture.receivedModel(marker, model.model_id),
