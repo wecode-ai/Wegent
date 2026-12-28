@@ -1288,6 +1288,11 @@
       "text": "Under Manage assistant → Connections → Connector marketplace, find an app, select tools and install it. Add credentials if prompted, then ask the assistant what to look up in a private chat."
     },
     {
+      "id": "assistantCommandApproval",
+      "module": "assistants",
+      "text": "In Manage assistant → Execution environment → Default task permissions, choose Full access to select human or AI review. If you confirm automatic execution, external events can also trigger commands without review."
+    },
+    {
       "id": "pluginChatAuthorization",
       "module": "plugins",
       "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."

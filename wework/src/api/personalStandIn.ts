@@ -68,7 +68,7 @@ export interface StandInProjectTagFilter extends StandInProjectRef {
 
 export interface StandInTaskPermissions {
   permissionMode: RuntimePermissionMode
-  commandApproval?: RuntimeCommandApprovalMode
+  commandApproval?: RuntimeCommandApprovalMode | 'automatic-confirmed'
 }
 
 export interface StandInChannelTaskPolicy {

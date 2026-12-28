@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import type { StandInTaskPermissions } from '@/api/personalStandIn'
+import { standInPermissionControls } from '@/lib/standInPermissionControls'
 import type { RuntimeTaskSummary } from '@/types/api'
 import { useRuntimeTaskPermissions } from './useRuntimeTaskPermissions'
 import type { WorkbenchServices } from './workbenchServices'
@@ -20,6 +21,19 @@ const taskSnapshot = (
     origin: { type: 'stand_in_task', userId: 7 },
     taskPermissions: { permissionMode },
   },
+})
+
+test('legacy and downgraded grants require a fresh automatic command confirmation', () => {
+  const legacy = standInPermissionControls({
+    permissionMode: 'full-access',
+    commandApproval: 'automatic',
+  })
+  expect(legacy.commandApproval).toBe('ai')
+  const confirmed = standInPermissionControls(legacy.change('full-access', 'automatic'))
+  expect(confirmed.commandApproval).toBe('automatic')
+  const restricted = confirmed.change('workspace-write')
+  expect(restricted.commandApproval).toBe('ai')
+  expect(standInPermissionControls(restricted).change('full-access').commandApproval).toBe('ai')
 })
 
 test('keeps the newest permission when earlier refreshes arrive after a save', async () => {
