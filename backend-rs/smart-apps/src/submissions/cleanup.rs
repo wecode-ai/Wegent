@@ -6,9 +6,9 @@ use super::*;
 use wegent_python_compat::json_compat::python_json_value;
 use wegent_storage::plugin_package::Storage;
 
-fn is_referenced(release_exists: bool, icon: &str, screenshots: &[Value], key: &str) -> bool {
+fn is_referenced(release_key: Option<&str>, icon: &str, screenshots: &[Value], key: &str) -> bool {
     if key.starts_with("smart-apps/releases/") {
-        return release_exists;
+        return release_key == Some(key);
     }
     icon == key || screenshots.iter().any(|item| item.as_str() == Some(key))
 }
@@ -16,14 +16,19 @@ fn is_referenced(release_exists: bool, icon: &str, screenshots: &[Value], key: &
 /// Keys from `keys` that no release or catalog row references right now.
 fn unreferenced_keys(
     keys: &[String],
-    release_exists: bool,
+    release_key: Option<&str>,
     icon: &str,
     screenshots: &[Value],
 ) -> Vec<String> {
     keys.iter()
-        .filter(|key| !is_referenced(release_exists, icon, screenshots, key))
+        .filter(|key| !is_referenced(release_key, icon, screenshots, key))
         .cloned()
         .collect()
+}
+
+fn published_release_key(row: Option<MysqlRow>) -> Result<Option<String>, FastApiError> {
+    row.map(|row| row.get_at::<String>(0).map_err(db))
+        .transpose()
 }
 
 async fn delete_objects(
@@ -143,15 +148,16 @@ async fn discard_failed_publication_with(
                 .map_err(db)?;
             let release: Option<MysqlRow> = tx
                 .fetch_optional(
-                    "SELECT smart_app_releases.id FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
+                    "SELECT smart_app_releases.storage_key FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
                     (app_id, version),
                 )
                 .await
                 .map_err(db)?;
+            let release_key = published_release_key(release)?;
             let icon: String = app.get_at(0).map_err(db)?;
             let Json(screenshots): Json<Value> = app.get_at(1).map_err(db)?;
             let screenshots = screenshots.as_array().map(Vec::as_slice).unwrap_or_default();
-            let candidates = unreferenced_keys(keys, release.is_some(), &icon, screenshots);
+            let candidates = unreferenced_keys(keys, release_key.as_deref(), &icon, screenshots);
             let remaining = match (storage, pending.is_some()) {
                 (Some(storage), false) => {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -231,12 +237,14 @@ async fn flush_deferred_cleanup_with(
                     .collect();
                 let release: Option<MysqlRow> = tx
                     .fetch_optional(
-                        "SELECT smart_app_releases.id FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
+                        "SELECT smart_app_releases.storage_key FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
                         (app_id, version.as_str()),
                     )
                     .await
                     .map_err(db)?;
-                let candidates = unreferenced_keys(&keys, release.is_some(), &icon, screenshots);
+                let release_key = published_release_key(release)?;
+                let candidates =
+                    unreferenced_keys(&keys, release_key.as_deref(), &icon, screenshots);
                 let remaining = match storage {
                     Some(storage) => delete_objects(storage, &candidates, deadline).await,
                     None => candidates,
@@ -261,12 +269,18 @@ fn failed_publication_cleanup_keeps_referenced_objects() {
     let screenshot = "smart-apps/assets/1/screenshot-1-def.png";
     let screenshots = vec![json!(screenshot)];
     let release = "smart-apps/releases/1/1.0.0/abcdef.zip";
-    assert!(!is_referenced(false, icon, &screenshots, release));
-    assert!(is_referenced(true, icon, &screenshots, release));
-    assert!(is_referenced(false, icon, &screenshots, icon));
-    assert!(is_referenced(false, icon, &screenshots, screenshot));
+    assert!(!is_referenced(None, icon, &screenshots, release));
+    assert!(is_referenced(Some(release), icon, &screenshots, release));
     assert!(!is_referenced(
-        false,
+        Some("smart-apps/releases/1/1.0.0/other.zip"),
+        icon,
+        &screenshots,
+        release
+    ));
+    assert!(is_referenced(None, icon, &screenshots, icon));
+    assert!(is_referenced(None, icon, &screenshots, screenshot));
+    assert!(!is_referenced(
+        None,
         icon,
         &screenshots,
         "smart-apps/assets/1/icon-new.png"
@@ -361,7 +375,10 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
             return (schema, rows);
         }
         if sql.contains("FROM smart_app_releases") {
-            return (vec![("smart_app_releases_id", Sql::I64(1))], vec![]);
+            return (
+                vec![("smart_app_releases_storage_key", Sql::Text(String::new()))],
+                vec![],
+            );
         }
         if sql.contains("smart_app_submissions.cleanup_keys_json")
             && sql.contains("smart_app_submissions.version")
@@ -409,5 +426,71 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
     );
     assert!(deleted.iter().any(|path| path.ends_with("abc.zip")));
     assert!(deleted.iter().any(|path| path.ends_with("icon-new.png")));
+    server.abort();
+}
+
+#[tokio::test]
+async fn deferred_cleanup_releases_old_objects_after_a_different_digest_retry() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Sql};
+
+    let (endpoint, deleted, server) = serve_object_deletes().await;
+    let storage = Storage::with_config(wegent_storage::minio_client::MinioConfig {
+        endpoint,
+        access_key: "test".into(),
+        secret_key: "test".into(),
+        bucket: "plugins".into(),
+        region: "us-east-1".into(),
+    })
+    .unwrap();
+    let old_release = "smart-apps/releases/1/1.0.0/old.zip";
+    let old_icon = "smart-apps/assets/1/icon-old.png";
+    let stored = serde_json::to_string(&vec![old_release, old_icon]).unwrap();
+    let db = MysqlRows::start_results_with_text_updates(move |sql| {
+        if sql.contains("FROM smart_apps") {
+            let row = vec![
+                (
+                    "smart_apps_icon_storage_key",
+                    Sql::Text("smart-apps/assets/1/icon-retry.png".into()),
+                ),
+                ("smart_apps_screenshots_json", Sql::Text("[]".into())),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        if sql.contains("smart_app_submissions") && sql.contains("status IN") {
+            return (vec![("smart_app_submissions_id", Sql::I64(10))], vec![]);
+        }
+        if sql.contains("FROM smart_app_releases") {
+            let row = vec![(
+                "smart_app_releases_storage_key",
+                Sql::Text("smart-apps/releases/1/1.0.0/new.zip".into()),
+            )];
+            return (row.clone(), vec![row]);
+        }
+        if sql.contains("smart_app_submissions.cleanup_keys_json")
+            && sql.contains("smart_app_submissions.version")
+        {
+            let row = vec![
+                ("smart_app_submissions_id", Sql::I64(9)),
+                ("smart_app_submissions_version", Sql::Text("1.0.0".into())),
+                (
+                    "smart_app_submissions_cleanup_keys_json",
+                    Sql::Text(stored.clone()),
+                ),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        (vec![], vec![])
+    })
+    .await;
+
+    flush_deferred_cleanup_with(&db.mysql, 1, Some(&storage)).await;
+    let deleted = deleted.lock().unwrap().clone();
+    assert_eq!(
+        deleted.len(),
+        2,
+        "old objects must be released after a different digest retry: {deleted:?}"
+    );
+    assert!(deleted.iter().any(|path| path.ends_with("old.zip")));
+    assert!(deleted.iter().any(|path| path.ends_with("icon-old.png")));
     server.abort();
 }
