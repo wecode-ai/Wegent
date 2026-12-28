@@ -164,10 +164,21 @@ function retainTurnAliases(before: Turn, after: Turn) {
   if (ids) identities.set(after, ids)
 }
 
+export function isEvictableProcessingBlock(item?: Item): boolean {
+  return (
+    item?.type === 'block' &&
+    item.position === undefined &&
+    (item.block.type !== 'text' || Boolean(item.block.parentToolUseId))
+  )
+}
+
 // An action may insert, reclassify and trim items in the same turn. Only the
 // final count difference belongs in the persistent index. Keep the ordered
 // alias arrays lazy until a full reconciliation actually needs them.
 export class TurnAliasChanges {
+  processingDelta = 0
+  // A deletion or newly eligible block can shorten the retained prefix.
+  processingStart = Infinity
   private deltas?: Map<string, number>
   private userChanged = false
   private guidanceDeltas?: Map<string, number>
@@ -196,7 +207,10 @@ export class TurnAliasChanges {
     else deltas.delete(id)
   }
 
-  record(before: Item | undefined, after?: Item) {
+  record(before: Item | undefined, after?: Item, index = 0) {
+    const delta = Number(isEvictableProcessingBlock(after)) - Number(isEvictableProcessingBlock(before))
+    this.processingDelta += delta
+    if (!after || delta > 0) this.processingStart = Math.min(this.processingStart, index)
     if (before?.type === 'user_message' || after?.type === 'user_message') this.userChanged = true
     const removedGuidance = guidanceItemId(before)
     const addedGuidance = guidanceItemId(after)

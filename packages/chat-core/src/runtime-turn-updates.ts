@@ -17,6 +17,7 @@ import {
   replaceHistoryRow,
 } from './runtime-history-pages'
 import {
+  isEvictableProcessingBlock,
   findClientUserTurn,
   findHistoryTurn,
   hasBoundHistory,
@@ -527,6 +528,7 @@ export function upsertAssistantText(
     content: mergedContent,
     streamTextOffset,
   });
+  if (existing.type === 'block') edits.record(existing, next[index])
   const visible = assistantTextVisibility.get(existing)
   if (visible !== undefined && contentMode !== 'snapshot') {
     // An overwrite can erase the only visible character. Recheck on demand.
@@ -620,7 +622,7 @@ export function upsertReasoningChunk(
     const block =
       limitWorkbenchProcessingBlock<TurnFileChangesSummary>(reasoningBlock);
     const item: RuntimeConversationItem = { id: itemId, type: 'block', block }
-    edits.record(undefined, item)
+    edits.record(undefined, item, items.length)
     return retainSettledReconnects(items, [...items, item])
   }
   const current = items[index];
@@ -678,15 +680,15 @@ function upsertBlock(
     },
     false,
   );
-  edits?.record(items[index], canonicalItem)
-  return index < 0
-    ? insertRuntimeBlockBeforeLaterGuidance(items, canonicalItem)
-    : replaceAt(items, index, canonicalItem)
+  if (index < 0) return insertRuntimeBlockBeforeLaterGuidance(items, canonicalItem, edits)
+  edits?.record(items[index], canonicalItem, index)
+  return replaceAt(items, index, canonicalItem)
 }
 
 export function insertRuntimeBlockBeforeLaterGuidance(
   items: RuntimeConversationItem[],
   blockItem: Extract<RuntimeConversationItem, { type: "block" }>,
+  edits?: TurnAliasChanges,
 ): RuntimeConversationItem[] {
   const guidanceIndex = items.findIndex((item) => {
     if (item.type !== "user_message" || item.message.runtimeGuidance !== true)
@@ -697,6 +699,7 @@ export function insertRuntimeBlockBeforeLaterGuidance(
       blockItem.block.createdAt <= guidanceCreatedAt
     );
   });
+  edits?.record(undefined, blockItem, guidanceIndex < 0 ? items.length : guidanceIndex)
   if (guidanceIndex < 0) return [...items, blockItem];
   const next = [...items];
   next.splice(guidanceIndex, 0, blockItem);
@@ -751,7 +754,7 @@ export function upsertRuntimeBlock(
   }
   if (turnStatus !== "done") {
     return block.type === "subagent"
-      ? insertDelayedSubagentBlock(items, block)
+      ? insertDelayedSubagentBlock(items, block, edits)
       : upsertBlock(items, block, existingIndex, edits)
   }
 
@@ -773,12 +776,14 @@ export function upsertRuntimeBlock(
 export function insertDelayedSubagentBlock(
   items: RuntimeConversationItem[],
   block: Extract<ProcessingBlock, { type: "subagent" }>,
+  edits: TurnAliasChanges,
 ): RuntimeConversationItem[] {
   const blockItem: Extract<RuntimeConversationItem, { type: "block" }> = {
     id: block.id,
     type: "block",
     block: limitWorkbenchProcessingBlock(block),
   };
+  edits.record(undefined, blockItem)
   const insertionIndex = items.findIndex((item) => {
     if (item.type === "user_message") {
       if (item.message.runtimeGuidance !== true) return false;
@@ -828,6 +833,8 @@ export function resolveRuntimeStreamingThinkingContent(
   );
 }
 
+const processingWindows = new WeakMap<RuntimeConversationItem[], { count: number; start: number }>()
+
 export function boundVisibleRuntimeProcessingBlocks(
   turn: RuntimeConversationTurn,
   items: RuntimeConversationItem[],
@@ -835,11 +842,13 @@ export function boundVisibleRuntimeProcessingBlocks(
 ): Pick<RuntimeConversationTurn, "items" | "contentTruncated"> {
   if (items.length <= MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS)
     return { items, contentTruncated: turn.contentTruncated };
-  const blockCount = items.reduce(
-    (count, item) =>
-      count + (item.type === "block" && item.position === undefined ? 1 : 0),
-    0,
-  );
+  let previous = processingWindows.get(turn.items)
+  if (previous === undefined) {
+    const count = turn.items.reduce((total, item) => total + Number(isEvictableProcessingBlock(item)), 0)
+    previous = { count, start: 0 }
+    processingWindows.set(turn.items, previous)
+  }
+  const blockCount = previous.count + edits.processingDelta
   if (blockCount <= MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS) {
     return {
       items,
@@ -847,21 +856,22 @@ export function boundVisibleRuntimeProcessingBlocks(
     };
   }
 
-  let blocksToDrop = blockCount - MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS;
-  return {
-    items: items.filter((item) => {
-      if (
-        item.type !== "block" ||
-        item.position !== undefined ||
-        blocksToDrop <= 0
-      )
-        return true;
-      edits.record(item)
-      blocksToDrop -= 1;
-      return false;
-    }),
-    contentTruncated: true,
-  };
+  // Skip the protected prefix already inspected by earlier evictions.
+  let remaining = blockCount - MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS
+  let index = Math.min(previous.start, edits.processingStart)
+  while (index < items.length && !isEvictableProcessingBlock(items[index])) index++
+  const start = index
+  const retained = items.slice(0, start)
+  for (; index < items.length && remaining > 0; index++) {
+    const item = items[index]
+    if (isEvictableProcessingBlock(item)) {
+      edits.record(item, undefined, index)
+      remaining--
+    } else retained.push(item)
+  }
+  const next = retained.concat(items.slice(index))
+  processingWindows.set(next, { count: MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS + remaining, start })
+  return { items: next, contentTruncated: true }
 }
 
 export function settleProcessingBlocks(
@@ -941,6 +951,15 @@ function replaceTurn(
   turn: RuntimeConversationTurn,
   edits?: TurnAliasChanges
 ) {
+  if (edits && turn.items.length >= MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS) {
+    const previous = processingWindows.get(turns[index].items)
+    if (previous && !processingWindows.has(turn.items)) {
+      processingWindows.set(turn.items, {
+        count: previous.count + edits.processingDelta,
+        start: Math.min(previous.start, edits.processingStart),
+      })
+    }
+  }
   const next = replaceHistoryRow(turns, index, turn)
   retainHistoryForReplacement(turns, next, index, edits)
   retainLivePrefix(turns, next, index)

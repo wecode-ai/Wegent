@@ -87,6 +87,7 @@ export function createNativeChatStory(options, sessions) {
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
   }
+  const start = streamingTextEvents('native-chat-start', START)
   const firstVisible = Promise.withResolvers()
   async function verifyFirstReply(control, chat) {
     try {
@@ -100,12 +101,27 @@ export function createNativeChatStory(options, sessions) {
     }
   }
   async function verifyLiveReplies(control, chat) {
+    const counts = {}
+    for (const [id, expected] of [
+      [start.itemId, START],
+      [ACKNOWLEDGEMENT_ID, ACKNOWLEDGEMENT],
+    ]) {
+      const selector = `${chat} [data-testid="assistant-message-content"][data-runtime-item-id="${id}"]`
+      await control.command('waitFor', selector, {
+        text: expected,
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      counts[id] = await control.command('getElementCount', selector)
+      assert.equal(counts[id], '1')
+    }
     const text = await control.command('getText', chat)
     assert.ok(
       text.includes(START) && text.indexOf(START) < text.indexOf(ACKNOWLEDGEMENT),
       'Both updates must appear in order before the child finishes'
     )
     assert.ok(!released && !text.includes(RESULT))
+    return counts
   }
   const releaseChild = () => {
     firstVisible.resolve()
@@ -153,7 +169,6 @@ export function createNativeChatStory(options, sessions) {
       if (!spawned) {
         spawned = true
         // An unphased stream can become a reply only when the transcript settles.
-        const start = streamingTextEvents('native-chat-start', START)
         reply(response, [
           ...start.start.slice(1),
           ...textDeltaEvents(start.itemId, START),
@@ -297,12 +312,7 @@ export function createNativeChatStory(options, sessions) {
           true,
           'The parent remains active while waiting on its native child'
         )
-        const currentSelectorMatches = await control.command(
-          'getElementCount',
-          initialAcknowledgement
-        )
-        assert.equal(currentSelectorMatches, '1', 'The acknowledgement is rendered exactly once')
-        await verifyLiveReplies(control, CHAT)
+        const counts = await verifyLiveReplies(control, CHAT)
         const style = await assertAssistantBubble(control, initialAcknowledgement)
         const childHeld = Boolean(
           childResponse && !released && !childResponse.writableEnded && !childResponse.destroyed
@@ -315,7 +325,7 @@ export function createNativeChatStory(options, sessions) {
         console.log(
           '[stand-in-native-chat] acknowledgement-style',
           JSON.stringify({
-            currentSelectorMatches,
+            currentSelectorMatches: counts[ACKNOWLEDGEMENT_ID],
             style,
             parentRunning: primary.task.running,
             childHeld,

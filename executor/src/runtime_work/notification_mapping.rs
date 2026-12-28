@@ -115,10 +115,10 @@ pub(crate) fn map_text_chunk(
             let Some(text) = completed_assistant_text(params) else {
                 return Ok(None);
             };
+            let item_id =
+                notification_item_id(params).or_else(|| output_item_id_fallback.map(str::to_owned));
             if codex_phase_is_final(resolved_phase) {
-                if let Some(item_id) = notification_item_id(params)
-                    .or_else(|| output_item_id_fallback.map(str::to_owned))
-                {
+                if let Some(item_id) = item_id {
                     return Ok(Some(TextChunkMapping::OutputCompleted { item_id, text }));
                 }
             }
@@ -126,7 +126,7 @@ pub(crate) fn map_text_chunk(
             Ok(Some(TextChunkMapping::ProcessCompleted {
                 process_kind,
                 block_type,
-                item_id: notification_item_id(params),
+                item_id,
                 text,
             }))
         }
@@ -321,6 +321,26 @@ mod tests {
     use serde_json::json;
 
     use super::{map_text_chunk, TextChunkMapping};
+
+    #[test]
+    fn analysis_completion_reuses_active_output_identity() {
+        let mapping = map_text_chunk(
+            "item/completed",
+            &json!({"item": {"type": "agentMessage", "text": "Internal"}}),
+            Some("analysis"),
+            Some("active"),
+        )
+        .unwrap();
+        assert_eq!(
+            mapping,
+            Some(TextChunkMapping::ProcessCompleted {
+                process_kind: "reasoning",
+                block_type: "thinking",
+                item_id: Some("active".to_owned()),
+                text: "Internal".to_owned(),
+            })
+        );
+    }
 
     #[test]
     fn maps_completed_reasoning_summary_to_thinking_block() {
