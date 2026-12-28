@@ -1278,6 +1278,16 @@
       "text": "在「设置 → 集成 → 外部系统 → 应用连接」为管理员发布的应用添加凭据。同步后，在新对话里写明应用名和要做的事即可。"
     },
     {
+      "id": "imagePreviewZoom",
+      "module": "chat",
+      "text": "点击对话中的图片，用滚轮缩放，放大后拖动图片查看细节。选顶部比例菜单中的「适应窗口」可看全图。"
+    },
+    {
+      "id": "assistantConnectorMarketplace",
+      "module": "assistants",
+      "text": "在「管理助理 → 连接 → 连接器市场」搜索应用，勾选工具并安装。按提示添加凭据后，在私聊中告诉助理要查什么。"
+    },
+    {
       "id": "pluginChatAuthorization",
       "module": "plugins",
       "text": "对话中出现插件授权卡时，按卡片提示完成登录。当前任务会自动继续，无需重新发送消息。"

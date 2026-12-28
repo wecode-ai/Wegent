@@ -42,7 +42,7 @@ Live and previously posted stand-in replies on an Issue show the owning user fol
 
 When the assistant flags a handoff, risk, uncertain outcome or failure, select a suggestion or **Ask assistant to continue** under the reply. Review or edit the instruction, then select **Send to assistant**. This continues the original task. Assistant responses on Issue tasks may be visible to other participants. Sign-in and native approvals still require their usual confirmation. Approval to run CI does not include merging a PR.
 
-Choose **Open original task** to handle it yourself. Issue, PR and MR links are available when provided. **Later** collapses the actions without scheduling reminders. Select **Resume** on the message or expand the work in **Work report**. The message shows the latest progress. If the task has changed, open it to check the current request.
+Select an alert summary in chat to expand the full reply. The status, reply time and task name appear below the summary. Choose **Open original task** on the right to handle it yourself. Issue, PR and MR links are available when provided. **Later** collapses the actions without scheduling reminders. Select **Resume** on the message or expand the work in **Work report**. The message shows the latest progress. If the task has changed, open it to check the current request.
 
 Select **Work report** in the upper right of the assistant chat to see a brief and task details for today, yesterday or the last seven days. Switch assistants to see their reports. Select **Back to chat** to continue the conversation.
 
@@ -556,6 +556,20 @@ The scheduled instructions should preserve your requested outcome and include th
 **Scheduled** in the Tasks sidebar remains independent and retains its goal, target task, model, and execution environment settings without requiring experimental features. Scheduled tasks and Calendar connections manage separate lists, editors, and run histories. The stand-in work list contains concrete work.
 
 The conversation header shows the selected team and lead. **Automatic project event handling** lets the lead handle events on the selected device. Each team in a project can have only one active member and device binding at a time. Switching requires explicit takeover. Chat and memories are private. Only the content you explicitly publish appears on the selected Issue.
+
+<a id="assistant-connectors"></a>
+
+## Install a personal connector for one assistant
+
+1. In the sidebar, open **My assistants**, select an assistant and open **Assistant details → Manage assistant → Connections → Connector marketplace**. Save a new assistant first. Sign in to a Wegent deployment with the marketplace enabled.
+2. Search for an app, select **Choose tools**, pick the read-only tools for this assistant and select **Install for this assistant**. Entries without a personal installation option are listed for reference.
+3. Open **Installed**. If the app needs an account, enter your credentials in the form. Keep secrets out of chat. Tools that need no credentials are ready immediately.
+4. Tell the assistant what to do in a private chat. After installing the addition tool, try “Use Math to add 19 and 23.” Other accounts and assistants cannot use this installation.
+5. For alerts, find the app under **Installed**, select **Trigger the assistant on updates**, choose the query and enter any required inputs. Select **Add watch → Save watches**. For example, a MailerLite group list can trigger the assistant when a new group appears. Query-only tools have no watch controls.
+
+The execution device checks about every five minutes while online. The first check and the first check after a credential change establish a baseline. A watch compares the results returned by each query. It may miss transient changes between checks. It does not subscribe to provider webhooks or authorize other actions.
+
+**Connections** shows the installed versions for this assistant. Choose **Manage** to replace credentials or disconnect. To remove an app, delete its watches, save those changes, then choose **Remove**. Removal clears the credentials saved for this installation. To invalidate the token or key itself, revoke it at the issuing service.
 
 ## Connect GitHub and GitLab
 

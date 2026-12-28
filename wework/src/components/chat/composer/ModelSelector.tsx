@@ -73,7 +73,7 @@ export function ModelSelector({
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const persistentModeEnabled = usePersistentModeEnabled()
-  const shortcut = useConfiguredKeybinding(TOGGLE_MODEL_SELECTOR_COMMAND)
+  const shortcut = useConfiguredKeybinding(props.field ? null : TOGGLE_MODEL_SELECTOR_COMMAND)
   const reportFlyout = useCallback((open: boolean) => {
     setEmbeddedBrowserOcclusion('model-selector-flyout', open)
   }, [])

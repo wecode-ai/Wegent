@@ -349,8 +349,7 @@ export function useDesktopPaneFileActions({
           setOpenFileRequest(current => ({
             id: (current?.id ?? 0) + 1,
             path: trimmedPath,
-            lineStart: options?.lineStart,
-            lineEnd: options?.lineEnd,
+            ...options,
             isDirectory,
             traceId,
             target: localTarget ?? undefined,

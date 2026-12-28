@@ -70,6 +70,7 @@ vi.mock('@/components/LocalRuntimeSettings', () => ({
   LocalRuntimeSettings: 'LocalRuntimeSettings',
 }))
 vi.mock('@/services/phoneLocalModels', () => ({ phoneLocalModels: {} }))
+vi.mock('@/components/PhoneToolsScreen', () => ({ PhoneToolsScreen: 'PhoneToolsScreen' }))
 vi.mock('@/components/SettingsScreen', () => ({
   SettingsScreen: 'SettingsScreen',
   LocalExecutionScreen: 'LocalExecutionScreen',
@@ -191,11 +192,13 @@ vi.mock('@react-navigation/native-stack', () => ({
       return children({
         route: {
           params:
-            name === 'assistantConversation'
-              ? { entry: 'assistant-test-id' }
-              : name === 'provider' || name === 'modelEditor'
-                ? { providerId: 'service' }
-                : undefined,
+            name === 'localTools'
+              ? { section: 'mcp' }
+              : name === 'assistantConversation'
+                ? { entry: 'assistant-test-id' }
+                : name === 'provider' || name === 'modelEditor'
+                  ? { providerId: 'service' }
+                  : undefined,
         },
         navigation: {
           goBack: navigation.goBack,
@@ -328,6 +331,8 @@ describe('local-first settings navigation', () => {
     expect(settings.props.auth.user.full_name).toBe('Test account')
     await act(() => settings.props.onModels())
     expect(navigation.navigate).toHaveBeenLastCalledWith('localModels')
+    await act(() => settings.props.onLocalSettings('mcp'))
+    expect(navigation.navigate).toHaveBeenLastCalledWith('localTools', { section: 'mcp' })
     await act(() => settings.props.onClose())
     expect(navigation.goBack).toHaveBeenCalledOnce()
   })

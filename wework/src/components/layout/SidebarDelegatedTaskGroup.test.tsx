@@ -131,7 +131,7 @@ function Harness({
           splitGroupMemberships={splitGroupMemberships}
           unreadTaskKeys={new Set()}
           showDeviceMarker={false}
-          parentIndentClassName="pl-0.5"
+          plainRowIndentClassName="pl-8"
           onOpenRuntimeTask={address => setSelected(address)}
           onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
           onRenameRuntimeTask={onRenameRuntimeTask}

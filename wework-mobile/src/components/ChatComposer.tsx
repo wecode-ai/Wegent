@@ -1,3 +1,4 @@
+import { conversationBody } from './conversationLayout'
 import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -18,6 +19,7 @@ import {
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
+import { composerAttachment } from '@/domain/composerAttachment'
 import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
 import { predictionEdit } from '@/domain/replyPrediction'
 import { useReplyPrediction } from '@/hooks/useReplyPrediction'
@@ -75,10 +77,6 @@ interface ChatComposerTestIDs {
   stop: string
 }
 
-interface ComposerAttachment extends Attachment {
-  previewUri?: string
-}
-
 const defaultTestIDs: ChatComposerTestIDs = {
   attachment: 'composer-attachment',
   input: 'chat-input',
@@ -90,8 +88,7 @@ const defaultTestIDs: ChatComposerTestIDs = {
 const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height: 56 }
 
 const COMPACT_COMPOSER_HEIGHT = 48
-const composerLineHeight = 24
-const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - composerLineHeight) / 2
+const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - conversationBody.lineHeight) / 2
 const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
 
 export function ChatComposer({
@@ -138,7 +135,7 @@ export function ChatComposer({
   const [message, setMessage] = useState('')
   const [focused, setFocused] = useState(false)
   const [goalDraftActive, setGoalDraftActive] = useState(false)
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
+  const [attachments, setAttachments] = useState<Attachment[]>([])
   const [selectedApps, setSelectedApps] = useState<RuntimeComposerApp[]>([])
   const [uploading, setUploading] = useState(false)
   const [menuVisible, setMenuVisible] = useState(false)
@@ -217,13 +214,12 @@ export function ChatComposer({
   ) => {
     const value = composerMessage(override ?? message, selectedApps)
     if (!value || disabled || sendDisabled || uploading || submitting.current) return
-    const files = attachments.map(({ previewUri: _previewUri, ...attachment }) => attachment)
     if (mode && canFollowUp) {
       const request = Symbol()
       submitting.current = request
       setPending(true)
       try {
-        const status = await followUp.submit(mode, value, files)
+        const status = await followUp.submit(mode, value, attachments)
         if (submitting.current !== request) return
         setReceipt(mode === 'queue' ? '' : status + ' · ' + value)
       } catch (cause) {
@@ -248,8 +244,8 @@ export function ChatComposer({
       mode ||
       running ||
       !(await onSend(value, {
-        attachmentIds: files.map(file => file.id),
-        attachments: files,
+        attachmentIds: attachments.map(file => file.id),
+        attachments,
         pursueGoal: goalDraftActive,
       }))
     )
@@ -304,24 +300,14 @@ export function ChatComposer({
     setUploading(true)
     try {
       const uploaded = await Promise.all(assets.map(onUploadAttachment))
-      const composerAttachments = uploaded.map<ComposerAttachment>((attachment, index) => ({
-        id: attachment.id,
-        filename: assets[index]?.name || attachment.filename,
-        file_size: attachment.fileSize,
-        mime_type: attachment.mimeType,
-        status: 'ready',
-        file_extension: /\.[^.]+$/.exec(assets[index]?.name || attachment.filename)?.[0] ?? '',
-        created_at: new Date().toISOString(),
-        ...(attachment.localPath ? { local_path: attachment.localPath } : {}),
-        ...(attachment.workspaceFile ? { workspace_file: attachment.workspaceFile } : {}),
-        ...(assets[index]?.mimeType.startsWith('image/')
-          ? { previewUri: assets[index]?.uri, local_preview_url: assets[index]?.uri }
-          : {}),
-      }))
-      setAttachments(current => [
-        ...current,
-        ...composerAttachments.filter(item => !current.some(existing => existing.id === item.id)),
-      ])
+      const composerAttachments = uploaded.map((upload, index) =>
+        composerAttachment(upload, assets[index])
+      )
+      setAttachments(current => {
+        if (!current.length) return composerAttachments
+        const existingIds = new Set(current.map(item => item.id))
+        return [...current, ...composerAttachments.filter(item => !existingIds.has(item.id))]
+      })
     } catch (cause) {
       showErrorAlert(cause, { title: '无法添加附件' })
     } finally {
@@ -561,9 +547,9 @@ export function ChatComposer({
                     style={styles.attachmentOpen}
                     testID={`composer-attachment-preview-${attachment.id}`}
                   >
-                    {attachment.previewUri ? (
+                    {attachment.local_preview_url ? (
                       <Image
-                        source={{ uri: attachment.previewUri }}
+                        source={{ uri: attachment.local_preview_url }}
                         style={styles.attachmentPreview}
                       />
                     ) : (
@@ -671,7 +657,7 @@ export function ChatComposer({
                   accessible={false}
                   numberOfLines={expanded ? 4 : 1}
                   style={[
-                    styles.prediction,
+                    conversationBody,
                     expanded ? styles.expandedPrediction : styles.compactPrediction,
                     { color: theme.colors.onSurfaceVariant },
                   ]}
@@ -855,9 +841,8 @@ const styles = StyleSheet.create({
   compactInputRow: { height: COMPACT_COMPOSER_HEIGHT },
   expandedInputRow: { minHeight: 44 },
   inputContainer: { flex: 1, justifyContent: 'center' },
-  input: { width: '100%', fontSize: 17, lineHeight: composerLineHeight },
+  input: { width: '100%', ...conversationBody },
   predictionInput: { position: 'absolute', top: 0, height: '100%' },
-  prediction: { fontSize: 17, lineHeight: composerLineHeight },
   compactPrediction: { position: 'absolute', left: 4, right: 4 },
   expandedPrediction: { marginHorizontal: 9, marginVertical: 6, minHeight: 32 },
   compactInput: {

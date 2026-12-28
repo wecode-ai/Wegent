@@ -1,3 +1,4 @@
+import { conversationBody } from './conversationLayout'
 import { BottomSheet, type BottomSheetMethods } from '@expo/ui/community/bottom-sheet'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useRef, useState } from 'react'
@@ -211,7 +212,7 @@ export const FollowUpPanel = memo(function FollowUpPanel({
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
         >
           <View style={styles.content}>
-            <Text style={styles.body} numberOfLines={expanded ? undefined : 2}>
+            <Text style={conversationBody} numberOfLines={expanded ? undefined : 2}>
               {text}
             </Text>
             {!!attachments && (
@@ -383,7 +384,7 @@ const styles = StyleSheet.create({
   summary: { marginHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
   label: { fontSize: 14, fontWeight: '600', flexShrink: 1 },
-  preview: { flex: 1, fontSize: 15, marginLeft: 4 },
+  preview: { flex: 1, ...conversationBody, marginLeft: 4 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -403,7 +404,6 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: 12, paddingBottom: 24, gap: 4 },
   item: { paddingHorizontal: 12, borderRadius: 18 },
   content: { flex: 1, gap: 4, paddingVertical: 4 },
-  body: { fontSize: 17 },
   fullText: { minHeight: 48, justifyContent: 'center' },
   actions: {
     flexDirection: 'row',

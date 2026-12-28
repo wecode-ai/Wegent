@@ -140,10 +140,17 @@ pub(super) async fn disconnect<M: Mysql>(
             else {
                 return Ok(Completion::Commit(None));
             };
-            let disconnect_id = new_generation()?;
-
             let mut document = row.kinds_json.0.to_value();
-            clear_grant(&mut document, disconnect_id);
+            // A credential replacement can commit between the initial read
+            // and this lock. Do not disconnect a newer assistant binding.
+            if crate::personal_credentials::assistant_slug(&row.kinds_name)
+                && (row.kinds_name != slug
+                    || row.kinds_id != active.kinds_id
+                    || disconnect_id(&document) != disconnect_id(&active.kinds_json.0.to_value()))
+            {
+                return Err(detail(StatusCode::CONFLICT, "Connector authorization changed"));
+            }
+            clear_grant(&mut document, new_generation()?);
             update_document(tx, &row, &document, false)
                 .await
                 .map_err(internal)?;
@@ -170,7 +177,7 @@ pub(super) async fn disconnect<M: Mysql>(
     Ok(())
 }
 
-fn clear_grant(document: &mut Value, disconnect_id: String) {
+pub(crate) fn clear_grant(document: &mut Value, disconnect_id: String) {
     let spec = &mut document["spec"];
     spec["status"] = json!("disconnected");
     spec[DISCONNECT_ID] = json!(disconnect_id);

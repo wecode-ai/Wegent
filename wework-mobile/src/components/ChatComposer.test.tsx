@@ -8,6 +8,7 @@ import { createReplyPredictions } from '@/services/replyPredictions'
 import { ChatComposer } from './ChatComposer'
 import { ComposerSurface } from './ComposerSurface'
 import { useMobileFollowUp, type MobileFollowUp } from '@/hooks/mobileFollowUp'
+import { pickedImageUri } from '@/domain/composerAttachment'
 import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
 
@@ -357,7 +358,7 @@ describe('ChatComposer', () => {
       const openAttachment = vi.fn()
       if (enabled)
         preview.current = { target: null, openAttachment } as unknown as MobileFilePreviewActions
-      vi.mocked(getDocumentAsync).mockResolvedValueOnce({
+      vi.mocked(getDocumentAsync).mockResolvedValue({
         canceled: false,
         assets: [
           {
@@ -385,9 +386,11 @@ describe('ChatComposer', () => {
           mimeType: asset.mimeType,
         })),
       })
-      await act(() =>
+      const pickDocuments = () =>
         renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
-      )
+      await act(pickDocuments)
+      // Picking the same upload IDs again must keep a single preview for each file.
+      await act(pickDocuments)
       for (const id of [7, 8]) {
         expect(element(`composer-attachment-preview-${id}`).props.disabled).toBe(!enabled)
         if (enabled) await act(() => element(`composer-attachment-preview-${id}`).props.onPress())
@@ -423,6 +426,9 @@ describe('ChatComposer', () => {
       )
       expect(element('composer-attachment-preview-7')).toBeDefined()
       expect(element('composer-attachment-preview-8')).toBeDefined()
+      expect(pickedImageUri(vi.mocked(props.onSend).mock.calls[0][1].attachments[1])).toBe(
+        'file:///image.png'
+      )
       expect(vi.mocked(props.onSend).mock.calls[0]?.[1].attachments[0]).not.toHaveProperty(
         'local_path'
       )

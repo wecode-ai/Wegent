@@ -70,6 +70,29 @@ describe('AssistantMarkdown preview links', () => {
     })
     return renderer!.root.findByType('Markdown' as never)
   }
+  it('keeps paragraph and list line heights consistent with font scaling enabled', async () => {
+    const markdown = await render(
+      null,
+      '最新结果\n\n- 分支 \`fix/mobile-message-attachment-strip\`'
+    )
+    const { paragraph, list, code } = markdown.props.markdownStyle
+    expect(paragraph).toMatchObject({ fontSize: 16, lineHeight: 23, marginBottom: 8 })
+    expect(list).toMatchObject({ fontSize: 16, lineHeight: 23, itemSpacing: 3 })
+    expect(code.fontSize).toBeLessThan(paragraph.fontSize)
+    expect(markdown.props.allowFontScaling).toBe(true)
+    await act(() =>
+      renderer!.update(
+        <AssistantMarkdown streaming muted>
+          检查中
+        </AssistantMarkdown>
+      )
+    )
+    const progress = renderer!.root.findByType('Markdown' as never)
+    expect(progress.props.markdownStyle.paragraph).toMatchObject({
+      fontSize: paragraph.fontSize,
+      lineHeight: paragraph.lineHeight,
+    })
+  })
   it('delegates file and external links to the unified preview routing without image credentials', async () => {
     const openLink = vi.fn()
     const markdown = await render({ target: null, openLink } as unknown as MobileFilePreviewActions)
@@ -318,6 +341,28 @@ describe('AssistantMarkdown preview links', () => {
     expect(inline.props.source.html).toContain('演示')
     expect(inline.props.source.html).toContain('sandbox="allow-scripts"')
     expect(inline.props.onMessage).toBeUndefined()
+    const source = inline.props.source
+    const measured = (url: string) => act(() => inline.props.onNavigationStateChange({ url }))
+    await measured('about:blank#wework-height=762')
+    expect(inline.parent!.props.style.height).toBe(762)
+    expect(inline.props.scrollEnabled).toBe(false)
+    for (const url of [
+      'https://example.test/#wework-height=233',
+      'about:srcdoc#wework-height=233',
+      'about:blank#wework-height=-1',
+      'about:blank#wework-height=5000',
+      'about:blank#wework-height=200px',
+    ])
+      await measured(url)
+    expect(inline.parent!.props.style.height).toBe(762)
+    await measured('about:blank#wework-height=1201')
+    expect(inline.parent!.props.style.height).toBe(1200)
+    expect(inline.props.scrollEnabled).toBe(true)
+    expect(inline.props.nestedScrollEnabled).toBe(false)
+    await measured('about:blank#wework-height=163')
+    expect(inline.parent!.props.style.height).toBe(163)
+    expect(inline.props.scrollEnabled).toBe(false)
+    expect(inline.props.source).toBe(source)
     expect(loadVisualization).toHaveBeenCalledExactlyOnceWith(path, expect.anything())
     const button = renderer!.root.findByProps({ testID: 'markdown-visualization-open' })
     expect(button.props.accessibilityLabel).toContain(title)
@@ -339,9 +384,13 @@ describe('AssistantMarkdown preview links', () => {
     expect(full.root.findByProps({ testID: 'visualization-preview' }).props.source.html).toContain(
       'width=1024'
     )
+    expect(
+      full.root.findByProps({ testID: 'visualization-preview' }).props.onNavigationStateChange
+    ).toBeUndefined()
     expect(loadVisualization).toHaveBeenCalledOnce()
     await act(() => full.unmount())
     expect(renderer!.root.findByProps({ testID: 'markdown-visualization-preview' })).toBe(inline)
+    expect(inline.parent!.props.style.height).toBe(163)
     expect(Linking.openURL).not.toHaveBeenCalled()
   })
 

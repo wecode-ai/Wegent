@@ -101,7 +101,7 @@ export function FileWorkspacePanel({
     editedContent,
     loadVersion,
     binaryPreview,
-    previewLineTarget,
+    previewTarget,
     previewLoading,
     previewTransitionVisible,
     previewError,
@@ -128,8 +128,8 @@ export function FileWorkspacePanel({
   const { openFile: openMarkdownFile, navigationError } = useWorkspaceMarkdownFileNavigation({
     documentPath: preview?.path,
     onOpenFile: source.openFilePath,
-    onOpenFileTab:
-      stableTarget && onOpenFileTab ? path => onOpenFileTab(stableTarget, path) : undefined,
+    target: stableTarget,
+    onOpenFileTab,
     navigateWithDirtyGuard,
   })
   const canEditPreview = Boolean(preview?.editable && writeWorkspaceTextFile)
@@ -154,8 +154,8 @@ export function FileWorkspacePanel({
     )
   }
 
-  const activePreviewLineTarget =
-    previewLineTarget && previewLineTarget.filePath === preview?.path ? previewLineTarget : null
+  const activePreviewTarget =
+    previewTarget && previewTarget.filePath === preview?.path ? previewTarget : null
   const displayPath = selectedFilePath ?? stableTarget.path
   const directoryTreeToggleLabel = directoryTreeVisible
     ? t('workbench.workspace_file_hide_tree')
@@ -279,8 +279,7 @@ export function FileWorkspacePanel({
           loading={previewLoading}
           error={previewError}
           onRetry={source.refreshFile}
-          targetLineStart={activePreviewLineTarget?.lineStart}
-          targetLineEnd={activePreviewLineTarget?.lineEnd}
+          target={activePreviewTarget ?? undefined}
           onAddCodeComment={onAddCodeComment}
           editing={editing}
           editedContent={editedContent}

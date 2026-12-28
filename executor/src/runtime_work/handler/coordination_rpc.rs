@@ -42,6 +42,12 @@ fn context_user(payload: &Value) -> Result<i64, AppIpcError> {
 }
 
 impl RuntimeWorkRpcHandler {
+    fn coordination_store(&self) -> Result<LocalTaskStore, AppIpcError> {
+        self.issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)
+    }
+
     pub(in crate::runtime_work::handler) async fn personal_coordination_rpc(
         &self,
         owner: i64,
@@ -56,8 +62,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         if method == "runtime.coordination.contexts" {
-            let store =
-                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            let store = self.coordination_store()?;
             self.reconcile_personal_calendar(owner).await?;
             if let Err(error) = self.enqueue_personal_calendar(owner, &store) {
                 log_executor_event("Calendar intake deferred", &[("code", error.code)]);
@@ -104,8 +109,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         if method == "runtime.coordination.contexts" {
-            let store =
-                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            let store = self.coordination_store()?;
             // Discovery can enqueue a due calendar run into personal intake.
             let arrangements = self.arrangement_contexts(&store)?;
             let mut contexts = self.personal_coordination_contexts(&store)?;
@@ -124,8 +128,7 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .is_some_and(|id| id.starts_with("project:"))
         {
-            let store =
-                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            let store = self.coordination_store()?;
             return self.project_router_rpc(&store, method, &payload).await;
         }
         self.owner_coordination_rpc(method, payload, ArrangementScope::All)
@@ -138,11 +141,11 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         scope: ArrangementScope<'_>,
     ) -> Result<Value, AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let user = context_user(&payload)?;
         self.verify_local_stand_in_owner(user)?;
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _guard = gate.lock().await;
+        let store = self.coordination_store()?;
         let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;

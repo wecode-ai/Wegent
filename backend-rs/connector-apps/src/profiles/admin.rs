@@ -116,7 +116,7 @@ impl Profile {
         Ok((self.summary(change.enabled, false, &epoch), Some(document)))
     }
 
-    fn document(&self, enabled: bool, epoch: &str, tools: Vec<Value>) -> Value {
+    pub(super) fn document(&self, enabled: bool, epoch: &str, tools: Vec<Value>) -> Value {
         let mut document = json!({
             "apiVersion":"agent.wecode.io/v1",
             "kind":"ConnectorApp",
@@ -132,7 +132,7 @@ impl Profile {
                 "oauthClientRegistered":self.oauth.is_some(),
             }
         });
-        if self.release.is_some() {
+        if self.release.is_some() || self.assistant.is_some() {
             document["spec"]["pieceProfile"] = json!(self);
         }
         document
@@ -424,6 +424,9 @@ mod tests {
             (1u16 << 1, "/api/admin/connector-releases"),
             (1u16 << 1, "/api/admin/connector-releases/:digest"),
             (1u16 << 5, "/api/admin/connector-releases/:digest/import"),
+            (1u16 << 5, "/api/admin/connector-marketplace/search"),
+            (1u16 << 5, "/api/admin/connector-marketplace/install"),
+            (1u16 << 5, "/api/admin/connector-marketplace/publish"),
         ] {
             assert!(
                 routes

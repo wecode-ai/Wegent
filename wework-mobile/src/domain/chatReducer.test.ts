@@ -868,7 +868,7 @@ describe('chatReducer', () => {
         message.completedAt,
         message.durationMs
       )
-    ).toBe('用时 7分钟 30秒')
+    ).toBe('用时 7分30秒')
   })
 
   it('completes a streamed reply without an item ID in its original position', () => {
