@@ -1,5 +1,6 @@
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
 } from "@wegent/chat-core/runtime-permission";
 import { normalizeModelOptionValue } from "@wegent/chat-core/local-runtime-model";
@@ -820,7 +821,13 @@ export function normalizeModelOptions(
     permissionMode === "workspace-write" ||
     permissionMode === "full-access"
   ) {
-    normalized.permissionMode = permissionMode;
+    const supportedPermissionModes = restrictedRuntimePermissionModes(model);
+    if (
+      !supportedPermissionModes ||
+      supportedPermissionModes.includes(permissionMode)
+    ) {
+      normalized.permissionMode = permissionMode;
+    }
   }
   if (options[RUNTIME_COMMAND_APPROVAL_OPTION] !== undefined) {
     normalized[RUNTIME_COMMAND_APPROVAL_OPTION] =
