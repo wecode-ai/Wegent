@@ -1464,6 +1464,11 @@ export async function verifySideChatImageSubmission({
   )
   await captureVerificationScreenshot(control, '02-side-chat-attachment-isolated.png')
 
+  assert.equal(await control.command('getValue', sideComposerSelector), '')
+  await control.command('waitFor', `${sideSendButtonSelector}:enabled`, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_PROMPT })
   assert.equal(
     await control.command('getValue', sideComposerSelector),

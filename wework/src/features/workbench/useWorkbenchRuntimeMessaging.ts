@@ -1724,7 +1724,7 @@ export function useWorkbenchRuntimeMessaging({
       const sequence = options?.initialMessageSequence
       const createMessage =
         runtimeCreateMessage(intent) ||
-        (sequence?.steps[0]?.attachmentIds?.length
+        (intent.attachmentIds?.length || sequence?.steps[0]?.attachmentIds?.length
           ? i18n.t('workbench.message_sequence_attached_files')
           : '')
       const draftRequest: RuntimeTaskCreateRequest = {
@@ -2392,8 +2392,8 @@ export function useWorkbenchRuntimeMessaging({
       options?: CreateTemporaryRuntimeTaskOptions
     ): Promise<RuntimeTaskAddress | false> => {
       const message = input.trim()
-      if (!message) {
-        reportSendBlocked('请输入内容后再发送', undefined, options)
+      if (!message && !options?.attachments?.length) {
+        reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
         return false
       }
       const sideSource = temporaryChatSideSource(options?.source)

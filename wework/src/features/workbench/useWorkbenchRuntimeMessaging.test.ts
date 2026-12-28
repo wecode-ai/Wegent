@@ -327,9 +327,10 @@ test('retains the queued next draft when opening the first side chat fails', asy
 })
 
 test.each([
-  ['successful transport', false],
-  ['busy queue', true],
-] as const)('keeps a newer draft attachment through a pending %s', async (_label, busy) => {
+  ['successful transport', false, 'Send the current draft'],
+  ['busy queue', true, 'Send the current draft'],
+  ['image-only follow-up', false, ''],
+] as const)('keeps a newer draft attachment through a pending %s', async (_label, busy, input) => {
   const submitted: Attachment = {
     id: -1,
     filename: 'submitted.png',
@@ -360,12 +361,16 @@ test.each([
     resetAttachments: result.current.resetAttachments,
     addExistingAttachment: result.current.addExistingAttachment,
     sendRuntimePaneMessage,
-    input: 'Send the current draft',
+    input,
   })
 
   let sending!: Promise<boolean>
   act(() => {
     sending = sendTemporaryChatMessage(context)
+  })
+  expect(sendRuntimePaneMessage.mock.calls[0]?.[0]).toMatchObject({
+    message: input,
+    attachments: [submitted],
   })
   act(() => result.current.addExistingAttachment(newer))
   await act(async () => {
@@ -2402,6 +2407,46 @@ describe('runtimeThreadId', () => {
 })
 
 describe('resolveTemporaryChatSource', () => {
+  test.each(['local', 'uploaded'])('starts a side chat with only a %s image', async source => {
+    const { messaging, prepare, createRuntimeTask } = messagingFixture()
+    prepare.mockResolvedValue(true)
+    const image = source === 'local' ? attachment() : attachment({ id: 42, local_path: undefined })
+    const context = temporarySendContext({
+      instanceId: 'image-only-side-chat',
+      attachments: [image],
+      captureAttachmentsForScope: () => [image],
+      resetAttachments: vi.fn(),
+      addExistingAttachment: vi.fn(),
+      sendRuntimePaneMessage: messaging.sendRuntimePaneMessage,
+    })
+    context.address = null
+    context.source = {
+      deviceId: 'device',
+      taskId: 'source',
+      threadId: 'thread',
+      workspacePath: '/work/project',
+    }
+    context.createTask = undefined
+    context.createTemporaryRuntimeTask = messaging.createTemporaryRuntimeTask
+    context.conversationQueue = new RuntimeConversationQueue<number>()
+
+    context.goalDraftActive = true
+    await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(false)
+    expect(context.sideChatProjectChat.resetAttachments).not.toHaveBeenCalled()
+
+    context.goalDraftActive = false
+    await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(true)
+    expect(createRuntimeTask.mock.calls[0][0]).toMatchObject({
+      ephemeral: true,
+      message: image.local_path
+        ? expect.stringContaining(image.filename)
+        : i18n.t('workbench.message_sequence_attached_files'),
+      attachments: image.local_path ? [image] : [],
+      attachmentIds: image.local_path ? [] : [image.id],
+      sideSource: context.source,
+    })
+  })
+
   test('starts and continues an App Key side chat without reloading the task list', async () => {
     const { messaging, prepare, createRuntimeTask, listRuntimeWork, send, refresh } =
       messagingFixture(
