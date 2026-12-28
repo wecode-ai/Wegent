@@ -134,6 +134,7 @@ import { materializeBundledRuntimes } from './runtime/bundled-runtime-materializ
 import { waitForRendererSelector } from './host/renderer-readiness.js'
 import { captureProcessExplorerWindowSnapshot } from './host/process-explorer-window-snapshot.js'
 import { setE2EWindowSize } from './host/e2e-window-size.js'
+import { recoverExternallyRevealedWindow } from './host/window-external-reveal.js'
 import { desktopWindowFrameOptions, startupWindowLayout } from './host/window-layout.js'
 import { MainWindowStateController } from './host/main-window-state.js'
 import { prepareStartupMainWindow } from './host/startup-window-handoff.js'
@@ -1373,6 +1374,7 @@ function workbenchWindowActivity(window: BrowserWindow) {
 }
 
 function observeWorkbenchWindowActivity(window: BrowserWindow) {
+  recoverExternallyRevealedWindow(window, process.platform)
   const notify = () => {
     if (!window.webContents.isDestroyed())
       window.webContents.send('window:workbench-activity', workbenchWindowActivity(window))
