@@ -208,8 +208,12 @@ export function createWorkbenchDataRefreshSource(
   const readState = () => stateSource.getSnapshot().state
   const readUser = () => observation.user
   const resolveCurrentStandaloneDeviceId = (devices: DeviceInfo[]) => {
-    const { standaloneDeviceId, standaloneWorkspacePath } = readState()
-    return resolveStandaloneDeviceIdForRefresh(devices, standaloneDeviceId, standaloneWorkspacePath)
+    const { standaloneDeviceId, standaloneDevicePin, standaloneWorkspacePath } = readState()
+    return resolveStandaloneDeviceIdForRefresh(
+      devices,
+      standaloneDevicePin ? standaloneDevicePin.restoreDeviceId : standaloneDeviceId,
+      standaloneWorkspacePath
+    )
   }
   const dispatch = (action: WorkbenchAction) => {
     if (isActive()) stateSource.dispatch(action)

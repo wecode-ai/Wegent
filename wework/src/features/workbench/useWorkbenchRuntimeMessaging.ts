@@ -1258,7 +1258,7 @@ export function useWorkbenchRuntimeMessaging({
           ? (selectedProjectDeviceId ?? selectedProjectWorkspace.deviceId)
           : getActiveWorkbenchDeviceId({
               currentProject: activeProject,
-              standaloneDeviceId: state.standaloneDevicePinned
+              standaloneDeviceId: state.standaloneDevicePin
                 ? state.standaloneDeviceId
                 : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
             }))
@@ -1336,7 +1336,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
-      state.standaloneDevicePinned,
+      state.standaloneDevicePin,
     ]
   )
 

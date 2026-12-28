@@ -463,7 +463,14 @@ describe('workbenchReducer', () => {
     })
     expect(sent.standaloneChatKey).toBe(draft.standaloneChatKey)
     expect(sent.currentRuntimeTask).toMatchObject(otherTask)
-    expect(sent.standaloneDevicePinned).toBe(false)
+    expect(sent.standaloneDevicePin).toBeUndefined()
+    expect(sent.standaloneDeviceId).toBe('local')
+    const foreground = workbenchReducer(offline, {
+      type: 'blank_chat_committed',
+      standaloneChatKey: draft.standaloneChatKey,
+    })
+    expect(foreground.standaloneDeviceId).toBe('local')
+    expect(foreground.standaloneChatKey).toBe(draft.standaloneChatKey + 1)
     expect(workbenchReducer(sent, refresh).standaloneDeviceId).toBe('local')
   })
 
@@ -501,14 +508,14 @@ describe('workbenchReducer', () => {
       {
         ...initialWorkbenchState,
         standaloneChatKey: 5,
-        standaloneDevicePinned: true,
+        standaloneDevicePin: { restoreDeviceId: 'local' },
         standaloneDeviceId: 'new-device',
       },
       { type: 'blank_chat_committed', standaloneChatKey: 4 }
     )
 
     expect(state.standaloneChatKey).toBe(5)
-    expect(state.standaloneDevicePinned).toBe(true)
+    expect(state.standaloneDevicePin?.restoreDeviceId).toBe('local')
   })
 
   test('starts a fresh blank pane when creating a new project conversation', () => {

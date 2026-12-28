@@ -345,7 +345,7 @@ function buildWorkbenchDebugSnapshot({
       runtime_routes: device.runtime_routes,
     })),
     standaloneDeviceId: state.standaloneDeviceId,
-    standaloneDevicePinned: Boolean(state.standaloneDevicePinned),
+    standaloneDevicePinned: Boolean(state.standaloneDevicePin),
     standaloneWorkspacePath: state.standaloneWorkspacePath,
     selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
     composer,

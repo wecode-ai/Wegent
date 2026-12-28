@@ -253,6 +253,22 @@ function userForNavigationRefresh(current: User | null, incoming?: User): User |
   return incoming && incoming.id !== current?.id ? incoming : current
 }
 
+// Device refreshes keep the ordinary chat target current while a draft overrides it.
+function refreshedDevice(state: WorkbenchState, deviceId: string | null | undefined) {
+  if (deviceId === undefined) return
+  return state.standaloneDevicePin
+    ? { standaloneDevicePin: { restoreDeviceId: deviceId } }
+    : { standaloneDeviceId: deviceId }
+}
+
+function releaseDraftDevice(state: WorkbenchState) {
+  if (!state.standaloneDevicePin) return
+  return {
+    standaloneDevicePin: undefined,
+    standaloneDeviceId: state.standaloneDevicePin.restoreDeviceId,
+  }
+}
+
 function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
     case 'runtime_work_scope_reset':
@@ -268,7 +284,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         currentRuntimeTask: null,
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
-        standaloneDevicePinned: false,
+        standaloneDevicePin: undefined,
         standaloneDeviceId: null,
         standaloneWorkspacePath: null,
         isBootstrapping: true,
@@ -310,10 +326,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
               currentRuntimeTask
             )
           : currentProject,
-        standaloneDeviceId:
-          state.standaloneDevicePinned || action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
-            : action.standaloneDeviceId,
+        ...refreshedDevice(state, action.standaloneDeviceId),
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
             ? state.standaloneWorkspacePath
@@ -349,12 +362,10 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
             currentRuntimeTask
           )
         ),
-        standaloneDeviceId:
-          state.standaloneDevicePinned ||
-          state.standaloneWorkspacePath ||
-          action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
-            : action.standaloneDeviceId,
+        ...refreshedDevice(
+          state,
+          state.standaloneWorkspacePath ? undefined : action.standaloneDeviceId
+        ),
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
             ? state.standaloneWorkspacePath
@@ -386,12 +397,10 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
           devices,
           state.runtimeWork
         ),
-        standaloneDeviceId:
-          state.standaloneDevicePinned ||
-          state.standaloneWorkspacePath ||
-          action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
-            : action.standaloneDeviceId,
+        ...refreshedDevice(
+          state,
+          state.standaloneWorkspacePath ? undefined : action.standaloneDeviceId
+        ),
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
             ? state.standaloneWorkspacePath
@@ -483,7 +492,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
         standaloneWorkspacePath: null,
-        standaloneDevicePinned: false,
+        ...releaseDraftDevice(state),
         currentRuntimeTask: null,
       }
     case 'runtime_local_project_updated':
@@ -552,7 +561,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
           : state.currentProject,
         selectedDeviceWorkspaceId: selectedWorkspace?.id ?? null,
         pendingProjectWorkspaceProjectId: null,
-        standaloneDevicePinned: false,
+        standaloneDevicePin: undefined,
         standaloneDeviceId: action.deviceId,
         standaloneWorkspacePath: normalizeRuntimeWorkspacePath(action.workspacePath),
         currentRuntimeTask: null,
@@ -572,7 +581,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         selectedDeviceWorkspaceId: deviceWorkspaceId,
         pendingProjectWorkspaceProjectId: deviceWorkspaceId === null ? action.project.id : null,
         standaloneWorkspacePath: null,
-        standaloneDevicePinned: false,
+        ...releaseDraftDevice(state),
         currentRuntimeTask: null,
         standaloneChatKey: action.startFreshChat
           ? state.standaloneChatKey + 1
@@ -602,13 +611,20 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
     case 'project_cleared':
       return {
         ...state,
-        standaloneDevicePinned: Boolean(action.standaloneDevicePinned && action.standaloneDeviceId),
+        standaloneDevicePin:
+          action.standaloneDevicePinned && action.standaloneDeviceId
+            ? (state.standaloneDevicePin ?? {
+                restoreDeviceId: state.standaloneWorkspacePath ? null : state.standaloneDeviceId,
+              })
+            : undefined,
         currentProject: null,
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
         standaloneDeviceId:
           action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
+            ? state.standaloneDevicePin
+              ? state.standaloneDevicePin.restoreDeviceId
+              : state.standaloneDeviceId
             : action.standaloneDeviceId,
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
@@ -636,11 +652,11 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       // Returning to a blank pane can reuse its key while creation is pending.
       // Release the origin's device without discarding edits made after navigation.
       if (action.background) {
-        return state.standaloneDevicePinned ? { ...state, standaloneDevicePinned: false } : state
+        return state.standaloneDevicePin ? { ...state, ...releaseDraftDevice(state) } : state
       }
       return {
         ...state,
-        standaloneDevicePinned: false,
+        ...releaseDraftDevice(state),
         standaloneChatKey: state.standaloneChatKey + 1,
       }
     case 'runtime_task_opened':
