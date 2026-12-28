@@ -77,7 +77,8 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
 export function groupSidebarTasks(
   items: RuntimeSidebarDelegationGroup[],
   resolve: DeviceIndex,
-  hasLocalSessions: boolean
+  hasLocalSessions: boolean,
+  targets?: ReadonlySet<string>
 ) {
   return groupByDevice(
     items,
@@ -88,7 +89,8 @@ export function groupSidebarTasks(
     }),
     ({ parent: { workspace } }, owner) =>
       getLocalRuntimeSourceIdentity(workspace)?.deviceId === owner,
-    hasLocalSessions
+    hasLocalSessions,
+    targets
   )
 }
 
@@ -97,7 +99,8 @@ function groupByDevice<T>(
   resolve: DeviceIndex,
   location: (item: T) => { owner: string; workspace?: RuntimeDeviceWorkspace },
   isLocalSource: (item: T, owner: string) => boolean,
-  hasLocalSessions = false
+  hasLocalSessions = false,
+  targets?: ReadonlySet<string>
 ) {
   const groups = new Map<string, SidebarDeviceGroup<T>>()
   function ensureGroup(owner: string, item?: T) {
@@ -127,6 +130,7 @@ function groupByDevice<T>(
     // Only globally ordered lists use the next item as a drop anchor.
     group.after = items[index + 1] ?? null
   }
+  targets?.forEach(id => ensureGroup(id))
   if (hasLocalSessions && !hasLocalGroup) ensureGroup(LOCAL_WORKBENCH_DEVICE_ALIAS)
   // Discovery can supply a runtime identity later. Keep the same address-based
   // order and row keys as the cached catalog when that happens.

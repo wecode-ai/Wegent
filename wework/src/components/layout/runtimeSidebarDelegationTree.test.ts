@@ -11,6 +11,7 @@ import {
   schedulePendingRuntimeTaskArchive,
   undoPendingRuntimeTaskArchive,
 } from './pendingRuntimeTaskArchives'
+import { standaloneTaskTargets, mapWorkbenchDeviceMetadata } from '@/lib/workbench-device'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
 import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { runtimeProjectToProject } from '@/lib/runtime-project'
@@ -47,6 +48,22 @@ function makeDevice(deviceId: string, remoteHostId?: string): DeviceInfo {
     ...(remoteHostId ? { remote_host_id: remoteHostId } : {}),
   } as DeviceInfo
 }
+
+test('offers an empty cloud device for its first task without duplicating occupied groups', () => {
+  const local = { ...makeDevice('local'), executor_version: '1.8.5' }
+  const cloud = { ...local, device_id: 'cloud', device_type: 'cloud' as const }
+  const devices = [local, cloud, { ...cloud, device_id: 'offline', status: 'offline' as const }]
+  const resolve = getSidebarDeviceIndex(devices)
+  const targets = standaloneTaskTargets(devices)
+  const disconnected = mapWorkbenchDeviceMetadata(devices, device =>
+    device === cloud ? { ...device, status: 'offline' } : device
+  )
+  expect(standaloneTaskTargets(disconnected).has('cloud')).toBe(false)
+  expect(groupSidebarTasks([], resolve, true, targets).map(group => group.deviceId)).toEqual([
+    'local',
+    'cloud',
+  ])
+})
 
 function makeItem(
   taskId: string,

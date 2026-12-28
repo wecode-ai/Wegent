@@ -159,16 +159,21 @@ export function useStartStandaloneChat({
   state: WorkbenchState
 }) {
   const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
-  return useCallback(() => {
-    writeLastProjectId(ownershipKey, null)
-    dispatch({
-      type: 'project_cleared',
-      standaloneDeviceId: getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
-      standaloneWorkspacePath: null,
-      startFreshChat: true,
-    })
-    navigateTo('/')
-  }, [ownershipKey, dispatch, user, state.devices, ordinaryDeviceId])
+  return useCallback(
+    (deviceId?: string) => {
+      writeLastProjectId(ownershipKey, null)
+      dispatch({
+        type: 'project_cleared',
+        standaloneDevicePinned: Boolean(deviceId),
+        standaloneDeviceId:
+          deviceId ?? getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
+        standaloneWorkspacePath: null,
+        startFreshChat: true,
+      })
+      navigateTo('/')
+    },
+    [ownershipKey, dispatch, user, state.devices, ordinaryDeviceId]
+  )
 }
 
 export function useStartNewProjectChat({

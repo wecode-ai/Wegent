@@ -2,10 +2,12 @@ import { SidebarTaskRenameProvider } from './SidebarTaskRename'
 import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTree'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { SidebarDeviceList } from './SidebarDeviceList'
+import { useSidebarDeviceLabels, useTaskDeviceActions } from './useSidebarDevices'
 import { getSidebarDeviceIndex, groupSidebarTasks } from './sidebarDeviceGroups'
+import { standaloneTaskTargets } from '@/lib/workbench-device'
 import { memo, useMemo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
+import { Archive, FolderPlus, Plus, Search, UserRound } from 'lucide-react'
 import {
   DesktopSidebarArchiveDialogs,
   DesktopSidebarProjectEditDialogs,
@@ -205,12 +207,32 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
 
   const deviceIndex = getSidebarDeviceIndex(devices)
   const hasLocalSessions = standaloneLocalHarnessSessions.length > 0
+  const taskTargets = standaloneTaskTargets(devices)
   const taskGroups = useMemo(
     () =>
       priorityFilterActive
         ? []
-        : groupSidebarTasks(regularChatDelegationGroups, deviceIndex, hasLocalSessions),
-    [priorityFilterActive, regularChatDelegationGroups, deviceIndex, hasLocalSessions]
+        : groupSidebarTasks(
+            regularChatDelegationGroups,
+            deviceIndex,
+            hasLocalSessions,
+            taskTargets
+          ),
+    [priorityFilterActive, regularChatDelegationGroups, deviceIndex, hasLocalSessions, taskTargets]
+  )
+  const showTaskGroups = taskGroups.length > 1 || taskTargets.size > 0
+  const taskLabels = useSidebarDeviceLabels(
+    'task',
+    taskGroups,
+    devices,
+    props.registeredDeviceNames,
+    showTaskGroups
+  )
+  const taskActions = useTaskDeviceActions(
+    taskGroups,
+    taskLabels,
+    taskTargets,
+    onStartStandaloneChat
   )
   const renderProject = ({ project, runtimeProjectWork }: SidebarProject, grouped = false) => (
     <ProjectItem
@@ -708,6 +730,7 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
                     title={t('workbench.tasks')}
                     expanded={displayedChatsExpanded}
                     hasContent={
+                      (groupTasksByDevice && showTaskGroups) ||
                       standaloneLocalHarnessSessions.length > 0 ||
                       chatTaskItemsWithPinState.length > 0
                     }
@@ -729,7 +752,7 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
                             isArchivingChatSection,
                           onSelect: () => setArchiveSectionMode('chats'),
                         },
-                        ...(taskGroups.length > 1
+                        ...(showTaskGroups
                           ? [
                               {
                                 label: t('workbench.group_by_device'),
@@ -744,30 +767,29 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
                       unstyledTrigger
                       triggerClassName="sidebar-icon-action"
                     />
-                    <Tooltip
-                      label={t('workbench.new_task')}
-                      testId="runtime-chat-section-new-chat-tooltip"
-                    >
-                      <ControlButton
-                        variant="unstyled"
-                        type="button"
-                        aria-label={t('workbench.new_task')}
-                        data-testid="runtime-chat-section-new-chat-button"
-                        onClick={event => {
-                          event.stopPropagation()
-                          onStartStandaloneChat()
-                        }}
-                        className="sidebar-icon-action"
-                      >
-                        <MessageSquarePlus className="h-4 w-4" />
-                      </ControlButton>
-                    </Tooltip>
+                    {!groupTasksByDevice && (
+                      <ActionMenu
+                        ariaLabel={
+                          taskActions.items.length
+                            ? t('workbench.new_task')
+                            : t('workbench.standalone_chat_device_unavailable')
+                        }
+                        testId="runtime-chat-section-new-chat-button"
+                        icon={Plus}
+                        items={taskActions.items}
+                        disabled={!taskActions.items.length}
+                        density="dense"
+                        unstyledTrigger
+                        triggerClassName="sidebar-icon-action"
+                      />
+                    )}
                   </DesktopSidebarSectionHeader>
                   {runtimeWorkLoadStatus}
                   {displayedChatsExpanded && (
                     <div className="pb-2">
                       {standaloneLocalHarnessSessions.length === 0 &&
-                      regularChatTaskItems.length === 0 ? (
+                      regularChatTaskItems.length === 0 &&
+                      !(groupTasksByDevice && showTaskGroups) ? (
                         runtimeWorkLoad && props.runtimeWork == null ? null : (
                           <div
                             data-testid="runtime-chat-empty"
@@ -784,8 +806,8 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
                           testId="runtime-chat-task-sortable-list"
                           items={regularChatDelegationGroups}
                           groups={taskGroups}
-                          devices={devices}
-                          registeredDeviceNames={props.registeredDeviceNames}
+                          labels={taskLabels}
+                          actions={taskActions.byDevice}
                           groupByDevice={groupTasksByDevice}
                           localRows={standaloneLocalHarnessSessions.map(session => (
                             <LocalHarnessSessionRow
