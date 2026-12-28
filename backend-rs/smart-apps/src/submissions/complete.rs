@@ -133,6 +133,48 @@ async fn touch_submission(state: &SmartAppsState, id: i64) -> Result<(), FastApi
     Ok(())
 }
 
+/// Renews the scanning lease on a timer for as long as a publication runs.
+/// Storage calls are bounded per read instead of in total, so a single slow
+/// transfer can outlast the scan cutoff; refreshing in the background keeps
+/// the submission inside the cutoff while this process is still publishing.
+/// Dropping the guard stops the refreshes.
+struct PublishLease {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl PublishLease {
+    fn start(mysql: brz_mysql::MysqlService, id: i64) -> Self {
+        Self::start_every(mysql, id, init::scan_lease_interval())
+    }
+
+    fn start_every(mysql: brz_mysql::MysqlService, id: i64, interval: std::time::Duration) -> Self {
+        let task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let now = Local::now().naive_local();
+                let refreshed = mysql
+                    .execute(
+                        "UPDATE smart_app_submissions SET updated_at = ? WHERE smart_app_submissions.id = ? AND smart_app_submissions.status = 'scanning'",
+                        (now, id),
+                    )
+                    .await;
+                if matches!(refreshed, Ok(updated) if updated.rows_affected == 0) {
+                    break;
+                }
+            }
+        });
+        Self { task }
+    }
+}
+
+impl Drop for PublishLease {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 #[brz_http_server::post("/api/smart-apps/submissions/:submission_id/complete")]
 async fn complete(
     #[inject(state)] state: &SmartAppsState,
@@ -153,6 +195,7 @@ async fn complete(
         FastApiError::unhandled,
     )
     .await?;
+    let _lease = PublishLease::start(state.mysql.clone(), id);
     let (app_id, key) = match publish(state, id, uid).await {
         Ok(result) => result,
         Err(error) => {
@@ -248,17 +291,11 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
     init::newer(state, app_id, &version).await?;
 
     let release_key = format!("smart-apps/releases/{app_id}/{version}/{digest}.zip");
-    touch_submission(state, id).await?;
     storage
         .put(&release_key, &bytes)
         .await
         .map_err(storage_error)?;
-    touch_submission(state, id).await?;
-    let activated = assets::activate(&storage, &key, app_id, &meta, || {
-        touch_submission(state, id)
-    })
-    .await?;
-    touch_submission(state, id).await?;
+    let activated = assets::activate(&storage, &key, app_id, &meta).await?;
     transaction_outcome::run(&state.mysql,async |tx|{
  let created=Local::now().naive_local();
  let published=Local::now().naive_local();
@@ -420,4 +457,33 @@ fn check_manifest_before_release() {
     assert!(validate_manifest(&manifest).is_ok());
     manifest["entry"]["installPackage"] = json!("../outside");
     assert!(validate_manifest(&manifest).is_err());
+}
+
+#[tokio::test]
+async fn publish_lease_renews_the_scanning_lease_until_dropped() {
+    use wegent_backend_test_support::mysql_rows::MysqlRows;
+    let db = MysqlRows::start_results_with_text_updates(|_| (vec![], vec![])).await;
+    let refreshes = |db: &MysqlRows| {
+        db.requests()
+            .into_iter()
+            .filter(|query| {
+                query
+                    .sql
+                    .starts_with("UPDATE smart_app_submissions SET updated_at")
+            })
+            .count()
+    };
+    let lease =
+        PublishLease::start_every(db.mysql.clone(), 7, std::time::Duration::from_millis(20));
+    // A slow storage transfer keeps running while the lease refreshes on its own timer.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    drop(lease);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let renewed = refreshes(&db);
+    assert!(
+        renewed >= 2,
+        "expected periodic lease refreshes, saw {renewed}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert_eq!(refreshes(&db), renewed, "lease kept refreshing after drop");
 }

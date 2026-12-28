@@ -207,11 +207,29 @@ async fn version_exists_tx(
     Ok(row.is_some())
 }
 
-fn scan_cutoff() -> chrono::NaiveDateTime {
+fn scan_timeout() -> std::time::Duration {
     let seconds = crate::config::env_or_dotenv("PLUGIN_SUBMISSION_SCAN_TIMEOUT_SECONDS")
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(1200);
-    chrono::Local::now().naive_local() - chrono::Duration::seconds(i64::from(seconds))
+    std::time::Duration::from_secs(u64::from(seconds))
+}
+
+fn scan_cutoff() -> chrono::NaiveDateTime {
+    let seconds = scan_timeout().as_secs() as i64;
+    chrono::Local::now().naive_local() - chrono::Duration::seconds(seconds)
+}
+
+/// Keep the publication lease well inside the scan cutoff so a storage call
+/// that outlasts the cutoff cannot let stale-scan reclamation interrupt it.
+fn lease_interval(timeout: std::time::Duration) -> std::time::Duration {
+    (timeout / 3).clamp(
+        std::time::Duration::from_millis(50),
+        std::time::Duration::from_secs(60),
+    )
+}
+
+pub(super) fn scan_lease_interval() -> std::time::Duration {
+    lease_interval(scan_timeout())
 }
 
 fn upload_cutoff() -> chrono::NaiveDateTime {
@@ -599,4 +617,22 @@ fn pending_conflict_tracks_upload_and_scan_receipts() {
         scan_cutoff,
         upload_cutoff
     ));
+}
+
+#[test]
+fn scan_lease_interval_stays_inside_the_scan_cutoff() {
+    use std::time::Duration;
+    assert_eq!(
+        lease_interval(Duration::from_secs(1200)),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        lease_interval(Duration::from_secs(30)),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        lease_interval(Duration::from_secs(3)),
+        Duration::from_secs(1)
+    );
+    assert!(lease_interval(Duration::from_millis(300)) < Duration::from_millis(300));
 }

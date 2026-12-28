@@ -6521,6 +6521,7 @@ dependencies = [
  "wegent-access",
  "wegent-backend-config",
  "wegent-backend-persistence",
+ "wegent-backend-test-support",
  "wegent-http-compat",
  "wegent-identity",
  "wegent-plugin-package",
