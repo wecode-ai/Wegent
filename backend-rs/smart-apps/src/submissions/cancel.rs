@@ -18,7 +18,7 @@ async fn cancel(
         async |tx| {
             let row = lock_owned_submission(tx, submission_id, uid).await?;
             let status: String = row.get_at(4).map_err(db)?;
-            if !matches!(status.as_str(), "uploading" | "scanning") {
+            if status != "uploading" {
                 return Err(conflict("Submission cannot be cancelled"));
             }
             let now = chrono::Local::now().naive_local();

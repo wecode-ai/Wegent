@@ -214,6 +214,27 @@ fn scan_cutoff() -> chrono::NaiveDateTime {
     chrono::Local::now().naive_local() - chrono::Duration::seconds(i64::from(seconds))
 }
 
+fn upload_cutoff() -> chrono::NaiveDateTime {
+    let seconds = crate::config::env_or_dotenv("PLUGIN_PACKAGE_URL_EXPIRES_SECONDS")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(600);
+    chrono::Local::now().naive_local() - chrono::Duration::seconds(i64::from(seconds))
+}
+
+fn pending_conflict(
+    status: &str,
+    updated_at: chrono::NaiveDateTime,
+    artifact_uploaded_at: Option<chrono::NaiveDateTime>,
+    scan_cutoff: chrono::NaiveDateTime,
+    upload_cutoff: chrono::NaiveDateTime,
+) -> bool {
+    match status {
+        "scanning" => updated_at > scan_cutoff,
+        "uploading" => artifact_uploaded_at.is_some_and(|uploaded| uploaded > upload_cutoff),
+        _ => false,
+    }
+}
+
 async fn active_scan(
     state: &SmartAppsState,
     app_id: i64,
@@ -256,12 +277,19 @@ async fn reclaim_pending(
             }
         })?;
     let cutoff = scan_cutoff();
+    let uploaded_cutoff = upload_cutoff();
     for row in &rows {
-        if row.get_at::<String>(4).map_err(db)? == "scanning" {
-            let updated: chrono::NaiveDateTime = row.get_at(11).map_err(db)?;
-            if updated > cutoff {
-                return Err(conflict("Smart app version is uploading"));
-            }
+        let status: String = row.get_at(4).map_err(db)?;
+        let updated_at: chrono::NaiveDateTime = row.get_at(11).map_err(db)?;
+        let artifact_uploaded_at: Option<chrono::NaiveDateTime> = row.get_at(12).map_err(db)?;
+        if pending_conflict(
+            &status,
+            updated_at,
+            artifact_uploaded_at,
+            cutoff,
+            uploaded_cutoff,
+        ) {
+            return Err(conflict("Smart app version is uploading"));
         }
     }
     let now = chrono::Local::now().naive_local();
@@ -509,4 +537,56 @@ fn newer_versions_use_semver_precedence() {
     assert!(ensure_newer(["1.0.0".to_owned()], "1.0.0").is_err());
     assert!(ensure_newer(["1.0.1".to_owned()], "1.0.0").is_err());
     assert!(ensure_newer(["1.0.0".to_owned()], "1.0.0-rc.1").is_err());
+}
+
+#[test]
+fn pending_conflict_tracks_upload_and_scan_receipts() {
+    let now = chrono::Local::now().naive_local();
+    let scan_cutoff = now - chrono::Duration::seconds(1200);
+    let upload_cutoff = now - chrono::Duration::seconds(600);
+    let recent = now - chrono::Duration::seconds(30);
+    let upload_expired = now - chrono::Duration::seconds(700);
+    let scan_expired = now - chrono::Duration::seconds(1300);
+    assert!(!pending_conflict(
+        "uploading",
+        recent,
+        None,
+        scan_cutoff,
+        upload_cutoff
+    ));
+    assert!(pending_conflict(
+        "uploading",
+        recent,
+        Some(recent),
+        scan_cutoff,
+        upload_cutoff
+    ));
+    assert!(!pending_conflict(
+        "uploading",
+        recent,
+        Some(upload_expired),
+        scan_cutoff,
+        upload_cutoff
+    ));
+    assert!(pending_conflict(
+        "scanning",
+        recent,
+        None,
+        scan_cutoff,
+        upload_cutoff
+    ));
+    assert!(!pending_conflict(
+        "scanning",
+        scan_expired,
+        None,
+        scan_cutoff,
+        upload_cutoff
+    ));
+    assert!(!pending_conflict(
+        "rejected",
+        recent,
+        Some(recent),
+        scan_cutoff,
+        upload_cutoff
+    ));
 }

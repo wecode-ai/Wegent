@@ -942,6 +942,50 @@ async function verifySmartAppAssetInheritance(
   await ownerRequest(`/api/smart-apps/submissions/${reclaimed.submissionId}/cancel`, {
     method: 'POST',
   })
+  const uploaded = await initSmartAppVersion(client, {
+    packagePath: packages.cancel,
+    smartAppId,
+    version: '0.2.3',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Uploaded but not completed',
+  })
+  const uploadedArtifact = await fetch(uploaded.uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/zip' },
+    body: uploaded.packageBytes,
+  })
+  assert.equal(
+    uploadedArtifact.ok,
+    true,
+    `Smart app package upload failed with HTTP ${uploadedArtifact.status}`
+  )
+  const blockedAfterUpload = await requestSmartAppJson(client, '/api/smart-apps/submissions/init', {
+    method: 'POST',
+    body: JSON.stringify({
+      smartAppId,
+      name: INSTALLATION_ID,
+      displayName: 'DSH E2E Shared',
+      version: '0.2.3',
+      filename: basename(packages.cancel),
+      sha256: createHash('sha256').update(uploaded.packageBytes).digest('hex'),
+      sizeBytes: uploaded.packageBytes.length,
+      summary: 'Shared desktop E2E Smart app',
+      descriptionMd: '# Shared desktop E2E Smart app',
+      tags: ['data_analysis'],
+      releaseNotes: 'Second init after upload',
+      iconDataUrl: SMART_APP_ICON_DATA_URL,
+      screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    }),
+  })
+  assert.equal(
+    blockedAfterUpload.status,
+    409,
+    'A second init reclaimed an uploaded submission before completion'
+  )
+  await ownerRequest(`/api/smart-apps/submissions/${uploaded.submissionId}/cancel`, {
+    method: 'POST',
+  })
   await assertCurrentSmartAppAssetDigests(client.ownerRequest, smartAppId, {
     version: '0.2.2',
     iconDataUrl: SMART_APP_ALT_ICON_DATA_URL,

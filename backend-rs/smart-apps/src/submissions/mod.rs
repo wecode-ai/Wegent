@@ -40,7 +40,7 @@ fn storage_error<T>(_: T) -> FastApiError {
     )
 }
 
-const FIELDS: &str = "id smart_app_id owner_user_id version status staging_storage_key sha256 size_bytes metadata_json error_message created_at updated_at";
+const FIELDS: &str = "id smart_app_id owner_user_id version status staging_storage_key sha256 size_bytes metadata_json error_message created_at updated_at artifact_uploaded_at";
 fn columns(table: &str, fields: &str, aliases: bool) -> String {
     fields
         .split_whitespace()
@@ -219,6 +219,13 @@ async fn upload(
             verify_package(body.0, row.get_at(7).map_err(db)?, &digest)?;
             let key: String = row.get_at(5).map_err(db)?;
             stage(&key, body.0, "application/zip").await?;
+            let now = chrono::Local::now().naive_local();
+            tx.execute(
+                "UPDATE smart_app_submissions SET artifact_uploaded_at = ?, updated_at = ? WHERE smart_app_submissions.id = ?",
+                (now, now, submission_id),
+            )
+            .await
+            .map_err(db)?;
             Ok(Completion::Commit(()))
         },
         FastApiError::unhandled,
