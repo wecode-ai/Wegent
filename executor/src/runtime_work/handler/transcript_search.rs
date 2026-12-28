@@ -914,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn outcome_only_search_matches_assistant_outcome_bubbles_and_drops_later_commentary() {
+    fn outcome_only_search_keeps_each_root_reply_and_excludes_nested_output() {
         let messages = vec![json!({
             "id": "assistant-turn-1",
             "turnId": "turn-1",
@@ -924,14 +924,15 @@ mod tests {
             "runtimeItems": [
                 {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Ack needle"}},
                 {"id": "tool-1", "type": "block", "block": {"id": "tool-1", "type": "tool", "toolName": "read", "status": "done", "content": "tool needle"}},
-                {"id": "hidden-commentary", "type": "block", "block": {"id": "hidden-commentary", "type": "text", "content": "Hidden commentary needle"}},
+                {"id": "child", "type": "block", "block": {"id": "child", "type": "text", "parent_tool_use_id": "tool-1", "content": "Nested needle"}},
+                {"id": "update", "type": "block", "block": {"id": "update", "type": "text", "content": "Update needle"}},
                 {"id": "reply-1", "type": "assistant_text", "content": "First needle"},
                 {"id": "reply-2", "type": "assistant_text", "content": "Second needle"}
             ]
         })];
 
         let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
-        assert_eq!(outcome["totalMatches"], 3, "{outcome}");
+        assert_eq!(outcome["totalMatches"], 4, "{outcome}");
         let items: Vec<_> = outcome["matches"]
             .as_array()
             .unwrap()
@@ -949,6 +950,7 @@ mod tests {
             items,
             vec![
                 ("ack".to_owned(), 0, 4, 10),
+                ("update".to_owned(), 0, 7, 13),
                 ("reply-1".to_owned(), 0, 6, 12),
                 ("reply-2".to_owned(), 0, 7, 13),
             ]

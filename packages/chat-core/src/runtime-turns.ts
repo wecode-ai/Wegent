@@ -729,7 +729,7 @@ export function reduceRuntimeConversationTurns(
           !snapshot &&
           action.updates.parentToolUseId === undefined &&
           previousBlock?.type === "block" &&
-          previousBlock.block.type === "thinking" &&
+          (previousBlock.block.type === "thinking" || previousBlock.block.type === "text") &&
           blockIndex === turn.items.length - 1 &&
           currentItems === turn.items &&
           next.status === turn.status &&

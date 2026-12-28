@@ -713,6 +713,7 @@ fn transcript_keeps_channel_commentary_out_of_final_content() {
                     "type": "userMessage",
                     "content": [{"type": "inputText", "text": "Continue"}]
                 },
+                {"id": "internal", "type": "agentMessage", "phase": "analysis", "text": "Internal"},
                 {
                     "id": "progress",
                     "type": "agentMessage",
@@ -737,6 +738,10 @@ fn transcript_keeps_channel_commentary_out_of_final_content() {
         .expect("commentary process block");
 
     assert_eq!(progress["type"], "text");
+    assert!(messages
+        .iter()
+        .flat_map(|message| message["blocks"].as_array().into_iter().flatten())
+        .any(|block| block["id"] == "internal" && block["type"] == "thinking"));
     assert!(messages.iter().all(|message| !message["content"]
         .as_str()
         .unwrap_or_default()

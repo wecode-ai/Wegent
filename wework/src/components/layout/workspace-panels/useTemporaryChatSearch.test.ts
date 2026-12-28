@@ -1,6 +1,9 @@
 import { act, fireEvent, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
   RuntimeConversationTurn,
@@ -114,6 +117,40 @@ it('keeps an approved recipient visible but excludes the grant from guidance, dr
   ).toEqual([{ kind: 'external', projectId: project.id, agentId: service.id, approvedText: text }])
 })
 
+it('keeps prior bubbles stable while the next reply streams', () => {
+  const turn = makeTurn(
+    'turn',
+    ['first', 'second'].map(id => ({
+      id,
+      type: 'block',
+      block: {
+        id,
+        subtaskId: 'turn',
+        type: 'text',
+        content: id,
+        status: 'streaming',
+        createdAt: 1,
+      },
+    }))
+  )
+  turn.status = 'streaming'
+  let turns = [turn]
+  const first = conversationOutcomePresentation([], turns).messages[0]
+  let expected = 'second'
+  for (const contentDelta of [' update', '!']) {
+    expected += contentDelta
+    turns = reduceRuntimeConversationTurns(turns, {
+      type: 'block_updated',
+      subtaskId: 'turn',
+      blockId: 'second',
+      updates: { contentDelta },
+    })
+    const { messages } = conversationOutcomePresentation([], turns)
+    expect(messages[0]).toBe(first)
+    expect(messages[1].content).toBe(expected)
+  }
+})
+
 describe('useTemporaryChatSearch', () => {
   it('requests outcomeOnly search and hydrates assistant outcome bubbles without processing blocks', async () => {
     const liveTurns: RuntimeConversationTurn[] = [
@@ -175,7 +212,7 @@ describe('useTemporaryChatSearch', () => {
           block: {
             id: 'commentary-old',
             type: 'text',
-            content: 'Hidden commentary needle',
+            content: 'Update needle',
             status: 'done',
             createdAt: 3,
           },
@@ -241,6 +278,7 @@ describe('useTemporaryChatSearch', () => {
     })
     expect(result.current.search.searchPage?.messages.map(message => message.id)).toEqual([
       'runtime-outcome:turn-old:ack-old',
+      'runtime-outcome:turn-old:commentary-old',
       'runtime-outcome:turn-old:reply-old-1',
       'runtime-outcome:turn-old:reply-old-2',
     ])

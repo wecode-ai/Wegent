@@ -252,6 +252,8 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
+    // Both launches need foreground idle callbacks to initialize the marketplace.
+    await control.command('focusMainWindow', 'body')
     // Startup RPCs can defer the background upgrade. Observe its completion
     // before the one explicit install check, which rejects a deferred update.
     const name = 'wework-runtime'

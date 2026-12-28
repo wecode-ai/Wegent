@@ -50,6 +50,13 @@ pub(crate) struct ToolOutputDeltaMapping {
     pub(crate) delta: String,
 }
 
+pub(super) fn agent_process_kind(phase: Option<&str>) -> (&'static str, &'static str) {
+    match phase {
+        Some("analysis") => ("reasoning", "thinking"),
+        _ => ("assistant_message", "text"),
+    }
+}
+
 pub(crate) fn map_text_chunk(
     method: &str,
     params: &Value,
@@ -84,9 +91,10 @@ pub(crate) fn map_text_chunk(
                     return Ok(Some(TextChunkMapping::OutputDelta { item_id, delta }));
                 }
             }
+            let (process_kind, block_type) = agent_process_kind(resolved_phase);
             Ok(Some(TextChunkMapping::ProcessDelta {
-                process_kind: "assistant_message",
-                block_type: "text",
+                process_kind,
+                block_type,
                 item_id: notification_item_id(params),
                 delta,
             }))
@@ -114,9 +122,10 @@ pub(crate) fn map_text_chunk(
                     return Ok(Some(TextChunkMapping::OutputCompleted { item_id, text }));
                 }
             }
+            let (process_kind, block_type) = agent_process_kind(resolved_phase);
             Ok(Some(TextChunkMapping::ProcessCompleted {
-                process_kind: "assistant_message",
-                block_type: "text",
+                process_kind,
+                block_type,
                 item_id: notification_item_id(params),
                 text,
             }))

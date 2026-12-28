@@ -11,16 +11,18 @@ import {
   responseCreated,
   responseCompleted,
   selectTool,
+  streamingTextEvents,
   toolOutputText,
 } from '../modules/response-protocol.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
-import { reasoningEvents } from '../modules/streaming-text-fixture.mjs'
+import { reasoningEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
 
 const FIRST = 'STAND_IN_NATIVE_BACKGROUND_REQUEST'
 const NEXT = 'STAND_IN_NATIVE_SECOND_MESSAGE'
 const AUTO = 'STAND_IN_NATIVE_AUTOMATIC_GUIDANCE'
 const CHILD = 'STAND_IN_NATIVE_CHILD_WORK'
 const CHILD_RESULT = 'Native child verified its isolated work.'
+const START = '我先安排一次后台检查。'
 const ACKNOWLEDGEMENT = '已交给原生子代理，你可以继续交代其他事情。'
 const ACKNOWLEDGEMENT_ID = 'native-chat-acknowledgement'
 const RESULT = '原生子代理已经完成后台检查。'
@@ -85,7 +87,28 @@ export function createNativeChatStory(options, sessions) {
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
   }
+  const firstVisible = Promise.withResolvers()
+  async function verifyFirstReply(control, chat) {
+    try {
+      await control.command('waitFor', chat + ' [data-testid="assistant-message-content"]', {
+        text: START,
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
+    } finally {
+      firstVisible.resolve()
+    }
+  }
+  async function verifyLiveReplies(control, chat) {
+    const text = await control.command('getText', chat)
+    assert.ok(
+      text.includes(START) && text.indexOf(START) < text.indexOf(ACKNOWLEDGEMENT),
+      'Both updates must appear in order before the child finishes'
+    )
+    assert.ok(!released && !text.includes(RESULT))
+  }
   const releaseChild = () => {
+    firstVisible.resolve()
     if (!childResponse || released) return
     released = true
     reply(childResponse, [assistantMessage(CHILD_RESULT)])
@@ -129,16 +152,21 @@ export function createNativeChatStory(options, sessions) {
       }
       if (!spawned) {
         spawned = true
-        reply(
-          response,
-          selectedToolCall(
+        // An unphased stream can become a reply only when the transcript settles.
+        const start = streamingTextEvents('native-chat-start', START)
+        reply(response, [
+          ...start.start.slice(1),
+          ...textDeltaEvents(start.itemId, START),
+          ...start.finish.slice(0, -1),
+          ...selectedToolCall(
             'native-chat-spawn',
             selectTool(body, 'spawn_agent', {
               task_name: 'stand_in_native_chat',
               message: CHILD,
-            })
-          )
-        )
+            }),
+            1
+          ),
+        ])
       } else if (released && input.includes(CHILD_RESULT)) {
         childResultObserved = true
         const result = assistantMessage(RESULT)
@@ -153,6 +181,7 @@ export function createNativeChatStory(options, sessions) {
           acknowledgement.item.id = 'native-chat-followup'
           events.push(acknowledgement)
         } else if (!receivedNext && sequence === 1) {
+          await firstVisible.promise
           const acknowledgement = assistantMessage(ACKNOWLEDGEMENT)
           acknowledgement.item.id = ACKNOWLEDGEMENT_ID
           events.push(acknowledgement)
@@ -192,10 +221,12 @@ export function createNativeChatStory(options, sessions) {
           options.modelResponseTimeoutMs,
           'The remote native child must reach the model'
         )
+        await verifyFirstReply(control, chat)
         await control.command('waitFor', chat, {
           text: ACKNOWLEDGEMENT,
           timeoutMs: options.modelResponseTimeoutMs,
         })
+        await verifyLiveReplies(control, chat)
         await send(NEXT)
         await control.command('waitFor', chat, {
           text: '第二句话已收到',
@@ -240,6 +271,7 @@ export function createNativeChatStory(options, sessions) {
           options.modelResponseTimeoutMs,
           'The real native subagent must reach the model'
         )
+        await verifyFirstReply(control, CHAT)
         const assistantContent = `${CHAT} [data-testid="assistant-message-content"]`
         const initialAcknowledgement = `${assistantContent}[data-runtime-item-id="${ACKNOWLEDGEMENT_ID}"]`
         await control.command('waitFor', initialAcknowledgement, {
@@ -270,6 +302,7 @@ export function createNativeChatStory(options, sessions) {
           initialAcknowledgement
         )
         assert.equal(currentSelectorMatches, '1', 'The acknowledgement is rendered exactly once')
+        await verifyLiveReplies(control, CHAT)
         const style = await assertAssistantBubble(control, initialAcknowledgement)
         const childHeld = Boolean(
           childResponse && !released && !childResponse.writableEnded && !childResponse.destroyed
