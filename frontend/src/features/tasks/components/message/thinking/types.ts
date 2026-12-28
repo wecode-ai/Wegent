@@ -328,6 +328,7 @@ export function isThinkingBlock(block: MessageBlock): block is ThinkingBlock {
 export interface ToolPair {
   toolUseId: string
   toolName: string
+  isBackground?: boolean
   displayName?: string // Optional display name that overrides toolName
   status: ToolStatus
   toolUse: ThinkingStep // tool_use type step
