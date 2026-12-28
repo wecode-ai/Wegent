@@ -645,7 +645,7 @@ pub(super) async fn pending_session(
     transaction_outcome::run(
         &mysql,
         async |tx| {
-            let session = pending_on(tx, &tables.tasks, &tables.subtasks, data).await?;
+            let session = pending_on(tx, tables.tasks, tables.subtasks, data).await?;
             Ok(Completion::Rollback(session))
         },
         || anyhow::anyhow!("subscription recovery transaction failed"),
