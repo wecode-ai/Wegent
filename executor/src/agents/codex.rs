@@ -7719,6 +7719,10 @@ fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     }
 }
 
+pub(super) fn codex_auto_approve_mcp_tools(request: &ExecutionRequest) -> bool {
+    codex_mcp_tool_approval(request).auto_approve()
+}
+
 pub(crate) fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
     if !codex_has_full_access(request) {
         return None;

@@ -303,6 +303,7 @@ export function createDesktopScenario({
 }) {
   const { executable } = antigravityPrerequisites()
   let deviceId
+  let diagnosticsTaskId
   const devices = {
     id: 'control_devices',
     prompt: 'List the online Wework devices using the control service.',
@@ -317,6 +318,51 @@ export function createDesktopScenario({
       )
     },
   }
+  const notificationBody = `Antigravity notification check ${randomBytes(4).toString('hex')}`
+  const automaticFullAccessMcpChecks = [
+    {
+      id: 'diagnostics_inspect',
+      prompt: 'Inspect the live Antigravity conversation diagnostics.',
+      completion: 'Conversation diagnostics checked',
+      server: 'wework_diagnostics',
+      tool: 'inspect_conversation',
+      args: () => ({ taskId: diagnosticsTaskId }),
+      verify: result => {
+        assert.ok(
+          result.includes(diagnosticsTaskId) && result.includes(deviceId) && result.includes('acp'),
+          `Expected live ACP diagnostics for ${diagnosticsTaskId}, got: ${result}`
+        )
+      },
+    },
+    {
+      id: 'diagnostics_logs',
+      prompt: 'List the current Wework instance diagnostic trace logs.',
+      completion: 'Trace logs checked',
+      server: 'wework_diagnostics',
+      tool: 'read_trace_logs',
+      args: () => ({}),
+      verify: result => {
+        assert.ok(
+          result.includes('executor-transport.log') || result.includes('executor.log'),
+          `Expected diagnostic trace log sources, got: ${result}`
+        )
+      },
+    },
+    {
+      id: 'notifications_send',
+      prompt: 'Send a personal Wework notification using the notifications service.',
+      completion: 'Notification sent',
+      server: 'wework_notifications',
+      tool: 'send_notification',
+      args: () => ({ title: 'Antigravity MCP check', body: notificationBody }),
+      verify: result => {
+        assert.ok(
+          result.includes('Antigravity MCP check') && result.includes(notificationBody),
+          `Expected notification receipt, got: ${result}`
+        )
+      },
+    },
+  ]
   const externalPath = join(executorHome, 'outside-workspace.txt')
   const token = randomBytes(12).toString('hex')
   const externalFiles = [
@@ -340,7 +386,7 @@ export function createDesktopScenario({
   const scopedEvents = createAntigravityScopedEventFixture(externalPath)
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
-    [devices, ...desktopToolChecks, ...externalFiles],
+    [devices, ...automaticFullAccessMcpChecks, ...desktopToolChecks, ...externalFiles],
     scopedEvents
   )
   let modelProxy
@@ -732,6 +778,7 @@ export function createDesktopScenario({
           ) ?? {}
         assert.ok(sequenceTaskId)
         assert.notEqual(sequenceTaskId, taskId)
+        diagnosticsTaskId = sequenceTaskId
         const sequenceHandle = await until(
           () => readHandle(sequenceTaskId),
           row => Boolean(row?.executorSession?.sessionId),
@@ -776,6 +823,13 @@ export function createDesktopScenario({
           completionText: devices.completion,
           timeoutMs: modelResponseTimeoutMs,
         })
+        for (const check of automaticFullAccessMcpChecks) {
+          await verifyToolResult(control, {
+            send: () => sendTask(check.prompt),
+            completionText: check.completion,
+            timeoutMs: modelResponseTimeoutMs,
+          })
+        }
       }
       const automaticCommand = async () => {
         const automaticLeaf = `antigravity-automatic-${nonce}.txt`

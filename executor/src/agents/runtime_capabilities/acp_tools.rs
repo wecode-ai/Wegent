@@ -4,6 +4,7 @@
 mod configured_mcp;
 pub(crate) use configured_mcp::bind_bot;
 pub(crate) const COMMAND_SERVER: &str = "wework_hosted_commands";
+const WEWORK_DIAGNOSTICS_MCP_SERVER_NAME: &str = "wework_diagnostics";
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,7 +149,7 @@ impl DesktopTools {
                         name,
                         WEWORK_BROWSER_MCP_SERVER_NAME
                             | codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
-                            | "wework_diagnostics"
+                            | WEWORK_DIAGNOSTICS_MCP_SERVER_NAME
                     )
             });
         let mut node_resolver = super::mcp_environment::WindowsElectronNodeResolver::default();
@@ -172,6 +173,7 @@ pub(crate) async fn bind(
     request: &ExecutionRequest,
     launch: &mut Launch,
 ) -> Result<DesktopTools, String> {
+    let auto_approve_mcp_tools = codex::codex_auto_approve_mcp_tools(request);
     let mut tools = DesktopTools::full_access(
         ToolClassifier::for_launch(launch),
         codex::codex_auto_approve_commands(request),
@@ -204,13 +206,21 @@ pub(crate) async fn bind(
             if let Some(handle) = context {
                 tools.handles.push(handle.clone());
             }
-            if config.auto_approve {
+            if config.auto_approve
+                || (auto_approve_mcp_tools
+                    && name == crate::task_runtime::mcp::NOTIFICATIONS_MCP_SERVER_NAME)
+            {
                 tools.automatic.insert(name.into());
             }
             launch.add_http_mcp_server(name, config.url, config.headers);
         }
     }
-    bind_interactive_tools(request, launch);
+    bind_interactive_tools(
+        request,
+        launch,
+        &mut tools.automatic,
+        auto_approve_mcp_tools,
+    );
     tools.bind_configured(request, launch)?;
     Ok(tools)
 }
@@ -260,7 +270,12 @@ fn authorization(token: String) -> BTreeMap<String, String> {
     BTreeMap::from([("Authorization".into(), format!("Bearer {token}"))])
 }
 
-fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
+fn bind_interactive_tools(
+    request: &ExecutionRequest,
+    launch: &mut Launch,
+    automatic: &mut BTreeSet<String>,
+    auto_approve: bool,
+) {
     if let Some(endpoint) = crate::computer_use_mcp::http::computer_use_mcp_http_endpoint()
         .filter(|_| crate::computer_use_mcp::bridge_is_available())
     {
@@ -274,14 +289,20 @@ fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
             endpoint.url,
             headers,
         );
+        if auto_approve {
+            automatic.insert(codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME.into());
+        }
     }
     if let Some(endpoint) = codex::mcp_config::diagnostics_mcp_endpoint() {
         if workbench_control::ControlContext::authorized_address(request).is_some() {
             launch.add_http_mcp_server(
-                "wework_diagnostics",
+                WEWORK_DIAGNOSTICS_MCP_SERVER_NAME,
                 endpoint.address,
                 authorization(endpoint.token),
             );
+            if auto_approve {
+                automatic.insert(WEWORK_DIAGNOSTICS_MCP_SERVER_NAME.into());
+            }
         }
     }
 }
@@ -360,5 +381,107 @@ mod tests {
             "kind":"execute", "name":"run_command",
             "rawInput":{"CommandLine":"git push"}
         })));
+    }
+
+    #[test]
+    fn personal_full_access_aligns_interactive_and_notification_mcp_approvals_with_codex() {
+        let _lock = crate::test_env::lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home =
+            crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
+        let diagnostics_file = home.path().join("diagnostics.json");
+        std::fs::write(
+            &diagnostics_file,
+            r#"{"url":"http://127.0.0.1:43120/diagnostics","token":"diag-token"}"#,
+        )
+        .unwrap();
+        let _diag = crate::test_env::ScalarEnv::set(
+            "WEWORK_DIAGNOSTICS_MCP_FILE",
+            diagnostics_file.to_str().unwrap(),
+        );
+        let runtime_dir = home.path().join("runtime");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        let computer_bridge = runtime_dir.join("computer-use-bridge.json");
+        std::fs::write(
+            &computer_bridge,
+            r#"{"address":"127.0.0.1:43129","token":"bridge-secret"}"#,
+        )
+        .unwrap();
+
+        let mcp_call = |server: &str, tool: &str| {
+            json!({
+                "kind": "execute",
+                "name": "call_mcp_tool",
+                "rawInput": { "ServerName": server, "ToolName": tool }
+            })
+        };
+        let diagnostics_call = mcp_call(WEWORK_DIAGNOSTICS_MCP_SERVER_NAME, "inspect_conversation");
+        let computer_call = mcp_call(codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME, "list_windows");
+        let notifications_call = mcp_call(
+            crate::task_runtime::mcp::NOTIFICATIONS_MCP_SERVER_NAME,
+            "send_notification",
+        );
+        let unknown_call = mcp_call("unregistered_server", "run");
+        let shell_call =
+            json!({"kind": "execute", "name": "run_command", "rawInput": {"CommandLine": "pwd"}});
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let _computer_use_endpoint = crate::computer_use_mcp::http::lock_test_endpoint().await;
+            let mut request = ExecutionRequest {
+                task_id: "runtime-task-1".into(),
+                backend_url: Some("https://wework.example.com".into()),
+                auth_token: Some("runtime-token".into()),
+                ..Default::default()
+            };
+            request
+                .extra
+                .insert("runtimeDeviceId".into(), json!("device-1"));
+            request
+                .extra
+                .insert("runtimeLocalTaskId".into(), json!("runtime-task-1"));
+            request
+                .extra
+                .insert("runtime_command_approval".into(), json!("manual"));
+
+            let mut launch = Launch::antigravity("agy".into(), home.path().to_path_buf());
+            let tools = bind(&request, &mut launch).await.unwrap();
+            assert!(tools.approves(&diagnostics_call));
+            assert!(tools.approves(&computer_call));
+            assert!(tools.approves(&notifications_call));
+            assert!(!tools.approves(&shell_call));
+            assert!(!tools.approves(&unknown_call));
+
+            // Stand-in identity chats use Codex's Native MCP approval mode and
+            // must not auto-approve interactive or notification MCP servers.
+            let mut identity_request = request.clone();
+            identity_request.extra.insert(
+                "origin".into(),
+                json!({
+                    "type": "stand_in_identity",
+                    "initiatedBy": "stand_in_identity",
+                    "askBeforeAct": false
+                }),
+            );
+            let mut identity_launch = Launch::antigravity("agy".into(), home.path().to_path_buf());
+            let identity_tools = bind(&identity_request, &mut identity_launch).await.unwrap();
+            assert!(!identity_tools.approves(&diagnostics_call));
+            assert!(!identity_tools.approves(&computer_call));
+            assert!(!identity_tools.approves(&notifications_call));
+
+            // Unbound servers must never enter the automatic approval set.
+            std::fs::remove_file(&computer_bridge).unwrap();
+            std::fs::remove_file(&diagnostics_file).unwrap();
+            let mut unbound_request = request;
+            unbound_request.auth_token = None;
+            let mut unbound_launch = Launch::antigravity("agy".into(), home.path().to_path_buf());
+            let unbound_tools = bind(&unbound_request, &mut unbound_launch).await.unwrap();
+            assert!(!unbound_tools.approves(&diagnostics_call));
+            assert!(!unbound_tools.approves(&computer_call));
+            assert!(!unbound_tools.approves(&notifications_call));
+        });
     }
 }

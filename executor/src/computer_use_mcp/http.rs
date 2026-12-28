@@ -364,6 +364,39 @@ async fn ensure_computer_use_mcp_http_endpoint_with_path(
 }
 
 #[cfg(test)]
+static TEST_ENDPOINT_LOCK: Mutex<()> = Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) struct TestEndpointGuard {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestEndpointGuard {
+    fn drop(&mut self) {
+        discard_active_endpoint();
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn lock_test_endpoint() -> TestEndpointGuard {
+    let guard = TEST_ENDPOINT_LOCK.lock().await;
+    discard_active_endpoint();
+    TestEndpointGuard { _guard: guard }
+}
+
+#[cfg(test)]
+fn discard_active_endpoint() {
+    let discarded = running_endpoint()
+        .lock()
+        .ok()
+        .and_then(|mut running| running.take());
+    if let Some(discarded) = discarded {
+        discarded.stop();
+    }
+}
+
+#[cfg(test)]
 fn discard_endpoint(endpoint: &ComputerUseMcpEndpoint) {
     let discarded = if let Ok(mut running) = running_endpoint().lock() {
         if running
@@ -613,8 +646,6 @@ fn json_rpc_http_error(id: Value, code: i64, message: &str, status: StatusCode) 
 mod tests {
     use super::*;
     use tokio::{io::AsyncReadExt, time::timeout};
-
-    static TEST_ENDPOINT_LOCK: Mutex<()> = Mutex::const_new(());
 
     #[tokio::test]
     async fn persistent_endpoint_authenticates_isolates_script_state_and_tracks_bridge_rotation() {
