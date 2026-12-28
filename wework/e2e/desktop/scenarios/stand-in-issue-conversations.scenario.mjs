@@ -84,6 +84,7 @@ export function createDesktopScenario({
     localRoleId: DEV_ROLE,
     testRoleId: TEST_ROLE,
     remoteRoleId: REMOTE_DEV_ROLE,
+    resultDir,
   })
   const waitOutputs = []
   const messageVisibility = []
@@ -142,6 +143,9 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    prepareApp(context) {
+      return delegation.prepareApp(context)
+    },
     async prepareCloud(value) {
       cloud = value
       user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
@@ -983,7 +987,7 @@ export function createDesktopScenario({
     async cleanup() {
       heldChild?.destroy()
       heldChild = null
-      delegation.cleanup()
+      await delegation.cleanup()
       try {
         if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
         if (duplicateDeviceId) {

@@ -218,14 +218,9 @@ impl RuntimeWorkRpcHandler {
                 .get("runtime_command_id")
                 .and_then(Value::as_str)
             {
-                use sha2::{Digest, Sha256};
-                let assignment = format!(
-                    "stand-in-wake:{:x}",
-                    Sha256::digest(
-                        json!([task, origin["humanAssignmentId"]])
-                            .to_string()
-                            .as_bytes()
-                    )
+                let assignment = super::stand_in_execution::assignment_wake_command(
+                    task,
+                    &origin["humanAssignmentId"],
                 );
                 if direct || command == assignment {
                     request

@@ -98,14 +98,38 @@ pub(crate) struct ExecutionBackend {
 }
 
 pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscriptions";
+type SubscriptionSlots = Arc<std::collections::HashMap<String, usize>>;
+
+#[derive(Debug, Default)]
+pub(super) struct ChangeRequestIndex {
+    pub github: OnceLock<std::collections::HashSet<String>>,
+    pub gitlab: OnceLock<std::collections::HashSet<String>>,
+}
+
+#[derive(Debug)]
+pub(super) struct EventTargets {
+    pub urls: Value,
+    pub index: ChangeRequestIndex,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskListEventHistory {
     shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
     projected: Option<Arc<Value>>,
+    // Point removals and transcript-only edits preserve subscription positions.
+    pub(super) slots: OnceLock<Option<SubscriptionSlots>>,
+    // Live entries are invalidated by IndexedTasks on any metadata edit.
+    // Only short-lived identity snapshots consume the frozen copy below.
+    targets: OnceLock<Arc<EventTargets>>,
+    pub(super) frozen_targets: Option<Arc<EventTargets>>,
 }
 
 impl TaskListEventHistory {
+    pub(super) fn invalidate_projection(&mut self) {
+        self.shared = OnceLock::new();
+        self.projected = None;
+    }
+
     fn project(&self, subscriptions: &[Value]) -> Self {
         // Only an in-flight response or a bounded wire cache owns the copy.
         let mut shared = self.shared.get_or_init(Default::default).lock().unwrap();
@@ -549,7 +573,7 @@ impl RuntimeTaskLink {
     }
 
     pub fn list_summary(&self) -> Self {
-        self.project_list_summary(false)
+        self.project_list_summary(SummaryTarget::Internal)
     }
 
     pub(super) fn context_search_summary(&self) -> Self {
@@ -571,7 +595,7 @@ impl RuntimeTaskLink {
     }
 
     pub(super) fn task_list_summary(&self) -> Self {
-        self.project_list_summary(true)
+        self.project_list_summary(SummaryTarget::ClientList)
     }
 
     pub(super) fn control_continuation_snapshot(&self) -> Self {
@@ -605,6 +629,42 @@ impl RuntimeTaskLink {
         self.execution_snapshot_without(&[])
     }
 
+    // Event authorization checks the identity, not the public task projection.
+    // Never copy the frozen completion set or sibling payloads for that check.
+    pub(super) fn event_identity_snapshot(&self) -> Self {
+        let mut identity = self.execution_snapshot_without(&[
+            CONNECTION_EVENT_SUBSCRIPTIONS,
+            "delegatedCiWait",
+            "standInResult",
+            "turnIdsBySubtask",
+            "changeRequests",
+        ]);
+        identity.task_list_connection_events.frozen_targets =
+            self.runtime_handle.get("changeRequests").map(|urls| {
+                Arc::clone(self.task_list_connection_events.targets.get_or_init(|| {
+                    Arc::new(EventTargets {
+                        urls: urls.clone(),
+                        index: Default::default(),
+                    })
+                }))
+            });
+        identity
+    }
+
+    pub(super) fn matches_event_targets(&self, snapshot: &Self) -> bool {
+        let current = &self.runtime_handle["changeRequests"];
+        match &snapshot.task_list_connection_events.frozen_targets {
+            Some(saved) => {
+                self.task_list_connection_events
+                    .targets
+                    .get()
+                    .is_some_and(|targets| Arc::ptr_eq(targets, saved))
+                    || current == &saved.urls
+            }
+            None => current == &snapshot.runtime_handle["changeRequests"],
+        }
+    }
+
     fn execution_snapshot_without(&self, excluded: &[&str]) -> Self {
         let handle = self.runtime_handle.as_object().map(|handle| {
             handle
@@ -629,8 +689,8 @@ impl RuntimeTaskLink {
         )
     }
 
-    fn project_list_summary(&self, share_connection_events: bool) -> Self {
-        let events = if share_connection_events {
+    fn project_list_summary(&self, target: SummaryTarget) -> Self {
+        let events = if matches!(target, SummaryTarget::ClientList) {
             self.runtime_handle
                 .get(CONNECTION_EVENT_SUBSCRIPTIONS)
                 .and_then(Value::as_array)
@@ -638,10 +698,8 @@ impl RuntimeTaskLink {
         } else {
             None
         };
-        let runtime_handle = Value::Object(project_runtime_handle_list(
-            &self.runtime_handle,
-            events.is_some(),
-        ));
+        let runtime_handle =
+            Value::Object(project_runtime_handle_list(&self.runtime_handle, target));
         self.with_projected_handle(runtime_handle, events.unwrap_or_default())
     }
 
@@ -1107,7 +1165,10 @@ fn local_task_json_with_location(
         Value::Object(handle) => handle,
         _ => Map::new(),
     };
-    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key));
+    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key) && !private_ci_field(key));
+    if let Some(Value::Object(result)) = runtime_handle.get_mut("standInResult") {
+        result.retain(|key, _| !private_ci_result_field(key));
+    }
     apply_runtime_handle_list_summary_fields(&mut runtime_handle, fields);
     apply_runtime_handle_identity(&mut runtime_handle, &link, permissions);
     let mut task = Map::new();
@@ -1366,26 +1427,66 @@ fn apply_runtime_handle_identity(
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
-    project_runtime_handle_list(runtime_handle, false)
+    project_runtime_handle_list(runtime_handle, SummaryTarget::Client)
+}
+
+enum SummaryTarget {
+    Internal,
+    Client,
+    ClientList,
+}
+
+// Only the executor consumes the live and frozen sets of wait IDs. Filter
+// before cloning so a task-list request never copies either set into IPC.
+fn private_ci_field(key: &str) -> bool {
+    matches!(
+        key,
+        "delegatedCiWait"
+            | "delegatedCiWaitSeq"
+            | "delegatedCiClosedCommand"
+            | "delegatedCiRepositories"
+    )
+}
+
+fn private_ci_result_field(key: &str) -> bool {
+    matches!(key, "ciWaits" | "ciWaitsSeq" | "ciOutcome" | "ciAdmission")
 }
 
 fn project_runtime_handle_list(
     runtime_handle: &Value,
-    share_connection_events: bool,
+    target: SummaryTarget,
 ) -> Map<String, Value> {
+    let client = !matches!(target, SummaryTarget::Internal);
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
             object
                 .iter()
-                .filter(|(key, _)| !runtime_handle_list_payload_key(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
+                .filter(|(key, _)| {
+                    !(runtime_handle_list_payload_key(key) || client && private_ci_field(key))
+                })
+                .map(|(key, value)| {
+                    if client && key == "standInResult" {
+                        if let Some(result) = value.as_object() {
+                            let visible = result
+                                .iter()
+                                .filter(|(field, _)| !private_ci_result_field(field))
+                                .map(|(field, value)| (field.clone(), value.clone()))
+                                .collect();
+                            return (key.clone(), Value::Object(visible));
+                        }
+                    }
+                    (key.clone(), value.clone())
+                })
                 .collect()
         })
         .unwrap_or_default();
     apply_runtime_handle_list_summary_fields(
         &mut summary,
-        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events),
+        runtime_handle_list_summary_fields(
+            runtime_handle,
+            !matches!(target, SummaryTarget::ClientList),
+        ),
     );
     summary
 }
