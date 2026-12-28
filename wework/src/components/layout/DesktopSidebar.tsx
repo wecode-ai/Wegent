@@ -9,7 +9,7 @@ import { SidebarDeviceList } from './SidebarDeviceList'
 import { useSidebarDeviceLabels, useTaskDeviceActions } from './useSidebarDevices'
 import { getSidebarDeviceIndex, indexSidebarTasks, orderSidebarGroups } from './sidebarDeviceGroups'
 import { standaloneTaskTargets } from '@/lib/workbench-device'
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, Plus, Search, UserRound } from 'lucide-react'
 import {
@@ -79,6 +79,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
 
 function DesktopSidebarContent(props: DesktopSidebarProps) {
   const model = useDesktopSidebarModel(props)
+  const worklistScrollTop = useRef(0)
   const {
     nowMs,
     containerTestId,
@@ -392,6 +393,7 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
 
               <SidebarWorklistsScroll
                 viewportRef={sidebarWorklistsScrollRef}
+                scrollTopRef={worklistScrollTop}
                 scrolled={sidebarScrolled}
                 locked={paneDragOutsideSidebar}
                 onScroll={event => {

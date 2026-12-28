@@ -59,6 +59,15 @@ export function HoverCard({
     setInternalPinned(next)
     onPinnedChange?.(next)
   }
+  const pinInteraction = ({ target }: { target: EventTarget }) => {
+    if (
+      pinOnInteraction &&
+      !pinned &&
+      target instanceof Element &&
+      (!pinOnInteractionSelector || target.closest(pinOnInteractionSelector))
+    )
+      updatePinned(true)
+  }
   const close = () => {
     updatePinned(false)
     setOpen(false)
@@ -136,14 +145,8 @@ export function HoverCard({
           const resumeAt = last ?? trigger.current
           resumeAt.focus({ preventScroll: true })
         }}
-        onClickCapture={event => {
-          if (
-            pinOnInteraction &&
-            event.target instanceof Element &&
-            (!pinOnInteractionSelector || event.target.closest(pinOnInteractionSelector))
-          )
-            updatePinned(true)
-        }}
+        onFocusCapture={pinInteraction}
+        onClickCapture={pinInteraction}
         className={cn(
           'z-system-popover max-h-[min(360px,var(--available-height))] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-sm text-text-primary shadow-lg',
           interactive ? 'pointer-events-auto' : 'pointer-events-none',

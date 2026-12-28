@@ -824,6 +824,7 @@ export function createRuntimeInteractionsSource(
   const collectQuestionIssues = createQuestionIssueIndex()
   let questionIssues = EMPTY_ISSUE_KEYS
   let pending: RuntimeInteraction[] = []
+  let pendingById = new Map<string, RuntimeInteraction>()
   let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
   const commandApprovalKey = (
     address: RuntimeInteraction['task']['address'],
@@ -888,7 +889,9 @@ export function createRuntimeInteractionsSource(
       pendingInputs = nextPendingInputs
       const questionIndex = collectQuestionIssues()
       const approvals = new Map<string, RuntimeInteraction>()
+      const byId = new Map<string, RuntimeInteraction>()
       const next = computePending(item => {
+        byId.set(item.id, item)
         const project = item.project
         if (project) questionIndex.add(issueKey(project.store, project.projectId, project.issueId))
         if (
@@ -906,7 +909,10 @@ export function createRuntimeInteractionsSource(
         if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
       })
       questionIssues = questionIndex.finish()
-      if (changed(pending, next)) pending = next
+      if (changed(pending, next)) {
+        pending = next
+        pendingById = byId
+      }
       if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
         pendingCommandApprovals = approvals
         pendingCommandApproval = (address, project) => findCommandApproval(address, project)
@@ -917,7 +923,7 @@ export function createRuntimeInteractionsSource(
       nativeInputs = nextNativeInputs
       nativeItems = [...Object.values(loaded).flat(), ...issueDiscovery.items]
     }
-    notice = noticeIds.map(id => pending.find(item => item.id === id)).find(Boolean) ?? null
+    notice = noticeIds.map(id => pendingById.get(id)).find(Boolean) ?? null
     const nextValueInputs = [pending, history, errors, issueDiscovery.errors, busy, loading, notice]
     if (!value || changed(valueInputs, nextValueInputs)) {
       valueInputs = nextValueInputs
@@ -938,7 +944,7 @@ export function createRuntimeInteractionsSource(
         registerView,
       }
     }
-    return { value, replyNotice, nativeItems, questionIssues }
+    return { value, replyNotice, nativeItems, questionIssues, pendingById }
   }
   let snapshot = buildSnapshot()
   const nativeReplies = createNativeInteractionReplies(accountKey, {
@@ -1066,6 +1072,7 @@ export function createRuntimeInteractionsSource(
 }
 
 interface RuntimeInteractionSourceSnapshot {
+  pendingById: ReadonlyMap<string, RuntimeInteraction>
   questionIssues: ProjectIssueKeys
   value: InteractionSnapshot
   replyNotice: string | null

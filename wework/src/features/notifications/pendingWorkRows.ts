@@ -26,16 +26,27 @@ export interface PendingWorkRow {
   request?: RuntimeInteraction
 }
 
-export function groupWorkRows(rows: PendingWorkRow[]) {
+export function groupWorkRows(rows: PendingWorkRow[], issues: PendingWorkRow[] = []) {
   const bySource = new Map<InteractionSource, PendingWorkRow[]>()
   const byId = new Map<string, PendingWorkRow>()
-  for (const row of rows) {
+  // Both inputs are newest first. Prefer a question on a tie.
+  let nextIssue = 0
+  let nextRow = 0
+  while (nextRow < rows.length || nextIssue < issues.length) {
+    const row =
+      nextRow === rows.length ||
+      (nextIssue < issues.length && issues[nextIssue].timestamp > rows[nextRow].timestamp)
+        ? issues[nextIssue++]
+        : rows[nextRow++]
     const group = bySource.get(row.source)
     if (group) group.push(row)
     else bySource.set(row.source, [row])
     byId.set(row.id, row)
   }
-  const groups = Array.from(bySource, ([source, entries]) => ({ source, entries }))
+  const groups = Array.from(bySource, ([source, entries]) => ({
+    source,
+    entries,
+  }))
   const ordered = groups.flatMap(group => group.entries)
   const successor = new Map<string, string>()
   ordered.forEach((row, index) => successor.set(row.id, (ordered[index + 1] ?? ordered[0]).id))
@@ -44,7 +55,7 @@ export function groupWorkRows(rows: PendingWorkRow[]) {
 
 export type PendingWorkQueue = ReturnType<typeof groupWorkRows>
 
-/** Keep the first request and first visible Issue in the same order as the sidebar preview. */
+/** Merge requests and ordinary Issues before deriving the display and advance order. */
 export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null) {
   const pending = interactions?.pending
   const projects = interactions?.projectIssues?.items
@@ -68,13 +79,14 @@ export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null
         request,
       })
     }
+    const issues: PendingWorkRow[] = []
     for (const project of projects ?? []) {
       const { item, store, waitingSince } = project
-      rows.push({
+      issues.push({
         id: projectItemId(project),
         dismissalId: projectDismissalId(project),
         source: 'project',
-        timestamp: Date.parse(waitingSince ?? item.updated_at),
+        timestamp: project.timestamp,
         title: item.project_name,
         question: item.title,
         originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
@@ -82,6 +94,6 @@ export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null
         projectItem: true,
       })
     }
-    return groupWorkRows(rows)
+    return groupWorkRows(rows, issues)
   }, [pending, projects])
 }

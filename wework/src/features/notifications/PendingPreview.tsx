@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -13,7 +14,11 @@ export function PendingPreview() {
   const queue = usePendingSummary()
   const open = useOpenPendingQueue()
   const { t } = useTranslation('common')
-  const request = queue?.request
+  // A newer question must not replace the editor while its request is still pending.
+  const [pinnedId, setPinnedId] = useState<string>()
+  const pinned = pinnedId ? queue?.pendingById.get(pinnedId) : undefined
+  if (pinnedId && !pinned) setPinnedId(undefined)
+  const request = pinned ?? queue?.request
   const project = queue?.project
   if (!request && !project) return null
   const id = request?.id ?? projectItemId(project!)
@@ -31,6 +36,7 @@ export function PendingPreview() {
         interactive
         openOnFocus
         pinOnInteraction
+        onPinnedChange={next => setPinnedId(next ? request?.id : undefined)}
         pinOnInteractionSelector="input"
         closeLabel={t('interactions.close_preview')}
         estimatedWidth={360}

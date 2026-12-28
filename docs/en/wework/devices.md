@@ -89,7 +89,7 @@ Choose **Not now** to continue without restarting. The project row keeps its **U
 
 If devices or cloud projects fail to load, select **Retry** in the affected list. Previously loaded items remain visible.
 
-In the desktop app, **Task → More tools → Cloud work** includes local recovery guidance at the bottom of the page. The current Wework app manages local execution. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **My assistants** in the Cloud work sidebar to return and reload. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
+In the desktop app, **Task → More tools → Cloud work** includes local recovery guidance at the bottom of the page. The current Wework app manages local execution. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **Assistants** in the sidebar to reload the assistant conversation. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
 
 When the cloud connection is available, select **Cloud work** in the sidebar to open its dedicated page instead of General settings. The page combines:
 

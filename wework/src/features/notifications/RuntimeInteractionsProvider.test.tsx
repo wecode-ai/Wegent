@@ -39,7 +39,7 @@ describe('unified human response', () => {
             runtime_task_id: 'two',
             question: id,
             status: 'pending',
-            created_at: '2026-10-30T00:00:00Z',
+            created_at: '2026-10-29T00:00:00Z',
           })),
         }),
         list: async () => ({ items: [] }),
@@ -126,6 +126,8 @@ describe('unified human response', () => {
     await act(() => context!.refresh())
     update()
     expect(context!.pending.map(item => item.question)).toEqual(['second'])
+    // Newer ordinary Issues precede older questions from the same source.
+    expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('one')
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
     questionIds = []
     await act(() => context!.refresh())

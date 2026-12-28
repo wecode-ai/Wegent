@@ -93,6 +93,7 @@ function syncNumberedShortcutTasks(
 interface SidebarWorklistsScrollProps {
   children: ReactNode
   viewportRef: RefObject<HTMLDivElement | null>
+  scrollTopRef: RefObject<number>
   scrolled: boolean
   locked: boolean
   onScroll: UIEventHandler<HTMLDivElement>
@@ -101,10 +102,21 @@ interface SidebarWorklistsScrollProps {
 export function SidebarWorklistsScroll({
   children,
   viewportRef,
+  scrollTopRef,
   scrolled,
   locked,
   onScroll,
 }: SidebarWorklistsScrollProps) {
+  // The worklist can leave the sidebar even when there is no selected task to reveal.
+  const bindViewport = useCallback(
+    (node: HTMLDivElement | null) => {
+      const previous = viewportRef.current
+      if (previous) scrollTopRef.current = previous.scrollTop
+      viewportRef.current = node
+      if (node && scrollTopRef.current) node.scrollTop = scrollTopRef.current
+    },
+    [viewportRef, scrollTopRef]
+  )
   const [showNumbers, setShowNumbers] = useState(false)
   const numberedTasksRef = useRef<HTMLElement[]>([])
 
@@ -189,7 +201,7 @@ export function SidebarWorklistsScroll({
       className="relative -mr-1 mb-2 min-h-0 flex-1 pr-1"
     >
       <ScrollAreaViewport
-        ref={viewportRef}
+        ref={bindViewport}
         data-testid="sidebar-worklists-scroll"
         data-scrolled={scrolled}
         data-show-task-numbers={showNumbers || undefined}

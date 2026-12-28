@@ -96,13 +96,27 @@ export function RuntimeInteractionsProvider({
     [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )
   const count = value.pending.length + projectIssues.count
-  const request = value.pending[0]
-  const project = request ? undefined : projectIssues.first
+  const { pendingById } = snapshot
+  const firstQuestion = value.pending[0]
+  const firstIssue = projectIssues.first
+  const project =
+    firstIssue && (!firstQuestion || firstIssue.timestamp > firstQuestion.createdAt)
+      ? firstIssue
+      : undefined
+  const request = project ? undefined : firstQuestion
   const questionCount = value.pending.length
   const { pendingProjectCount: projectCount, projectItemsSupported: projectsSupported } = value
   const queue = useMemo(
-    () => ({ count, questionCount, projectCount, projectsSupported, request, project }),
-    [count, questionCount, projectCount, projectsSupported, request, project]
+    () => ({
+      count,
+      questionCount,
+      projectCount,
+      projectsSupported,
+      request,
+      project,
+      pendingById,
+    }),
+    [count, questionCount, projectCount, projectsSupported, request, project, pendingById]
   )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)

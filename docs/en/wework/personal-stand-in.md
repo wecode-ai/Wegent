@@ -100,11 +100,11 @@ When creating an assistant, create a Team or select an existing one. An assistan
 
 ## Organize assistant teams
 
-Open **My assistants → Teams → Create team**, enter a name, choose a lead and members, and add team duties as needed. A specialist can join multiple teams, with duties configured separately for each team. Use the primary assistant or a specialist on the current device as lead. Other members can run on their configured devices. When a member is available on multiple devices, the team sends its assignments to the device selected for that member in this team.
+Select **Assistants** in the sidebar. In the upper-right chat toolbar, select **Teams → Create team**. Enter a name, choose a lead and members, and add team duties as needed. A specialist can join multiple teams, with duties configured separately for each team. Use the primary assistant or a specialist on the current device as lead. Other members can run on their configured devices. When a member is available on multiple devices, the team sends its assignments to the device selected for that member in this team.
 
-Open a saved team from **Teams** to give it work. The lead delegates based on the team roster and duties, and results return to the team conversation. Each team conversation has its own history. Changing the lead opens a conversation under the new lead.
+Select a saved team under **Teams** in the sidebar to give it work. The lead delegates based on the team roster and duties, and results return to the team conversation. Each team conversation has its own history. Changing the lead opens a conversation under the new lead.
 
-From **Teams**, edit or delete a team. Its assistants remain available individually and in other teams after deletion.
+To edit or delete a team, select **Teams** in the upper-right chat toolbar. Its assistants remain available individually and in other teams after deletion.
 
 ### Adopt your assistant team in a project
 
@@ -112,7 +112,7 @@ From **Teams**, edit or delete a team. Its assistants remain available individua
 2. Use **Select a project agent** to assign a distinct project Agent to the lead and each member. In cloud projects, the form preselects an Agent when it can identify a unique match for the same Team. When choosing manually, check the ID beside the Agent name. If the Agent is missing, invite it and grant access under **Project settings → Project members**, then reopen the form.
 3. Click **Adopt my assistant team** again to confirm. Assign a project Issue to the corresponding lead agent to have it coordinate the collaborators. Your personal team conversations use your account. Project Issues run through the bound virtual members with project permissions. Your personal connections and approval permissions stay with your account.
 
-**Editing and rebinding.** Edit the name, lead, members and duties under **My assistants → Teams**. Adjust the description, stages and execution requirements under **Project agents → Edit roles**. If the source team gains a role or the project requests rebinding, the source team owner can reopen **Adopt my assistant team**, select the original team, map the missing agents or resolve a name conflict, and confirm again. This updates the existing assignment.
+**Editing and rebinding.** In an assistant conversation, select **Teams** in the upper-right toolbar to edit the name, lead, members and duties. Adjust the description, stages and execution requirements under **Project agents → Edit roles**. If the source team gains a role or the project requests rebinding, the source team owner can reopen **Adopt my assistant team**, select the original team, map the missing agents or resolve a name conflict, and confirm again. This updates the existing assignment.
 
 **Offline use.** A local project can adopt a team stored on this device while offline. A role that references a workspace Agent requires an existing project grant for that Agent. A device-private Team runs through the selected project Agent. If this device has only a remote role’s name and device route, import the role onto this device and select the local role in your source team first. Saving a cloud project binding requires a cloud connection. When the device hosting a member must export its execution definition, that device must also be reachable. The export includes Bot prompts. [Project agents and collaborators](./projects.md#agent-capabilities)
 
@@ -136,7 +136,7 @@ Disabled or hidden assistants, missing sources and GitHub indexing delays can le
 
 ## Share an assistant or team
 
-Open **My assistants → Sharing → Share an assistant or team**. Choose what to share, search for and select a recipient, then select **Send share**. Select **Allow recipient to copy** to enable **Copy to my assistants** for the recipient under **My assistants → Sharing → Shared with me**. The recipient configures connections, execution devices, and workspaces for their own assistants.
+Select **Assistants** in the sidebar. In the upper-right chat toolbar, select **Sharing → Share an assistant or team**. Choose what to share, search for and select a recipient, then select **Send share**. If you select **Allow recipient to copy**, the recipient can open **Sharing → Shared with me** in the same toolbar and select **Copy to my assistants**. The recipient configures connections, execution devices, and workspaces for their own assistants.
 
 In **Shared with me**, select **Use directly** to start a separate conversation, then select **Open conversation** to return. Recipients can choose their own available model directly from the conversation composer without changing their primary assistant settings, and reopening the conversation keeps that model. The owner maintains the configuration, and the executor reads the current version before starting a new turn. Under **Shared by me**, select **Revoke share** to end the recipient’s access. Recipients retain any copies they created.
 

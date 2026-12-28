@@ -69,6 +69,7 @@ export const PendingQueueContext = createContext<{
   questionCount: number
   projectCount: number | null
   projectsSupported: boolean
+  pendingById: ReadonlyMap<string, RuntimeInteraction>
   request?: RuntimeInteraction
   project?: ReturnType<typeof usePendingProjectIssues>['first']
 } | null>(null)
