@@ -92,7 +92,13 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
 
-On desktop, hover over a task in the left sidebar, then move to its title, project, repository, branch, working directory, device name, or device ID in the preview. Click the copy icon on that row to copy the full value. The button copies the full path even when the preview starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
+On desktop, hover over a task in the left sidebar, then move to the row you want in the preview and click its copy icon. You get the full value even when the text is truncated or a path starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
+
+The preview shows the task title and project name. Other rows depend on the task and device.
+
+- The repository appears only when its name differs from the project name.
+- The preview shows the branch name when available. Otherwise, it shows the working directory if available.
+- Device details appear only when a device name is available. If the device ID differs from the name, use the ID row to copy the full ID without its label. If they match, copy the device name.
 
 Hover over an available conversation and click the **Rename chat** pencil, or right-click and choose **Rename chat**. Enter a name and press Enter to save or Esc to cancel.
 

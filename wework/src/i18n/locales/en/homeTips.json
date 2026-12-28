@@ -1295,7 +1295,7 @@
     {
       "id": "copySidebarTaskInfo",
       "module": "sidebar",
-      "text": "Hover over a task in the left sidebar, then move to the device ID in the preview. Click the copy icon to copy the full ID."
+      "text": "Hover over a task in the left sidebar. When the preview shows a device name, copy the full ID from the separate ID row if it differs from the name, or copy the name if they match."
     }
   ]
 }

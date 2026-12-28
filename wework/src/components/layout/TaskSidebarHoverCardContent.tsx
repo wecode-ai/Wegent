@@ -64,7 +64,7 @@ function CopyFieldButton({ taskId, field, value }: TaskFieldProps) {
       aria-live="polite"
       showTooltip
       className={cn(
-        'shrink-0 text-text-muted hover:text-text-primary md:h-6 md:w-6',
+        'shrink-0 text-text-muted hover:text-text-primary',
         status === 'idle' && 'opacity-0 group-hover/field:opacity-100 focus-visible:opacity-100',
         status === 'failed' && 'text-destructive hover:text-destructive'
       )}
@@ -84,10 +84,8 @@ function HoverRow({
   const { t } = useTranslation('common')
   const FieldIcon = fieldIcons[field]
   return (
-    <div className={cn('group/field flex min-w-0 items-start gap-2', field !== 'title' && 'px-1')}>
-      {FieldIcon && (
-        <FieldIcon aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-text-muted" />
-      )}
+    <div className={cn('group/field flex min-w-0 items-center gap-2', field !== 'title' && 'px-1')}>
+      {FieldIcon && <FieldIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-muted" />}
       <span
         className={cn(
           'min-w-0 flex-1 py-0.5 text-sm leading-5 text-text-primary',
