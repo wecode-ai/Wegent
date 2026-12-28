@@ -292,6 +292,7 @@ export type RuntimeTaskOrigin =
     }
 
 export interface RuntimeTaskCancelResponse {
+  cleanupPending?: boolean
   accepted: boolean
   taskId?: string
   workspacePath?: string | null

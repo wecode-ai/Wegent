@@ -39,18 +39,46 @@ impl RunningCommands {
         ) {
             return;
         }
-        let item = notification_item(notification.params);
-        if item_type(&item) != "commandexecution" {
+        let raw = notification
+            .params
+            .get("item")
+            .unwrap_or(notification.params);
+        Self::record_item(&mut running, raw);
+    }
+
+    pub(super) fn record_transcript_item(&self, item: &Value) {
+        let mut running = self
+            .0
+            .lock()
+            .expect("running commands lock should not be poisoned");
+        Self::record_item(&mut running, item);
+    }
+
+    fn record_item(running: &mut TurnCommands, raw: &Value) {
+        let payload = crate::runtime_work::util::codex_wrapped_item_payload(raw);
+        let item = match payload {
+            Some(event) if item_type(raw) == "eventmsg" && item_type(event) == "itemcompleted" => {
+                event.get("item").unwrap_or(event)
+            }
+            _ => payload.unwrap_or(raw),
+        };
+        if item_type(item) != "commandexecution" {
             return;
         }
-        let Some(id) = string_field(&item, "id") else {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| raw.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
             return;
         };
         // A yielded command completes its item while its process keeps running.
         if item.get("status").and_then(Value::as_str) == Some("inProgress") {
-            running.item_ids.insert(id);
+            running.item_ids.insert(id.to_owned());
         } else {
-            running.item_ids.remove(&id);
+            running.item_ids.remove(id);
         }
     }
 
@@ -136,10 +164,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn stop_cancelled_turn_terminals(
         &self,
         thread_id: &str,
-        stop_timeout: Duration,
+        deadline: tokio::time::Instant,
     ) -> bool {
-        let result = tokio::time::timeout(
-            stop_timeout,
+        let result = tokio::time::timeout_at(
+            deadline,
             self.call_codex_thread_method(
                 "thread/backgroundTerminals/clean",
                 json!({"threadId": thread_id}),
@@ -198,7 +226,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task_id: &str,
         stopping: &StoppingTurnTerminals,
-        stop_timeout: Duration,
+        deadline: tokio::time::Instant,
     ) -> bool {
         let thread_id = stopping
             .thread_id
@@ -211,7 +239,7 @@ impl RuntimeWorkRpcHandler {
                 .then(|| runtime_session_id_from_link(&link))
                 .flatten()
             });
-        self.finish_cancelled_turn_terminals(task_id, thread_id.as_deref(), stop_timeout)
+        self.finish_cancelled_turn_terminals(task_id, thread_id.as_deref(), deadline)
             .await
     }
 
@@ -237,23 +265,22 @@ impl RuntimeWorkRpcHandler {
         &self,
         task_id: &str,
         cleanup_thread_id: Option<&str>,
-        stop_timeout: Duration,
+        deadline: tokio::time::Instant,
     ) -> bool {
         let Some(thread_id) = cleanup_thread_id else {
             return true;
         };
         // Waiting behind another cleanup counts against the stop's own budget.
-        let deadline = tokio::time::Instant::now() + stop_timeout;
         let gate = self.terminal_cleanup_gate(thread_id);
         let Ok(_cleanup) = tokio::time::timeout_at(deadline, gate.lock()).await else {
             // Keep the obligation: the next stop retries it.
             self.record_pending_terminal_cleanup(task_id, thread_id, true);
             return false;
         };
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let stopped = self
-            .stop_cancelled_turn_terminals(thread_id, remaining)
-            .await;
+        let stopped = tokio::time::Instant::now() < deadline
+            && self
+                .stop_cancelled_turn_terminals(thread_id, deadline)
+                .await;
         self.record_pending_terminal_cleanup(task_id, thread_id, !stopped);
         stopped
     }

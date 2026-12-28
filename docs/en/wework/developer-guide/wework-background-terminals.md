@@ -29,7 +29,9 @@ The frontend sends `runtime.tasks.background_terminals.clean` to the executor ad
 
 ## Stopping a turn
 
-Codex `turn/interrupt` keeps commands that outlived their yield window running as background terminals. When the user stops a task whose active turn still has an `inProgress` command, the executor therefore also invokes `thread/backgroundTerminals/clean` for that thread, which stops all of the thread's background terminals. This includes a command that starts after the stop is requested but before the turn ends. A stop whose active turn has no running command leaves earlier background terminals, such as a dev server, untouched. If the cleanup fails or times out, the cancel response reports `cleanupPending: true` instead of a completed stop.
+Codex keeps commands that outlive their yield window running after `turn/interrupt`. If a command is running in the cancelled turn (including one started during cancellation), or an earlier cleanup needs a retry, the executor calls `thread/backgroundTerminals/clean`. This stops every background terminal on the thread, including development servers from earlier turns. Otherwise, stopping a turn preserves earlier background terminals.
+
+Once the executor holds the task send lock, interruption, waiting for the cleanup lock and terminal cleanup share one deadline. If the stop is unconfirmed, the executor returns `cleanupPending: true`. The workbench prompts the user to check **Background processes** in the environment summary and choose **Stop all background terminals** if necessary. The executor records unfinished terminal cleanup for the next stop to retry.
 
 ## Verification
 

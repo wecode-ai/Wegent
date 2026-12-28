@@ -172,7 +172,7 @@ impl RuntimeWorkRpcHandler {
                     .finish_cancelled_turn_terminals(
                         id,
                         cleanup_thread_id.as_deref(),
-                        Duration::from_secs(10),
+                        tokio::time::Instant::now() + Duration::from_secs(10),
                     )
                     .await;
                 return Ok(stopped && settled());

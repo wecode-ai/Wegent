@@ -483,7 +483,7 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
-        transcript.running_commands.record(message);
+        transcript.running_commands.record_transcript_item(&item);
         if let Some(existing) = transcript.item_mut(&item_id) {
             let created_at = existing
                 .get("createdAt")

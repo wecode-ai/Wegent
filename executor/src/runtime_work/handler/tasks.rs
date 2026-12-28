@@ -4154,6 +4154,8 @@ impl RuntimeWorkRpcHandler {
         require_stopped: bool,
         role_attempt: Option<u64>,
     ) -> Result<Value, AppIpcError> {
+        let deadline = tokio::time::Instant::now() + stop_timeout;
+        let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
         self.check_role_stop_attempt(local_task_id, role_attempt)?;
         // Capture before any stop signal: a settling turn clears its active items.
         // Only paths below that stop the running turn act on it, so cancelling a
@@ -4165,7 +4167,7 @@ impl RuntimeWorkRpcHandler {
                     local_task_id,
                     message_id,
                     role_attempt,
-                    stop_timeout,
+                    deadline,
                     &stopping_terminals,
                 )
                 .await;
@@ -4175,7 +4177,7 @@ impl RuntimeWorkRpcHandler {
             self.request_active_turn_stop(local_task_id);
             self.resolve_pending_request_user_input_for_stop(local_task_id);
             // The stop is out: end the commands it leaves running before failing.
-            self.finish_stopping_turn_terminals(local_task_id, &stopping_terminals, stop_timeout)
+            self.finish_stopping_turn_terminals(local_task_id, &stopping_terminals, deadline)
                 .await;
             return Err(error);
         }
@@ -4239,7 +4241,7 @@ impl RuntimeWorkRpcHandler {
                         local_task_id,
                         thread_id,
                         "cancel_provider_terminal",
-                        PROVIDER_STATE_RECONCILIATION_TIMEOUT.min(stop_timeout),
+                        PROVIDER_STATE_RECONCILIATION_TIMEOUT.min(remaining()),
                     )
                     .await
                 {
@@ -4247,7 +4249,7 @@ impl RuntimeWorkRpcHandler {
                         .finish_stopping_turn_terminals(
                             local_task_id,
                             &stopping_terminals,
-                            stop_timeout,
+                            deadline,
                         )
                         .await;
                     return Ok(self.cancel_task_response(
@@ -4258,12 +4260,12 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        let local_stop = self.abort_active_turn_with_timeout(local_task_id, stop_timeout);
+        let local_stop = self.abort_active_turn_with_timeout(local_task_id, remaining());
         let provider_stop = async {
             use super::archives::CodexInterruptOutcome;
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
                 (true, false, Some(thread_id)) => {
-                    tokio::time::timeout(stop_timeout, self.interrupt_codex_active_turn(thread_id))
+                    tokio::time::timeout_at(deadline, self.interrupt_codex_active_turn(thread_id))
                         .await
                         .unwrap_or(CodexInterruptOutcome::StillActive)
                 }
@@ -4281,7 +4283,7 @@ impl RuntimeWorkRpcHandler {
         // as a background terminal; a stop must end the work it started. The
         // send gate is still held, so no new turn can start a command meanwhile.
         let terminals_stopped = self
-            .finish_stopping_turn_terminals(local_task_id, &stopping_terminals, stop_timeout)
+            .finish_stopping_turn_terminals(local_task_id, &stopping_terminals, deadline)
             .await;
         let cleanup_pending = !local_stopped || provider_pending || !terminals_stopped;
         if is_codex
@@ -4321,7 +4323,7 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         message_id: &str,
         role_attempt: Option<u64>,
-        stop_timeout: Duration,
+        deadline: tokio::time::Instant,
         stopping_terminals: &super::background_terminals::StoppingTurnTerminals,
     ) -> Result<Value, AppIpcError> {
         let mut cleanup_pending = false;
@@ -4348,11 +4350,15 @@ impl RuntimeWorkRpcHandler {
                 .map(|active| active.execution_id);
             if let Some(execution_id) = execution_id {
                 let stopped = self
-                    .abort_local_task_execution_with_timeout(task_id, execution_id, stop_timeout)
+                    .abort_local_task_execution_with_timeout(
+                        task_id,
+                        execution_id,
+                        deadline.saturating_duration_since(tokio::time::Instant::now()),
+                    )
                     .await;
                 // Stopping the running message ends the commands its turn started.
                 let terminals_stopped = self
-                    .finish_stopping_turn_terminals(task_id, stopping_terminals, stop_timeout)
+                    .finish_stopping_turn_terminals(task_id, stopping_terminals, deadline)
                     .await;
                 cleanup_pending = !stopped || !terminals_stopped;
             } else {
@@ -4390,7 +4396,7 @@ impl RuntimeWorkRpcHandler {
                 drop(operation);
                 if retained.is_some() {
                     let stopped = self
-                        .finish_cancelled_turn_terminals(task_id, retained.as_deref(), stop_timeout)
+                        .finish_cancelled_turn_terminals(task_id, retained.as_deref(), deadline)
                         .await;
                     // An automatic turn may have started meanwhile: do not
                     // report a task that is running again as stopped.

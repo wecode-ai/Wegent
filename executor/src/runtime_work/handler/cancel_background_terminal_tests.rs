@@ -343,7 +343,11 @@ async fn a_late_command_of_a_turn_without_a_local_execution_is_cleaned() {
 
     assert!(
         handler
-            .finish_stopping_turn_terminals("task-1", &stopping, Duration::from_secs(5))
+            .finish_stopping_turn_terminals(
+                "task-1",
+                &stopping,
+                tokio::time::Instant::now() + Duration::from_secs(5)
+            )
             .await
     );
     assert_eq!(clean_requests(&handler, root).await.len(), 1);
@@ -406,6 +410,8 @@ async fn waiting_behind_another_cleanup_counts_against_the_stop_timeout() {
     let gate = handler.terminal_cleanup_gate("thread-1");
     let held = gate.lock().await;
 
+    tokio::time::pause();
+    let budget_start = tokio::time::Instant::now();
     let started = std::time::Instant::now();
     let response = handler
         .cancel_task_with_timeout(
@@ -415,6 +421,9 @@ async fn waiting_behind_another_cleanup_counts_against_the_stop_timeout() {
         .await
         .expect("cancel should return a successful IPC response");
 
+    // The worker acknowledges on the next poll. Cleanup only gets the remaining budget.
+    assert!(budget_start.elapsed() <= Duration::from_millis(501));
+    tokio::time::resume();
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(response["cleanupPending"], true);
     assert_eq!(
