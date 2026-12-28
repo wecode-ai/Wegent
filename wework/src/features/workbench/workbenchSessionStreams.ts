@@ -28,6 +28,7 @@ import {
   reportArchivedCleanupFailure,
 } from '@/components/settings/archivedConversationsSettingsState'
 import { installMainRuntimeWorkChangedListener } from '@/desktop/runtimeWorkSync'
+import { publishProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
 import { installLocalWorkspaceOpenListener } from '@/desktop/localWorkspaceOpen'
 import { disposeDesktopListener } from '@/desktop/disposeDesktopListener'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -366,6 +367,19 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
             const restored = { deviceId: payload.deviceId, taskId: payload.taskId }
             unmarkRuntimeConversationArchived(restored)
             unarchivedTasks = mergeRuntimeTaskAddresses(unarchivedTasks, [restored])
+          }
+          if (payload.bindingChanged && payload.deviceId) {
+            publishProjectSpaceTaskBindingChanged({
+              task: { deviceId: payload.deviceId, taskId: payload.taskId },
+              project: {
+                projectStore: payload.bindingChanged.projectStore,
+                projectId: payload.bindingChanged.projectId,
+              },
+              type: payload.bindingChanged.type,
+              ...(payload.bindingChanged.itemId
+                ? { itemId: payload.bindingChanged.itemId }
+                : {}),
+            })
           }
           void refreshChangedWork().catch(error =>
             console.warn('[Wework] Failed to refresh changed runtime work', error)

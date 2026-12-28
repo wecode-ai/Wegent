@@ -457,6 +457,7 @@ async fn local_conversation_binding_is_idempotent_and_requires_confirmation_to_r
     let second = &issues[1];
     let (sender, mut events) = tokio::sync::broadcast::channel(8);
     let mut context = SpaceMcpRequestContext::new(None, None, None);
+    context.current_device_id = Some("trusted-device".to_owned());
     context.runtime_device_id = Some("trusted-device".to_owned());
     context.runtime_task_id = Some("trusted-task".to_owned());
     context.set_event_sender(Some(sender));
@@ -585,8 +586,11 @@ async fn local_conversation_binding_is_idempotent_and_requires_confirmation_to_r
 
     let items = runtime.list_tasks(&project.id).await.unwrap();
     assert_eq!(items.len(), 2);
-    for (before, after) in [first, second].iter().zip(items.iter()) {
-        assert_eq!(after.id, before.id);
+    for before in [first, second] {
+        let after = items
+            .iter()
+            .find(|item| item.id == before.id)
+            .expect("bound Issue should still exist");
         assert_eq!(after.status, before.status);
         assert_eq!(after.assignee_user_id, before.assignee_user_id);
         assert_eq!(after.version, before.version);
@@ -869,7 +873,7 @@ async fn cloud_conversation_binding_uses_backend_permissions_and_verifies_readba
     let denied_write = call_tool_with_runtime_context(
         &runtime,
         "bind_current_conversation_to_issue",
-        json!({"space_id": "12", "item_id": "PRIVATE-4"}),
+        json!({"space_id": "12", "item_id": "PRIVATE-4", "confirm_replace": true}),
         &context,
     )
     .await;
