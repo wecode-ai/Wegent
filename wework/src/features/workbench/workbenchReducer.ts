@@ -186,7 +186,7 @@ export type WorkbenchAction =
       startFreshChat?: boolean
     }
   | { type: 'user_preferences_updated'; preferences: UserPreferences }
-  | { type: 'blank_chat_committed'; standaloneChatKey: number }
+  | { type: 'blank_chat_committed'; standaloneChatKey: number; background?: boolean }
   | {
       type: 'runtime_task_opened'
       address: RuntimeTaskAddress
@@ -632,6 +632,11 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
     case 'blank_chat_committed':
       if (state.standaloneChatKey !== action.standaloneChatKey) {
         return state
+      }
+      // Returning to a blank pane can reuse its key while creation is pending.
+      // Release the origin's device without discarding edits made after navigation.
+      if (action.background) {
+        return state.standaloneDevicePinned ? { ...state, standaloneDevicePinned: false } : state
       }
       return {
         ...state,

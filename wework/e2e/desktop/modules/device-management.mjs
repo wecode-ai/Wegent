@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { testId } from './plugin-regression-fixture.mjs'
-import { CLOUD_DEVICE_ID, readFile, waitForLogPattern } from './shared.mjs'
+import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  CLOUD_DEVICE_ID,
+  readFile,
+  selectE2EModel,
+  waitForLogPattern,
+} from './shared.mjs'
 
 const identity = testId('device-management-identity')
 const inventory = testId('device-plugins-inventory')
@@ -66,6 +73,7 @@ export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLo
   await expectRemoteCatalog(control, deviceId, runtimeLog, marketOffset)
   await closeDeviceManagement(control)
   await verifyCloudPlugin(control, fixture)
+  await verifyCloudTrial(control, fixture)
   await verifyInstallFromCloudView(control, fixture)
   await control.command('clickWhenEnabled', testId('plugins-search-clear-button'))
   await selectMarketDevice(control, fixture.local)
@@ -167,8 +175,46 @@ async function verifyMarketplaceScope(control, { remote, local, offline }) {
   await control.command('waitFor', localStrip, { visible: true })
 }
 
-// An account install and an actual package on the cloud executor already exist
-// in this checkpoint. Check both membership and the version after a real sync.
+async function verifyCloudTrial(control, { pluginId, ordinaryMessage, modelResponseTimeoutMs }) {
+  await control.command(
+    'clickWhenEnabled',
+    testId('plugin-device-status-' + pluginId) + '[data-state="installed"]'
+  )
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-toggle-"]', {
+    visible: true,
+  })
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { visible: true })
+  const { workbench: draft } = await waitForWorkbenchDebugState(
+    control,
+    ({ workbench }) =>
+      workbench?.standaloneDeviceId === CLOUD_DEVICE_ID &&
+      workbench.standaloneDevicePinned &&
+      !workbench.currentRuntimeTask &&
+      workbench.composer?.currentInputLength > 0,
+    'Plugin trial did not open a fresh draft on the selected cloud device'
+  )
+  await control.command('refreshRuntimeWork', 'body')
+  await selectE2EModel(control)
+  const input = await control.command('getValue', ACTIVE_COMPOSER_SELECTOR)
+  assert.ok(input.trim(), 'Runtime refresh lost the plugin trial draft')
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: input + ' ' + ordinaryMessage })
+  await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: ordinaryMessage + ' completed',
+    visible: true,
+    timeoutMs: modelResponseTimeoutMs,
+  })
+  await waitForWorkbenchDebugState(
+    control,
+    ({ workbench }) =>
+      workbench?.currentRuntimeTask?.deviceId === CLOUD_DEVICE_ID &&
+      workbench.composer?.standaloneChatKey > draft.composer.standaloneChatKey &&
+      workbench.standaloneDevicePinned === false,
+    'The completed trial must run on the cloud device and release its draft target'
+  )
+  await openMarketplace(control, CLOUD_DEVICE_ID)
+}
+
 async function verifyInstallFromCloudView(control, { extraSlug, extraRelease, api }) {
   await control.command('fill', marketSearch, { value: extraSlug })
   const action = testId('plugin-device-status-' + extraRelease.pluginId)
@@ -199,6 +245,8 @@ async function verifyInstallFromCloudView(control, { extraSlug, extraRelease, ap
   )
 }
 
+// An account install and an actual package on the cloud executor already exist
+// in this checkpoint. Check both membership and the version after a real sync.
 async function verifyCloudPlugin(control, { slug, pluginId, version }) {
   await selectMarketDevice(control, CLOUD_DEVICE_ID)
   await openSyncConfirmation(control, CLOUD_DEVICE_ID)

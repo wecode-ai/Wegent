@@ -807,6 +807,8 @@ export async function createDesktopScenario({
                 local: local.app_device_id,
                 extraSlug,
                 extraRelease,
+                ordinaryMessage: ordinaryPrompt + ' #' + (ordinaryRequests + 1),
+                modelResponseTimeoutMs,
                 api,
               }
             )
