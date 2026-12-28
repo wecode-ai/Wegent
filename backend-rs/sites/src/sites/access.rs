@@ -5,7 +5,10 @@
 
 mod update;
 
-use std::num::NonZeroU64;
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+};
 
 use brz_http_server::{HttpResponse, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -102,32 +105,46 @@ fn validated_policy(
         && (fields.contains_key("department_ids") || fields.contains_key("department_names"))
     {
         let invalid = || SitesError::UpstreamUnavailable.into_fastapi_error();
-        if fields.contains_key("department_targets") {
+        let ids_value = fields.remove("department_ids").unwrap_or(Value::Null);
+        let names_value = fields.remove("department_names").unwrap_or(Value::Null);
+        let legacy_present = !ids_value.is_null() || !names_value.is_null();
+        let typed_value = fields.remove("department_targets");
+        let typed_present = typed_value.as_ref().is_some_and(|value| !value.is_null());
+        if legacy_present && typed_present {
             return Err(invalid());
         }
-        let ids: Vec<String> =
-            serde_json::from_value(fields.remove("department_ids").unwrap_or(json!([])))
-                .map_err(|_| invalid())?;
-        let names: std::collections::BTreeMap<String, String> =
-            serde_json::from_value(fields.remove("department_names").unwrap_or(json!({})))
-                .map_err(|_| invalid())?;
-        if ids.len() > 100
-            || ids.iter().any(|id| !valid_namespace(id))
-            || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
-        {
-            return Err(invalid());
+        if let Some(value) = typed_value.filter(|value| !value.is_null()) {
+            fields.insert("department_targets".into(), value);
         }
-        let targets = ids
-            .iter()
-            .map(|id| {
-                let display_name = names
-                    .get(id)
-                    .filter(|name| !name.trim().is_empty())
-                    .map_or(id.as_str(), String::as_str);
-                json!({"entity_type":"namespace","entity_id":id,"display_name":display_name})
-            })
-            .collect();
-        fields.insert("department_targets".into(), Value::Array(targets));
+        if legacy_present {
+            let ids: Vec<String> = if ids_value.is_null() {
+                Vec::new()
+            } else {
+                serde_json::from_value(ids_value).map_err(|_| invalid())?
+            };
+            let names: BTreeMap<String, String> = if names_value.is_null() {
+                BTreeMap::new()
+            } else {
+                serde_json::from_value(names_value).map_err(|_| invalid())?
+            };
+            if ids.len() > 100
+                || ids.iter().any(|id| !valid_namespace(id))
+                || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+            {
+                return Err(invalid());
+            }
+            let targets = ids
+                .iter()
+                .map(|id| {
+                    let display_name = names
+                        .get(id)
+                        .filter(|name| !name.trim().is_empty())
+                        .map_or(id.as_str(), String::as_str);
+                    json!({"entity_type":"namespace","entity_id":id,"display_name":display_name})
+                })
+                .collect();
+            fields.insert("department_targets".into(), Value::Array(targets));
+        }
     }
     validated(response)
 }
@@ -335,6 +352,54 @@ mod tests {
             .department_targets
             .unwrap();
         assert_eq!(targets[0].display_name, "7");
+    }
+
+    #[test]
+    fn v2_policies_accept_explicit_null_department_fields() {
+        let mut input = policy();
+        input["department_ids"] = Value::Null;
+        input["department_names"] = Value::Null;
+        input["department_sharing"] = json!(true);
+        let parsed = validated_policy(Ok(Some(input.clone()))).unwrap();
+        assert!(parsed.department_targets.is_none());
+        assert_eq!(parsed.department_sharing, Some(true));
+
+        input["department_targets"] = Value::Null;
+        let parsed = validated_policy(Ok(Some(input))).unwrap();
+        assert!(parsed.department_targets.is_none());
+
+        let mut ids_only = policy();
+        ids_only["department_ids"] = json!(["7"]);
+        ids_only["department_names"] = Value::Null;
+        let targets = validated_policy(Ok(Some(ids_only)))
+            .unwrap()
+            .department_targets
+            .unwrap();
+        assert_eq!(targets[0].entity_id, "7");
+        assert_eq!(targets[0].display_name, "7");
+
+        let mut empty_ids = policy();
+        empty_ids["department_ids"] = json!([]);
+        empty_ids["department_names"] = Value::Null;
+        assert!(
+            validated_policy(Ok(Some(empty_ids)))
+                .unwrap()
+                .department_targets
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut typed = policy();
+        typed["department_ids"] = Value::Null;
+        typed["department_names"] = Value::Null;
+        typed["department_targets"] = json!([
+            {"entity_type":"org_department","entity_id":"eng","display_name":"Engineering"}
+        ]);
+        let targets = validated_policy(Ok(Some(typed)))
+            .unwrap()
+            .department_targets
+            .unwrap();
+        assert_eq!(targets[0].entity_id, "eng");
     }
 
     #[test]
