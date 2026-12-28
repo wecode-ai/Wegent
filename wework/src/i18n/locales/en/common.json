@@ -6977,7 +6977,6 @@
       "policy_confirm": "Ask before acting",
       "policy_automatic": "Handle automatically",
       "handling_for": "Handling for {{name}}",
-      "remove_connection": "Remove {{name}}",
       "add_connection": "Add connection",
       "message_kind": "Work to receive",
       "search_connections": "Search resources",

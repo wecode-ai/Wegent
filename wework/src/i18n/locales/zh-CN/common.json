@@ -6958,7 +6958,6 @@
       "policy_confirm": "执行操作前问我",
       "policy_automatic": "自动帮我处理",
       "handling_for": "{{name}}的处理方式",
-      "remove_connection": "移除{{name}}",
       "add_connection": "添加连接",
       "message_kind": "接收哪些工作",
       "search_connections": "搜索资源",
