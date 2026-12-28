@@ -8,7 +8,7 @@ use std::panic::AssertUnwindSafe;
 
 #[tokio::test]
 #[ignore = "requires SUBSCRIPTION_TEST_MYSQL_URL pointing to a disposable loopback MySQL 8 /mysql fixture"]
-async fn terminal_projection_and_statistics_commit_exactly_once() -> Result<()> {
+async fn subscription_dispatch_recovery_and_terminal_projection() -> Result<()> {
     let raw =
         std::env::var("SUBSCRIPTION_TEST_MYSQL_URL").context("Set disposable MySQL fixture URL")?;
     let mut url = url::Url::parse(&raw)?;
@@ -231,7 +231,18 @@ async fn verify_dispatch(mysql: &MysqlService, url: &str) -> Result<()> {
             (subscription.json.clone(), subscription.id),
         )
         .await?;
+    mysql.execute("INSERT INTO kinds(user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES(7,'Bot','test','default','{}',1,NOW(),NOW())",()).await?;
+    mysql
+        .execute(
+            "UPDATE kinds SET json=? WHERE id=?",
+            (
+                Json(json!({"spec":{"members":[{"botRef":{"name":"test"}}]}})),
+                team,
+            ),
+        )
+        .await?;
     let body = json!({"token":"sensitive","body":"x".repeat(1024)});
+    verify_recovery(mysql, &split, &subscription, &body).await?;
     for trigger in [
         schedule::Trigger::Manual,
         schedule::Trigger::Scheduled,
@@ -285,18 +296,29 @@ async fn verify_dispatch(mysql: &MysqlService, url: &str) -> Result<()> {
         };
         assert!(link(&first.execution, 11).await.is_err());
         if created.trigger_type == "manual" {
-            assert!(
-                state::transition::<_, brz_redis::RedisService>(
-                    &split,
-                    None,
-                    created.id,
-                    "CANCELLED",
-                    None,
-                    None
+            // Hold the cancellation lock while the competing worker starts
+            // linking its turn. InnoDB must re-evaluate the version on commit.
+            let (locked, ready) = tokio::sync::oneshot::channel();
+            let cancel = mysql.with_transaction(async |tx| {
+                let changed = state::transition_in(tx, created.id, "CANCELLED", None, None).await?;
+                locked.send(()).unwrap();
+                tokio::task::yield_now().await;
+                Ok(changed)
+            });
+            let worker = async {
+                ready.await?;
+                link(&second.execution, 12).await
+            };
+            let (changed, late) = tokio::join!(cancel, worker);
+            assert!(changed?.is_some());
+            assert!(late.unwrap_err().to_string().contains("claim changed"));
+            let cancelled: (String, i64) = mysql
+                .fetch_one(
+                    "SELECT status,task_id FROM background_executions WHERE id=?",
+                    (created.id,),
                 )
-                .await?
-            );
-            assert!(link(&second.execution, 12).await.is_err());
+                .await?;
+            assert_eq!(cancelled, ("CANCELLED".to_owned(), 0));
             assert!(
                 context::load(&split, &app.task_store, &legacy)
                     .await?
@@ -374,5 +396,175 @@ async fn verify_dispatch(mysql: &MysqlService, url: &str) -> Result<()> {
     assert_eq!(row.0, "FAILED");
     assert!(row.1.contains("team"));
     assert_eq!(row.2, 0);
+    Ok(())
+}
+
+// The reader has no task tables. Only the existing Bot configuration is read
+// through the fixture's unsplit pool during session setup.
+async fn verify_recovery(
+    mysql: &MysqlService,
+    split: &MysqlService,
+    subscription: &super::model::Subscription,
+    body: &Value,
+) -> Result<()> {
+    use super::{context, dispatch, execution, model, schedule};
+    use crate::transaction_outcome::{self, Completion};
+    use wegent_protocol::dispatch::ExecutionRequest;
+    let primary = crate::app_test_support::app(mysql.clone());
+    let app = crate::app_test_support::app(split.clone());
+    for trigger in [
+        schedule::Trigger::Manual,
+        schedule::Trigger::Scheduled,
+        schedule::Trigger::Webhook(body),
+    ] {
+        let device = matches!(trigger, schedule::Trigger::Manual);
+        let mut config = subscription.json.0.clone();
+        if device {
+            config["spec"]["executionTarget"] =
+                json!({"type":"device","device_id":"device-fixture"});
+        }
+        mysql
+            .execute(
+                "UPDATE kinds SET json=? WHERE id=?",
+                (Json(config), subscription.id),
+            )
+            .await?;
+        let created = transaction_outcome::run(
+            split,
+            async |tx| {
+                Ok(Completion::Commit(
+                    schedule::create_execution(tx, subscription, trigger).await?,
+                ))
+            },
+            || anyhow::anyhow!("create execution"),
+        )
+        .await?;
+        let mut input = model::Execute::new(subscription, &created);
+        if device {
+            input.created = None;
+        }
+        if created.trigger_type == "webhook" {
+            assert!(
+                execution::record_failure(
+                    split,
+                    None,
+                    &input,
+                    &anyhow::anyhow!("temporary outage"),
+                    0,
+                    None
+                )
+                .await?
+            );
+        }
+        let mut data = context::load(split, &app.task_store, &input)
+            .await?
+            .context("claim")?;
+        let (setup, _, _) = context::create(
+            primary.resource_lookup(),
+            &primary.task_store,
+            &primary.erp,
+            None,
+            &mut data,
+        )
+        .await?;
+        let linked = context::load(split, &app.task_store, &input)
+            .await?
+            .context("recover linked task")?;
+        let resumed = context::pending_session(split, &app.task_store, &linked)
+            .await?
+            .context("missing pending turn")?;
+        assert_eq!(resumed.task_id, setup.task_id);
+        assert_eq!(resumed.assistant_subtask_id, setup.assistant_subtask_id);
+        assert_eq!(resumed.user_subtask_id, setup.user_subtask_id);
+        let deleted = created.trigger_type == "interval";
+        if deleted {
+            let table = app
+                .task_store
+                .message_edit_tables(setup.task_id)
+                .await?
+                .subtasks;
+            mysql
+                .execute(
+                    format!("UPDATE {table} SET executor_deleted_at=1 WHERE id=?"),
+                    (setup.assistant_subtask_id,),
+                )
+                .await?;
+        }
+        let objects = dispatch::objects::load(split, &app.task_store, &linked, &resumed)
+            .await?
+            .context("current execution")?;
+        assert_eq!(
+            objects.task["spec"]["device_id"] == "device-fixture",
+            device
+        );
+        let mut request = ExecutionRequest {
+            task_id: setup.task_id,
+            subtask_id: setup.assistant_subtask_id,
+            is_subscription: true,
+            bot: json!([{"shell_type":"Codex"}]),
+            ..Default::default()
+        };
+        let recovery = objects
+            .recover_executor(app.dispatch_resources(), &mut request)
+            .await;
+        if deleted {
+            // The fixture executor manager is deliberately unavailable. A missing
+            // replica binding must not silently bypass managed recovery.
+            let error = recovery.unwrap_err();
+            assert_eq!(error.to_string(), "Could not prepare the executor");
+            assert!(
+                !execution::record_failure(
+                    split,
+                    None,
+                    &input,
+                    &error,
+                    0,
+                    Some(linked.execution.version)
+                )
+                .await?
+            );
+        } else {
+            assert!(!recovery?);
+            assert!(
+                state::transition::<_, brz_redis::RedisService>(
+                    split,
+                    None,
+                    created.id,
+                    "COMPLETED",
+                    Some("done"),
+                    None
+                )
+                .await?
+            );
+        }
+        assert!(
+            dispatch::objects::load(split, &app.task_store, &linked, &resumed)
+                .await?
+                .is_none()
+        );
+        assert!(
+            context::load(split, &app.task_store, &input)
+                .await?
+                .is_none()
+        );
+        let result: (String, i64, i64) = mysql
+            .fetch_one(
+                "SELECT status,task_id,retry_attempt FROM background_executions WHERE id=?",
+                (created.id,),
+            )
+            .await?;
+        assert_eq!(
+            result,
+            (
+                if deleted {
+                    "FAILED".into()
+                } else {
+                    "COMPLETED".into()
+                },
+                setup.task_id,
+                i64::from(created.trigger_type == "webhook")
+            )
+        );
+    }
     Ok(())
 }

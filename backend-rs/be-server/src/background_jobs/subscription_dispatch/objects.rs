@@ -1,5 +1,5 @@
 //! Load, refresh and detach the execution inputs before compiling a subscription.
-use super::{ChatSessionSetup, ContextData, KindRow};
+use super::{ChatSessionSetup, ContextData, DispatchResources, KindRow, create};
 use crate::task_store::TaskStore;
 use crate::{
     task_store_statements as statements,
@@ -11,9 +11,10 @@ use brz_mysql::{Json, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 use std::sync::Arc;
 use wegent_identity::user_reader::USER_ENTITY_BY_ID_QUERY;
+use wegent_protocol::dispatch::ExecutionRequest;
 use wegent_task_store::task_store_project::task_by_id_refresh_statement;
 
-pub(super) struct Objects {
+pub(in super::super) struct Objects {
     pub task: Value,
     pub project_id: i64,
     pub team: KindRow,
@@ -23,9 +24,45 @@ pub(super) struct Objects {
     pub git_info: Value,
     pub bot_ids: Vec<i64>,
     pub message_id: i64,
-    pub executor_name: String,
-    pub executor_namespace: String,
-    pub executor_deleted: bool,
+    pub binding: create::RecoverySubtask,
+    assistant_id: i64,
+    owner: i64,
+}
+
+impl Objects {
+    pub(super) fn device(&self) -> Option<&str> {
+        self.task["spec"]["device_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+    }
+
+    pub(in super::super) async fn recover_executor(
+        &self,
+        app: &DispatchResources,
+        request: &mut ExecutionRequest,
+    ) -> Result<bool> {
+        // The primary snapshot already verified assistant ownership and role.
+        anyhow::ensure!(
+            request.task_id == self.binding.task_id && request.subtask_id == self.assistant_id,
+            "subscription request no longer matches the assistant binding"
+        );
+        if self.device().is_some() {
+            return Ok(false);
+        }
+        create::recover_bound_executor(
+            &app.requests.mysql,
+            &app.requests.task_store,
+            &app.hooks.mutations.views.attachment_http,
+            &app.hooks.mutations.executor_manager,
+            request,
+            &self.binding,
+            Some(create::RecoveryTask {
+                user_id: self.owner,
+                json: &self.task,
+            }),
+        )
+        .await
+    }
 }
 
 fn subtask_refresh(table: &str) -> String {
@@ -38,18 +75,19 @@ fn subtask_refresh(table: &str) -> String {
     format!("SELECT {flat} \nFROM {table} \nWHERE {table}.id = ?")
 }
 
-pub(super) async fn load(
+pub(in super::super) async fn load(
     mysql: &MysqlService,
     task_store: &Arc<dyn TaskStore>,
     data: &ContextData,
     setup: &ChatSessionSetup,
-) -> Result<Objects> {
+) -> Result<Option<Objects>> {
     let tables = task_store.message_edit_tables(setup.task_id).await?;
     transaction_outcome::run(
         mysql,
         async |tx| {
             let objects = load_on(tx, &tables, data, setup).await?;
-            Ok(Completion::Rollback(objects))
+            let current = super::dispatchable(tx, data, setup).await?;
+            Ok(Completion::Rollback(current.then_some(objects)))
         },
         || anyhow::anyhow!("subscription execution object refresh failed"),
     )
@@ -134,9 +172,14 @@ async fn load_on<T: MysqlTransaction>(
             .unwrap_or_default(),
         bot_ids: assistant.get_required::<Json<Vec<i64>>>("bot_ids")?.0,
         message_id: assistant.get_required("message_id")?,
-        executor_name: assistant.get_required("executor_name")?,
-        executor_namespace: assistant.get_required("executor_namespace")?,
-        executor_deleted: assistant.get_required::<i64>("executor_deleted_at")? > 0,
+        assistant_id: setup.assistant_subtask_id,
+        owner: data.subscription.user_id,
+        binding: create::RecoverySubtask {
+            task_id: setup.task_id,
+            executor_name: assistant.get_required("executor_name")?,
+            executor_namespace: assistant.get_required("executor_namespace")?,
+            executor_deleted: assistant.get_required::<i64>("executor_deleted_at")? != 0,
+        },
     })
 }
 #[cfg(test)]

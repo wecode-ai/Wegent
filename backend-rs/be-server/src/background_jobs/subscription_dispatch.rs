@@ -14,7 +14,7 @@ use brz_mysql::MysqlTransaction;
 use std::sync::Arc;
 
 #[path = "subscription_dispatch/objects.rs"]
-mod objects;
+pub(super) mod objects;
 
 pub(super) async fn submit(
     app: &Arc<DispatchResources>,
@@ -25,8 +25,11 @@ pub(super) async fn submit(
 ) -> Result<()> {
     // Hold the delivery lease through preparation and the durable handoff.
     // Only the long-running managed stream continues after acknowledgement.
-    let objects =
-        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?;
+    let Some(objects) =
+        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?
+    else {
+        return Ok(());
+    };
     let member = &objects.team.json.0["spec"]["members"][0];
     let request_id = format!("sub-celery-{}-{}", data.subscription.id, data.execution.id);
     use wegent_execution_preparation::subscription::HistoryLimit;
@@ -73,9 +76,9 @@ pub(super) async fn submit(
                 // A resumed session carries its Task's effective `project_id`;
                 // a freshly created subscription Task has none.
                 task_project_id: objects.project_id,
-                executor_name: &objects.executor_name,
-                executor_namespace: &objects.executor_namespace,
-                executor_deleted: objects.executor_deleted,
+                executor_name: &objects.binding.executor_name,
+                executor_namespace: &objects.binding.executor_namespace,
+                executor_deleted: objects.binding.executor_deleted,
                 new_session: false,
                 allow_new_session_fallback: false,
                 knowledge_base_refs: &[],
@@ -99,42 +102,15 @@ pub(super) async fn submit(
         )
     })?;
     request.is_subscription = true;
-    let device = objects.task["spec"]["device_id"]
-        .as_str()
-        .filter(|id| !id.is_empty());
-    create::recover_executor_if_needed(
-        &app.requests.mysql,
-        &app.requests.task_store,
-        &app.hooks.mutations.views.attachment_http,
-        &app.hooks.mutations.executor_manager,
-        &mut request,
-        device,
-        false,
-    )
-    .await?;
-    let execution = &data.execution;
-    let valid = app
+    let device = objects.device();
+    objects.recover_executor(app, &mut request).await?;
+    // Recheck after compilation and remote preparation, without holding locks across either.
+    if !app
         .requests
         .mysql
-        .with_transaction(async |tx| {
-            let current: Option<(i64,)> = tx
-                .fetch_optional(
-                    "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
-             AND user_id=? AND task_id=? AND version=? \
-             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
-                    (
-                        execution.id,
-                        data.subscription.id,
-                        data.subscription.user_id,
-                        setup.task_id,
-                        execution.version,
-                    ),
-                )
-                .await?;
-            Ok(current.is_some())
-        })
-        .await?;
-    if !valid {
+        .with_transaction(async |tx| dispatchable(tx, &data, &setup).await)
+        .await?
+    {
         return Ok(());
     }
     if let Some(device) = device {
@@ -188,4 +164,27 @@ pub(super) async fn submit(
         });
     }
     Ok(())
+}
+
+async fn dispatchable(
+    tx: &mut impl MysqlTransaction,
+    data: &ContextData,
+    setup: &ChatSessionSetup,
+) -> brz_mysql::MysqlResult<bool> {
+    let execution = &data.execution;
+    let current: Option<(i64,)> = tx
+        .fetch_optional(
+            "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
+             AND user_id=? AND task_id=? AND version=? \
+             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
+            (
+                execution.id,
+                data.subscription.id,
+                data.subscription.user_id,
+                setup.task_id,
+                execution.version,
+            ),
+        )
+        .await?;
+    Ok(current.is_some())
 }
