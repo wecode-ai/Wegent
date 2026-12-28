@@ -1,3 +1,4 @@
+import { projectWorkspace, singleWorkspaceProject } from './runtimeWork.fixtures'
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
@@ -279,42 +280,31 @@ function createRuntimeWork(
 ): RuntimeWorkListResponse {
   return {
     projects: [
-      {
-        project: { id: 7, name: 'Wegent' },
-        deviceWorkspaces: [
-          {
-            id: 22,
-            projectId: 7,
-            deviceId: 'device-1',
-            deviceName: 'Project Device',
-            deviceStatus: 'online',
-            workspacePath: '/workspace/project-alpha',
-            mapped: true,
-            available: true,
-            tasks: [
-              {
-                taskId: 'runtime-a',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Runtime A',
-                runtime: 'claude_code',
-              },
-              {
-                taskId: 'runtime-b',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Runtime B',
-                runtime: 'claude_code',
-              },
-              {
-                taskId: 'runtime-restored',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Restored runtime',
-                runtime: 'codex',
-              },
-            ],
-          },
-        ],
+      singleWorkspaceProject({
         totalTasks: 3,
-      },
+        workspace: {
+          tasks: [
+            {
+              taskId: 'runtime-a',
+              workspacePath: '/workspace/project-alpha',
+              title: 'Runtime A',
+              runtime: 'claude_code',
+            },
+            {
+              taskId: 'runtime-b',
+              workspacePath: '/workspace/project-alpha',
+              title: 'Runtime B',
+              runtime: 'claude_code',
+            },
+            {
+              taskId: 'runtime-restored',
+              workspacePath: '/workspace/project-alpha',
+              title: 'Restored runtime',
+              runtime: 'codex',
+            },
+          ],
+        },
+      }),
     ],
     chats: [],
     totalTasks: 3,
@@ -3526,30 +3516,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       refreshRequest.resolve(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-fork',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime fork',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 1,
-            },
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-fork',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime fork',
+                    runtime: 'codex',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -4984,7 +4963,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
+            singleWorkspaceProject({
               project: {
                 id: 7,
                 key: 'project:7',
@@ -5001,21 +4980,8 @@ describe('WorkbenchProvider runtime tasks', () => {
                   ],
                 },
               },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-            {
+            }),
+            singleWorkspaceProject({
               project: {
                 id: 8,
                 key: 'project:8',
@@ -5032,20 +4998,8 @@ describe('WorkbenchProvider runtime tasks', () => {
                   ],
                 },
               },
-              deviceWorkspaces: [
-                {
-                  id: 33,
-                  projectId: 8,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+              workspace: { id: 33, projectId: 8, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -5207,30 +5161,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
       const refreshedRuntimeWork = createRuntimeWork({
         projects: [
-          {
-            project: { id: 7, name: 'Wegent' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Project Device',
-                deviceStatus: 'online',
-                workspacePath: '/workspace/project-alpha',
-                mapped: true,
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-created-elsewhere',
-                    workspacePath: '/workspace/project-alpha',
-                    title: 'Created elsewhere',
-                    runtime: 'codex',
-                  },
-                ],
-              },
-            ],
+          singleWorkspaceProject({
             totalTasks: 1,
-          },
+            workspace: {
+              tasks: [
+                {
+                  taskId: 'runtime-created-elsewhere',
+                  workspacePath: '/workspace/project-alpha',
+                  title: 'Created elsewhere',
+                  runtime: 'codex',
+                },
+              ],
+            },
+          }),
         ],
         chats: [],
         totalTasks: 1,
@@ -5384,53 +5327,24 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('does not let a stale cloud refresh remove a newer local runtime task', async () => {
     const cloudRuntimeWork = deferred<RuntimeWorkListResponse>()
     const emptyRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       totalTasks: 0,
     })
     const refreshedRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-new-local',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'New local task',
-                  runtime: 'codex',
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-new-local',
+                workspacePath: '/workspace/project-alpha',
+                title: 'New local task',
+                runtime: 'codex',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -5470,33 +5384,22 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkWithStatus = (status: 'active' | 'queued', queuePosition?: number) =>
       createRuntimeWork({
         projects: [
-          {
-            project: { id: 7, name: 'Wegent' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Project Device',
-                deviceStatus: 'online',
-                workspacePath: '/workspace/project-alpha',
-                mapped: true,
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-queued',
-                    workspacePath: '/workspace/project-alpha',
-                    title: 'Queued task',
-                    runtime: 'codex',
-                    running: false,
-                    status,
-                    queuePosition,
-                  },
-                ],
-              },
-            ],
+          singleWorkspaceProject({
             totalTasks: 1,
-          },
+            workspace: {
+              tasks: [
+                {
+                  taskId: 'runtime-queued',
+                  workspacePath: '/workspace/project-alpha',
+                  title: 'Queued task',
+                  runtime: 'codex',
+                  running: false,
+                  status,
+                  queuePosition,
+                },
+              ],
+            },
+          }),
         ],
         totalTasks: 1,
       })
@@ -5542,30 +5445,19 @@ describe('WorkbenchProvider runtime tasks', () => {
     const cloudRuntimeWork = deferred<RuntimeWorkListResponse>()
     const localRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: '解决冲突',
-                  runtime: 'codex',
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: '解决冲突',
+                runtime: 'codex',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -6280,38 +6172,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, key: 'project:7', name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-            {
+            singleWorkspaceProject({ project: { id: 7, key: 'project:7', name: 'Wegent' } }),
+            singleWorkspaceProject({
               project: { id: 8, key: 'project:8', name: 'Docs' },
-              deviceWorkspaces: [
-                {
-                  id: 33,
-                  projectId: 8,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+              workspace: { id: 33, projectId: 8, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -6602,34 +6467,23 @@ describe('WorkbenchProvider runtime tasks', () => {
         listRuntimeWork: vi.fn().mockResolvedValue(
           createRuntimeWork({
             projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    id: 22,
-                    projectId: 7,
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [
-                      {
-                        taskId: 'runtime-a',
-                        workspacePath: '/workspace/project-alpha',
-                        title: 'Runtime A',
-                        runtime: 'codex',
-                        modelSelection: {
-                          modelName: 'gpt-5.6-sol',
-                          modelType: 'runtime',
-                          options: {},
-                        },
+              singleWorkspaceProject({
+                workspace: {
+                  tasks: [
+                    {
+                      taskId: 'runtime-a',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Runtime A',
+                      runtime: 'codex',
+                      modelSelection: {
+                        modelName: 'gpt-5.6-sol',
+                        modelType: 'runtime',
+                        options: {},
                       },
-                    ],
-                  },
-                ],
-              },
+                    },
+                  ],
+                },
+              }),
             ],
             totalTasks: 1,
           })
@@ -6690,34 +6544,23 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                        options: {},
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
+                      options: {},
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -7007,33 +6850,22 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -7089,33 +6921,22 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -7153,34 +6974,23 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                      modelSelection: {
-                        modelName: 'gpt-5.6-sol',
-                        modelType: 'runtime',
-                      },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                    modelSelection: {
+                      modelName: 'gpt-5.6-sol',
+                      modelType: 'runtime',
                     },
-                  ],
-                },
-              ],
-            },
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -7319,28 +7129,8 @@ describe('WorkbenchProvider runtime tasks', () => {
             {
               project: { id: 7, name: 'Wegent' },
               deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
+                projectWorkspace(),
+                projectWorkspace({ id: 23, workspacePath: '/workspace/project-beta' }),
               ],
             },
           ],
@@ -7394,24 +7184,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
+          projects: [singleWorkspaceProject()],
           totalTasks: 0,
         })
       ),
@@ -7551,24 +7324,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
-          projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
-          ],
+          projects: [singleWorkspaceProject()],
           totalTasks: 0,
         })
       ),
@@ -7608,22 +7364,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: { id: 23, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -7660,22 +7403,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: { id: 23, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -7702,22 +7432,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-beta',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: { id: 23, workspacePath: '/workspace/project-beta' },
+            }),
           ],
           totalTasks: 0,
         })
@@ -7752,22 +7469,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         qualifyLocalRuntimeWork(
           createRuntimeWork({
             projects: [
-              {
+              singleWorkspaceProject({
                 project: { key: '/workspace/project-alpha', id: 7, name: 'Wegent', active: true },
-                deviceWorkspaces: [
-                  {
-                    id: 22,
-                    projectId: 7,
-                    deviceId: 'device-1',
-                    deviceName: 'Local Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [],
-                  },
-                ],
-              },
+                workspace: { deviceName: 'Local Device' },
+              }),
             ],
             totalTasks: 0,
           }),
@@ -8121,25 +7826,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('keeps a newly created task running across a stale accepted-task refresh', async () => {
     let createdTaskId = ''
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       totalTasks: 0,
     })
     const listRuntimeWork = vi.fn().mockImplementation(() => {
@@ -8147,32 +7834,21 @@ describe('WorkbenchProvider runtime tasks', () => {
       return Promise.resolve(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: createdTaskId,
-                      workspacePath: '/workspace/project-alpha',
-                      title: '修复 CI',
-                      runtime: 'codex',
-                      status: 'active',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 1,
-            },
+              workspace: {
+                tasks: [
+                  {
+                    taskId: createdTaskId,
+                    workspacePath: '/workspace/project-alpha',
+                    title: '修复 CI',
+                    runtime: 'codex',
+                    status: 'active',
+                    running: false,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -9810,25 +9486,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       >()
     const getRuntimeGoal = deferred<RuntimeGoalGetResponse>()
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -9945,25 +9603,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('returns to the committed project pane after creating a runtime task', async () => {
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -10022,25 +9662,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('sends through the selected project immediately after the project pane commits', async () => {
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -10078,24 +9700,14 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'remote-device',
-                  deviceName: 'Remote Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  workspaceSource: 'remote',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 0,
-            },
+              workspace: {
+                deviceId: 'remote-device',
+                deviceName: 'Remote Device',
+                workspaceSource: 'remote',
+              },
+            }),
           ],
           chats: [],
           totalTasks: 0,
@@ -10151,25 +9763,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
       >()
     const initialRuntimeWork = createRuntimeWork({
-      projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
-          totalTasks: 0,
-        },
-      ],
+      projects: [singleWorkspaceProject({ totalTasks: 0 })],
       chats: [],
       totalTasks: 0,
     })
@@ -11101,23 +10695,17 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
     const cloudRuntimeWork: RuntimeWorkListResponse = {
       projects: [
-        {
+        singleWorkspaceProject({
           project: { id: 50, key: 'cloud-project', name: 'Cloud Repo', source: 'legacy_root' },
-          deviceWorkspaces: [
-            {
-              id: 51,
-              projectId: 50,
-              deviceId: 'device-cloud',
-              deviceName: 'Cloud Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/cloud',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
           totalTasks: 0,
-        },
+          workspace: {
+            id: 51,
+            projectId: 50,
+            deviceId: 'device-cloud',
+            deviceName: 'Cloud Device',
+            workspacePath: '/workspace/cloud',
+          },
+        }),
       ],
       chats: [],
       totalTasks: 0,
@@ -11368,23 +10956,16 @@ describe('WorkbenchProvider runtime tasks', () => {
       cloudRuntimeWork.resolve(
         createRuntimeWork({
           projects: [
-            {
+            singleWorkspaceProject({
               project: { id: 8, key: 'cloud-project', name: 'Restored Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 23,
-                  projectId: 8,
-                  deviceId: 'cloud-device',
-                  deviceName: 'Cloud Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [],
-                },
-              ],
               totalTasks: 0,
-            },
+              workspace: {
+                id: 23,
+                projectId: 8,
+                deviceId: 'cloud-device',
+                deviceName: 'Cloud Device',
+              },
+            }),
           ],
           totalTasks: 0,
         })
@@ -11399,23 +10980,10 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('renames and removes unavailable runtime projects through runtime-work metadata APIs', async () => {
     const unavailableRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'offline',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: false,
-              tasks: [],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 0,
-        },
+          workspace: { deviceStatus: 'offline', available: false },
+        }),
       ],
       totalTasks: 0,
     })
@@ -12205,7 +11773,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const initialRemoteProjectSync = deferred<{ accepted: boolean; deviceId: string }>()
     const remoteRuntimeWork = createRuntimeWork({
       projects: [
-        {
+        singleWorkspaceProject({
           project: {
             id: 7,
             key: '/srv/project-alpha',
@@ -12215,23 +11783,15 @@ describe('WorkbenchProvider runtime tasks', () => {
             source: 'remote_project',
             stateDeviceId: 'local-device',
           },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'remote-device',
-              remoteHostId: 'remote-device',
-              deviceName: 'Remote Device',
-              deviceStatus: 'online',
-              workspacePath: '/srv/project-alpha',
-              workspaceSource: 'remote',
-              mapped: true,
-              available: true,
-              tasks: [],
-            },
-          ],
           totalTasks: 0,
-        },
+          workspace: {
+            deviceId: 'remote-device',
+            remoteHostId: 'remote-device',
+            deviceName: 'Remote Device',
+            workspacePath: '/srv/project-alpha',
+            workspaceSource: 'remote',
+          },
+        }),
       ],
       totalTasks: 0,
     })
@@ -14735,30 +14295,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -15413,29 +14962,18 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -15498,29 +15036,18 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -15574,29 +15101,18 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -15661,30 +15177,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'claude_code',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -15747,31 +15252,20 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -16123,30 +15617,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'claude_code',
+                    running: false,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -16248,31 +15731,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                      status: 'idle',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: false,
+                    status: 'idle',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -16398,31 +15870,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                      status: 'active',
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: false,
+                    status: 'active',
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -16470,30 +15931,19 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('loads transcript history once while the live stream owns a running task', async () => {
     const runningWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -16556,31 +16006,20 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('restores partial output only after the local runtime transport is replaced', async () => {
     const runningWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                },
-              ],
-            },
-          ],
+        singleWorkspaceProject({
           totalTasks: 1,
-        },
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -16677,30 +16116,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: false,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -16755,30 +16183,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: false,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'claude_code',
+                    running: false,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -17233,59 +16650,37 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const idleRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: false,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -17524,59 +16919,37 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const idleRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: false,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -17663,30 +17036,19 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: providerHasActiveTurn,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: providerHasActiveTurn,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -17791,32 +17153,21 @@ describe('WorkbenchProvider runtime tasks', () => {
     const runtimeWork = (running: boolean) =>
       createRuntimeWork({
         projects: [
-          {
-            project: { id: 7, name: 'Wegent' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Project Device',
-                deviceStatus: 'online',
-                workspacePath: '/workspace/project-alpha',
-                mapped: true,
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-a',
-                    workspacePath: '/workspace/project-alpha',
-                    title: 'Runtime A',
-                    runtime: 'codex',
-                    running,
-                    continuable: true,
-                    status: running ? 'running' : 'active',
-                  },
-                ],
-              },
-            ],
-          },
+          singleWorkspaceProject({
+            workspace: {
+              tasks: [
+                {
+                  taskId: 'runtime-a',
+                  workspacePath: '/workspace/project-alpha',
+                  title: 'Runtime A',
+                  runtime: 'codex',
+                  running,
+                  continuable: true,
+                  status: running ? 'running' : 'active',
+                },
+              ],
+            },
+          }),
         ],
         totalTasks: 1,
       })
@@ -18400,59 +17751,37 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const idleRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'claude_code',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'claude_code',
+                running: false,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -19064,30 +18393,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'claude_code',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19155,30 +18473,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime,
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime,
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19388,30 +18695,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19542,31 +18838,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                      continuable: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                    continuable: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19683,30 +18968,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19841,30 +19115,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'claude_code',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'claude_code',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -19949,30 +19212,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -20060,30 +19312,19 @@ describe('WorkbenchProvider runtime tasks', () => {
         Promise.resolve(
           createRuntimeWork({
             projects: [
-              {
-                project: { id: 7, name: 'Wegent' },
-                deviceWorkspaces: [
-                  {
-                    id: 22,
-                    projectId: 7,
-                    deviceId: 'device-1',
-                    deviceName: 'Project Device',
-                    deviceStatus: 'online',
-                    workspacePath: '/workspace/project-alpha',
-                    mapped: true,
-                    available: true,
-                    tasks: [
-                      {
-                        taskId: 'runtime-a',
-                        workspacePath: '/workspace/project-alpha',
-                        title: 'Runtime A',
-                        runtime: 'codex',
-                        running: executorRunning,
-                      },
-                    ],
-                  },
-                ],
-              },
+              singleWorkspaceProject({
+                workspace: {
+                  tasks: [
+                    {
+                      taskId: 'runtime-a',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Runtime A',
+                      runtime: 'codex',
+                      running: executorRunning,
+                    },
+                  ],
+                },
+              }),
             ],
             totalTasks: 1,
           })
@@ -20181,61 +19422,39 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                  goalStatus: 'active',
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: true,
+                goalStatus: 'active',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const idleRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: false,
-                  status: 'cancelled',
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: false,
+                status: 'cancelled',
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -20361,59 +19580,37 @@ describe('WorkbenchProvider runtime tasks', () => {
     let runtimeRunning = false
     const idleRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: false,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: false,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
     const runningRuntimeWork = createRuntimeWork({
       projects: [
-        {
-          project: { id: 7, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              id: 22,
-              projectId: 7,
-              deviceId: 'device-1',
-              deviceName: 'Project Device',
-              deviceStatus: 'online',
-              workspacePath: '/workspace/project-alpha',
-              mapped: true,
-              available: true,
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/project-alpha',
-                  title: 'Runtime A',
-                  runtime: 'codex',
-                  running: true,
-                },
-              ],
-            },
-          ],
-        },
+        singleWorkspaceProject({
+          workspace: {
+            tasks: [
+              {
+                taskId: 'runtime-a',
+                workspacePath: '/workspace/project-alpha',
+                title: 'Runtime A',
+                runtime: 'codex',
+                running: true,
+              },
+            ],
+          },
+        }),
       ],
       totalTasks: 1,
     })
@@ -20568,30 +19765,19 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-a',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Runtime A',
-                      runtime: 'codex',
-                      running: true,
-                    },
-                  ],
-                },
-              ],
-            },
+            singleWorkspaceProject({
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-a',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Runtime A',
+                    runtime: 'codex',
+                    running: true,
+                  },
+                ],
+              },
+            }),
           ],
           totalTasks: 1,
         })
@@ -21074,32 +20260,21 @@ describe('WorkbenchProvider runtime tasks', () => {
       listRuntimeWork: vi.fn().mockResolvedValue(
         createRuntimeWork({
           projects: [
-            {
-              project: { id: 7, name: 'Wegent' },
-              deviceWorkspaces: [
-                {
-                  id: 22,
-                  projectId: 7,
-                  deviceId: 'device-1',
-                  deviceName: 'Project Device',
-                  deviceStatus: 'online',
-                  workspacePath: '/workspace/project-alpha',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'runtime-left',
-                      workspacePath: '/workspace/project-alpha',
-                      title: 'Left active task',
-                      runtime: 'codex',
-                      running: false,
-                      continuable: true,
-                    },
-                  ],
-                },
-              ],
+            singleWorkspaceProject({
               totalTasks: 1,
-            },
+              workspace: {
+                tasks: [
+                  {
+                    taskId: 'runtime-left',
+                    workspacePath: '/workspace/project-alpha',
+                    title: 'Left active task',
+                    runtime: 'codex',
+                    running: false,
+                    continuable: true,
+                  },
+                ],
+              },
+            }),
           ],
         })
       ),
