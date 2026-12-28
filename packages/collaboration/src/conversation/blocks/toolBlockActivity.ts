@@ -900,7 +900,8 @@ export function hasProcessingDisplayRows(blocks: ProcessingBlock[]): boolean {
 }
 
 export function isWebSearchToolName(name: string): boolean {
-  return name.toLowerCase() === "web_search";
+  const normalized = name.trim().toLowerCase();
+  return normalized === "web_search" || normalized === "search_web";
 }
 
 export function isWebSearchActivityGroup(blocks: ToolBlock[]): boolean {
