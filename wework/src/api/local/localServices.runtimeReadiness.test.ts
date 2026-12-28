@@ -638,6 +638,44 @@ describe('local transcript startup ordering', () => {
     expect(ensure).not.toHaveBeenCalled()
   })
 
+  test('ACP continuation infers ACP runtime solely from runtimeHandle.modelSelection when request model fields are omitted', async () => {
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ accepted: true, taskId: 'issue-acp-handle-only' })
+    const services = createLocalAppServices({
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      available: async () => status,
+      ensure,
+      request,
+    })
+
+    await expect(
+      services.runtimeWorkApi!.sendRuntimeMessage({
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'issue-acp-handle-only',
+          workspacePath: '/test/workspace',
+          runtimeHandle: {
+            modelSelection: {
+              modelName: 'gemini-4-hydrogen',
+              modelType: 'runtime',
+              options: { providerInstanceId: 'antigravity' },
+            },
+          },
+        },
+        message: 'Continue using saved runtimeHandle modelSelection only',
+      })
+    ).resolves.toMatchObject({ accepted: true })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          bot: [expect.objectContaining({ shell_type: 'Acp' })],
+        }),
+      })
+    )
+    expect(ensure).not.toHaveBeenCalled()
+  })
+
   test('persisted transcript reads do not prepare or restart a pending model catalog', async () => {
     saveLocalModelConfig({
       id: 'restored-model',
