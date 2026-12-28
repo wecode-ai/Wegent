@@ -1156,18 +1156,9 @@ async fn envd_archive_routes_upload_and_restore_executor_runtime_snapshot() {
     )
     .unwrap();
     let _executor = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor);
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
-    let _codex = EnvGuard::set(
-        "WEGENT_CODEX_HOME",
-        &home.join(".codex").display().to_string(),
-    );
-    let _claude = EnvGuard::set(
-        "WEGENT_CLAUDE_HOME",
-        &home.join(".claude").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
+    let _codex = EnvGuard::set("WEGENT_CODEX_HOME", home.join(".codex"));
+    let _claude = EnvGuard::set("WEGENT_CLAUDE_HOME", home.join(".claude"));
     let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _home = EnvGuard::set("HOME", &home);
     let app = create_router(AppState::new(RecordingRunner::default()));

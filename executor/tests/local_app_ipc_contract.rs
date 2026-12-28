@@ -675,10 +675,7 @@ async fn app_ipc_routes_local_plugin_uninstall_as_runtime_rpc() {
 async fn app_ipc_manages_local_projects_and_nested_todos() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let project = server
@@ -960,10 +957,7 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
 async fn app_ipc_preserves_task_binding_model_selection() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
     let project = server
         .dispatch(
@@ -1027,10 +1021,7 @@ async fn app_ipc_preserves_task_binding_model_selection() {
 async fn app_ipc_stores_project_files_attachments_and_deliveries_locally() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let project = server
@@ -1184,10 +1175,7 @@ async fn app_ipc_stores_project_files_attachments_and_deliveries_locally() {
 async fn app_ipc_reclaims_expired_local_robot_runs() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new()
         .with_runtime_instance_id("runtime-1")
         .with_runtime_work_handler(CapacityRuntimeHandler);
@@ -1338,10 +1326,7 @@ async fn app_ipc_reclaims_expired_local_robot_runs() {
 async fn app_ipc_encrypts_provider_credentials_and_masks_project_responses() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let project = server
@@ -2450,10 +2435,7 @@ async fn app_ipc_accepts_gitdir_with_configured_worktree_as_worktree_source() {
 async fn app_ipc_routes_external_project_configuration() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let response = server

@@ -54,10 +54,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reaso
     );
     let callback = CallbackCapture::start().await;
     let _lock = env_lock().await;
-    let _workspace = EnvGuard::set(
-        "WORKSPACE_ROOT",
-        &fixture.path().join("workspace").display().to_string(),
-    );
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", fixture.path().join("workspace"));
     let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let _callback = EnvGuard::set("CALLBACK_URL", &callback.url);
     let _executor_name = EnvGuard::set("EXECUTOR_NAME", "pod-from-env");
@@ -118,10 +115,7 @@ exec sleep 30
     );
     let callback = CallbackCapture::start().await;
     let _lock = env_lock().await;
-    let _workspace = EnvGuard::set(
-        "WORKSPACE_ROOT",
-        &fixture.path().join("workspace").display().to_string(),
-    );
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", fixture.path().join("workspace"));
     let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let _callback = EnvGuard::set("CALLBACK_URL", &callback.url);
     let app = create_docker_router_from_env().unwrap();

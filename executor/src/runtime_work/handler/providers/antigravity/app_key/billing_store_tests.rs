@@ -5,7 +5,7 @@ use super::super::super::{persist_provider, provider_generation, read_catalog, A
 use super::*;
 
 fn isolated_home() -> crate::test_env::ScalarEnv {
-    crate::test_env::ScalarEnv::set("HOME", &std::env::var("WEGENT_EXECUTOR_HOME").unwrap())
+    crate::test_env::ScalarEnv::set("HOME", std::env::var_os("WEGENT_EXECUTOR_HOME").unwrap())
 }
 
 // Exclude SQLite's implicit indexes and FTS shadow tables.

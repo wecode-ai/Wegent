@@ -685,10 +685,7 @@ async fn runtime_task_list_puts_new_chats_before_manual_order() {
     let codex_home = temp_path("runtime-new-chat-order-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     let _wework_codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
-    let _workspace_root = EnvGuard::set(
-        "WORKSPACE_ROOT",
-        &home.join("workspace").display().to_string(),
-    );
+    let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", home.join("workspace"));
     write_codex_global_state(
         &codex_home,
         json!({

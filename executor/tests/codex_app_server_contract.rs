@@ -2538,14 +2538,8 @@ fn cloud_config_fallback_fixture(name: &str) -> CloudConfigFallbackFixture {
         _wework_codex_home: EnvGuard::set("WEGENT_CODEX_HOME", &wework_codex_home),
         _executor_home: EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home),
         _subscription: EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "true"),
-        _workbench: EnvGuard::set(
-            "WEGENT_WORKBENCH_HOME",
-            &home.join("workbench").display().to_string(),
-        ),
-        _capabilities: EnvGuard::set(
-            "WEGENT_CAPABILITIES_HOME",
-            &home.join("capabilities").display().to_string(),
-        ),
+        _workbench: EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join("workbench")),
+        _capabilities: EnvGuard::set("WEGENT_CAPABILITIES_HOME", home.join("capabilities")),
         log_path: std::env::temp_dir().join(format!(
             "wegent-executor-codex-cloud-config-{name}-{}.jsonl",
             std::process::id()

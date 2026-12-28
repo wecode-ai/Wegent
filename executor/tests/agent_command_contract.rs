@@ -971,10 +971,7 @@ fn claude_command_rejects_unsafe_string_bot_id_for_session_filename() {
 fn claude_command_uses_workspace_task_dir_for_chat_turn_state() {
     let _lock = env_lock();
     let home = unique_dir("claude-chat-home");
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
     let workspace_root = unique_dir("claude-chat-workspace-root");
     let _home = EnvGuard::set("HOME", &home);
     let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
@@ -1035,10 +1032,7 @@ fn claude_project_task_uses_global_capability_dirs() {
 fn claude_project_task_with_agent_skills_uses_named_home_skill_dir() {
     let _lock = env_lock();
     let home = unique_dir("claude-project-skill-home");
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
     let project_dir = unique_dir("claude-project-skill-workspace");
     let _home = EnvGuard::set("HOME", &home);
     let request = ExecutionRequest {
@@ -1178,10 +1172,7 @@ fn claude_standalone_project_zero_keeps_global_capabilities_and_project_header()
 fn claude_standalone_project_zero_with_task_skills_uses_named_home() {
     let _lock = env_lock();
     let home = unique_dir("claude-standalone-skill-home");
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
     let workspace_root = unique_dir("claude-standalone-skill-workspace");
     let _home = EnvGuard::set("HOME", &home);
     let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);

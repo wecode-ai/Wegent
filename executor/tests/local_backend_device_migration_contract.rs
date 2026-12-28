@@ -249,10 +249,7 @@ async fn default_local_backend_runner_wires_capability_sync_and_code_server_sess
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
     let codex_home = executor_home.path().join("codex");
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
     let transport = RecordingTransport::default();
     let mut config = local_backend_config();
