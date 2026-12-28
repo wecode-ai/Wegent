@@ -114,7 +114,6 @@ export function useDesktopSidebarModel({
   onStartNewProjectChat,
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
   onArchiveProjectConversations,
   onArchiveProjectsConversations,
@@ -190,6 +189,7 @@ export function useDesktopSidebarModel({
     priorityShowPinned,
     showOfflineDeviceItems,
     groupProjectsByDevice,
+    groupTasksByDevice,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -198,6 +198,7 @@ export function useDesktopSidebarModel({
     setPriorityShowPinned,
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -860,7 +861,6 @@ export function useDesktopSidebarModel({
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
     onOpenRuntimeTask,
-    onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
     pinnedTaskItems,
@@ -893,8 +893,10 @@ export function useDesktopSidebarModel({
     setArchiveSectionMode,
     showOfflineDeviceItems,
     groupProjectsByDevice,
+    groupTasksByDevice,
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     openProjectCreateDialog,
     projectCreateDialogOpen,
 

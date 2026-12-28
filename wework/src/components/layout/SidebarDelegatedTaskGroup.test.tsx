@@ -1,3 +1,4 @@
+import { SidebarTaskRenameProvider } from './SidebarTaskRename'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useMemo, useState } from 'react'
@@ -93,7 +94,6 @@ function Harness({
   initialTask = null,
   splitGroupMemberships = {},
   onSetRuntimeTaskPinned,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
 }: {
   items: RuntimeSidebarTaskItem[]
@@ -101,7 +101,6 @@ function Harness({
   initialTask?: RuntimeTaskAddress | null
   splitGroupMemberships?: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   onSetRuntimeTaskPinned?: (data: RuntimeTaskPinRequest) => Promise<void>
-  onRenameRuntimeTask?: (address: RuntimeTaskAddress, title: string) => Promise<void> | void
   onArchiveRuntimeTask?: (
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
@@ -134,7 +133,6 @@ function Harness({
           plainRowIndentClassName="pl-8"
           onOpenRuntimeTask={address => setSelected(address)}
           onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-          onRenameRuntimeTask={onRenameRuntimeTask}
           onArchiveRuntimeTask={onArchiveRuntimeTask}
         />
       ))}
@@ -167,7 +165,9 @@ describe('SidebarDelegatedTaskGroup', () => {
 
     render(
       <RuntimeTaskLifecycleProvider store={store}>
-        <Harness items={items} onRenameRuntimeTask={onRename} />
+        <SidebarTaskRenameProvider scope="test" onRename={onRename}>
+          <Harness items={items} />
+        </SidebarTaskRenameProvider>
       </RuntimeTaskLifecycleProvider>
     )
 
@@ -222,6 +222,28 @@ describe('SidebarDelegatedTaskGroup', () => {
     const childDragEl = screen.getByTestId('runtime-local-task-drag-activator-child-a1')
     expect(isSidebarDragActivatorTarget(parentDragEl)).toBe(true)
     expect(isSidebarDragActivatorTarget(childDragEl)).toBe(false)
+  })
+
+  test('keeps a rename draft and its original address when discovery remounts the list', async () => {
+    const store = new RuntimeTaskLifecycleStore('rename')
+    const onRename = vi.fn()
+    const item = makeItem('parent', { title: 'Before' })
+    const sidebar = (deviceKey: string) => (
+      <RuntimeTaskLifecycleProvider store={store}>
+        <SidebarTaskRenameProvider scope="test" onRename={onRename}>
+          <Harness key={deviceKey} items={[item]} />
+        </SidebarTaskRenameProvider>
+      </RuntimeTaskLifecycleProvider>
+    )
+    const { rerender } = render(sidebar('local-device'))
+    await userEvent.click(screen.getByTestId('runtime-local-task-rename-parent'))
+    const input = screen.getByTestId('rename-runtime-local-task-input-parent')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'After')
+    rerender(sidebar('registered-device'))
+    expect(screen.getByTestId('rename-runtime-local-task-input-parent')).toHaveValue('After')
+    await userEvent.click(screen.getByTestId('confirm-rename-runtime-local-task-parent'))
+    expect(onRename).toHaveBeenCalledWith(getRuntimeTaskAddress(item.workspace, item.task), 'After')
   })
 
   test('auto-expands on live lifecycle turn start, honors settled store over stale running flag, preserves flow pause across re-renders, and handles parent/child archive parity', async () => {

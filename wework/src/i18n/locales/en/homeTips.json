@@ -1255,7 +1255,7 @@
     {
       "id": "groupProjectsByDevice",
       "module": "sidebar",
-      "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
+      "text": "Open … next to Tasks or Project spaces in the sidebar to toggle “Group by device” separately for each list. The option appears when the list includes multiple devices."
     },
     {
       "id": "issueTeamQuestion",

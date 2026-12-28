@@ -123,7 +123,6 @@ export function ProjectItem({
   onRenameProject,
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
   projectArchives,
   onArchiveProjectConversations,
@@ -147,7 +146,6 @@ export function ProjectItem({
   | 'onSetRuntimeTaskPinned'
   | 'onOpenRuntimeTask'
   | 'onMarkRuntimeTaskRead'
-  | 'onRenameRuntimeTask'
   | 'onArchiveRuntimeTask'
   | 'onArchiveProjectConversations'
   | 'onOpenLocalHarnessSession'
@@ -744,7 +742,6 @@ export function ProjectItem({
               onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
               stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
               onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-              onRenameRuntimeTask={onRenameRuntimeTask}
               onArchiveRuntimeTask={onArchiveRuntimeTask}
             />
           ))}
@@ -834,7 +831,6 @@ export function ProjectItem({
                     onOpenRuntimeTask={onOpenRuntimeTask}
                     onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
                     onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                    onRenameRuntimeTask={onRenameRuntimeTask}
                     onArchiveRuntimeTask={onArchiveRuntimeTask}
                   />
                 ) : (
@@ -872,7 +868,6 @@ export function ProjectItem({
                     onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
                     stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
                     onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                    onRenameRuntimeTask={onRenameRuntimeTask}
                     onArchiveRuntimeTask={onArchiveRuntimeTask}
                   />
                 )

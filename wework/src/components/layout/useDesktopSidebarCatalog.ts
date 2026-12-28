@@ -20,7 +20,7 @@ import {
   getSidebarDeviceIndex,
   groupSidebarProjects,
   type SidebarProject,
-} from './sidebarProjectGroups'
+} from './sidebarDeviceGroups'
 import { useCollapsedReadConversations } from './useCollapsedReadConversations'
 
 import {
