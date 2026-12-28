@@ -763,6 +763,11 @@
       "text": "To remove your comment from an issue discussion, click Delete below it and confirm. Replies stay visible, but deletion is permanent."
     },
     {
+      "id": "avatar-motion",
+      "module": "settings",
+      "text": "Open Theme packs next to Subagent avatars in Appearance. Select Download animated template, then use Import ZIP in the same menu to preview it. After importing, select Citrus Cats Motion to see working cats type."
+    },
+    {
       "id": "theme",
       "module": "settings",
       "text": "Under Appearance → Theme, select System so Wework follows your computer’s light and dark modes."

@@ -1,4 +1,8 @@
 import type {
+  ImportedAvatarStyle,
+  SubagentAvatarStyle,
+} from '@wegent/collaboration/conversation/avatars'
+import type {
   AppearanceMode,
   ResolvedAppearanceMode,
   ThemePalette,
@@ -25,6 +29,7 @@ export interface AppearanceConfig extends ThemeAppearance {
   darkThemeId: string
   themeOverrides: Record<ResolvedAppearanceMode, AppearanceThemeOverrides>
   mode: AppearanceMode
+  subagentAvatar: SubagentAvatarStyle | ImportedAvatarStyle
   sidebarTranslucent: boolean
   backgroundImagePath: string | null
   separateBackgroundsByTheme: boolean

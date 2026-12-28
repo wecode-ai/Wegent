@@ -34,6 +34,70 @@ The local preview defaults to `http://127.0.0.1:6006`, with English, Chinese, li
 
 Current examples cover buttons, fields, textareas, checkboxes, switches, selects, searchable and multiple selection, sliders, segmented controls, settings rows, dialogs, models, permissions, collaborators and devices. Applicable examples include disabled, read-only, empty, loading, failed and indeterminate states.
 
+## Customize subagent avatars
+
+### Create an importable theme
+
+Select **Download static template** under **Settings → Personal → Appearance → Subagent avatars → Theme packs** in the desktop app. Unzip it, edit the name in `manifest.json`, and replace the artwork. A minimal package contains this manifest, `leader.svg`, and `member.svg` in one directory.
+
+```json
+{ "version": 1, "name": "Citrus Cats" }
+```
+
+- Optionally add `leaderWorking.svg` for the busy leader and `working.svg`, `done.svg`, `interrupted.svg`, and `failed.svg` for members. Missing states use the corresponding base image.
+- For different names or formats, add `"images": { "leader": "leader.png", "member": "member.webp" }` to the manifest. Paths are relative to it. Use static, transparent square images up to 2048 pixels per side. Keep SVG files within 512 KiB and use self-contained shapes without scripts, stylesheets, external resources, or animation.
+- Limit names to 96 UTF-8 bytes, the manifest to 16 KiB, and the package to 64 entries and 4 MiB each compressed and expanded. Import the folder directly or zip the files together. Put the manifest at the archive root or one directory below it.
+
+### Create animated avatars
+
+Open **Settings → Personal → Appearance → Subagent avatars → Theme packs** and select **Download animated template**. Unzip it and edit `manifest.json` and `spritesheet.webp`. Use equal cells on a transparent background, starting each sequence at the left edge of a row. To use PNG, specify its filename in the manifest. This example uses four columns, one idle row and one working row.
+
+```json
+{
+  "version": 2,
+  "name": "My Cats",
+  "spritesheet": "spritesheet.webp",
+  "columns": 4,
+  "rows": 2,
+  "animations": {
+    "idle": { "row": 0, "frames": 4, "fps": 3 },
+    "working": { "row": 1, "frames": 4, "fps": 8 }
+  }
+}
+```
+
+- `row` is zero-based. Each of the `frames` cells must have visible pixels. `fps` is an integer from 1 to 30, defaulting to 8. The grid defaults to 8 rows and 8 columns and supports up to 11 rows and 8 columns. Images can be up to 2048 × 2288 pixels. Width and height must divide evenly by columns and rows respectively. Static package size and file count limits apply.
+- `idle` and `working` are required and loop. Optionally provide `leader` and `leaderWorking`. Leaders use the corresponding member art by default. A lone `leader` covers both leader states.
+- Optional `starting` plays once for new members before work begins. `done`, `interrupted`, and `failed` play once and hold their last frame, using idle artwork if omitted. Reduced motion shows still poses.
+- Export either built-in theme to edit it. Set `variants` to the number of vertically stacked grids, from 1 to 8 (default 1). Each grid has `rows` rows and shares the animation map. The leader uses the first grid. Work Pets layouts use a single grid.
+- Imported packs with 1 to 3 grids cycle in assignment order. The robot sheet is 384 × 1152 pixels. Packs with 4 to 8 grids use a compact sheet of at most 442,368 source pixels, normalized to 28 × 28 cells. Yellow duck uses 8 grids in a 224 × 1792 sheet. Siblings draw each look once in random order before the next shuffle.
+- With `monochrome: true`, the image alpha acts as a mask so the robot follows the text color. Set it to `false` for colored robots. Each theme defines its own `starting` sequence. Only the duck hatches.
+- To reuse a Work Pets sheet you have rights to, name it `spritesheet.webp` and supply `{"version":2,"name":"My Pet","layout":"work-pets"}`. For PNG, set `spritesheet` to the filename. Both 1536 × 1872 and 1536 × 2288 sheets use 192 × 208 cells. Rows 0, 3, 7, 4, 6 and 5 map to idle, starting, working, done, interrupted and failed. Override individual entries using `animations`. Movement, review and look directions are unused by default.
+- In **Theme packs**, preview with **Import folder** or **Import ZIP**, confirm, then select the theme. Reimport under the same name and select **Replace theme** to update it.
+
+### Develop a built-in avatar component
+
+Use the state control in Storybook under `Business/SubagentAvatar` to preview robots, the default ducks, startup animations, and replacement artwork. Web and desktop share `@wegent/collaboration/conversation`. Load `@wegent/collaboration/styles.css` in the host.
+
+- To add built-in artwork to Wework **Settings → Personal → Appearance → Subagent avatars**, register the component in [subagentAvatars](../../../packages/collaboration/src/conversation/avatars/SubagentAvatar.tsx) and add `workbench.appearance_subagent_avatar_<id>` in both language versions of `common.json`. Saved preferences use the registered ID.
+- Place `<DuckAvatar state="working" assignmentIndex={1} />` in a sized container for standalone use. Pass `isLeader` for the scarf. Members cycle through accessories by zero-based assignment index.
+- To replace all artwork, wrap the common parent of the conversation and side panel with `TeamTheme` below. Define the artwork at module scope so message updates preserve mounted avatars. Use `seed` to distinguish members and `assignmentIndex` to select accessories. Leave sizing, clicks, and status text to the host. Respect reduced motion in custom animations.
+
+```tsx
+import type { ReactNode } from 'react'
+import { Bird, Feather } from 'lucide-react'
+import { SubagentAvatarContext, type SubagentAvatarArtProps } from '@wegent/collaboration/conversation'
+
+function BirdAvatar({ isLeader, state }: SubagentAvatarArtProps) {
+  const Icon = isLeader ? Bird : Feather
+  return <Icon className="size-full" fill={state === 'working' ? 'currentColor' : 'none'} />
+}
+
+function TeamTheme({ children }: { children: ReactNode }) {
+  return <SubagentAvatarContext.Provider value={BirdAvatar}>{children}</SubagentAvatarContext.Provider>
+}
+```
+
 ## AI access
 
 Storybook enables `@storybook/addon-mcp` and component manifests. An HTTP MCP client can connect to `http://127.0.0.1:6006/mcp` after startup to inspect documentation and examples. The repository does not edit personal MCP configuration.
@@ -191,6 +255,7 @@ These links open runnable Story source. Examples use production controls or trac
 
 | [AutomationTaskSelection](../../../wework/src/stories/AutomationTaskSelection.stories.tsx) | Production automation task search, offline items and empty state |
 | [ConversationQueue](../../../wework/src/stories/ConversationQueue.stories.tsx) | Production components and relevant states |
+| [SubagentAvatar](../../../wework/src/stories/SubagentAvatar.stories.tsx) | Robots, ducks, startup animations, replacement artwork, and five states |
 | [PlanningDragAndDrop](../../../wework/src/stories/PlanningDragAndDrop.stories.tsx) | Production components and relevant states |
 | [RuntimeSettingsPage](../../../wework/src/stories/RuntimeSettingsPage.stories.tsx) | Production components and relevant states |
 | [Sortable](../../../wework/src/stories/Sortable.stories.tsx) | Production components and relevant states |

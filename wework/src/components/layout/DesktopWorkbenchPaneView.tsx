@@ -1,4 +1,5 @@
 import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { getProcessingAnchor } from '@/components/chat/blocks/subagentPresentation'
 import { SubagentOverviewProvider } from '@wegent/collaboration/conversation'
 import { createDesktopWorkbenchPaneChrome } from './desktopWorkbenchPaneChrome'
 import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversationView'
@@ -221,10 +222,9 @@ export function DesktopWorkbenchPaneView({
     reviewState,
     browserStates,
     setRightPanelExpanded,
-    setSelectedSubagentActivityId,
     setTemporaryChatAddresses,
     setFileWorkspaceDirty,
-    subagentConversations,
+    subagentOverview,
     selectedSubagentBlock,
     selectedSubagentTranscript,
     rightWorkspacePanelRef,
@@ -320,6 +320,9 @@ export function DesktopWorkbenchPaneView({
   } = model
   const subagentsVisible = rightPanelOpen && effectiveRightPanelView === 'subagents'
   const [subagentFocus, setSubagentFocus] = useState<{ activityId: string }>()
+  if (!subagentsVisible && subagentFocus) setSubagentFocus(undefined)
+  const target = subagentFocus && subagentOverview.focusTarget(subagentFocus.activityId)
+  const focusRequest = target && subagentFocus ? { ...target, request: subagentFocus } : undefined
   const openOverviewAt = useStableEvent((activityId: string) => {
     setSubagentFocus({ activityId })
     openSubagentOverview()
@@ -442,7 +445,11 @@ export function DesktopWorkbenchPaneView({
             )
           ) : (
             <CloudIssueLinkContext.Provider value={model.openCloudIssue}>
-              <SubagentOverviewProvider visible={subagentsVisible} open={openOverviewAt}>
+              <SubagentOverviewProvider
+                visible={subagentsVisible}
+                open={openOverviewAt}
+                resumed={subagentOverview.resumed}
+              >
                 <DesktopWorkbenchConversationView model={model} />
               </SubagentOverviewProvider>
             </CloudIssueLinkContext.Provider>
@@ -579,7 +586,7 @@ export function DesktopWorkbenchPaneView({
                   selectedSubagentBlock ? (
                     <SubagentConversationPanel
                       block={selectedSubagentBlock}
-                      onBack={() => setSelectedSubagentActivityId(null)}
+                      onBack={() => openOverviewAt(getProcessingAnchor(selectedSubagentBlock))}
                       onOpenSubagent={openSubagentConversation}
                       onOpenWorkspaceFile={openWorkspaceFileFromMessage}
                       transcriptMessages={selectedSubagentTranscript?.messages}
@@ -588,8 +595,8 @@ export function DesktopWorkbenchPaneView({
                     />
                   ) : (
                     <SubagentOverviewPanel
-                      blocks={subagentConversations}
-                      focusRequest={subagentFocus}
+                      turns={subagentOverview.turns}
+                      focusRequest={focusRequest}
                       onSelect={openSubagentConversation}
                     />
                   )

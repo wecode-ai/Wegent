@@ -375,14 +375,17 @@ While a local Codex task is running, you can steer it with text, images, and fil
 Interrupting stops the current response but does not roll back completed file edits or commands.
 If a command's exit result arrives after the response stops, its tool entry still updates to show the outcome and any output received.
 
-<a id="question-answers"></a>
+<a id="subagent-activity"></a>
 In a task conversation, lines connect the delegating agent on the left to its subagents on the right. An envelope travels out when work starts and back when it finishes. Each row shows **Working**, **Done**, **Interrupted**, or **Failed**. The lines and labels remain visible when you turn on Reduce Motion. Select a subagent to inspect its tool calls and results on the right.
 
-The right panel lists **Working** subagents first, followed by **Failed**, **Interrupted**, and **Done**. Subagents with the same status keep their original order. Each activity stays at its original position in the conversation.
+On desktop, select a multi-agent summary in the conversation to expand the corresponding turn in the **Subagents** panel and focus the relevant subagent. Only turns with subagents appear. The newest appears first and opens by default. Earlier turns start collapsed. Select a heading such as **Turn 1** to show or hide its graph. The status counts remain visible.
+
+Each turn opens directly to a graph showing all members and nested assignments on one canvas. Lines connect each member to the agent that assigned the work. Dashed lines and moving envelopes indicate work in progress. Drag the background to pan. Use **Zoom out** and **Zoom in** in the lower right. Hover or focus an avatar to see the name, status, and assigning agent. Select it to open the conversation. Select **Back to graph** to return to the turn and restore focus to that member.
 
 While a subagent is running, an empty task composer shows the Stop button. Enter a draft to show the Send button and send a follow-up message.
 When you reopen a stopped reply, Wework checks the child thread’s execution history. An interrupted subagent shows **Interrupted**. Select it to read the output saved before the interruption.
 
+<a id="question-answers"></a>
 ### Answer AI questions
 
 Question cards show the full question above the answer field. Long questions wrap, and oversized cards scroll. Questions without options remain visible while you type. Enter your answer in the field labeled “Type your answer”, then click **Submit**.
