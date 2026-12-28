@@ -764,6 +764,7 @@ struct ActiveLocalExecution {
     codex_turn: Option<CountedCodexTurn>,
     native_turn_settled: bool,
     settled: watch::Sender<()>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 enum ActiveLocalExecutionSettlement {
@@ -824,6 +825,7 @@ struct ActiveCodexTranscriptItems {
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
     guidance_references: HashMap<String, Value>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 #[derive(Clone)]
