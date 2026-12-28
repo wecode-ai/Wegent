@@ -1,5 +1,13 @@
 # Sourced by test-classify-ci-changes.sh; all assertions share its helpers.
 
+assert_desktop_case "mobile row indexing covers reply-first history and child transcript reads" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"native-lifecycle"},{"id":"core-2","name":"Core / shard 2","segments":"remote-task-access"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  --pull-request "wework-mobile/src/domain/transcriptRows.ts"
+
 for mobile_subagent_path in \
   wework-mobile/src/components/ConversationAgentsPill.tsx \
   wework-mobile/src/domain/mobileSubagents.ts \

@@ -37,6 +37,7 @@
     "wework-mobile/src/domain/chatReducer*",
     "wework-mobile/src/domain/runtimeTranscriptHydration*",
     "wework-mobile/src/domain/mobileMessageOrdering*",
+    "wework-mobile/src/domain/transcriptRows.ts",
     "wework-mobile/src/domain/editableGuidance*",
     "wework-mobile/src/services/runtimeApi*",
     "wework-mobile/src/services/mobileRemoteFiles.ts",
