@@ -7,6 +7,7 @@ use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_E
 use std::sync::atomic::Ordering;
 use wegent_protocol::chat_errors::error_info;
 
+mod ci_queue;
 #[path = "providers/codex/session.rs"]
 mod codex_session;
 mod issue_role_launch;
@@ -35,6 +36,8 @@ fn project_admitted_turn(link: &mut RuntimeTaskLink, turn: &SpawnTurnRequest) {
             }
         }
     }
+    // A CI input can park again before its first native turn.
+    super::control::connection_events::ci::remember_wait_owner(link, &turn.request);
     // Admission owns capacity before preparation or the native RPC starts.
     crate::runtime_work::lifecycle::begin_native_request(link);
     store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
@@ -74,7 +77,9 @@ pub(super) enum ForceStartOutcome {
     NotStarted,
 }
 
+#[derive(Default)]
 struct AdmittedQueueDelta {
+    forced: bool,
     admitted_seqs: Vec<i64>,
     starting: Vec<SpawnTurnRequest>,
     before_entries: HashMap<String, (i64, SpawnTurnRequest)>,
@@ -95,6 +100,7 @@ impl AdmittedQueueDelta {
             let remaining = scheduler.queued_turns.snapshot_with_seq();
             let (admitted_seqs, starting) = admitted.into_iter().unzip();
             return Self {
+                forced: false,
                 admitted_seqs,
                 starting,
                 before_entries: HashMap::new(),
@@ -143,6 +149,7 @@ impl AdmittedQueueDelta {
             }
         }
         Self {
+            forced: false,
             admitted_seqs,
             starting,
             before_entries,
@@ -174,6 +181,7 @@ impl AdmittedQueueDelta {
                 })?;
             let remaining = scheduler.queued_turns.snapshot_with_seq();
             return Ok(Some(Self {
+                forced: true,
                 admitted_seqs: vec![seq],
                 starting: vec![turn],
                 before_entries: HashMap::new(),
@@ -217,6 +225,7 @@ impl AdmittedQueueDelta {
             remaining_quota_waits.insert(turn.local_task_id.clone(), next_wait);
         }
         Ok(Some(Self {
+            forced: true,
             admitted_seqs: vec![seq],
             starting: vec![turn],
             before_entries,
@@ -224,6 +233,19 @@ impl AdmittedQueueDelta {
             remaining_quota_waits,
             full_replace: None,
         }))
+    }
+
+    // Rebuild from the original order, including eligible tasks beyond the
+    // initial capacity cutoff. Storage failures can still roll this batch back.
+    fn reselect(
+        &mut self,
+        scheduler: &mut RuntimeTurnScheduler,
+        eligible: impl FnMut(i64, &SpawnTurnRequest) -> bool,
+    ) {
+        let reconciled = self.full_replace.is_none();
+        std::mem::take(self).rollback(scheduler);
+        let seqs = scheduler.peek_available_seqs_where(eligible);
+        *self = Self::capture_seqs(scheduler, seqs, reconciled);
     }
 
     fn rollback(self, scheduler: &mut RuntimeTurnScheduler) {
@@ -282,7 +304,7 @@ fn interrupted_by_runtime_stop(result: &Result<crate::agents::CodexAppServerTurn
         || error == CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED)
 }
 
-fn fail_unlaunched_turn(
+pub(super) fn fail_unlaunched_turn(
     link: &mut RuntimeTaskLink,
     request: &ExecutionRequest,
     error: &AppIpcError,
@@ -472,6 +494,7 @@ pub(super) fn write_runtime_turn_state(
 pub(super) fn remove_worktree_turns_after_restart(
     worktrees: &WorktreeManager,
     turns: &mut VecDeque<SpawnTurnRequest>,
+    commands: &mut command_journal::CommandJournal,
 ) -> usize {
     let initial_count = turns.len();
     turns.retain(|turn| {
@@ -502,7 +525,21 @@ pub(super) fn remove_worktree_turns_after_restart(
                 .runtime_workspace_roots
                 .iter()
                 .any(|path| worktrees.is_managed_path_or_descendant(Path::new(path)));
-        !deferred_worktree && !managed_worktree
+        if !deferred_worktree && !managed_worktree {
+            return true;
+        }
+        if let Some(id) = turn
+            .request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+        {
+            if let Some(command) = commands.get_mut(&command_journal::key(&turn.local_task_id, id))
+            {
+                command.release_unlaunched_ci_events();
+            }
+        }
+        false
     });
     initial_count - turns.len()
 }
@@ -607,6 +644,15 @@ pub(super) enum ControlConnectionReadiness {
     Resolved,
 }
 
+pub(super) fn ci_requires_control_account(request: &ExecutionRequest) -> bool {
+    super::control::connection_events::ci::is_ci_input(request)
+        && request
+            .extra
+            .get("origin")
+            .and_then(|origin| origin["userId"].as_i64())
+            .is_some_and(|user| user > 0)
+}
+
 impl ControlConnectionReadiness {
     pub(super) fn from_connection(
         connection: Option<&ConnectionConfig>,
@@ -614,6 +660,11 @@ impl ControlConnectionReadiness {
     ) -> Self {
         match connection {
             None => Self::Disconnected,
+            Some(connection)
+                if connection.backend_url.is_empty() || connection.auth_token.is_empty() =>
+            {
+                Self::Disconnected
+            }
             Some(connection)
                 if owner_cache.is_some_and(|cache| {
                     super::runtime_owner::usable_owner_credential(connection)
@@ -637,6 +688,9 @@ impl ControlConnectionReadiness {
                 .get(SAVED_TASK_GRANT_ACCOUNT)
                 .is_some_and(|account| account["issueIdentity"].is_string())
                 && needs_restored_issue_credentials(request);
+        }
+        if ci_requires_control_account(request) {
+            return matches!(self, Self::Disconnected);
         }
         let StandInPermissionSource::ControlSavedTask(scope) =
             StandInPermissionSource::queued_account(request)
@@ -1953,12 +2007,13 @@ impl RuntimeWorkRpcHandler {
         }
         let quota = turn.request.extra.contains_key(quota_recovery::MARKER);
         let setup = project_preparation::needs_preparation(turn) || quota;
-        let issue_grant_owner = ((!turn.request.extra.contains_key("resource_event_keys")
-            && self.store.read_loaded_task(&turn.local_task_id, |link| {
-                (super::stand_in_task_permissions::task_permissions(link).is_none()
-                    || needs_restored_issue_credentials(&turn.request))
-                    && self.owned_issue_origin(link).is_some()
-            }) == Some(true))
+        let issue_grant_owner = (super::control::connection_events::ci::is_ci_input(&turn.request)
+            || (!turn.request.extra.contains_key("resource_event_keys")
+                && self.store.read_loaded_task(&turn.local_task_id, |link| {
+                    (super::stand_in_task_permissions::task_permissions(link).is_none()
+                        || needs_restored_issue_credentials(&turn.request))
+                        && self.owned_issue_origin(link).is_some()
+                }) == Some(true))
             || !matches!(
                 self.saved_issue_role_requires_launch_verification(&turn.local_task_id),
                 Ok(false)
@@ -2225,7 +2280,14 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             self.prepare_creation_branch(&mut turn.request).await?;
             self.persist_prepared_project_workspace(&turn)?;
+            use super::control::connection_events::ci;
+            let repositories = ci::workspace_repositories(&turn.request).await?;
             self.store.update_task(&turn.local_task_id, |link| {
+                if let Some(keys) = repositories {
+                    if link.runtime_handle.get(ci::REPOSITORIES).is_none() {
+                        link.runtime_handle[ci::REPOSITORIES] = keys;
+                    }
+                }
                 link.workspace_path = turn.request.cwd().unwrap_or_default().to_owned();
                 link.runtime_workspace_roots = turn.request.runtime_workspace_roots.clone();
                 if let Some(managed) = managed_paths.clone() {
@@ -2822,6 +2884,17 @@ impl RuntimeWorkRpcHandler {
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         connection: Option<super::stand_in_task_permissions::ConnectionGrant>,
     ) -> AuthorizedLaunchAction {
+        if turn
+            .request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["initiatedBy"] == "stand_in")
+        {
+            if let Err(error) = self.reconcile_ci_before_launch(&turn.local_task_id) {
+                self.fail_session_shell_preparation(turn, error);
+                return AuthorizedLaunchAction::Finished(false);
+            }
+        }
         let refresh_credentials = if needs_restored_issue_credentials(&turn.request) {
             let previous = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
             self.bind_saved_task_grant_account(&mut turn, false);
@@ -2887,7 +2960,38 @@ impl RuntimeWorkRpcHandler {
         revalidate_role: bool,
     ) -> bool {
         let mut role_launch = None;
-        let grant = if refresh_credentials {
+        let grant = if !revalidate_role
+            && super::control::connection_events::ci::is_ci_input(&turn.request)
+        {
+            let checked = tokio::select! {
+                biased;
+                _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                result = tokio::time::timeout(ISSUE_ACCOUNT_GRANT_TIMEOUT,
+                    async {
+                        self.authorize_queued_ci(&turn.local_task_id, &turn.request, true)
+                            .await?;
+                        match self.bound_issue_account_role(&turn.local_task_id) {
+                            Some(role) => self.read_issue_account_grant(role).await.map(Some),
+                            None => Ok(None),
+                        }
+                    }) => {
+                    Some(result.unwrap_or_else(|_| Err(AppIpcError::new("cloud_unavailable", "Timed out verifying CI wait authority"))))
+                }
+            };
+            if matches!(&checked, Some(Err(error)) if error.code == "cloud_unavailable")
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .waiting_for_control_account(&turn)
+            {
+                drop(restore_permit);
+                self.park_waiting_prepared_turn(turn).await;
+                self.quota_wake.notify_one();
+                return false;
+            }
+            checked
+        } else if refresh_credentials {
             let used_restore_permit = restore_permit.take().is_some();
             let mut uncredentialed = turn.request.clone();
             uncredentialed.clear_backend_credentials();
@@ -2995,16 +3099,51 @@ impl RuntimeWorkRpcHandler {
         } else {
             Some(Ok(None))
         };
-        // Credential restoration must not bypass the specialist's Issue check.
+        // Credential restoration must not bypass the specialist's Issue check
+        // or the queued CI binding checks.
         let grant = if revalidate_role && matches!(grant, Some(Ok(_))) {
-            self.wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
-                .await
-                .map(|result| {
-                    result.map(|launch| {
-                        role_launch = Some(launch);
-                        None
-                    })
-                })
+            let ci_ok = if super::control::connection_events::ci::is_ci_input(&turn.request) {
+                tokio::select! {
+                    biased;
+                    _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                    result = tokio::time::timeout(
+                        ISSUE_ACCOUNT_GRANT_TIMEOUT,
+                        self.authorize_queued_ci(&turn.local_task_id, &turn.request, false),
+                    ) => {
+                        Some(result.unwrap_or_else(|_| Err(AppIpcError::new(
+                            "cloud_unavailable",
+                            "Timed out verifying CI wait authority",
+                        ))))
+                    }
+                }
+            } else {
+                Some(Ok(()))
+            };
+            if matches!(&ci_ok, Some(Err(error)) if error.code == "cloud_unavailable")
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .waiting_for_control_account(&turn)
+            {
+                drop(restore_permit);
+                self.park_waiting_prepared_turn(turn).await;
+                self.quota_wake.notify_one();
+                return false;
+            }
+            match ci_ok {
+                None => None,
+                Some(Err(error)) => Some(Err(error)),
+                Some(Ok(())) => self
+                    .wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
+                    .await
+                    .map(|result| {
+                        result.map(|launch| {
+                            role_launch = Some(launch);
+                            None
+                        })
+                    }),
+            }
         } else {
             grant
         };
@@ -3753,8 +3892,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn is_busy_for_message_sequence(&self, task: &str) -> bool {
+        // Multiple pending wakeups can observe the same queued task. Consult
+        // native storage only when memory cannot already establish liveness.
         self.is_active_local_task(task)
-            || self.native_task_holds_capacity(task)
             || self
                 .turn_scheduler
                 .lock()
@@ -3765,6 +3905,7 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("preparation map poisoned")
                 .contains_key(task)
+            || self.native_task_holds_capacity(task)
     }
 
     pub(super) fn is_busy_local_task(&self, local_task_id: &str) -> bool {
@@ -4167,10 +4308,91 @@ impl RuntimeWorkRpcHandler {
         Ok(Some(RemovedTurn { delivery }))
     }
 
+    // Recovery may admit work before event maintenance. Validate before
+    // replacing the task's completion generation. Don't reserve a corrupt
+    // command's slot or allow an explicit force-start to run another task.
+    fn screen_ci_admissions(
+        &self,
+        delta: &mut AdmittedQueueDelta,
+        parking: bool,
+    ) -> Result<(), AppIpcError> {
+        use super::control::connection_events::ci;
+        if !delta
+            .starting
+            .iter()
+            .any(|turn| ci::is_ci_input(&turn.request))
+        {
+            return Ok(());
+        }
+        self.check_ci_queue(|check| {
+            let mut rejected = None;
+            let mut checked = HashMap::new();
+            let mut eligible = |seq, turn: &SpawnTurnRequest| {
+                *checked.entry(seq).or_insert_with(|| match check(turn) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        if error.code != "subscription_cancelled" {
+                            log_executor_event(
+                                "queued CI command blocked by unreadable event state",
+                                &[
+                                    ("local_task_id", turn.local_task_id.clone()),
+                                    ("code", error.code.clone()),
+                                ],
+                            );
+                        }
+                        rejected.get_or_insert(error);
+                        false
+                    }
+                })
+            };
+            if delta
+                .admitted_seqs
+                .iter()
+                .copied()
+                .zip(&delta.starting)
+                .all(|(seq, turn)| eligible(seq, turn))
+            {
+                return Ok(());
+            }
+            if !delta.forced {
+                let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+                delta.reselect(&mut scheduler, eligible);
+                if parking || !delta.starting.is_empty() {
+                    return Ok(());
+                }
+            }
+            Err(rejected.expect("a queue candidate failed validation"))
+        })
+    }
+
+    // Parking inserts the waiting turn in the same commit as the new admissions.
+    // Keep that insertion even when every selected CI delivery was cancelled.
+    pub(super) async fn persist_parked_queue(
+        &self,
+        previous: &RuntimeTurnScheduler,
+        admitted: Vec<(i64, SpawnTurnRequest)>,
+    ) -> Result<Vec<SpawnTurnRequest>, AppIpcError> {
+        let (admitted_seqs, starting) = admitted.into_iter().unzip();
+        let mut delta = AdmittedQueueDelta {
+            admitted_seqs,
+            starting,
+            ..Default::default()
+        };
+        self.screen_ci_admissions(&mut delta, true)?;
+        let queued = {
+            let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            scheduler.queued_turns.snapshot_with_seq()
+        };
+        self.persist_turn_queue(queued, Some(previous), &delta.starting)
+            .await?;
+        Ok(delta.starting)
+    }
+
     async fn persist_admitted_queue_delta(
         &self,
         delta: &mut AdmittedQueueDelta,
     ) -> Result<(), AppIpcError> {
+        self.screen_ci_admissions(delta, false)?;
         if let Some((previous, remaining_slot)) = delta.full_replace.as_mut() {
             let remaining = remaining_slot.take().unwrap_or_default();
             return self
@@ -5596,6 +5818,35 @@ mod tests {
     }
 
     #[test]
+    fn mixed_admission_keeps_unrelated_work_and_can_still_roll_back() {
+        for reconciled in [false, true] {
+            let tasks = ["first", "cancelled", "last"];
+            let mut scheduler = RuntimeTurnScheduler::new(
+                RuntimeSettings::uniform(3),
+                VecDeque::from(tasks.map(scheduled_turn)),
+            );
+            let seqs = scheduler.peek_available_seqs();
+            assert_eq!(seqs.len(), 3);
+            let mut delta =
+                AdmittedQueueDelta::capture_seqs(&mut scheduler, seqs.clone(), reconciled);
+            delta.reselect(&mut scheduler, |seq, _| seq != seqs[1]);
+            assert_eq!(
+                delta
+                    .starting
+                    .iter()
+                    .map(|turn| turn.local_task_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "last"]
+            );
+            assert_eq!(scheduler.queued_position("cancelled"), Some(0));
+            assert_eq!(scheduler.active_task_ids.len(), 2);
+            delta.rollback(&mut scheduler);
+            assert!(scheduler.active_task_ids.is_empty());
+            assert_eq!(scheduler.peek_available_seqs(), seqs);
+        }
+    }
+
+    #[test]
     fn scheduler_queues_over_limit_and_starts_in_fifo_order() {
         let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
 
@@ -6273,7 +6524,8 @@ mod tests {
         );
 
         let mut restored = VecDeque::from([normal, deferred, existing]);
-        let removed = remove_worktree_turns_after_restart(&worktrees, &mut restored);
+        let removed =
+            remove_worktree_turns_after_restart(&worktrees, &mut restored, &mut Default::default());
 
         assert_eq!(
             restored

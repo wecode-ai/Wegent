@@ -19,23 +19,45 @@ pub(super) fn ensure_assignment_receipt_indexes(
     ))
 }
 
+// The backend orders observations by observedAt. It is a version, not a
+// separate delivery: repeating the same state must not bypass its backoff.
+fn outbox_id(receipt: &Value) -> String {
+    let mut dispatch = receipt["dispatch"].clone();
+    if let Some(fields) = dispatch.as_object_mut() {
+        fields.remove("observedAt");
+    }
+    let identity = json!([
+        receipt["backendUrl"],
+        receipt["userId"],
+        receipt["issueId"],
+        receipt["assignmentId"],
+        receipt["taskId"],
+        receipt["deviceId"],
+        dispatch
+    ]);
+    format!(
+        "assignment-receipt:v2:{:x}",
+        Sha256::digest(identity.to_string().as_bytes())
+    )
+}
+
+// Observations are emitted in UTC with variable fractional precision.
+// Keep the retry schedule even when the latest observation replaces the old one.
+const QUEUE_RECEIPT: &str = "
+    INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at)
+    VALUES (?1,'assignment_receipt',?2,?3,?3)
+    ON CONFLICT(id) DO UPDATE SET
+        metadata=json_set(metadata,'$.dispatch',json_extract(excluded.metadata,'$.dispatch')),
+        created_at=max(created_at,excluded.created_at),updated_at=excluded.updated_at
+    WHERE resource_type='assignment_receipt'
+      AND rtrim(json_extract(excluded.metadata,'$.dispatch.observedAt'),'Z')
+          > rtrim(json_extract(metadata,'$.dispatch.observedAt'),'Z')";
+
 impl LocalTaskStore {
     pub fn queue_assignment_receipt(&self, receipt: &Value) -> Result<(), TaskRuntimeError> {
-        let identity = json!([
-            receipt["backendUrl"],
-            receipt["userId"],
-            receipt["issueId"],
-            receipt["assignmentId"],
-            receipt["taskId"],
-            receipt["dispatch"]
-        ]);
-        let id = format!(
-            "assignment-receipt:{:x}",
-            Sha256::digest(identity.to_string().as_bytes())
-        );
         self.connection()?.execute(
-            "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'assignment_receipt',?2,?3,?3) ON CONFLICT(id) DO NOTHING",
-            params![id, receipt.to_string(), now()],
+            QUEUE_RECEIPT,
+            params![outbox_id(receipt), receipt.to_string(), now()],
         )?;
         Ok(())
     }
@@ -87,10 +109,16 @@ impl LocalTaskStore {
         .collect()
     }
 
-    pub fn complete_assignment_receipt(&self, id: &str) -> Result<(), TaskRuntimeError> {
+    pub fn complete_assignment_receipt(
+        &self,
+        id: &str,
+        receipt: &Value,
+    ) -> Result<(), TaskRuntimeError> {
         self.connection()?.execute(
-            "DELETE FROM loop_items WHERE id=?1 AND resource_type='assignment_receipt'",
-            [id],
+            // A newer observation may have arrived while this POST was in flight.
+            "DELETE FROM loop_items WHERE id=?1 AND resource_type='assignment_receipt'
+             AND json_extract(metadata,'$.dispatch.observedAt') IS ?2",
+            params![id, receipt["dispatch"]["observedAt"].as_str()],
         )?;
         Ok(())
     }
@@ -98,9 +126,30 @@ impl LocalTaskStore {
     pub fn defer_assignment_receipt(
         &self,
         id: &str,
+        receipt: &Value,
         attempts: u32,
         retry_at: &str,
     ) -> Result<(), TaskRuntimeError> {
+        if !id.starts_with("assignment-receipt:v2:") {
+            // Fold failures from existing outboxes lazily, without a startup scan.
+            let mut connection = self.connection()?;
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let created: Option<String> = tx.query_row(
+                "DELETE FROM loop_items WHERE id=?1 AND resource_type='assignment_receipt' RETURNING created_at",
+                [id], |row| row.get(0),
+            ).optional()?;
+            if let Some(created) = created {
+                let mut deferred = receipt.clone();
+                deferred["retryCount"] = json!(attempts);
+                deferred["nextAttemptAt"] = json!(retry_at);
+                tx.execute(
+                    QUEUE_RECEIPT,
+                    params![outbox_id(receipt), deferred.to_string(), created],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(());
+        }
         self.connection()?.execute(
             "UPDATE loop_items SET metadata=json_set(metadata,'$.retryCount',?2,'$.nextAttemptAt',?3) WHERE id=?1 AND resource_type='assignment_receipt'",
             params![id,attempts,retry_at],
@@ -616,10 +665,11 @@ mod tests {
         assert!(due
             .iter()
             .all(|(_, row)| row["backendUrl"] == "backend" && row["userId"] == 7));
-        for (id, _) in &due {
+        for (id, receipt) in &due {
             store
                 .defer_assignment_receipt(
                     id,
+                    receipt,
                     1,
                     &(Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
                 )
@@ -636,6 +686,46 @@ mod tests {
     }
 
     #[test]
+    fn repeated_dispatch_preserves_backoff_and_in_flight_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let mut receipt = json!({"backendUrl":"backend","userId":7,"assignmentId":"one",
+            "issueId":"issue","taskId":"task","deviceId":"device",
+            "dispatch":{"state":"running","observedAt":"2026-12-27T00:00:01Z"}});
+        let retry_at = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        for id in ["assignment-receipt:first", "assignment-receipt:second"] {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at)
+                 VALUES (?1,'assignment_receipt',?2,?3,?3)",
+                    params![id, receipt.to_string(), now()],
+                )
+                .unwrap();
+            store
+                .defer_assignment_receipt(id, &receipt, 10, &retry_at)
+                .unwrap();
+            receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:01.010Z");
+        }
+        drop(store);
+        let store = LocalTaskStore::open(path).unwrap();
+        let pending = store.pending_assignment_receipts().unwrap();
+        assert_eq!(pending.len(), 1);
+        let (id, sent) = &pending[0];
+        assert_eq!(sent["dispatch"], receipt["dispatch"]);
+        receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:01.011Z");
+        store.queue_assignment_receipt(&receipt).unwrap();
+        store.complete_assignment_receipt(id, sent).unwrap();
+        let pending = store.pending_assignment_receipts().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1["dispatch"], receipt["dispatch"]);
+        assert_eq!(pending[0].1["retryCount"], 10);
+        assert_eq!(pending[0].1["nextAttemptAt"], retry_at);
+    }
+
+    #[test]
     fn assignment_receipt_outbox_survives_restart_and_deduplicates() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tasks.sqlite");
@@ -648,7 +738,9 @@ mod tests {
         let pending = store.pending_assignment_receipts().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].1, receipt);
-        store.complete_assignment_receipt(&pending[0].0).unwrap();
+        store
+            .complete_assignment_receipt(&pending[0].0, &receipt)
+            .unwrap();
         assert!(store.pending_assignment_receipts().unwrap().is_empty());
     }
 }
