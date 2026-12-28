@@ -337,7 +337,7 @@ async fn save(
     checked: Option<&OwnedApp>,
     key: &str,
     mut meta: Value,
-) -> Result<Value, FastApiError> {
+) -> Result<(i64, Value), FastApiError> {
     let app_id = prepare_app(tx, uid, request, checked, &mut meta).await?;
     let now = chrono::Local::now().naive_local();
     let sql = "INSERT INTO smart_app_submissions (smart_app_id, owner_user_id, version, status, \
@@ -364,7 +364,39 @@ async fn save(
     // Sign locally before committing. No ticket failure can leave an unusable upload.
     let id = inserted.last_insert_id as i64;
     let (url, expires) = marketplace_upload::issue_upload(Marketplace::SmartApp, id, uid).await?;
-    Ok(json!({"submissionId":id,"smartAppId":app_id,"uploadUrl":url,"expiresAt":expires}))
+    let receipt =
+        json!({"submissionId":id,"smartAppId":app_id,"uploadUrl":url,"expiresAt":expires});
+    Ok((id, receipt))
+}
+
+// A failed COMMIT acknowledgement does not prove a rollback. Wait for the writer's
+// decision on the inserted PK before discarding assets referenced by that upload.
+pub(super) async fn staging_unreferenced(
+    state: &SmartAppsState,
+    committing: Option<i64>,
+    key: &str,
+) -> bool {
+    let Some(id) = committing else {
+        // The transaction never reached COMMIT.
+        return true;
+    };
+    let result = transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let saved: Option<i64> = tx
+                .fetch_optional(
+                    "SELECT id FROM smart_app_submissions \
+                     WHERE id = ? AND staging_storage_key = ? FOR SHARE",
+                    (id, key),
+                )
+                .await
+                .map_err(db)?;
+            Ok(Completion::Commit(saved))
+        },
+        FastApiError::internal,
+    )
+    .await;
+    matches!(result, Ok(None))
 }
 
 fn parse_request(body: Value) -> Result<Init, FastApiError> {
@@ -439,6 +471,7 @@ pub(super) async fn initialize(
     let prefix = format!("smart-apps/staging/{uid}/{nonce}");
     let key = format!("{prefix}/{}", request.filename);
     let mut staged = vec![];
+    let mut committing = None;
     let result = async {
         assets::prepare(
             &prefix,
@@ -451,9 +484,9 @@ pub(super) async fn initialize(
         transaction_outcome::run(
             &state.mysql,
             async |tx| {
-                save(tx, uid, &request, checked.as_ref(), &key, meta)
-                    .await
-                    .map(Completion::Commit)
+                let (id, receipt) = save(tx, uid, &request, checked.as_ref(), &key, meta).await?;
+                committing = Some(id);
+                Ok(Completion::Commit(receipt))
             },
             FastApiError::internal,
         )
@@ -462,6 +495,7 @@ pub(super) async fn initialize(
     .await;
     if result.is_err()
         && !staged.is_empty()
+        && staging_unreferenced(state, committing, &key).await
         && let Ok(storage) = wegent_storage::plugin_package::Storage::new()
     {
         let _ = storage.delete_batch(staged).await;

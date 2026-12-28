@@ -202,6 +202,11 @@ async fn verify_promotion(state: &SmartAppsState, id: i64, uid: i64) {
         .await
         .map_err(|e| e.status())
         .unwrap();
+    // A lost commit acknowledgement must not discard the writer's staged assets,
+    // even though the frozen reader cannot see this upload.
+    let key = &row.staging_storage_key;
+    assert!(!init::staging_unreferenced(state, Some(id), key).await);
+    assert!(init::staging_unreferenced(state, Some(id + 1), key).await);
     let (published, release) = promote_submission(state, &row).await.unwrap();
     assert_eq!(published.display_name, "Updated demo");
     assert_eq!(published.latest_release_id, release.id);
