@@ -18,7 +18,8 @@ impl RuntimeWorkRpcHandler {
             return Ok(true);
         }
         // An event needs its own turn when the active turn can have owner permissions.
-        if task_permissions(link).is_some()
+        if context.ci_only()
+            || task_permissions(link).is_some()
             || crate::runtime_work::conversation_sessions::is_stand_in_issue_origin(
                 &link.runtime_handle["origin"],
             )

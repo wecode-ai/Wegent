@@ -240,7 +240,11 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     super::super::turns::write_runtime_turn_queue(&path, &queue).unwrap();
     let mut restored = super::super::turns::read_runtime_turn_queue(&path).unwrap();
     assert_eq!(
-        super::super::turns::remove_worktree_turns_after_restart(&worktrees, &mut restored),
+        super::super::turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut restored,
+            &mut Default::default()
+        ),
         0
     );
     assert_eq!(

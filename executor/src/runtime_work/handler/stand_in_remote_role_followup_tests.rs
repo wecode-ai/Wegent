@@ -75,13 +75,25 @@ async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result(
     let delegate = |command, args| {
         handler.role_delegation_operation(&identity, "delegate_role_task", args, Some(command))
     };
-    let first = json!({"roleId":"writer","requestId":"first","title":"Draft","message":"Write"});
+    let first = json!({"roleId":"writer","requestId":"first","title":"Draft","message":"Write",
+        "ciChangeRequest":"https://github.com/Org/Repo/pull/17?tab=checks"});
     let accepted = delegate("owner-request", &first).await.unwrap();
     let id = accepted["taskId"].as_str().unwrap();
     assert_eq!(accepted["deviceId"], "remote");
+    let mut changed = first.clone();
+    changed["ciChangeRequest"] = json!("https://github.com/Org/Repo/pull/18");
+    assert_eq!(
+        delegate("owner-request", &changed).await.unwrap_err().code,
+        "permission_denied"
+    );
     store
         .record_stand_in_role_task_address(id, 7, 0, "remote")
         .unwrap();
+    let mut replay = first.clone();
+    replay["ciChangeRequest"] = json!("https://github.com/org/repo/pull/17");
+    let same = delegate("owner-request", &replay).await.unwrap();
+    assert_eq!(same["taskId"], id);
+    assert_eq!(same["alreadyAccepted"], true);
     let receipt = result_command(id, &json!("first-result"));
     let result = json!({"taskId":id,"attempt":0,"status":"done","resultId":receipt});
     assert!(store
@@ -101,6 +113,10 @@ async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result(
     );
 
     let row = store.stand_in_role_request(id, 7).unwrap().unwrap();
+    assert_eq!(
+        row["intent"]["roleDelegation"]["ciChangeRequest"],
+        "https://github.com/org/repo/pull/17"
+    );
     let delivery = remote_result_message(&parent, 7, &row["intent"], &result, &receipt);
     let (cancel, _cancelled) = oneshot::channel();
     let (_stopped, stopped) = oneshot::channel();
@@ -201,6 +217,19 @@ async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result(
     assert_eq!(current["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(current["tasks"][0]["taskId"], other_id);
     assert!(current.get("previousAssignments").is_none());
+    let mut from_result = first.clone();
+    from_result["requestId"] = json!("automatic-ci");
+    assert_eq!(
+        delegate(&activity_command, &from_result)
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert_eq!(
+        current_group(Some(&activity_command)).await.unwrap(),
+        current
+    );
     let error = delegate(&activity_command, &followup).await.unwrap_err();
     assert_eq!(error.code, "permission_denied");
     assert_eq!(store.stand_in_role_request(id, 7).unwrap().unwrap(), row);
@@ -252,6 +281,15 @@ async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result(
     assert_eq!(error.code, "permission_denied");
     assert_eq!(
         delegate("owner-request", &followup).await.unwrap_err().code,
+        "permission_denied"
+    );
+    let mut retargeted = followup.clone();
+    retargeted["ciChangeRequest"] = json!("https://github.com/org/repo/pull/18");
+    assert_eq!(
+        delegate("later-owner-message", &retargeted)
+            .await
+            .unwrap_err()
+            .code,
         "permission_denied"
     );
     let continued = delegate("later-owner-message", &followup).await.unwrap();

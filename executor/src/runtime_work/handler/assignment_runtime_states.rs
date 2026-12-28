@@ -81,11 +81,22 @@ fn observation(task: &RuntimeTaskLink) -> (&'static str, &'static str, Option<St
     (state, reason, result, signature)
 }
 
+// A native turn can be done while the assignment is waiting for CI.
+// Resolve its generation before the receipt projection drops the request.
+pub(in crate::runtime_work) fn receipt_runtime(task: &RuntimeTaskLink) -> (&str, bool) {
+    let status = super::stand_in_role_delegation::role_assignment_status(task);
+    (
+        status,
+        task.running || (task.status == "done" && status == "running"),
+    )
+}
+
 pub(in crate::runtime_work) fn receipt_input(task: &RuntimeTaskLink) -> Value {
     let handle = &task.runtime_handle;
+    let (status, running) = receipt_runtime(task);
     let mut input = json!([
-        task.status,
-        task.running,
+        status,
+        running,
         task.interaction_status.is_some(),
         handle["origin"]["assignmentId"],
         handle["origin"]["humanAssignmentId"],

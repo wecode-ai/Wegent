@@ -26,6 +26,7 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod ci_waits;
 mod indexed_tasks;
 pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
@@ -121,6 +122,10 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "turnIdsBySubtask",
     "userMessagePresentations",
     "changeRequests",
+    "delegatedCiRepositories",
+    "delegatedCiWait",
+    "delegatedCiWaitSeq",
+    "delegatedCiClosedCommand",
     SESSIONS_KEY,
     HISTORY_PRUNED_THROUGH,
     SEGMENT_NATIVE_HOME,
@@ -566,21 +571,16 @@ impl RuntimeWorkIndex {
             self.apply_collection_metadata(collection);
         }
         for (id, change) in changes.tasks {
-            // An append preserves every previously indexed transcript position.
-            let previous = if matches!(
-                &change,
-                sqlite::TaskRowChange::Delta {
-                    clear_messages: false,
-                    ..
-                }
-            ) {
-                self.detach_task(&id)
-            } else {
-                self.remove_task(&id)
-            };
             match change {
+                sqlite::TaskRowChange::CiRemovals(removals) => {
+                    removals.apply(
+                        self.tasks
+                            .ci_removal_mut(&id)
+                            .expect("validated CI wait task"),
+                    );
+                }
                 sqlite::TaskRowChange::Full(persisted) => {
-                    let task = if let Some(mut task) = previous {
+                    let task = if let Some(mut task) = self.remove_task(&id) {
                         task.snapshot_revision = persisted.snapshot_revision.clone();
                         persisted.apply_to(&mut task);
                         task
@@ -596,6 +596,12 @@ impl RuntimeWorkIndex {
                     appended,
                     presentations,
                 } => {
+                    // An append preserves every previously indexed transcript position.
+                    let previous = if clear_messages {
+                        self.remove_task(&id)
+                    } else {
+                        self.detach_task(&id)
+                    };
                     let mut task = previous.expect("SQLite turn delta requires a loaded task");
                     apply_sqlite_turn_delta(
                         &mut task,
@@ -607,7 +613,9 @@ impl RuntimeWorkIndex {
                     );
                     self.replace_task(task);
                 }
-                sqlite::TaskRowChange::Deleted => {}
+                sqlite::TaskRowChange::Deleted => {
+                    self.remove_task(&id);
+                }
             }
         }
         for (id, thread) in changes.native_visibility {
@@ -1198,6 +1206,16 @@ fn persisted_runtime_handle(runtime_handle: &Value, runtime: &str) -> Value {
         .map(|(key, value)| {
             let value = if key == issue_wakeups::KEY {
                 issue_wakeups::external_value(value)
+            } else if let (super::CONNECTION_EVENT_SUBSCRIPTIONS, Value::Array(items)) =
+                (key.as_str(), value)
+            {
+                Value::Array(
+                    items
+                        .iter()
+                        .filter(|item| !item.is_null())
+                        .cloned()
+                        .collect(),
+                )
             } else {
                 value.clone()
             };
@@ -2795,6 +2813,24 @@ impl RuntimeWorkStore {
         self.update_task_with_persistence(local_task_id, updater, true, |_| ())
     }
 
+    /// Transfer ordering from queue admission to the task index before
+    /// copying task metadata or writing the new lifecycle to disk.
+    pub(super) fn update_task_after_queue_change(
+        &self,
+        task: &str,
+        release_queue: impl FnOnce(),
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        self.update_task_indexed(
+            task,
+            |task, _| update(task),
+            true,
+            false,
+            release_queue,
+            |_| (),
+        )
+    }
+
     /// Bind a native turn to one saved prompt alongside the task metadata.
     /// The updater may be staged again after a peer write. The event snapshot
     /// only needs the opening prompt, never the rest of the transcript.
@@ -2848,7 +2884,14 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
-        self.update_task_indexed(local_task_id, |task, _| updater(task), true, true, |_| ())
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            true,
+            || (),
+            |_| (),
+        )
     }
 
     /// Platform Codex history belongs to the provider. Keep its local echo
@@ -2859,7 +2902,7 @@ impl RuntimeWorkStore {
             return None;
         }
         let mut index = self.index.lock().expect("runtime work index poisoned");
-        let task = index.tasks.get_mut(task_id)?;
+        let task = index.tasks.transcript_mut(task_id)?;
         if task.runtime != "codex" {
             return None;
         }
@@ -3136,11 +3179,22 @@ impl RuntimeWorkStore {
         update: impl FnMut(&mut RuntimeTaskLink) -> (bool, Option<String>),
         committed: impl FnOnce(),
     ) -> Option<()> {
-        self.write_task_rows_incrementally(
+        self.try_settle_task_when(task_id, |_| true, update, committed)
+            .unwrap_or_else(log_incremental_task_write_error)
+    }
+
+    pub(super) fn try_settle_task_when(
+        &self,
+        task_id: &str,
+        guard: impl Fn(&RuntimeTaskLink) -> bool,
+        update: impl FnMut(&mut RuntimeTaskLink) -> (bool, Option<String>),
+        committed: impl FnOnce(),
+    ) -> io::Result<Option<()>> {
+        self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
                 turn_id: "",
-                guard: &|_| true,
+                guard: &guard,
                 message: None,
                 revision: None,
                 presentation: None,
@@ -3265,7 +3319,7 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
-        let Some(task) = index.tasks.get_mut(task_id) else {
+        let Some(task) = index.tasks.transcript_mut(task_id) else {
             return Ok(None);
         };
         if !guard(task) {
@@ -3307,6 +3361,7 @@ impl RuntimeWorkStore {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         let mut next = task.clone();
+        next.task_list_connection_events = Default::default();
         let before = MetadataSnapshot::capture(task);
         let lifecycle_before = task_lifecycle(task);
         let selected_prompt =
@@ -3439,7 +3494,22 @@ impl RuntimeWorkStore {
                 let observation = lifecycle_changed
                     .then(|| super::stand_in_telemetry::snapshot(&next))
                     .flatten();
+                // A message-only write keeps the subscription keys in place.
+                // Never carry the cached public response across a task replacement.
+                let slots = if metadata_changed {
+                    None
+                } else {
+                    task.task_list_connection_events
+                        .slots
+                        .get()
+                        .cloned()
+                        .flatten()
+                };
                 index.replace_task(next);
+                if let Some(slots) = slots {
+                    let task = index.tasks.transcript_mut(task_id).expect("replaced task");
+                    task.task_list_connection_events.slots = Some(slots).into();
+                }
                 self.enqueue_stand_in(observation);
                 if let Some(committed) = committed.take() {
                     committed();
@@ -3706,6 +3776,7 @@ impl RuntimeWorkStore {
             },
             true,
             false,
+            || (),
             snapshot,
         )
     }
@@ -3745,6 +3816,7 @@ impl RuntimeWorkStore {
             |task, _| updater(task),
             persist,
             false,
+            || (),
             snapshot,
         )
     }
@@ -3755,10 +3827,12 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink, &mut BackgroundCommands),
         persist: bool,
         may_bind_thread: bool,
+        on_locked: impl FnOnce(),
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
+        on_locked();
         let index_presentations = index.legacy_presentation_ids.is_some();
         let RuntimeWorkIndex {
             tasks,

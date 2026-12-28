@@ -171,6 +171,16 @@ fn health_refresh_and_terminal_notifications_cannot_admit_a_new_batch() {
     assert_eq!(deferred["status"], "preparing");
     assert!(deferred["events"].is_null());
     snapshot["subscription"]["status"] = json!("cancelled");
+    let mut rejected = record.clone();
+    rejected["ci_binding"] = json!("attempt");
+    rejected["status"] = json!("needs_attention");
+    rejected["delivery_rejected"] = json!(true);
+    mark_cloud_cancellation(&mut rejected);
+    assert_eq!(rejected["cloud_cancel_pending"], true);
+    assert_eq!(
+        merge_snapshot(&rejected, &snapshot, &signal, 10).unwrap(),
+        rejected
+    );
     assert_eq!(
         merge_snapshot(&record, &snapshot, &signal, 10).unwrap()["status"],
         "cancelled"
