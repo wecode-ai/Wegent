@@ -966,6 +966,7 @@ async function verifyBrowserScrollOrigins(bridgeCall, control, timeoutMs) {
     'Unexpected browser warning: ' + JSON.stringify(upward.error)
   )
   assert.equal(upward.ok, true)
+  assert.ok(upward.warnings.some(warning => warning.code === 'nested_scroll_container_selected'))
   const boundary = await scrollUp()
   assert.equal(boundary.ok, true)
   assert.ok(boundary.warnings.some(warning => warning.code === 'scroll_delta_clamped'))
@@ -978,6 +979,7 @@ async function verifyBrowserScrollOrigins(bridgeCall, control, timeoutMs) {
     timeoutMs: 5_000,
   })
   assert.equal(page.ok, true, JSON.stringify(page.error))
+  assert.ok(page.warnings.some(warning => warning.code === 'body_scroll_fallback'))
   assert.equal(await readOffset('window.scrollY'), 0)
   await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
   await control.command('waitFor', BROWSER_AGENT_STATUS_SELECTOR, {
