@@ -287,6 +287,7 @@ fn failed_publication_cleanup_keeps_referenced_objects() {
     ));
 }
 
+#[cfg(test)]
 async fn serve_object_deletes() -> (
     String,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
