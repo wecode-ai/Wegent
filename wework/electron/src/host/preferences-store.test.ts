@@ -38,6 +38,25 @@ describe('PreferencesStore', () => {
     ).rejects.toThrow('stale')
     expect(await store.read()).toMatchObject({ ...edit, theme: 'dark' })
   })
+  test('returns only the pinned tabs of a closed window to the main window', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const task = { id: 'fixed-task', kind: 'task', contentRoute: '/', windowLabel: 'workspace-a' }
+    const board = { id: 'fixed-board', kind: 'board', windowLabel: 'workspace-b' }
+    const agent = { id: 'fixed-agent', kind: 'agent' }
+    await store.update({ theme: 'dark', fixedWorkspaceTabs: [task, board, agent] })
+
+    await expect(store.returnWindowTabs('workspace-closed')).resolves.toBeNull()
+    await expect(store.returnWindowTabs('workspace-a')).resolves.toMatchObject({ theme: 'dark' })
+
+    expect((await store.read()).fixedWorkspaceTabs).toEqual([
+      { id: 'fixed-task', kind: 'task', contentRoute: '/' },
+      board,
+      agent,
+    ])
+    await expect(store.returnWindowTabs('workspace-a')).resolves.toBeNull()
+  })
   test('commits after brief Windows contention and preserves the last snapshot on persistent denial', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-preferences-'))
     roots.push(root)

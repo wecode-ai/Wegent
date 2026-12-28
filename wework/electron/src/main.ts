@@ -1429,7 +1429,14 @@ async function openWorkspaceWindow(input: {
   secureDshContents(workspaceWindow.webContents, dshUrl)
   registerDshWindowLabel(workspaceWindow.webContents, input.label)
   observeWorkbenchWindowActivity(workspaceWindow)
+  // Only a user close emits `close`; shutdown and view disposal destroy the
+  // window, so its pinned tabs still reopen in it at the next launch.
+  let closedByUser = false
+  workspaceWindow.on('close', () => {
+    closedByUser = !isShuttingDown()
+  })
   workspaceWindow.on('closed', () => {
+    if (closedByUser) void returnWindowTabsToMain(input.label)
     if (workspaceWindows.get(input.label) === workspaceWindow) {
       workspaceWindows.delete(input.label)
     }
@@ -1445,6 +1452,15 @@ async function openWorkspaceWindow(input: {
     workspaceWindows.delete(input.label)
     workspaceWindow.destroy()
     throw error
+  }
+}
+
+async function returnWindowTabsToMain(windowLabel: string): Promise<void> {
+  try {
+    const updated = await requiredPreferences().returnWindowTabs(windowLabel)
+    if (updated) desktopHostEvents.publish('preferences.changed', updated)
+  } catch (error) {
+    console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
   }
 }
 

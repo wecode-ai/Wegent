@@ -3,6 +3,7 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from '../runtime/local-json.js'
+import { fixedTabsReturnedFromWindow } from './fixed-workspace-window-restore.js'
 
 // Windows can deny replacement while another process holds a file handle.
 // Keep the original visible and only repeat the atomic rename, never the write.
@@ -79,6 +80,16 @@ export class PreferencesStore {
         fixedWorkspaceTabs: edit.fixedWorkspaceTabs,
         startupWorkspaceTabId: edit.startupWorkspaceTabId,
       }
+    })
+  }
+
+  /** Resolves to `null`, without writing, when the window holds no pinned tab. */
+  async returnWindowTabs(windowLabel: string): Promise<Record<string, unknown> | null> {
+    const { fixedWorkspaceTabs } = await this.read()
+    if (!fixedTabsReturnedFromWindow(fixedWorkspaceTabs, windowLabel)) return null
+    return this.save({}, undefined, async current => {
+      const tabs = fixedTabsReturnedFromWindow(current.fixedWorkspaceTabs, windowLabel)
+      return tabs ? { fixedWorkspaceTabs: tabs } : {}
     })
   }
 
