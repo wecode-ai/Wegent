@@ -1272,7 +1272,8 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
     ) -> Result<Value, String> {
         let request = request.clone();
-        let mut launch_config = prepare_codex_fork_launch_config(self, &request, thread_id).await?;
+        let mut launch_config =
+            prepare_codex_fork_launch_config(self, &request, thread_id, None).await?;
         self.prepare_thread_policy(&request, &mut launch_config)
             .await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
@@ -5355,22 +5356,24 @@ fn build_codex_launch_config(request: &ExecutionRequest) -> Result<CodexLaunchCo
 fn build_codex_launch_config_for_fork(
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     // A fork owns its route even when the source is running or was opened after a restart.
     let route_scope = format!("fork:{source_thread_id}:{}", uuid::Uuid::new_v4());
-    build_codex_launch_config_with_route_scope(request, &route_scope, None)
+    build_codex_launch_config_with_route_scope(request, &route_scope, credentials)
 }
 
 async fn prepare_codex_fork_launch_config(
     client: &CodexAppServerClient,
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
     let _launch = crate::services::capability_activation::begin_execution().await;
     let owner = client.for_request(request)?;
     let _snapshot = owner.state.config_snapshot().await?;
-    build_codex_launch_config_for_fork(request, source_thread_id)
+    build_codex_launch_config_for_fork(request, source_thread_id, credentials)
 }
 
 fn build_codex_launch_config_with_route_scope(

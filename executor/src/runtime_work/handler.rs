@@ -171,6 +171,7 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod group_model_turn;
 mod history_inventory;
 mod history_maintenance;
 mod hooks;

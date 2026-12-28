@@ -65,6 +65,23 @@ async fn role_request(
     };
     let data: Value = serde_json::from_str(data.0.get())
         .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    if data["method"] == "runtime.collaboration.model_turn" {
+        let result = crate::socketio::device_model::turn(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers,
+            },
+            auth_config,
+            &session,
+            context.id(),
+            &data,
+        )
+        .await;
+        return Ok(Reply::payload(
+            serde_json::json!({"id":data["id"],"ok":true,"result":result}),
+        ));
+    }
     if data["method"] == "runtime.collaboration.manager_profiles" {
         let result = crate::socketio::device_manager_refresh::refresh(
             ResourceLookup {

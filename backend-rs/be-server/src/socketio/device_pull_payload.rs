@@ -198,6 +198,7 @@ pub(super) async fn compile_request(
         &context,
         request,
         prepared,
+        Some(row),
         &offer,
         execution_identity(
             &context,
@@ -342,6 +343,7 @@ async fn compile_wire(
     context: &Value,
     mut request: Value,
     prepared: &ClaimPreparation,
+    claimed: Option<&Execution>,
     offer: &crate::loop_item_executions::agent_offer::AgentOffer,
     identity: ExecutionIdentity,
     feedback_execution_id: Option<i64>,
@@ -387,7 +389,43 @@ async fn compile_wire(
     } else {
         message.to_owned()
     };
-    let mut execution_request = runtime_rpc::direct_execution(
+    let binding = if let Some(row) =
+        claimed.filter(|_| command.device_model_auth && request["runtime"] == "codex")
+        && let Some(claim) = prepared.intent["model_claim"].as_i64()
+    {
+        let runner = match prepared.runner {
+            Some(id) => id,
+            None => {
+                super::device_pull_claim::resolve_claim_runner_on(
+                    &mut &*lookup.mysql,
+                    row,
+                    command.owner_user_id,
+                    command.execution_target_id,
+                )
+                .await?
+                .context("Claimed device unavailable")?
+                .id
+            }
+        };
+        Some(wegent_identity::runtime_model_auth::DeviceExecution {
+            runner,
+            claim,
+            id: row.id,
+            project: row.cloud_project_id.clone(),
+            issue: row.loop_item_id.clone(),
+            actor,
+            owner: command.owner_user_id,
+            device: command.runtime_device_id.to_owned(),
+            instance: command.runtime_instance_id.to_owned(),
+            task: prepared.runtime_task_id.clone(),
+            resume: command.resume_activity.clone(),
+            turn: None,
+        })
+    } else {
+        None
+    };
+    let manager_turn = manager_execution_id.is_some() && binding.is_some();
+    let mut execution_request = runtime_rpc::device_execution(
         lookup,
         auth_config,
         runtime_rpc::DirectExecution {
@@ -402,9 +440,24 @@ async fn compile_wire(
             issue_run: None,
             feedback_execution_id,
         },
+        binding,
     )
     .await?;
+    if manager_turn && execution_request["model_config"]["wework_model_kind"] == "cloud" {
+        execution_request["model_config"]["manager_model_turn"] = json!(true);
+    }
     if project_group_execution {
+        // This history hint only controls profile materialization. Authorization
+        // always requires the executor's private binding and a live grant.
+        if execution_request["model_config"]["api_key"]
+            .as_str()
+            .is_some_and(|key| {
+                key.starts_with(wegent_protocol::collaboration::DEVICE_MODEL_BINDING_PREFIX)
+            })
+            && let Some(origin) = request["origin"].as_object_mut()
+        {
+            origin.insert("deviceModelBinding".into(), json!(true));
+        }
         execution_request["task_data"] = json!({"project_group_execution":true});
     }
     if let Some(trigger) = context["comment_trigger_message_id"]
@@ -616,6 +669,7 @@ async fn dispatch_profiles(
             &member_context,
             request,
             &template,
+            None,
             &offer,
             ExecutionIdentity::Group {
                 actor,

@@ -2428,6 +2428,7 @@ impl RuntimeWorkRpcHandler {
             mark_runtime_model_switch(&mut request, link, &payload);
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
+            super::group_model_turn::prepare_followup(link, &payload, &mut request);
             request.extra.remove("standInHandoff");
             if handoff {
                 if let Some(report) = link
@@ -3170,6 +3171,7 @@ impl RuntimeWorkRpcHandler {
         mark_runtime_model_switch(&mut request, &existing_link, &payload);
         restore_cloud_project_id(&mut request, &existing_link.runtime_handle);
         restore_origin(&mut request, &existing_link.runtime_handle);
+        super::group_model_turn::prepare_followup(&existing_link, &payload, &mut request);
         self.refresh_identity_conversation_origin(&mut request, &existing_link)?;
         self.refresh_shared_conversation_request(&mut request)
             .await?;
@@ -4013,8 +4015,19 @@ impl RuntimeWorkRpcHandler {
         let action_client = client.clone();
         client
             .run_owned_thread_action(thread_id.clone(), async move {
+                let credentials = handler
+                    .action_credentials(&link, &payload, &mut request, false)
+                    .await
+                    .map_err(|error| AppIpcError::new("model_route_failed", error))?;
                 handler
-                    .compact_codex_task(&action_client, &link, &local_task_id, &thread_id, request)
+                    .compact_codex_task(
+                        &action_client,
+                        &link,
+                        &local_task_id,
+                        &thread_id,
+                        request,
+                        credentials,
+                    )
                     .await
             })
             .await
@@ -4027,17 +4040,9 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         local_task_id: &str,
         thread_id: &str,
-        mut request: ExecutionRequest,
+        request: ExecutionRequest,
+        gateway_credentials: Option<crate::server::local_model_proxy::GatewayCredentials>,
     ) -> Result<Value, AppIpcError> {
-        let gateway_credentials = crate::agents::model_gateway::credentials(
-            &self.backend_connection,
-            &mut request,
-            link.gateway_binding.as_ref(),
-            false,
-        )
-        .await
-        .map_err(|error| AppIpcError::new("model_route_failed", error))?
-        .map(|(credentials, _)| credentials);
         self.register_thread_event_route(
             thread_id,
             link.local_task_id.clone(),

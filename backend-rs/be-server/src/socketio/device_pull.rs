@@ -58,6 +58,8 @@ pub(super) struct PullCommand<'a> {
     pub(super) environment: &'static str,
     runner_catalog: Option<&'a Value>,
     dispatch_protocol_version: u64,
+    pub(super) device_model_auth: bool,
+    pub(super) resume_activity: Option<wegent_identity::runtime_model_auth::ManagerActivity>,
 }
 
 /// `on_runtime_tasks_pull`: validate the session, run `pull_execution`, and
@@ -114,6 +116,8 @@ pub(super) fn pull_command<'a>(
         environment,
         runner_catalog,
         dispatch_protocol_version: data["dispatch_protocol_version"].as_u64().unwrap_or(1),
+        device_model_auth: data["device_model_auth"] == true,
+        resume_activity: None,
     })
 }
 
@@ -279,14 +283,14 @@ async fn claim_execution(
     let rejected: Vec<_> = window
         .executions()
         .map(|(id, _)| id)
-        .take_while(|id| candidate.as_ref().is_none_or(|row| row.id != *id))
+        .take_while(|id| candidate.as_ref().is_none_or(|(row, _)| row.id != *id))
         .collect();
     window.discard(redis, &rejected).await;
-    let Some(candidate) = candidate else {
+    let Some((candidate, coordinator)) = candidate else {
         return Ok(json!({"success": true, "task": null}));
     };
     if let Some(mut prepared) =
-        claim::prepare_candidate(lookup, &candidate, runner, command.runtime_device_id).await?
+        claim::prepare_candidate(lookup, &candidate, coordinator, runner, command).await?
     {
         let payload = match super::device_pull_payload::compile_request(
             lookup,
@@ -824,6 +828,8 @@ pub(crate) async fn resume_profiles(
         },
         runner_catalog: None,
         dispatch_protocol_version: 2,
+        device_model_auth: false,
+        resume_activity: None,
     };
     let payload = super::device_pull_payload::compile_request(
         lookup,

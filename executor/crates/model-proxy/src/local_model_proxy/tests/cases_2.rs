@@ -188,7 +188,10 @@ fn registration_is_stable_and_updates_upstream_for_a_task() {
             .get_mut(&token)
             .expect("idle registration retained");
         assert_eq!(entry.active_references, 0);
-        entry.last_used = Instant::now() - REGISTRY_IDLE_TTL - Duration::from_secs(1);
+        entries.release(
+            &token,
+            Instant::now() - REGISTRY_IDLE_TTL - Duration::from_secs(1),
+        );
         prune_registry(&mut entries);
         assert!(!entries.routes.contains_key(&token));
     }

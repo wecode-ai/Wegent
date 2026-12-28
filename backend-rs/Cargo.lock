@@ -5483,6 +5483,7 @@ dependencies = [
  "wegent-backend-test-support",
  "wegent-crypto",
  "wegent-http-compat",
+ "wegent-protocol",
 ]
 
 [[package]]
