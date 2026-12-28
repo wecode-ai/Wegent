@@ -18,7 +18,7 @@ async fn grant_usage(
 ) -> Result<Vec<Call>> {
     app.mysql
         .fetch_all(
-            "SELECT DATE_FORMAT(u.completed_at,'%Y-%m-%dT%H:%i:%sZ') completed_at,u.tokens
+            "SELECT DATE_FORMAT(u.completed_at,'%Y-%m-%dT%H:%i:%sZ') completed_at,NULLIF(u.tokens,-1) tokens
  FROM oauth_model_grants g JOIN oauth_model_usage u ON u.grant_id=g.id
  WHERE g.user_id=? AND g.id=? ORDER BY u.id DESC LIMIT 25",
             (user.0.id, id),
@@ -37,7 +37,7 @@ async fn client_usage(
     let rows: Vec<(Option<i64>,)> = app
         .mysql
         .fetch_all(
-            "SELECT u.tokens FROM kinds k
+            "SELECT NULLIF(u.tokens,-1) FROM kinds k
  JOIN oauth_model_usage u ON u.client_kind_id=k.id
  WHERE k.kind='OAuthClient' AND k.namespace='system' AND k.user_id=? AND k.id=?
  ORDER BY u.id DESC LIMIT 25",

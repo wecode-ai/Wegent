@@ -7,12 +7,77 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use url::Url;
 
+async fn verify_oauth_storage(mysql: &brz_mysql::MysqlService) -> Result<()> {
+    const PREVIOUS: &str = "f6b93ce284a1";
+    // A DBA can install the final DDL before the release runs its versioned migrations.
+    mysql
+        .execute("UPDATE alembic_version SET version_num='a48dce2fe173'", ())
+        .await?;
+    mysql
+        .execute(
+            "ALTER TABLE oauth_model_sessions ALTER INDEX idx_grant_refresh INVISIBLE",
+            (),
+        )
+        .await?;
+    ensure!(super::upgrade(mysql).await.is_err());
+    ensure!(
+        super::current(mysql).await? == std::collections::BTreeSet::from([PREVIOUS.to_owned()])
+    );
+    mysql
+        .execute(
+            "ALTER TABLE oauth_model_sessions ALTER INDEX idx_grant_refresh VISIBLE",
+            (),
+        )
+        .await?;
+    super::upgrade(mysql).await?;
+    super::downgrade(mysql, PREVIOUS).await?;
+    mysql.execute(
+        "INSERT INTO oauth_reviews(owner_id,client_kind_id,version,status,purpose,updated_at)
+         VALUES (41,0,'devA','pending','test','2026-12-01'),(42,0,'deva','pending','test','2026-12-01')", ()
+    ).await?;
+    mysql
+        .execute(
+            "INSERT INTO oauth_model_usage(client_kind_id,grant_id,tokens,completed_at)
+         VALUES (9,7,NULL,NOW()),(9,7,0,NOW())",
+            (),
+        )
+        .await?;
+    super::upgrade(mysql).await?;
+    let (developers,): (i64,) = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM oauth_reviews WHERE client_id=CONCAT('dev:',owner_id)
+         AND reviewer_id=0 AND updated_at='2026-12-01'",
+            (),
+        )
+        .await?;
+    ensure!(developers == 2);
+    let values: Vec<(i64,)> = mysql
+        .fetch_all("SELECT tokens FROM oauth_model_usage ORDER BY id", ())
+        .await?;
+    ensure!(values == [(-1,), (0,)]);
+    super::downgrade(mysql, PREVIOUS).await?;
+    let (restored,): (i64,) = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM oauth_reviews WHERE client_id IS NULL AND fingerprint IS NULL
+         AND developer_version IS NULL AND reviewer_id IS NULL AND updated_at='2026-12-01'",
+            (),
+        )
+        .await?;
+    ensure!(restored == 2);
+    let values: Vec<(Option<i64>,)> = mysql
+        .fetch_all("SELECT tokens FROM oauth_model_usage ORDER BY id", ())
+        .await?;
+    ensure!(values == [(None,), (Some(0),)]);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL and Redis"]
 async fn delegated_oauth_permissions() -> Result<()> {
     wegent_identity::sensitive_data::use_test_key();
     super::isolated(async |mysql|{
         super::upgrade(mysql).await?;
+        verify_oauth_storage(mysql).await?;
         super::downgrade(mysql,"b591ac08e2d4").await?;
         mysql.execute("INSERT INTO oauth_model_grants(user_id, review_version, access_hash, refresh_hash, expires_at, refresh_until)
             VALUES(3,'app','a','ra',NOW(),NOW()+INTERVAL 1 DAY),
@@ -147,6 +212,14 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             .await?)
         .await?;
     }
+    // A second developer's application must not reset the first developer's approval.
+    ok(http
+        .post(&forms)?
+        .bearer_auth(&user)
+        .json(&json!({"client_kind_id":0,"purpose":"independent"}))
+        .send()
+        .await?)
+    .await?;
     let confidential = register("server", "confidential", CALLBACK)
         .send()
         .await
@@ -325,6 +398,20 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             == json!({"calls":1,"tokens":17,"reported":1})
     );
     ensure!(ok(http.get(&stats)?.bearer_auth(&user).send().await?).await?["calls"] == 0);
+    let grant = grants[0]["id"].as_i64().context("grant id")?;
+    app.mysql
+        .execute(
+            "INSERT INTO oauth_model_usage(client_kind_id,grant_id,tokens,completed_at)
+         VALUES (77,?,-1,NOW()),(77,?,0,NOW())",
+            (grant, grant),
+        )
+        .await?;
+    let recent = ok(http.get(&records)?.bearer_auth(&user).send().await?).await?;
+    ensure!(recent[0]["tokens"] == 0 && recent[1].get("tokens") == Some(&Value::Null));
+    ensure!(
+        ok(http.get(&stats)?.bearer_auth(&dev).send().await?).await?
+            == json!({"calls":3,"tokens":17,"reported":2})
+    );
     let withdraw = format!("{base}/oauth-model-grants/{}", grants[0]["id"]);
     ok(http.delete(&withdraw)?.bearer_auth(&dev).send().await?).await?;
     for session in [&rotated, &second] {

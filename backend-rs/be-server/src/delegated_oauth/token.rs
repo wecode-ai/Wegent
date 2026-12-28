@@ -247,12 +247,12 @@ async fn grants(
     // session instead of sorting every session for the grant.
     let mut rows: Vec<Candidate> = app.mysql.fetch_all(format!(
         "SELECT g.id,app.name,app.developer,DATE_FORMAT(s.refresh_until,'%Y-%m-%dT%H:%i:%sZ') expires
-         FROM (SELECT id,review_version FROM oauth_model_grants FORCE INDEX(user_page)
+         FROM (SELECT id,review_version FROM oauth_model_grants FORCE INDEX(idx_user_page)
                WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 26) g
          LEFT JOIN LATERAL (SELECT k.name,owner.user_name developer {REVIEW}
               WHERE a.version=g.review_version AND a.status='approved') app ON TRUE
          LEFT JOIN LATERAL (
-             SELECT latest.refresh_until FROM oauth_model_sessions latest FORCE INDEX(grant_id)
+             SELECT latest.refresh_until FROM oauth_model_sessions latest FORCE INDEX(idx_grant_refresh)
              WHERE latest.grant_id=g.id
              ORDER BY latest.grant_id DESC,latest.refresh_until DESC LIMIT 1
          ) s ON s.refresh_until>UTC_TIMESTAMP()

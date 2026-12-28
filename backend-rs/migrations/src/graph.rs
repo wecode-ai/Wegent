@@ -235,8 +235,8 @@ mod tests {
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 84);
-        assert_eq!(graph.head, "f6b93ce284a1");
+        assert_eq!(graph.revisions.len(), 85);
+        assert_eq!(graph.head, "b0229cd8f471");
         assert_eq!(
             graph
                 .revisions
@@ -246,7 +246,7 @@ mod tests {
             10
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 84);
+        assert_eq!(plan.len(), 85);
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
@@ -330,7 +330,8 @@ mod tests {
                 "d780a2eca7fb",
                 "c4f29d1e803b",
                 "bf523619da80",
-                "f6b93ce284a1"
+                "f6b93ce284a1",
+                "b0229cd8f471"
             ],
         );
         let from_providers = graph
@@ -357,7 +358,8 @@ mod tests {
                 "d780a2eca7fb",
                 "c4f29d1e803b",
                 "bf523619da80",
-                "f6b93ce284a1"
+                "f6b93ce284a1",
+                "b0229cd8f471"
             ],
         );
     }

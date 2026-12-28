@@ -7,9 +7,21 @@
   "upgrade": [
     {
       "sql": [
-        "CREATE INDEX ix_kinds_owner_page ON kinds (user_id, kind, namespace, id)",
+        "CREATE INDEX ix_kinds_owner_page ON kinds (user_id, kind, namespace, id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_owner_page'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
         "CREATE TABLE oauth_model_usage (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  client_kind_id INT NOT NULL,\n  grant_id BIGINT NOT NULL,\n  tokens BIGINT NULL,\n  completed_at DATETIME NOT NULL,\n  KEY client_page(client_kind_id,id),\n  KEY grant_page(grant_id,id)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
-      ]
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_usage' AND INDEX_NAME='idx_client_page'",
+        "nonzero": false
+      }
     }
   ],
   "downgrade": [
