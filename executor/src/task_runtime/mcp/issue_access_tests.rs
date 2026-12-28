@@ -1818,3 +1818,28 @@ async fn current_context_keeps_local_issue_binding_when_backend_is_unavailable()
     assert_eq!(current["space_id"], project.id);
     assert_eq!(current["item_id"], issue.id);
 }
+
+#[tokio::test]
+async fn current_context_discloses_unavailable_backend_for_project_only_fallback() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "LOCALFALLBACK");
+    runtime
+        .bind_task(&project.id, None, project_only_address(), None)
+        .await
+        .unwrap();
+    let mut context = SpaceMcpRequestContext::new(
+        None,
+        Some("http://127.0.0.1:1".to_owned()),
+        Some("unit-token".to_owned()),
+    );
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], false);
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["backend_lookup"], "unavailable");
+}

@@ -390,16 +390,18 @@ async fn resolve_active_binding(
     runtime: &TaskRuntime,
     backend: Option<&BackendConnection>,
     address: &ConversationAddress,
-) -> Result<Option<ActiveBinding>, String> {
+) -> Result<(Option<ActiveBinding>, bool), String> {
     // Context reads prefer a local Issue binding without a Backend request so
     // they keep working while the Backend is unavailable. A project-only local
-    // binding is a fallback when the Backend reports no Issue binding.
+    // binding is a fallback when the Backend reports no Issue binding. The
+    // second tuple element reports that the Backend lookup itself failed so
+    // callers can disclose that the fallback is not a confirmed absence.
     let local = find_local_binding(runtime, address)
         .await?
         .filter(|binding| !is_system_binding(&binding.cloud_project_id));
     if let Some(binding) = local.as_ref() {
         if local_item_id(binding).is_some() {
-            return Ok(Some(ActiveBinding::Local(Box::new(binding.clone()))));
+            return Ok((Some(ActiveBinding::Local(Box::new(binding.clone()))), false));
         }
     }
     let cloud = match backend {
@@ -410,7 +412,7 @@ async fn resolve_active_binding(
             }),
             Err(error) => {
                 return match local {
-                    Some(binding) => Ok(Some(ActiveBinding::Local(Box::new(binding)))),
+                    Some(binding) => Ok((Some(ActiveBinding::Local(Box::new(binding))), true)),
                     None => Err(error),
                 };
             }
@@ -421,11 +423,11 @@ async fn resolve_active_binding(
         .as_ref()
         .filter(|binding| cloud_item_id(binding).is_some())
     {
-        return Ok(Some(ActiveBinding::Backend(binding.clone())));
+        return Ok((Some(ActiveBinding::Backend(binding.clone())), false));
     }
     match local {
-        Some(binding) => Ok(Some(ActiveBinding::Local(Box::new(binding)))),
-        None => Ok(cloud.map(ActiveBinding::Backend)),
+        Some(binding) => Ok((Some(ActiveBinding::Local(Box::new(binding))), false)),
+        None => Ok((cloud.map(ActiveBinding::Backend), false)),
     }
 }
 
@@ -503,7 +505,9 @@ pub(super) async fn current_context(
         context.auth_token.as_deref(),
     )
     .await?;
-    if let Some(active) = resolve_active_binding(runtime, backend.as_ref(), &address).await? {
+    let (active, backend_unavailable) =
+        resolve_active_binding(runtime, backend.as_ref(), &address).await?;
+    if let Some(active) = active {
         match active {
             ActiveBinding::Local(binding) => {
                 let space_id = binding.cloud_project_id.clone();
@@ -523,6 +527,9 @@ pub(super) async fn current_context(
                 });
                 if item_id.is_some() {
                     value["item"] = item;
+                }
+                if backend_unavailable {
+                    value["backend_lookup"] = json!("unavailable");
                 }
                 match local_space_ref(runtime, context, &space_id) {
                     Ok(space) => value["space_ref"] = space,
