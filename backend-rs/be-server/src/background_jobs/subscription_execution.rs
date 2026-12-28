@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
 use brz_redis::RedisService;
+use brz_schedule::Completion;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -19,7 +20,7 @@ pub(super) async fn execute(
     app: Arc<DispatchResources>,
     ctx: brz_schedule::JobContext,
     input: Execute,
-) -> Result<Value> {
+) -> Result<Completion> {
     let key = format!("wegent:lock:subscription_execution:{}", input.execution_id);
     wegent_job_runtime::with_delivery_lock(
         &app.hooks.background_jobs,
@@ -27,30 +28,94 @@ pub(super) async fn execute(
         &key,
         Duration::from_secs(120),
         || async {
-            let result = execute_inner(&app, &input).await;
-            if let Err(error) = &result {
-                let current=model::execution(&app.requests.mysql,input.execution_id).await?;
-                let retry=current.as_ref().is_some_and(|record|retry_unlinked(record.task_id,&record.status,ctx.failures,model::setting("FLOW_DEFAULT_RETRY_COUNT",1)));
-                if retry {
-                    app.requests.mysql.with_transaction(async|tx|{tx.execute("UPDATE background_executions SET retry_attempt=retry_attempt+1,error_message=?,updated_at=UTC_TIMESTAMP(),version=version+1 WHERE id=? AND task_id=0 AND status IN ('PENDING','RUNNING','RETRYING')",(error.to_string(),input.execution_id)).await?;Ok(())}).await?;
-                    return result;
+            let mut version = None;
+            match execute_inner(&app, &input, &mut version).await {
+                Ok(value) => Ok(Completion::Success(value)),
+                Err(error) => {
+                    tracing::error!(
+                        execution_id=input.execution_id,
+                        subscription_id=input.subscription_id,
+                        %error,
+                        "subscription dispatch failed"
+                    );
+                    if record_failure(
+                        &app.requests.mysql,
+                        app.requests.redis.as_ref(),
+                        &input,
+                        &error,
+                        ctx.failures,
+                        version,
+                    )
+                    .await?
+                    {
+                        return Err(error);
+                    }
+                    Ok(Completion::Failure {
+                        error: error.to_string(),
+                        retry_at_ms: None,
+                    })
                 }
-                state::transition(
-                    &app.requests.mysql,
-                    app.requests.redis.as_ref(),
-                    input.execution_id,
-                    "FAILED",
-                    None,
-                    Some(&error.to_string()),
-                )
-                .await?;
             }
-            result
         },
     )
     .await
-    .map(|v| v.unwrap_or_else(|| json!({"status":"skipped","reason":"execution_locked"})))
+    .map(|v| {
+        v.unwrap_or_else(|| {
+            Completion::Success(json!({"status":"skipped","reason":"execution_locked"}))
+        })
+    })
 }
+pub(super) async fn record_failure(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    input: &Execute,
+    error: &anyhow::Error,
+    failures: u32,
+    version: Option<i64>,
+) -> Result<bool> {
+    let message = error.to_string();
+    let retries = model::setting("FLOW_DEFAULT_RETRY_COUNT", 1);
+    let id = input.execution_id;
+    let retryable = !error.is::<context::Permanent>() && u64::from(failures) < retries;
+    let (retry, changed) = mysql
+        .with_transaction(async |tx| {
+            let current: Option<(i64, String, i64)> = tx
+                .fetch_optional(
+                    "SELECT task_id,status,version FROM background_executions \
+             WHERE id=? AND subscription_id=? FOR UPDATE",
+                    (id, input.subscription_id),
+                )
+                .await?;
+            let Some((task, status, current_version)) = current else {
+                return Ok((retryable, None));
+            };
+            // A stale delivery cannot fail a newer claim or an already delivered turn.
+            if model::terminal(&status) || version.map_or(task != 0, |v| v != current_version) {
+                return Ok((false, None));
+            }
+            if !error.is::<context::Permanent>() && retry_unlinked(task, &status, failures, retries)
+            {
+                tx.execute(
+                    "UPDATE background_executions SET retry_attempt=retry_attempt+1, \
+                 error_message=?,updated_at=UTC_TIMESTAMP(),version=version+1 WHERE id=?",
+                    (message.as_str(), id),
+                )
+                .await?;
+                return Ok((true, None));
+            }
+            let changed =
+                state::transition_cached_in(tx, redis, id, "FAILED", None, Some(&message)).await?;
+            Ok((false, changed))
+        })
+        .await?;
+    if let (Some(row), Some(redis)) = (changed, redis)
+        && let Err(error) = state::emit(mysql, redis, &row).await
+    {
+        tracing::warn!(execution_id=id,%error,"subscription failure notification failed");
+    }
+    Ok(retry)
+}
+
 fn retry_unlinked(task: i64, status: &str, failures: u32, retries: u64) -> bool {
     task == 0 && !model::terminal(status) && u64::from(failures) < retries
 }
@@ -61,7 +126,11 @@ fn unix_seconds() -> f64 {
         .as_secs_f64()
 }
 
-async fn execute_inner(app: &Arc<DispatchResources>, input: &Execute) -> Result<Value> {
+async fn execute_inner(
+    app: &Arc<DispatchResources>,
+    input: &Execute,
+    version: &mut Option<i64>,
+) -> Result<Value> {
     let start = unix_seconds();
 
     tracing::debug!(
@@ -69,23 +138,23 @@ async fn execute_inner(app: &Arc<DispatchResources>, input: &Execute) -> Result<
         timeout_seconds = input.timeout_seconds,
         "Starting subscription dispatch"
     );
-    // Missing entities are a completed business result. Only a failed lookup
-    // should enter the retry path and re-read the execution.
-    let Some(mut data) = context::load(
-        &app.requests.mysql,
-        &app.requests.task_store,
-        input.subscription_id,
-        input.execution_id,
-    )
-    .await?
+    let Some(mut data) =
+        context::load(&app.requests.mysql, &app.requests.task_store, input).await?
     else {
-        return Ok(json!({
-            "status": "error",
-            "message": "Failed to load subscription execution context"
-        }));
-    };
-    if model::terminal(&data.execution.status) {
         return Ok(json!({"status":"skipped","reason":"execution_terminal"}));
+    };
+    *version = Some(data.execution.version);
+    // Resume committed, undispatched turns after a crash. Delivered turns keep
+    // their business state until the actual callback or timeout sweep arrives.
+    let pending = if data.execution.task_id > 0 {
+        context::pending_session(&app.requests.mysql, &app.requests.task_store, &data).await?
+    } else {
+        None
+    };
+    if data.execution.task_id > 0 && pending.is_none() {
+        return Ok(
+            json!({"status":"success","task_id":data.execution.task_id,"execution_id":input.execution_id,"subscription_id":input.subscription_id}),
+        );
     }
     // `_cancel_non_workday_execution`: drop queued scheduled work that reached a
     // China rest day before it started.
@@ -104,18 +173,6 @@ async fn execute_inner(app: &Arc<DispatchResources>, input: &Execute) -> Result<
             .await?;
             return Ok(json!({"status":"cancelled","message":"Not a China statutory workday"}));
         }
-    }
-    // Resume committed, undispatched turns after a crash. Delivered turns keep
-    // their business state until the actual callback or timeout sweep arrives.
-    let pending = if data.execution.task_id > 0 {
-        context::pending_session(&app.requests.mysql, &app.requests.task_store, &data).await?
-    } else {
-        None
-    };
-    if data.execution.task_id > 0 && pending.is_none() {
-        return Ok(
-            json!({"status":"success","task_id":data.execution.task_id,"execution_id":input.execution_id,"subscription_id":input.subscription_id}),
-        );
     }
     let (setup, bots, bot) = match pending {
         Some(setup) => {
@@ -148,6 +205,23 @@ async fn execute_inner(app: &Arc<DispatchResources>, input: &Execute) -> Result<
         }
     };
     let task_id = setup.task_id;
+    if data.execution.task_id == 0 {
+        data.execution.task_id = task_id;
+        data.execution.version += 1;
+        *version = Some(data.execution.version);
+        // Report only committed inserts, never replayed turns or rolled-back claims.
+        if let (Some(redis), Some(created)) =
+            (app.requests.redis.as_ref(), setup.assistant_created_at)
+            && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
+                redis,
+                setup.assistant_subtask_id,
+                created,
+            )
+            .await
+        {
+            tracing::warn!(%error, "subscription task metrics publish failed");
+        }
+    }
     super::dispatch::submit(app, data, setup, bots, bot).await?;
     let end = unix_seconds();
     Ok(
@@ -224,10 +298,13 @@ async fn prepare_bound_task(
     }
     let table = task_store.message_edit_tables(id).await?.tasks;
     let Some(row): Option<brz_mysql::MysqlRow> = mysql
-        .fetch_optional(
-            active_task_projection_statement(&table).replace('?', &id.to_string()),
-            (),
-        )
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                active_task_projection_statement(&table).replace('?', &id.to_string()),
+                (),
+            )
+            .await
+        })
         .await?
     else {
         return Ok(());
@@ -248,47 +325,53 @@ async fn prepare_bound_task(
         }
         // Cancellation commits independently. Recheck ownership and reload
         // the execution, team and principal before starting a new turn.
-        let refreshed: brz_mysql::MysqlRow = mysql
-            .fetch_one(
-                task_by_id_refresh_statement(&table).replace('?', &id.to_string()),
-                (),
-            )
-            .await?;
-        anyhow::ensure!(
-            refreshed.get_required::<i64>("user_id")? == owner,
-            "bound task owner changed"
-        );
-        data.execution = mysql
-            .fetch_one(
-                model::execution_by_id().replace('?', &data.execution.id.to_string()),
-                (),
-            )
-            .await?;
-        anyhow::ensure!(
-            data.execution.subscription_id == data.subscription.id
-                && !model::terminal(&data.execution.status)
-                && data.execution.task_id == 0,
-            "execution changed while cancelling task"
-        );
-        data.team = mysql
-            .fetch_one(
-                format!(
-                    "SELECT {} FROM kinds WHERE kinds.id = {}",
-                    model::kind_projection(),
-                    data.team.id
-                ),
-                (),
-            )
-            .await?;
-        let user: brz_mysql::MysqlRow = mysql
-            .fetch_one(
-                wegent_identity::user_reader::USER_BY_ID_QUERY
-                    .replace("? LIMIT 1", &owner.to_string()),
-                (),
-            )
-            .await?;
-        data.username = user.get_required("users_user_name")?;
-        data.preferences = user.get_required("users_preferences")?;
+        mysql
+            .with_transaction(async |mysql| {
+                let refreshed: brz_mysql::MysqlRow = mysql
+                    .fetch_one(
+                        task_by_id_refresh_statement(&table).replace('?', &id.to_string()),
+                        (),
+                    )
+                    .await?;
+                let execution: Option<(i64,)> = mysql
+                    .fetch_optional(
+                        "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
+             AND user_id=? AND status='RUNNING' AND task_id=0 AND version=?",
+                        (
+                            data.execution.id,
+                            data.subscription.id,
+                            owner,
+                            data.execution.version,
+                        ),
+                    )
+                    .await?;
+                if refreshed.get_required::<i64>("user_id")? != owner || execution.is_none() {
+                    return Ok(false);
+                }
+                data.team = mysql
+                    .fetch_one(
+                        format!(
+                            "SELECT {} FROM kinds WHERE kinds.id = {}",
+                            model::kind_projection(),
+                            data.team.id
+                        ),
+                        (),
+                    )
+                    .await?;
+                let user: brz_mysql::MysqlRow = mysql
+                    .fetch_one(
+                        wegent_identity::user_reader::USER_BY_ID_QUERY
+                            .replace("? LIMIT 1", &owner.to_string()),
+                        (),
+                    )
+                    .await?;
+                data.username = user.get_required("users_user_name")?;
+                data.preferences = user.get_required("users_preferences")?;
+                Ok(true)
+            })
+            .await?
+            .then_some(())
+            .context("execution or owner changed while cancelling task")?;
     }
     data.bound_task = id;
     Ok(())

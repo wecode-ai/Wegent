@@ -19,7 +19,7 @@ use crate::task_store_statements::{
     assistant_subtasks_by_task_statement, subtask_by_id_statement, subtask_column_index,
 };
 use wegent_chat_history::chat_repository::{
-    ChatHistoryRepository, TaskRow, contexts_by_subtask_ids_statement,
+    ChatHistoryRepository, contexts_by_subtask_ids_statement,
 };
 use wegent_workspace_archive::{recovery_archive_available, restore_workspace_for_runtime};
 
@@ -203,12 +203,8 @@ pub(crate) async fn recover_executor_if_needed(
     // executor that this turn cannot use, and can fail the turn before the
     // selected online device is reached.
     if device_id.is_some_and(|id| !id.is_empty()) {
-        if request.is_subscription {
-            verify_device_chat_binding(mysql, task_store, request).await?;
-        }
         return Ok(false);
     }
-    let restore_fork_workspace = has_fork_workspace_archive(request.fork_runtime.as_ref());
     let tables = task_store.table_templates();
     let binding = if pipeline {
         read_pipeline_binding(mysql, tables, request.task_id, request.subtask_id).await
@@ -218,6 +214,37 @@ pub(crate) async fn recover_executor_if_needed(
     let Some(subtask) = binding.context("Could not read the executor binding")? else {
         return Ok(false);
     };
+    recover_bound_executor(
+        mysql,
+        task_store,
+        attachment_http,
+        executor_manager,
+        request,
+        &subtask,
+        None,
+    )
+    .await
+}
+
+pub(crate) struct RecoveryTask<'a> {
+    pub user_id: i64,
+    pub json: &'a Value,
+}
+
+#[tracing::instrument(skip_all, fields(task_id = request.task_id, subtask_id = request.subtask_id))]
+pub(crate) async fn recover_bound_executor(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    attachment_http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
+    request: &mut ExecutionRequest,
+    subtask: &RecoverySubtask,
+    task: Option<RecoveryTask<'_>>,
+) -> Result<bool> {
+    if task.is_some() && !shell_supports_recovery(&request_shell_type(request)) {
+        return Ok(false);
+    }
+    let restore_fork_workspace = has_fork_workspace_archive(request.fork_runtime.as_ref());
     ensure!(
         subtask.task_id == request.task_id,
         "Executor binding belongs to another task"
@@ -232,7 +259,7 @@ pub(crate) async fn recover_executor_if_needed(
         if !payload.as_ref().is_some_and(payload_reports_missing) {
             return Ok(false);
         }
-        mark_executor_missing(mysql, task_store, request.subtask_id, &subtask).await?;
+        mark_executor_missing(mysql, task_store, request.subtask_id, subtask).await?;
     }
     recover_executor(
         mysql,
@@ -240,7 +267,8 @@ pub(crate) async fn recover_executor_if_needed(
         attachment_http,
         executor_manager,
         request,
-        &subtask,
+        subtask,
+        task,
     )
     .await?;
     Ok(true)
@@ -280,14 +308,23 @@ async fn recover_executor(
     executor_manager: &ExecutorManager,
     request: &mut ExecutionRequest,
     subtask: &RecoverySubtask,
+    snapshot: Option<RecoveryTask<'_>>,
 ) -> Result<()> {
-    let task = ChatHistoryRepository::new(mysql, task_store.as_ref())
-        .get_task_by_id(request.task_id)
-        .await
-        .context("Could not load the task for executor recovery")?
-        .context("Task not found for executor recovery")?;
-    let task_json = task.json.as_ref().map_or(&Value::Null, |json| &json.0);
-    let restore_archive = recovery_archive_available(request.task_id, task_json)?;
+    let row;
+    let task = if let Some(task) = snapshot {
+        task
+    } else {
+        row = ChatHistoryRepository::new(mysql, task_store.as_ref())
+            .get_task_by_id(request.task_id)
+            .await
+            .context("Could not load the task for executor recovery")?
+            .context("Task not found for executor recovery")?;
+        RecoveryTask {
+            user_id: i64::from(row.user_id),
+            json: row.json.as_ref().map_or(&Value::Null, |json| &json.0),
+        }
+    };
+    let restore_archive = recovery_archive_available(request.task_id, task.json)?;
     let mut prepare = request.clone();
     prepare.skip_git_clone = Some(restore_archive);
     prepare.executor_name = None;
@@ -402,12 +439,17 @@ async fn save_recovered_binding(
     namespace: &str,
 ) -> Result<()> {
     let table = task_store.table_templates().subtasks;
+    let active = if request.is_subscription {
+        " AND status IN ('PENDING','RUNNING')"
+    } else {
+        ""
+    };
     let updated = mysql
         .route(ByTaskId(request.subtask_id as u64))
         .execute(
             format!(
                 "UPDATE {table} SET executor_name = ?, executor_namespace = ?, executor_deleted_at = false, updated_at = ? \
-                 WHERE id = ? AND task_id = ? AND COALESCE(executor_name, '') = ? AND COALESCE(executor_namespace, '') = ?"
+                 WHERE id = ? AND task_id = ? AND COALESCE(executor_name, '') = ? AND COALESCE(executor_namespace, '') = ?{active}"
             ),
             (
                 executor_name,
@@ -435,11 +477,11 @@ async fn restore_archive_for_executor(
     attachment_http: &brz_http::Client,
     executor_manager: &ExecutorManager,
     request: &ExecutionRequest,
-    task: &TaskRow,
+    task: &RecoveryTask<'_>,
     executor_name: &str,
     namespace: &str,
 ) -> Result<()> {
-    let task_json = task.json.as_ref().map_or(&Value::Null, |json| &json.0);
+    let task_json = task.json;
     let restored = restore_workspace_for_runtime(
         attachment_http,
         executor_manager,
@@ -461,7 +503,7 @@ async fn restore_archive_for_executor(
     });
     if requires_claude_session(request)
         && !session_available
-        && has_prior_session(mysql, task_store, request, task, task_json).await?
+        && has_prior_session(mysql, task_store, request, task).await?
     {
         anyhow::bail!(
             "Claude session context for task {} was not restored. Refusing to send the continuation to a new session.",
@@ -518,16 +560,16 @@ async fn has_prior_session(
     mysql: &MysqlService,
     task_store: &Arc<dyn TaskStore>,
     request: &ExecutionRequest,
-    task: &TaskRow,
-    task_json: &Value,
+    task: &RecoveryTask<'_>,
 ) -> Result<bool> {
-    if task_json
+    if task
+        .json
         .pointer("/status/archive/sessionFileIncluded")
         .is_some_and(python_truthy)
     {
         return Ok(true);
     }
-    if i64::from(task.user_id) != request.user_id {
+    if task.user_id != request.user_id {
         return Ok(false);
     }
     let table = task_store.table_templates().subtasks;
