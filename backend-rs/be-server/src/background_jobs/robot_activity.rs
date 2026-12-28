@@ -4,6 +4,7 @@ use crate::socketio::project_chat_messages::{database_timestamp, utc_timestamp};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
+use wegent_project_coordination::project_group_access::current_dispatch_id;
 
 use super::super::project::{
     assignments,
@@ -387,10 +388,13 @@ fn can_review(task: &Node, metadata: &Value, message: &Message) -> bool {
     {
         return false;
     }
-    if matches!(
-        message.metadata.0["dispatch_role"].as_str(),
-        Some("manager" | "member")
-    ) {
+    // A resumed activity can lack its role. Only the group manager may request review.
+    if current_dispatch_id(metadata).is_some()
+        || matches!(
+            message.metadata.0["dispatch_role"].as_str(),
+            Some("manager" | "member")
+        )
+    {
         return false;
     }
     let current = &metadata["ai_state"];
@@ -648,6 +652,18 @@ pub(super) mod tests {
                 status == "completed"
             );
         }
+    }
+
+    #[test]
+    fn group_activity_without_a_dispatch_role_waits_for_manager_review() {
+        let issue = task("in_progress");
+        let mut activity = message();
+        activity.status = "completed".into();
+        let metadata = json!({
+            "collaboration_group": {"id": 42},
+            "collaboration_group_assignment_key": "current",
+        });
+        assert!(!can_review(&issue, &metadata, &activity));
     }
 
     #[test]
