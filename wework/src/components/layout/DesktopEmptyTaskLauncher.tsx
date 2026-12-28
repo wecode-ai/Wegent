@@ -15,22 +15,27 @@ const EMPTY_CONVERSATION = { messages: [] }
 const TIP_COUNT = homeTips.items.length
 let nextHomeTipIndex = Math.floor(Math.random() * TIP_COUNT)
 
+function takeNextTip(current?: number) {
+  const index = nextHomeTipIndex === current ? (current + 1) % TIP_COUNT : nextHomeTipIndex
+  nextHomeTipIndex = (index + 1) % TIP_COUNT
+  return index
+}
+
 function HomeTip() {
   const { t } = useTranslation(['common', 'homeTips'])
   const [index, setIndex] = useState(nextHomeTipIndex)
-  const nextIndex = (index + 1) % TIP_COUNT
-  // Record only committed tips. Replaying the ref in Strict Mode is idempotent.
-  const rememberNextTip = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (node) nextHomeTipIndex = nextIndex
-    },
-    [nextIndex]
-  )
+  const claimed = useRef(false)
+  // Claim once at commit so panes mounting together receive consecutive tips.
+  const showTip = useCallback((node: HTMLDivElement | null) => {
+    if (!node || claimed.current) return
+    claimed.current = true
+    setIndex(takeNextTip())
+  }, [])
   const nextLabel = t('workbench.next_home_tip')
 
   return (
     <div
-      ref={rememberNextTip}
+      ref={showTip}
       className="mb-2 flex items-center gap-2 pl-3 pr-1 text-sm text-text-secondary [container-type:inline-size]"
     >
       <div className="flex min-w-0 flex-1 items-start gap-2">
@@ -50,7 +55,7 @@ function HomeTip() {
           className="gap-1 px-2 text-text-secondary hover:text-text-primary max-md:min-w-11"
           aria-label={nextLabel}
           data-testid="home-next-tip"
-          onClick={() => setIndex(nextIndex)}
+          onClick={() => setIndex(takeNextTip(index))}
         >
           <span className="[@container(max-width:28rem)]:hidden">{nextLabel}</span>
           <ChevronRight aria-hidden="true" />
