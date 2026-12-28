@@ -679,6 +679,21 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_v2_does_not_require_device_model_auth() {
+        let snapshot = snapshot(registered(DeviceType::Cloud));
+        let intent = json!({"origin_context":{"dispatch_protocol_version":2}});
+        let mut data = json!({"dispatch_protocol_version":2,"runner_catalog":{"runtimes":["codex"],"models":[]}});
+        let legacy = pull_command(&snapshot, &data).unwrap();
+        assert!(supports_dispatch(&legacy, &intent));
+        assert!(!legacy.device_model_auth);
+
+        data["device_model_auth"] = json!(true);
+        let current = pull_command(&snapshot, &data).unwrap();
+        assert!(supports_dispatch(&current, &intent));
+        assert!(current.device_model_auth);
+    }
+
+    #[test]
     fn the_pull_lock_uses_the_source_prefix_and_components() {
         assert_eq!(
             lock_key(167, "runtime-ebd1102bbcde088793edb840"),
