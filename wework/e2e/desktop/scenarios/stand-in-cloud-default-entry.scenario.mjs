@@ -1,3 +1,4 @@
+import { verifyRecipientInference, evidenceQuestion } from '../modules/assistant-a2a.mjs'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -64,7 +65,13 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       const body = await readRequestBody(req)
       const input = JSON.stringify(body.input ?? [])
       let events
-      if (requestContainsToolOutput(body, referenceReadCall)) {
+      if (input.includes(evidenceQuestion)) {
+        assert.equal(body.model, 'desktop-e2e-public-upstream-model')
+        assert.ok(input.includes('Published review'))
+        assert.ok(!input.includes(referenceEvidence) && !input.includes(legacyPrompt))
+        assert.deepEqual(body.tools ?? [], [])
+        events = [assistantMessage(JSON.stringify({ selected: [0] }))]
+      } else if (requestContainsToolOutput(body, referenceReadCall)) {
         const historyRead = body.input.find(item =>
           requestContainsToolOutput({ input: [item] }, referenceReadCall)
         )
@@ -468,6 +475,11 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       await control.command('waitFor', visibility + '[aria-checked="true"]:enabled')
       assert.equal((await readCloudAssistant()).groupVisibility, 'owners')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+      await verifyRecipientInference(control, cloud, uiTimeoutMs)
+      assert.equal(
+        await waitForCompletedRuntimeTaskThread(control, primaryTask, uiTimeoutMs),
+        threadOnB
+      )
     },
   }
 }
