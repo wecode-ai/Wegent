@@ -220,6 +220,9 @@ function prependRuntimeConversationItems(
     if (item.type === "user_message") byUser.set(item.message.id, i);
   }
   const matchedLocalIndexes = new Set<number>();
+  // A matched item separates replies that can legitimately have identical text.
+  const repliesAfter = new Map<number, Map<string, number>>()
+  let anchor = -1
   const mergedSnapshotItems = snapshotItems.map((snapshotItem) => {
     const indexes = byItem.get(snapshotItem.id);
     let localIndex = indexes?.pop();
@@ -227,7 +230,20 @@ function prependRuntimeConversationItems(
       localIndex = indexes?.pop();
     if (localIndex === undefined && snapshotItem.type === "user_message")
       localIndex = byUser.get(snapshotItem.message.id);
-    if (localIndex === undefined || matchedLocalIndexes.has(localIndex)) return snapshotItem;
+    if (localIndex === undefined || matchedLocalIndexes.has(localIndex)) {
+      // Legacy pages assign new IDs to live replies. Reserve exact matches first.
+      if (snapshotItem.type === 'assistant_text' && snapshotItem.position !== undefined) {
+        const { content } = snapshotItem
+        let counts = repliesAfter.get(anchor)
+        if (!counts) {
+          counts = new Map()
+          repliesAfter.set(anchor, counts)
+        }
+        counts.set(content, (counts.get(content) ?? 0) + 1)
+      }
+      return snapshotItem
+    }
+    anchor = localIndex
     matchedLocalIndexes.add(localIndex);
     return mergeRuntimeConversationItem(
       localItems[localIndex],
@@ -235,9 +251,19 @@ function prependRuntimeConversationItems(
       preserveLocalTerminal,
     );
   });
-  const remainingLocalItems = localItems.filter(
-    (_, index) => !matchedLocalIndexes.has(index),
-  );
+  anchor = -1
+  const remainingLocalItems = localItems.filter((item, index) => {
+    if (matchedLocalIndexes.has(index)) {
+      anchor = index
+      return false
+    }
+    if (item.type !== 'assistant_text' || item.position !== undefined) return true
+    const counts = repliesAfter.get(anchor)
+    const count = counts?.get(item.content)
+    if (!counts || !count) return true
+    counts.set(item.content, count - 1)
+    return false
+  })
   const leadingUserCount = remainingLocalItems.findIndex(
     (item) => item.type !== "user_message",
   );

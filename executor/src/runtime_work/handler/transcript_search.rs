@@ -8,7 +8,7 @@ use crate::runtime_work::transcript_search_projection::search_ranges;
 #[cfg(test)]
 use crate::runtime_work::transcript_search_text::canonical_turn_search_regions;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions_with_mode, is_stand_in_activity, AsyncReplySearchProjection,
+    canonical_turn_search_regions_with_mode, is_host_activity_prompt, AsyncReplySearchProjection,
     SearchUserPresentations,
 };
 
@@ -143,7 +143,7 @@ fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations 
             }
             continue;
         }
-        if is_stand_in_activity(presentation) {
+        if is_host_activity_prompt(presentation) {
             result.activity_clients.insert(id.clone());
             if presentation["clientUserMessageId"].is_string() {
                 if let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) {
@@ -583,6 +583,20 @@ mod tests {
             attach_user_message_presentations(&mut messages, user_message_presentations(&link));
             assert_eq!(messages[0]["content"].as_str(), Some(expected.as_str()));
         }
+    }
+
+    #[test]
+    fn search_skips_only_host_authorization_prompts() {
+        let messages = [
+            json!({"id":"prompt","role":"user","turnId":"auth","content":"needle",
+                "clientUserMessageId":"runtime-retry-continuation-auth-sample"}),
+            json!({"id":"answer","role":"assistant","turnId":"auth","content":"needle"}),
+            json!({"id":"manual","role":"user","turnId":"next","content":"needle"}),
+        ];
+        let result = search_cached_transcript(&messages, "needle", 250);
+        assert_eq!(result["totalMatches"], 2, "{result}");
+        assert_eq!(result["matches"][0]["itemId"], "answer");
+        assert_eq!(result["matches"][1]["itemId"], "manual");
     }
 
     #[test]

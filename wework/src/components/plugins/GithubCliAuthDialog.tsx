@@ -35,6 +35,7 @@ export function GithubCliAuthDialog({
         render={
           <div
             ref={dialogRef}
+            className="w-full max-w-md"
             aria-label={title || t('workbench.github_cli_login_title')}
             data-testid={testId}
           />
