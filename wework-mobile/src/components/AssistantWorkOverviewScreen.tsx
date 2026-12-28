@@ -2,6 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import {
   assistantDeviceWritable,
   canReadAssistantDevice,
@@ -40,7 +41,8 @@ interface Props {
 
 export function AssistantWorkOverviewScreen(props: Props) {
   const { api, assistants, devices, ready, avatarOf, onOpenTask, onManage } = props
-  const { colors } = useTheme()
+  const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof loadAssistantWorkOverview>>>()
   const [filter, setFilter] = useState<AssistantWorkState>()
   const [expanded, setExpanded] = useState<string>()
@@ -134,7 +136,11 @@ export function AssistantWorkOverviewScreen(props: Props) {
     )),
     ...waiting.map(row => renderTask(row)),
   ]
-  const group = { backgroundColor: colors.surfaceVariant }
+  const group = {
+    backgroundColor: tokens.cardSurface,
+    borderColor: tokens.cardBorder,
+    borderWidth: StyleSheet.hairlineWidth,
+  }
   const current = rows.find(row => row.state === 'running')
   const isPartial = Boolean(
     snapshot &&
@@ -153,7 +159,7 @@ export function AssistantWorkOverviewScreen(props: Props) {
 
   return (
     <View
-      style={[styles.page, { paddingTop: props.top, backgroundColor: colors.background }]}
+      style={[styles.page, { paddingTop: props.top, backgroundColor: tokens.canvasMist }]}
       testID="assistant-work-overview"
     >
       <View style={styles.header}>
@@ -186,7 +192,10 @@ export function AssistantWorkOverviewScreen(props: Props) {
             {counters.map(state => (
               <Pressable
                 key={state}
-                style={[styles.counter, filter === state && { backgroundColor: colors.surface }]}
+                style={[
+                  styles.counter,
+                  filter === state && { backgroundColor: tokens.compactTagBg },
+                ]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: filter === state }}
                 onPress={() => setFilter(previous => (previous === state ? undefined : state))}

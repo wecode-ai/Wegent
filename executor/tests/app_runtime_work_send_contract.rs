@@ -20,7 +20,7 @@ use wegent_executor::{
     agents::{
         run_codex_app_server_turn_with_cancel, CodexAppServerClient, CodexAppServerTurnOptions,
     },
-    local::app_ipc::RuntimeWorkHandler,
+    local::app_ipc::{LocalEndpointRole, RuntimeWorkHandler},
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
     runtime_work::RuntimeWorkRpcHandler,
@@ -522,7 +522,8 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
         "conversation_id": "conv-1",
         "sender_id": "sender-1"
     });
-    let attachment_path = temp_path("runtime-send-photo", "png");
+    let attachments_dir = tempfile::tempdir().unwrap();
+    let attachment_path = attachments_dir.path().join("photo.png");
     fs::write(&attachment_path, b"image").expect("attachment image should be writable");
     let attachment_path = attachment_path.display().to_string();
     let attachment = json!({
@@ -536,44 +537,47 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
         "local_preview_url": attachment_path
     });
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
-                "address": {
-                    "deviceId": "device-1",
-                    "workspacePath": "/tmp/project",
-                    "taskId": "local-task-1"
-                },
-                "content": "continue from content",
-                "clientUserMessageId": "runtime-local-pane-1",
-                "collaborationMode": "default",
-                "executionRequest": execution_request_with_model_config(
-                    "continue from content",
-                    "/tmp/project",
-                    json!({
-                        "model": "openai",
-                        "model_id": "gpt-4.1",
-                        "api_format": "responses",
-                        "protocol": "openai-responses",
-                        "base_url": "https://second-model.example.com/v1",
-                        "api_key": "second-key",
-                        "reasoning": {
-                            "effort": "extra_high",
-                            "summary": "concise"
-                        },
-                        "service_tier": "fast"
-                    })
-                ),
-                "source": source,
-                "attachments": [attachment],
-                "additionalContext": {
-                    "wework.terminal.current": {
-                        "kind": "application",
-                        "value": "terminal output"
+        .handle_app_runtime_rpc(
+            json!({
+                "method": "runtime.tasks.send",
+                "payload": {
+                    "address": {
+                        "deviceId": "device-1",
+                        "workspacePath": "/tmp/project",
+                        "taskId": "local-task-1"
+                    },
+                    "content": "continue from content",
+                    "clientUserMessageId": "runtime-local-pane-1",
+                    "collaborationMode": "default",
+                    "executionRequest": execution_request_with_model_config(
+                        "continue from content",
+                        "/tmp/project",
+                        json!({
+                            "model": "openai",
+                            "model_id": "gpt-4.1",
+                            "api_format": "responses",
+                            "protocol": "openai-responses",
+                            "base_url": "https://second-model.example.com/v1",
+                            "api_key": "second-key",
+                            "reasoning": {
+                                "effort": "extra_high",
+                                "summary": "concise"
+                            },
+                            "service_tier": "fast"
+                        })
+                    ),
+                    "source": source,
+                    "attachments": [attachment],
+                    "additionalContext": {
+                        "wework.terminal.current": {
+                            "kind": "application",
+                            "value": "terminal output"
+                        }
                     }
                 }
-            }
-        }))
+            }),
+            LocalEndpointRole::Client,
+        )
         .await
         .expect("send should be accepted");
 
@@ -3057,7 +3061,8 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
     wait_until_task_idle(&handler, "local-task-text").await;
     drain_events(&mut events);
 
-    let attachment_path = temp_path("runtime-send-pasted-text", "txt");
+    let attachments_dir = tempfile::tempdir().unwrap();
+    let attachment_path = attachments_dir.path().join("clipboard-text.txt");
     fs::write(&attachment_path, "THE_USER_PASTED_TEXT_ATTACHMENT").unwrap();
     let attachment_path = attachment_path.display().to_string();
     let attachment = json!({
@@ -3070,7 +3075,7 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
     });
 
     let sent = handler
-        .handle_runtime_rpc(json!({
+        .handle_app_runtime_rpc(json!({
             "method": "runtime.tasks.send",
             "payload": {
                 "address": {
@@ -3082,7 +3087,7 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
                 "executionRequest": codex_execution_request("我贴的是啥", "/tmp/project", "gpt-4.1"),
                 "attachments": [attachment]
             }
-        }))
+        }), LocalEndpointRole::Client)
         .await
         .expect("send should be accepted");
 
@@ -3630,7 +3635,8 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
         temp_path("runtime-guidance-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-guidance-log", "jsonl");
-    let attachment_path = temp_path("runtime-guidance-notes", "txt");
+    let attachments_dir = tempfile::tempdir().unwrap();
+    let attachment_path = attachments_dir.path().join("notes.txt");
     std::fs::write(&attachment_path, "guidance attachment contents").unwrap();
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -3649,7 +3655,7 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
         .expect("create should be accepted");
     wait_until_task_running(&handler, "local-task-guide").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    wait_until_native_turn_recorded(&handler, "local-task-guide").await;
 
     let unavailable = handler
         .handle_runtime_rpc(json!({
@@ -3665,27 +3671,36 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
     assert_eq!(unavailable.code, "guidance_attachment_unavailable");
     assert!(unavailable.message.contains("missing.txt"));
 
-    let guided = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.guidance",
-            "payload": {
-                "workspacePath": "/tmp/project",
-                "taskId": "local-task-guide",
-                "attachments": [{
-                    "id": "-1",
-                    "filename": "notes.txt",
-                    "mime_type": "text/plain",
-                    "local_path": attachment_path,
-                }],
-                "clientGuidanceId": "guide-1",
-                "additionalContext": {
-                    "wework.terminal.current": {
-                        "kind": "application",
-                        "value": "terminal output"
-                    }
+    let guidance = json!({
+        "method": "runtime.tasks.guidance",
+        "payload": {
+            "workspacePath": "/tmp/project",
+            "taskId": "local-task-guide",
+            "attachments": [{
+                "id": "-1",
+                "filename": "notes.txt",
+                "mime_type": "text/plain",
+                "local_path": attachment_path,
+            }],
+            "clientGuidanceId": "guide-1",
+            "additionalContext": {
+                "wework.terminal.current": {
+                    "kind": "application",
+                    "value": "terminal output"
                 }
             }
-        }))
+        }
+    });
+    // The same on-disk file is only available to the desktop IPC caller.
+    let remote_error = handler
+        .handle_runtime_rpc(guidance.clone())
+        .await
+        .expect_err("remote guidance must not read a caller-supplied local path");
+    assert_eq!(remote_error.code, "guidance_attachment_unavailable");
+    assert!(remote_error.message.contains("notes.txt"));
+
+    let guided = handler
+        .handle_app_runtime_rpc(guidance, LocalEndpointRole::Client)
         .await
         .expect("guidance should return a contract response");
 
@@ -3728,7 +3743,6 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
             .count(),
         0
     );
-    std::fs::remove_file(attachment_path).unwrap();
 }
 
 #[tokio::test]

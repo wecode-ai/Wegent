@@ -23,12 +23,13 @@ vi.mock('react-native', () => ({
     },
   },
   StyleSheet: { create: (value: unknown) => value },
-  Pressable: 'Pressable',
+  View: 'View',
 }))
 vi.mock('react-native-paper', () => ({
   Text: 'Text',
   useTheme: () => ({ dark: false, colors: {} }),
 }))
+vi.mock('./LiquidGlass', () => ({ LiquidGlassButton: 'GlassButton' }))
 
 describe('conversation changes summary', () => {
   let renderer: ReactTestRenderer

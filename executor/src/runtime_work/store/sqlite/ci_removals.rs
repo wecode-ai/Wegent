@@ -329,7 +329,13 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
     let legacy = root.path().join("index.json");
     let path = root.path().join("tasks.sqlite");
     let owner = RuntimeWorkStore::open_device(legacy.clone(), &path, true);
-    let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+    // Only shell runtimes persist local message echoes for other SQLite readers.
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        "".into(),
+        "Task".into(),
+        "claude_code",
+    );
     let mut items = Vec::new();
     for key in ["a", "b", "c", "d", "e", "keep"] {
         task.runtime_handle["delegatedCiWait"]["scope"][format!("wait-{key}")] = Value::Bool(true);
@@ -338,6 +344,10 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
         }));
     }
     task.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS] = Value::Array(items);
+    task.runtime_handle["userMessagePresentations"] = serde_json::json!([{
+        "clientUserMessageId": "initial",
+        "attachments": [{"id": 1, "local_path": "initial.txt"}]
+    }]);
     owner.try_upsert_task(task).unwrap();
     drop(owner);
     // Model a pre-upgrade database before it has ever received a removal.
@@ -388,6 +398,8 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
         .unwrap()
     };
     let original = projection().0;
+    let scans = || peer.index.lock().unwrap().tasks.attachment_full_scans;
+    let before_removals = scans();
     remove("a");
     assert!(
         reader.binding_task("task").unwrap().unwrap().runtime_handle["delegatedCiWait"]["scope"]
@@ -400,6 +412,11 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
     let (items, slots) = projection();
     assert_eq!(items, original);
     assert!(Arc::ptr_eq(&first, &slots.unwrap()));
+    assert_eq!(
+        peer.task_attachment_path("task", Some(1), None).unwrap().1,
+        "initial.txt"
+    );
+    assert_eq!(scans(), before_removals);
     assert_eq!(visible(&peer), visible(&owner));
 
     // A checkpoint can fold just a prefix of another reader's pending changes.
@@ -449,18 +466,38 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
             .unwrap()
     };
     let slots = owner_slots();
+    let before_append = scans();
     owner
         .record_shell_message(
             "task",
             "turn",
             Some(serde_json::json!({
-                "role":"user","id":"message","content":"Continue"
+                "role":"user","id":"message","turnId":"turn","content":"Continue",
+                "attachments":[{"id": 2, "local_path": "next.txt"}]
             })),
             None,
             |_| {},
         )
         .unwrap();
     assert!(Arc::ptr_eq(&slots, &owner_slots()));
+    for store in [&owner, &peer] {
+        assert_eq!(
+            store.task_attachment_path("task", Some(1), None).unwrap().1,
+            "initial.txt"
+        );
+        assert_eq!(
+            store.task_attachment_path("task", Some(2), None).unwrap().1,
+            "next.txt"
+        );
+        assert_eq!(
+            store
+                .task_attachment_path("task", Some(1), Some("next.txt"))
+                .unwrap_err()
+                .code,
+            "workspace_access_denied"
+        );
+    }
+    assert_eq!(scans(), before_append);
     assert_eq!(
         owner.read_task("task", |task| task
             .projected_ci_subscription("keep")

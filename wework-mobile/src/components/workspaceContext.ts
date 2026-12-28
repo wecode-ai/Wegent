@@ -13,6 +13,10 @@ export function useWorkspace() {
 
 export const DrawerContext = createContext<{
   open: () => void
+  showAllDevices: boolean
+  toggleOfflineDevices: () => void
+  refreshingDevices: boolean
+  refreshDevices?: () => Promise<void>
   panHandlers: PanResponderInstance['panHandlers']
 } | null>(null)
 export function useDrawer() {

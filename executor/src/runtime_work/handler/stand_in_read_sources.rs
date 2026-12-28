@@ -457,7 +457,7 @@ mod tests {
         assert!(handler.remove_queued_turn(&child.task_id).await.unwrap());
         handler
             .store
-            .update_task(&child.task_id, |link| {
+            .update_task_with_transcript(&child.task_id, |link| {
                 super::super::execution_control::settle_local_execution_link(
                     link,
                     Some("child-thread".into()),
@@ -556,7 +556,7 @@ mod tests {
                 let parent_id = &parent.task_id;
                 handler
                     .store
-                    .update_task(parent_id, |link| {
+                    .update_task_with_transcript(parent_id, |link| {
                         super::super::execution_control::settle_local_execution_link(
                             link,
                             Some("parent-thread".into()),

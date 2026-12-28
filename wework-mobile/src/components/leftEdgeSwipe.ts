@@ -5,7 +5,7 @@ interface LeftEdgeSwipe {
   enabled?: () => boolean
   begin: () => void
   move: (distance: number) => void
-  finish: (completed: boolean) => void
+  finish: (completed: boolean, velocity: number) => void
 }
 
 // Observe the initial touch without claiming taps. PanResponder resets dx on grant,
@@ -35,12 +35,12 @@ export function leftEdgeSwipe({ width, enabled, begin, move, finish }: LeftEdgeS
       if (numberActiveTouches !== 1) cancelled = true
       if (!cancelled) move(Math.max(0, moveX - start))
     },
-    onPanResponderReject: () => finish(false),
-    onPanResponderTerminate: () => finish(false),
+    onPanResponderReject: () => finish(false, 0),
+    onPanResponderTerminate: () => finish(false, 0),
     onPanResponderRelease: ({ nativeEvent }, { vx }) => {
       const distance = nativeEvent.pageX - start
       const completed = distance > Math.min(width * 0.3, 120) || (distance > 32 && vx > 0.55)
-      finish(!cancelled && completed && vx > -0.4 && enabled?.() !== false)
+      finish(!cancelled && completed && vx > -0.4 && enabled?.() !== false, vx)
     },
   }).panHandlers
 }

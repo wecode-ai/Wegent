@@ -4,6 +4,7 @@ import { useKeyboardState } from 'react-native-keyboard-controller'
 import { Portal, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { mobileTokens } from '@/mobileTokens'
 import { LiquidGlassSurface } from './LiquidGlass'
 
 export interface MessageMenuAnchor {
@@ -13,7 +14,8 @@ export interface MessageMenuAnchor {
 
 interface MessageContextMenuProps {
   anchor: MessageMenuAnchor | null
-  onCopy: () => void
+  onCopy?: () => void
+  copyFilename?: boolean
   correction?: { label: string; open: () => void }
   onDismiss: () => void
 }
@@ -26,22 +28,24 @@ const ANCHOR_GAP = 10
 export function MessageContextMenu({
   anchor,
   onCopy,
+  copyFilename,
   onDismiss,
   correction,
 }: MessageContextMenuProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const { height, width } = useWindowDimensions()
   const insets = useSafeAreaInsets()
   const keyboardHeight = useKeyboardState(state => (state.isVisible ? state.height : 0))
 
-  if (!anchor) return null
+  if (!anchor || (!onCopy && !correction)) return null
 
   const leftEdge = insets.left + EDGE_INSET
   const rightEdge = width - insets.right - EDGE_INSET
   const topEdge = insets.top + EDGE_INSET
   const bottomEdge = height - Math.max(insets.bottom, keyboardHeight) - EDGE_INSET
-  const widthNeeded = correction ? 186 : MENU_WIDTH
-  const heightNeeded = correction ? MENU_HEIGHT + 48 : MENU_HEIGHT
+  const widthNeeded = correction || copyFilename ? 186 : MENU_WIDTH
+  const heightNeeded = (onCopy ? MENU_HEIGHT : 8) + (correction ? 48 : 0)
   const left = Math.max(leftEdge, Math.min(anchor.x - widthNeeded / 2, rightEdge - widthNeeded))
   const fitsBelow = anchor.y + ANCHOR_GAP + heightNeeded <= bottomEdge
   const preferredTop = fitsBelow ? anchor.y + ANCHOR_GAP : anchor.y - heightNeeded - ANCHOR_GAP
@@ -59,33 +63,44 @@ export function MessageContextMenu({
         <Pressable
           accessibilityViewIsModal
           onPress={event => event.stopPropagation()}
-          style={[styles.positioner, { left, top, width: widthNeeded }]}
+          style={[
+            styles.positioner,
+            styles.shadow,
+            { left, top, width: widthNeeded, shadowOpacity: theme.dark ? 0.45 : 0.14 },
+          ]}
           testID="message-context-menu"
         >
           <LiquidGlassSurface
             colorScheme={theme.dark ? 'dark' : 'light'}
             fallbackStyle={{
-              backgroundColor: theme.colors.elevation.level3,
-              borderColor: theme.colors.outlineVariant,
+              backgroundColor: theme.dark ? 'rgba(28, 29, 34, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+              borderColor: tokens.cardBorder,
             }}
             glassEffectStyle="regular"
             isInteractive
-            style={styles.glass}
+            style={[
+              styles.glass,
+              {
+                borderColor: theme.dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)',
+              },
+            ]}
           >
-            <Pressable
-              accessibilityLabel="复制消息"
-              accessibilityRole="button"
-              onPress={onCopy}
-              style={({ pressed }) => [styles.action, pressed && styles.actionPressed]}
-              testID="message-copy"
-            >
-              <View style={styles.iconCircle}>
-                <Ionicons color={theme.colors.onSurface} name="copy-outline" size={17} />
-              </View>
-              <Text style={styles.label} variant="titleMedium">
-                复制
-              </Text>
-            </Pressable>
+            {onCopy && (
+              <Pressable
+                accessibilityLabel={copyFilename ? '复制文件名' : '复制消息'}
+                accessibilityRole="button"
+                onPress={onCopy}
+                style={({ pressed }) => [styles.action, pressed && styles.actionPressed]}
+                testID="message-copy"
+              >
+                <View style={styles.iconCircle}>
+                  <Ionicons color={theme.colors.onSurface} name="copy-outline" size={17} />
+                </View>
+                <Text style={styles.label} variant="titleMedium">
+                  {copyFilename ? '复制文件名' : '复制'}
+                </Text>
+              </Pressable>
+            )}
             {correction && (
               <Pressable
                 accessibilityRole="button"
@@ -110,8 +125,19 @@ export function MessageContextMenu({
 
 const styles = StyleSheet.create({
   backdrop: { position: 'absolute', inset: 0 },
-  positioner: { position: 'absolute', width: MENU_WIDTH },
-  glass: { padding: 4, borderRadius: 18, overflow: 'hidden' },
+  positioner: { position: 'absolute', width: MENU_WIDTH, borderRadius: 18 },
+  shadow: {
+    shadowColor: '#000000',
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
+  glass: {
+    padding: 4,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
   action: {
     height: 44,
     paddingHorizontal: 7,
