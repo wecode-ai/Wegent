@@ -3,6 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
+import { lastUserMessageBody } from '../modules/runtime-input-answer-model.mjs'
 
 import {
   assistantMessage,
@@ -488,7 +489,7 @@ export async function createDesktopScenario({
         writeEvents(response, responseId, [assistantMessage('Ready')])
         return true
       }
-      if (requestText.includes(DIRECT_REPLY)) {
+      if (lastUserMessageBody(body).includes(DIRECT_REPLY)) {
         assert.ok(requestText.includes(FIRST_TASK), 'Manual reply lost the member task history')
         writeEvents(response, responseId, [assistantMessage(DIRECT_RESULT)])
         return true

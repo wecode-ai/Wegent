@@ -318,6 +318,16 @@ describe("shared Issue threads", () => {
     });
     expect(threads[0].replies).toEqual([result]);
 
+    // A manual continuation shares the dispatch but starts its own discussion.
+    const followup = { ...start, messageId: 'followup', sequenceNumber: 4 }
+    for (const rows of [[start, followup], [followup, start]]) {
+      const [original, next] = groupIssueTimelineThreads([execution, result, ...rows])
+      expect(original.root.runtimeAddress).toEqual(runtimeAddress)
+      expect(original.replies).toEqual([result])
+      expect(next.root.messageId).toBe(followup.messageId)
+      expect(next.root.metadata.run_status).toBe('unknown')
+    }
+
     show([result, start, execution])
     expect(container.textContent).toContain('已完成')
     expect(container.textContent).not.toContain('状态待核实')
