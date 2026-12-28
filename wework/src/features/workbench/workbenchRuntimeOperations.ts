@@ -292,6 +292,12 @@ export function createWorkbenchRuntimeOperations({
         if (!response.accepted) {
           throw new Error(response.error || t('workbench.runtime_task_cancel_failed'))
         }
+        if (response.cleanupPending) {
+          stateSource.dispatch({
+            type: 'error_set',
+            error: t('operation_errors.stop_cleanup_pending'),
+          })
+        }
         await notifyMainRuntimeWorkChanged(address)
         await refreshWorkLists()
       } catch (error) {
