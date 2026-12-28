@@ -115,6 +115,8 @@ async fn submission(state: &SmartAppsState, id: i64) -> Result<MysqlRow, FastApi
         .map_err(db)
 }
 
+/// Refresh the scanning lease so stale-scan reclamation cannot interrupt an
+/// active publication while persistent objects are being written.
 async fn touch_submission(state: &SmartAppsState, id: i64) -> Result<(), FastApiError> {
     let now = Local::now().naive_local();
     let updated = state
@@ -225,6 +227,7 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
     let size: i64 = row.get_at(7).map_err(db)?;
     let Json(meta): Json<Value> = row.get_at(8).map_err(db)?;
     let storage = Storage::new().map_err(storage_error)?;
+    touch_submission(state, id).await?;
     let bytes = storage.get(&key).await.map_err(storage_error)?;
     verify_package(&bytes, size, &digest)?;
     let (manifest, report) = parse(&bytes)?;
@@ -251,7 +254,10 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
         .await
         .map_err(storage_error)?;
     touch_submission(state, id).await?;
-    let activated = assets::activate(&storage, &key, app_id, &meta).await?;
+    let activated = assets::activate(&storage, &key, app_id, &meta, || {
+        touch_submission(state, id)
+    })
+    .await?;
     touch_submission(state, id).await?;
     transaction_outcome::run(&state.mysql,async |tx|{
  let created=Local::now().naive_local();

@@ -93,12 +93,17 @@ pub(super) struct Activated {
     pub icon: Option<String>,
     pub screenshots: Option<Vec<String>>,
 }
-pub(super) async fn activate(
+pub(super) async fn activate<F, Fut>(
     storage: &Storage,
     key: &str,
     id: i64,
     meta: &Value,
-) -> Result<Activated, FastApiError> {
+    mut heartbeat: F,
+) -> Result<Activated, FastApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), FastApiError>>,
+{
     let prefix = key
         .rsplit_once('/')
         .map(|(prefix, _)| format!("{prefix}/"))
@@ -106,6 +111,9 @@ pub(super) async fn activate(
     let mut assets = Activated::default();
     if let Some(icon) = meta.get("icon") {
         assets.icon = Some(activate_one(storage, &prefix, id, "icon", icon).await?);
+        // Each asset's storage work is bounded by the 120s storage timeout, so
+        // this heartbeat keeps the scanning lease fresh below the scan cutoff.
+        heartbeat().await?;
     }
     if let Some(images) = meta["screenshots"].as_array() {
         let mut keys = vec![];
@@ -120,6 +128,7 @@ pub(super) async fn activate(
                 )
                 .await?,
             );
+            heartbeat().await?;
         }
         assets.screenshots = Some(keys);
     }
