@@ -194,10 +194,12 @@ async function verifyCloudTrial(control, { pluginId, ordinaryMessage, modelRespo
       workbench.composer?.currentInputLength > 0,
     'Plugin trial did not open a fresh draft on the selected cloud device'
   )
+  const original = await control.command('getValue', ACTIVE_COMPOSER_SELECTOR)
+  assert.ok(original.trim(), 'The cloud trial did not populate the composer')
   await control.command('refreshRuntimeWork', 'body')
   await selectE2EModel(control)
   const input = await control.command('getValue', ACTIVE_COMPOSER_SELECTOR)
-  assert.ok(input.trim(), 'Runtime refresh lost the plugin trial draft')
+  assert.equal(input, original, 'Runtime refresh changed the plugin trial draft')
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: input + ' ' + ordinaryMessage })
   await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true, visible: true })
   await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })

@@ -60,6 +60,7 @@ import {
   findRuntimeTask,
   findRuntimeTaskForPinRequest,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   getRuntimeTaskRouteKey,
   getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
@@ -208,11 +209,11 @@ export function createWorkbenchDataRefreshSource(
   const readState = () => stateSource.getSnapshot().state
   const readUser = () => observation.user
   const resolveCurrentStandaloneDeviceId = (devices: DeviceInfo[]) => {
-    const { standaloneDeviceId, standaloneDevicePin, standaloneWorkspacePath } = readState()
+    const state = readState()
     return resolveStandaloneDeviceIdForRefresh(
       devices,
-      standaloneDevicePin ? standaloneDevicePin.restoreDeviceId : standaloneDeviceId,
-      standaloneWorkspacePath
+      ordinaryStandaloneDeviceId(state),
+      state.standaloneWorkspacePath
     )
   }
   const dispatch = (action: WorkbenchAction) => {

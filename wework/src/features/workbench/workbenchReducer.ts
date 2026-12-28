@@ -31,6 +31,7 @@ import {
   updateRuntimeWorkTask,
   updateRuntimeWorkTaskPinned,
   updateRuntimeWorkTaskTitle,
+  ordinaryStandaloneDeviceId,
 } from './workbenchRuntimeHelpers'
 import { debugRuntimeSidebarState, summarizeRuntimeWorkTaskIds } from './runtimeSidebarDiagnostics'
 import { removeRuntimeProject, type RuntimeProjectRemoval } from './workbenchDataRefreshHelpers'
@@ -622,9 +623,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         pendingProjectWorkspaceProjectId: null,
         standaloneDeviceId:
           action.standaloneDeviceId === undefined
-            ? state.standaloneDevicePin
-              ? state.standaloneDevicePin.restoreDeviceId
-              : state.standaloneDeviceId
+            ? ordinaryStandaloneDeviceId(state)
             : action.standaloneDeviceId,
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined

@@ -21,6 +21,7 @@ import {
   findSelectableProject,
   getDefaultProjectDeviceWorkspaceId,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 import type { WorkbenchServices } from './workbenchServices'
@@ -58,6 +59,7 @@ export function useStartNewSkillChat({
   user: User
   workspaceTabId: string | undefined
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     async (
       skillNames: string[],
@@ -121,11 +123,7 @@ export function useStartNewSkillChat({
       writeLastProjectId(ownershipKey, null)
       dispatch({
         type: 'project_cleared',
-        standaloneDeviceId: getRememberedStandaloneDeviceId(
-          user,
-          state.devices,
-          state.standaloneDeviceId
-        ),
+        standaloneDeviceId: getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
         standaloneWorkspacePath: null,
         startFreshChat: true,
       })
@@ -137,7 +135,7 @@ export function useStartNewSkillChat({
       listLocalSkills,
       state.standaloneChatKey,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       setSelectedSkillsForScope,
       ownershipKey,
       dispatch,
@@ -160,20 +158,17 @@ export function useStartStandaloneChat({
   user: User
   state: WorkbenchState
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(() => {
     writeLastProjectId(ownershipKey, null)
     dispatch({
       type: 'project_cleared',
-      standaloneDeviceId: getRememberedStandaloneDeviceId(
-        user,
-        state.devices,
-        state.standaloneDeviceId
-      ),
+      standaloneDeviceId: getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
       standaloneWorkspacePath: null,
       startFreshChat: true,
     })
     navigateTo('/')
-  }, [ownershipKey, dispatch, user, state.devices, state.standaloneDeviceId])
+  }, [ownershipKey, dispatch, user, state.devices, ordinaryDeviceId])
 }
 
 export function useStartNewProjectChat({

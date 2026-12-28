@@ -16,6 +16,7 @@ import type { WorkbenchAction } from './workbenchReducer'
 import {
   getDefaultProjectDeviceWorkspaceId,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 export function useShowTrialGuide({
@@ -267,6 +268,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
     trial: NonNullable<ReturnType<typeof consumePluginTrial>>
   ) => void
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (trial: NonNullable<ReturnType<typeof consumePluginTrial>>) => {
       const nextStandaloneChatKey = state.standaloneChatKey + 1
@@ -300,7 +302,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
           standaloneDeviceId:
             trial.targetDeviceId ??
             trial.targetWorkspace?.deviceId ??
-            getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
+            getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
           standaloneWorkspacePath: trial.targetWorkspace?.path ?? null,
           startFreshChat: true,
         })
@@ -320,7 +322,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
       state.projects,
       state.runtimeWork,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       applyQueuedPluginTrial,
       ownershipKey,
       dispatch,
@@ -347,6 +349,7 @@ export function useConsumeQueuedPluginTrial({
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   user: User
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(() => {
     const trial = consumePluginTrial()
     if (!trial) return
@@ -376,11 +379,7 @@ export function useConsumeQueuedPluginTrial({
     })
     dispatch({
       type: 'project_cleared',
-      standaloneDeviceId: getRememberedStandaloneDeviceId(
-        user,
-        state.devices,
-        state.standaloneDeviceId
-      ),
+      standaloneDeviceId: getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
       standaloneWorkspacePath: null,
       startFreshChat: true,
     })
@@ -398,7 +397,7 @@ export function useConsumeQueuedPluginTrial({
     state.currentRuntimeTask,
     state.devices,
     state.standaloneChatKey,
-    state.standaloneDeviceId,
+    ordinaryDeviceId,
     user,
   ])
 }
