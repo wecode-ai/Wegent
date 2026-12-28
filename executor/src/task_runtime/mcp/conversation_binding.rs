@@ -773,6 +773,13 @@ async fn bind_backend(
         }
     }
 
+    // The Backend bind endpoint is an unconditional upsert keyed by
+    // (device, task), with no precondition on the currently linked Issue. A
+    // concurrent writer that replaces the binding after the observation above
+    // can therefore still be overwritten by this request. Check the POST
+    // status and read the binding back immediately; if another writer landed
+    // in between, the mismatch is reported as an error instead of claiming
+    // this call verified the requested target.
     let response = backend
         .client
         .post(format!(

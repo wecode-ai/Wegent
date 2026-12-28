@@ -1686,3 +1686,72 @@ async fn backend_binding_checks_local_store_and_unlinks_project_only_binding() {
     assert_eq!(current["item_id"], "CLOUD-2");
     server.abort();
 }
+
+#[tokio::test]
+async fn backend_binding_fails_when_concurrent_writer_replaces_cloud_binding() {
+    use axum::{
+        extract::{Path as AxumPath, State},
+        routing::{get, post},
+        Json, Router,
+    };
+
+    let state = std::sync::Arc::new(std::sync::Mutex::new(CrossStoreMockState {
+        active: None,
+        posts: 1,
+        deletes: 0,
+    }));
+    async fn bind_with_concurrent_replace(
+        State(state): State<std::sync::Arc<std::sync::Mutex<CrossStoreMockState>>>,
+        AxumPath(_item_id): AxumPath<String>,
+        Json(body): Json<Value>,
+    ) -> (axum::http::StatusCode, Json<Value>) {
+        assert_eq!(body["deviceId"], "trusted-device");
+        assert_eq!(body["taskId"], "trusted-task");
+        let mut state = state.lock().unwrap();
+        state.posts += 1;
+        // Another writer replaces the cloud binding right after this write.
+        let binding = cross_store_binding(&mut state, "CLOUD-OTHER");
+        (axum::http::StatusCode::CREATED, Json(binding))
+    }
+    let app = Router::new()
+        .route(
+            "/api/v1/runtime-tasks/cloud-context",
+            get(cross_store_cloud_context).delete(cross_store_unbind_cloud),
+        )
+        .route("/api/v1/loop-items/{item_id}", get(cross_store_loop_item))
+        .route(
+            "/api/v1/loop-items/{item_id}/tasks",
+            post(bind_with_concurrent_replace),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, _project) = local_cross_store_fixture(&directory, "CROSSRACE");
+    let context = trusted_context(url);
+
+    let failed = call_tool_with_runtime_context(
+        &runtime,
+        "bind_current_conversation_to_issue",
+        json!({"space_id": "12", "item_id": "CLOUD-1"}),
+        &context,
+    )
+    .await;
+    assert_eq!(failed["isError"], true, "{failed}");
+    assert!(
+        failed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Binding readback did not match target 12/CLOUD-1"),
+        "{failed}"
+    );
+    assert_eq!(state.lock().unwrap().posts, 2);
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], true);
+    assert_eq!(current["space_id"], "12");
+    assert_eq!(current["item_id"], "CLOUD-OTHER");
+    server.abort();
+}
