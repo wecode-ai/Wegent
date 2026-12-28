@@ -94,7 +94,6 @@ import {
   getRuntimeTaskWorkspaceTitle,
   isRuntimeTaskQueued,
   isRuntimeWorktreeTask,
-  shortenSidebarHomePath,
 } from './runtimeTaskSidebarHelpers'
 
 import { formatRelativeSidebarTime } from './runtimeSidebarTime'
@@ -373,6 +372,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       <SidebarHoverCard
         testId={`runtime-local-task-hover-card-${task.taskId}`}
         interactive
+        openOnFocus
         content={
           <TaskSidebarHoverCardContent
             taskId={task.taskId}
@@ -380,7 +380,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             projectLabel={projectLabel}
             repositoryLabel={repositoryLabel}
             branchLabel={branchLabel}
-            workspacePath={taskWorkspacePath ? shortenSidebarHomePath(taskWorkspacePath) : null}
+            workspacePath={taskWorkspacePath}
             hostLabel={hostLabel}
             hostId={hostId && hostId !== hostLabel ? hostId : null}
             updatedLabel={task.updatedAt ? formatRelativeSidebarTime(task.updatedAt, nowMs) : null}

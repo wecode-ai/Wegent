@@ -92,6 +92,8 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
 
+On desktop, hover over a task in the left sidebar, then move to its title, project, repository, branch, working directory, device name, or device ID in the preview. Click the copy icon on that row to copy the full value. The button copies the full path even when the preview starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
+
 Hover over an available conversation and click the **Rename chat** pencil, or right-click and choose **Rename chat**. Enter a name and press Enter to save or Esc to cancel.
 
 During the initial task load, the desktop sidebar shows **Loading tasks…** below the **Tasks** heading. A failed load shows an error and **Retry** in the same position. In priority view, the status appears above the priority list. Background refreshes do not show a loading indicator.

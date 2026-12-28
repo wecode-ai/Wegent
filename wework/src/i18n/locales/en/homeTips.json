@@ -1291,6 +1291,11 @@
       "id": "assistantCommandApproval",
       "module": "assistants",
       "text": "In Manage assistant → Execution environment → Default task permissions, choose Full access to select human or AI review. If you confirm automatic execution, external events can also trigger commands without review."
+    },
+    {
+      "id": "copySidebarTaskInfo",
+      "module": "sidebar",
+      "text": "Hover over a task in the left sidebar, then move to the device ID in the preview. Click the copy icon to copy the full ID."
     }
   ]
 }
