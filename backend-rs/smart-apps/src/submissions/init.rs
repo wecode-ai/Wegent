@@ -159,37 +159,31 @@ pub(super) async fn newer(
     latest_release_id: i64,
     version: &str,
 ) -> Result<(), FastApiError> {
-    // A selected release can predate the historical maximum. Both bounds are indexed,
-    // and a missing bound must never turn a previously published app into a draft.
-    let (latest, highest, duplicate, has_history): (Option<String>, Option<String>, i64, i64) = tx
+    // The upgrade verifies historical SemVer order. The publication transaction then
+    // advances the pointer conditionally, so there is no history scan on the writer.
+    let (latest, duplicate, has_history): (Option<String>, i64, i64) = tx
         .fetch_one(
             "SELECT (SELECT version FROM smart_app_releases WHERE id = ? AND smart_app_id = ?), \
-                    (SELECT max_version FROM smart_app_version_floors WHERE smart_app_id = ?), \
                     EXISTS(SELECT 1 FROM smart_app_releases WHERE smart_app_id = ? AND version = ?), \
                     EXISTS(SELECT 1 FROM smart_app_releases WHERE smart_app_id = ?)",
-            (latest_release_id, id, id, id, version, id),
+            (latest_release_id, id, id, version, id),
         )
         .await
         .map_err(db)?;
     if duplicate != 0 {
         return Err(conflict("Smart app version already exists"));
     }
-    if (latest_release_id != 0 && latest.is_none()) || (has_history != 0 && highest.is_none()) {
-        return Err(conflict("Smart app release history needs verification"));
+    if latest_release_id == 0 && has_history == 0 {
+        return Ok(());
     }
+    let latest = latest
+        .filter(|_| latest_release_id != 0)
+        .ok_or_else(|| conflict("Smart app release history needs verification"))?;
+    let previous = Version::parse(&latest)
+        .map_err(|_| conflict("Stored Smart app release version is not SemVer"))?;
     let candidate = Version::parse(version).map_err(|_| invalid("version must be SemVer"))?;
-    for bound in [
-        highest.as_ref(),
-        latest.as_ref().filter(|v| Some(*v) != highest.as_ref()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let previous = Version::parse(bound)
-            .map_err(|_| conflict("Stored Smart app release version is not SemVer"))?;
-        if !candidate.cmp_precedence(&previous).is_gt() {
-            return Err(conflict("Smart app version must be newer than latest"));
-        }
+    if !candidate.cmp_precedence(&previous).is_gt() {
+        return Err(conflict("Smart app version must be newer than latest"));
     }
     Ok(())
 }

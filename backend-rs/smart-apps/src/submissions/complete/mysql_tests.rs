@@ -53,12 +53,12 @@ async fn seed_writer(db: &MysqlService) {
     db.execute(
         "INSERT INTO smart_app_releases (id, smart_app_id, version) VALUES
          (1, 42, '1.2.5'), (2, 43, '1.2.10'), (3, 43, '1.2.8'),
-         (4, 44, 'invalid'), (5, 44, '1.2.8')",
+         (5, 44, '1.2.8')",
         (),
     )
     .await
     .unwrap();
-    // Put the maximum and the selected version on different migration pages.
+    // Exercise an invalid historical version beyond the first page.
     db.execute(
         "INSERT INTO smart_app_releases (smart_app_id, version)
          WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 512)
@@ -67,7 +67,59 @@ async fn seed_writer(db: &MysqlService) {
     )
     .await
     .unwrap();
+    db.execute(
+        "INSERT INTO smart_app_releases (smart_app_id, version) VALUES (44, 'invalid')",
+        (),
+    )
+    .await
+    .unwrap();
+    verify_read_only_upgrade(db).await;
+}
+
+async fn verify_read_only_upgrade(db: &MysqlService) {
+    let error = upgrade(db).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("smart_app_id=43"),
+        "{error:#}"
+    );
+    let active: i64 = db
+        .fetch_one("SELECT latest_release_id FROM smart_apps WHERE id=43", ())
+        .await
+        .unwrap();
+    assert_eq!(active, 3, "the audit must not redirect an existing release");
+    assert_eq!(pending_index_columns(db).await, 0);
+
+    // Only the test fixture corrects the selection and malformed history.
+    db.execute("UPDATE smart_apps SET latest_release_id=2 WHERE id=43", ())
+        .await
+        .unwrap();
+    let error = upgrade(db).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("smart_app_id=44"),
+        "{error:#}"
+    );
+    let invalid: i64 = db
+        .fetch_one(
+            "SELECT COUNT(*) FROM smart_app_releases WHERE smart_app_id=44 AND version='invalid'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid, 1);
+    let head: String = db
+        .fetch_one("SELECT version_num FROM alembic_version", ())
+        .await
+        .unwrap();
+    assert_eq!(head, "f6b93ce284a1");
+    assert_eq!(pending_index_columns(db).await, 0);
+    db.execute(
+        "DELETE FROM smart_app_releases WHERE smart_app_id=44 AND version='invalid'",
+        (),
+    )
+    .await
+    .unwrap();
     upgrade(db).await.unwrap();
+    assert_eq!(pending_index_columns(db).await, 4);
 }
 
 async fn seed_reader(writer: &MysqlService, reader: &MysqlService) {
@@ -95,14 +147,6 @@ async fn seed_reader(writer: &MysqlService, reader: &MysqlService) {
         .unwrap();
     upgrade(reader).await.unwrap();
     assert_eq!(pending_index_columns(reader).await, 4);
-    let highest: String = reader
-        .fetch_one(
-            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=43",
-            (),
-        )
-        .await
-        .unwrap();
-    assert_eq!(highest, "1.2.10");
 }
 
 async fn pending_index_columns(db: &MysqlService) -> i64 {
@@ -186,7 +230,7 @@ async fn verify(writer_url: String, reader_url: String) {
         attachment_http: minio_client::build_client().unwrap(),
     };
 
-    verify_version_drift(&state, &writer).await;
+    verify_audited_versions(&state, &writer).await;
     verify_first_release(&state, &writer).await;
     let id = verify_submission(&state).await;
     verify_saved_rows(&writer, &reader, id).await;
@@ -404,16 +448,16 @@ async fn verify_revoked_access(state: &SmartAppsState, writer: &MysqlService, re
         .await
         .unwrap();
     assert_eq!(latest, release_id);
-    let highest: String = writer
+    let rolled_back: i64 = writer
         .fetch_one(
-            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=42",
+            "SELECT COUNT(*) FROM smart_app_releases WHERE smart_app_id=42 AND version='1.2.10'",
             (),
         )
         .await
         .unwrap();
     assert_eq!(
-        highest, "1.2.9",
-        "a rejected promotion must not raise the bound"
+        rolled_back, 0,
+        "a rejected promotion must not leave a release"
     );
     let members: i64 = writer
         .fetch_one(
@@ -439,7 +483,7 @@ async fn verify_version_checks(state: &SmartAppsState) {
     }
 }
 
-async fn verify_version_drift(state: &SmartAppsState, writer: &MysqlService) {
+async fn verify_audited_versions(state: &SmartAppsState, writer: &MysqlService) {
     let candidate = |version: &str| {
         let mut body = request(version);
         body["smartAppId"] = json!(43);
@@ -457,40 +501,31 @@ async fn verify_version_drift(state: &SmartAppsState, writer: &MysqlService) {
         .fetch_one("SELECT latest_release_id FROM smart_apps WHERE id=43", ())
         .await
         .unwrap();
-    assert_eq!(active, 3, "validation must preserve the selected release");
-    let mut broken = candidate("1.2.11");
-    broken["smartAppId"] = json!(44);
-    broken["name"] = json!("broken");
-    let error = init::initialize(state, owner(), broken).await.unwrap_err();
-    assert_eq!(error.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        error.body_json()["detail"],
-        "Smart app release history needs verification"
-    );
+    assert_eq!(active, 2, "validation must preserve the selected release");
 
     let row = begin(state, candidate("1.2.11")).await;
     let (app, release) = promote_named_submission(state, &row, "drift")
         .await
         .unwrap();
     assert_eq!(app.latest_release_id, release.id);
-    let highest: String = writer
-        .fetch_one(
-            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=43",
-            (),
-        )
-        .await
-        .unwrap();
-    assert_eq!(highest, "1.2.11");
+    assert_eq!(release.version, "1.2.11");
 
     // A zero pointer is not evidence of a new draft.
     writer
         .execute("UPDATE smart_apps SET latest_release_id=0 WHERE id=43", ())
         .await
         .unwrap();
-    let error = init::initialize(state, owner(), candidate("1.2.11+build"))
+    let error = init::initialize(state, owner(), candidate("1.2.12"))
         .await
         .unwrap_err();
     assert_eq!(error.status(), StatusCode::CONFLICT);
+    writer
+        .execute(
+            "UPDATE smart_apps SET latest_release_id=? WHERE id=43",
+            (release.id,),
+        )
+        .await
+        .unwrap();
 }
 
 async fn verify_first_release(state: &SmartAppsState, writer: &MysqlService) {
@@ -501,12 +536,12 @@ async fn verify_first_release(state: &SmartAppsState, writer: &MysqlService) {
     promote_named_submission(state, &row, "first")
         .await
         .unwrap();
-    let highest: String = writer
+    let selected: String = writer
         .fetch_one(
-            "SELECT max_version FROM smart_app_version_floors WHERE smart_app_id=45",
+            "SELECT r.version FROM smart_apps a JOIN smart_app_releases r ON r.id=a.latest_release_id WHERE a.id=45",
             (),
         )
         .await
         .unwrap();
-    assert_eq!(highest, "1.0.0-rc.1");
+    assert_eq!(selected, "1.0.0-rc.1");
 }

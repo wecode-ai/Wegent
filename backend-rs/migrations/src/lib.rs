@@ -18,6 +18,7 @@ mod runtime_profiles;
 mod schema_changes;
 mod smart_app_versions;
 
+const SMART_APP_PENDING_INDEX: &str = "ab581e36f7c2";
 const VERSION_TABLE: &str =
     "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)";
 
@@ -149,13 +150,14 @@ async fn initialize(
         );
     }
     let acp_shell = graph.get("7ef1392c6bd0")?;
-    let pending_index = graph.get("ab581e36f7c2")?;
+    let pending_index = graph.get(SMART_APP_PENDING_INDEX)?;
     // Validate before any implicit DDL commit so a corrected schema can retry.
     validate_precreated_tables(mysql, graph, existing).await?;
     tracing::info!(head = graph.head, "initializing fresh MySQL schema");
     // DDL can implicitly commit. Never stamp until every table/index succeeded.
     mysql
         .with_transaction(async |tx| {
+            smart_app_versions::validate_precreated(tx, existing).await?;
             // A precreated table skips all bootstrap statements, including its indexes.
             if existing.contains("smart_app_submissions") {
                 legacy::execute(tx, pending_index, false).await?;
@@ -167,9 +169,6 @@ async fn initialize(
                 for statement in &table.statements {
                     tx.execute(statement, ()).await?;
                 }
-            }
-            if existing.contains("smart_app_releases") {
-                smart_app_versions::backfill(tx).await?;
             }
             legacy::execute(tx, acp_shell, false).await?;
             tx.execute(VERSION_TABLE, ()).await?;
@@ -223,6 +222,9 @@ async fn migrate(
         let frontier = graph.frontier(&next)?;
         mysql
             .with_transaction(async |tx| {
+                if !down && revision.revision == SMART_APP_PENDING_INDEX {
+                    smart_app_versions::validate(tx).await?;
+                }
                 if down {
                     for sql in &revision.before_downgrade {
                         tx.execute(sql, ()).await?;

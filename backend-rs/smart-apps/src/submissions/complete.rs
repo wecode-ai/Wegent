@@ -363,16 +363,6 @@ async fn promote(
     let release = insert_release(tx, row, manifest, report, release_key).await?;
     update_app(tx, app, manifest, meta, release.id, activated).await?;
 
-    // The app pointer comparison above serializes promotions. Advance both values
-    // in the same transaction so a cancellation or grant failure rolls back both.
-    tx.execute(
-        "INSERT INTO smart_app_version_floors (smart_app_id, max_version) VALUES (?, ?) \
-         AS incoming ON DUPLICATE KEY UPDATE max_version=incoming.max_version",
-        (app.id, row.version.as_str()),
-    )
-    .await
-    .map_err(db)?;
-
     // If the owner cancelled during the scan, roll back the entire promotion.
     let result = tx
         .execute(
