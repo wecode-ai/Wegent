@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { reloadMainWindow } from './workspace-flows.mjs'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { testId } from './plugin-regression-fixture.mjs'
@@ -15,6 +17,7 @@ import {
 } from './response-protocol.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { waitForValue } from './wait.mjs'
+import { reloadMainWindow } from './workspace-flows.mjs'
 
 const userId = 0
 const dispatch = 'Delegate the implementation and verification in parallel.'
@@ -41,6 +44,12 @@ function delegate(body, tasks) {
     tasks.set(id, result.taskId)
   }
   return [assistantMessage('Both tasks delegated.')]
+}
+
+function rpcGroup(control, uiTimeoutMs) {
+  const runtimeBurst = Symbol()
+  return (method, params, timeout = uiTimeoutMs) =>
+    requestExecutor(control, method, params, timeout, { runtimeBurst })
 }
 
 async function startDelegations(rpc, workspace) {
@@ -124,11 +133,33 @@ async function gatedArchive(rpc, gate, task, timeout) {
   assert.equal(result.accepted, !timeout, JSON.stringify(result))
 }
 
+async function captureSidebar(control, resultDir, name, timeoutMs) {
+  if (process.env.WEWORK_E2E_SCREENSHOTS !== 'all') return
+  // Capture the renderer surface even when macOS keeps the isolated window behind other apps.
+  const { location } = JSON.parse(await control.command('snapshot', 'body'))
+  const client = await createDevtoolsClient(resultDir, timeoutMs)
+  const target = (await client({ action: 'targets' })).find(
+    entry => entry.type === 'window' && entry.url === location
+  )?.id
+  assert.ok(target, 'The active archive window must be available for capture')
+  try {
+    const { data } = await client({
+      action: 'command',
+      target,
+      method: 'Page.captureScreenshot',
+      params: { format: 'png', fromSurface: true },
+    })
+    await writeFile(join(resultDir, name), Buffer.from(data, 'base64'))
+  } finally {
+    await client({ action: 'detach', target })
+  }
+}
+
 export function createDelegatedArchive({
   gate,
   uiTimeoutMs,
   modelResponseTimeoutMs,
-  captureScreenshot,
+  resultDir,
   restartDesktopApp,
 }) {
   const tasks = new Map()
@@ -149,8 +180,7 @@ export function createDelegatedArchive({
       return true
     },
     async verify(control, streams, workspace) {
-      const rpc = (method, params, timeout = uiTimeoutMs) =>
-        requestExecutor(control, method, params, timeout)
+      const rpc = rpcGroup(control, uiTimeoutMs)
       active = true
       await control.command('navigate', 'body', { value: '/' })
       const parent = await startDelegations(rpc, workspace)
@@ -180,14 +210,14 @@ export function createDelegatedArchive({
       await reloadMainWindow(control)
       await visible(target)
       await visible(sibling)
-      await captureScreenshot(control, 'delegated-running.png')
+      await captureSidebar(control, resultDir, 'delegated-running.png', uiTimeoutMs)
       await gatedArchive(rpc, gate, target, false)
-      await checkActiveList(rpc, target, sibling, true)
+      await checkActiveList(rpcGroup(control, uiTimeoutMs), target, sibling, true)
       await reloadMainWindow(control)
       await visible(sibling)
       await control.command('waitFor', row(target), { visible: false })
-      await checkActiveList(rpc, target, sibling, true)
-      await captureScreenshot(control, 'delegated-reload.png')
+      await checkActiveList(rpcGroup(control, uiTimeoutMs), target, sibling, true)
+      await captureSidebar(control, resultDir, 'delegated-reload.png', uiTimeoutMs)
       await gatedArchive(rpc, gate, sibling, true)
       await waitForValue(
         async () =>
@@ -199,8 +229,8 @@ export function createDelegatedArchive({
       await restartDesktopApp()
       await visible(sibling)
       await control.command('waitFor', row(target), { visible: false })
-      await checkActiveList(rpc, target, sibling, false)
-      await captureScreenshot(control, 'delegated-restart.png')
+      await checkActiveList(rpcGroup(control, uiTimeoutMs), target, sibling, false)
+      await captureSidebar(control, resultDir, 'delegated-restart.png', uiTimeoutMs)
     },
   }
 }

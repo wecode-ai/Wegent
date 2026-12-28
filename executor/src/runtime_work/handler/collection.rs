@@ -385,7 +385,8 @@ impl RuntimeWorkRpcHandler {
             // Register before reading state so a concurrent notify_waiters cannot be lost.
             let settled = gate.native_settled.notified();
             if !self.native_task_holds_capacity(&gate.id) {
-                return true;
+                // A ready notification can win timeout_at even after the deadline.
+                return tokio::time::Instant::now() < deadline;
             }
             if tokio::time::timeout_at(deadline, settled).await.is_err() {
                 return false;

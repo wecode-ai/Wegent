@@ -313,6 +313,7 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
   streams
 ) {
   const gates = runtimeTransportGates(control)
+  await gate.trackAppServer()
   let frozenCodexPid = null
   try {
     const { taskId, deviceId } = await startActiveUiTask(
@@ -498,7 +499,6 @@ export function createDesktopScenario({
   workspacePath,
   resultDir,
   electronUserDataDirectory,
-  captureScreenshot,
   restartDesktopApp,
   uiTimeoutMs,
   modelResponseTimeoutMs = uiTimeoutMs,
@@ -513,7 +513,7 @@ export function createDesktopScenario({
     gate,
     uiTimeoutMs,
     modelResponseTimeoutMs,
-    captureScreenshot,
+    resultDir,
     restartDesktopApp,
   })
 

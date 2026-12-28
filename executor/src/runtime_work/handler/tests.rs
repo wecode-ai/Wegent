@@ -555,6 +555,37 @@ async fn archive_times_out_when_native_completion_is_late_after_local_stop() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[tokio::test(start_paused = true)]
+async fn archive_rejects_late_completion_before_waiter_is_polled_again() {
+    let (handler, root) = isolated_runtime_work_handler("archive-late-wakeup");
+    let (cancel_rx, stopped_tx) = start_delegated_archive_turn(&handler);
+    let budget = Duration::from_secs(1);
+    let archive = handler.archive_task_with_stop_timeout(
+        json!({"taskId":"task-1", "workspacePath":"/tmp/project"}),
+        budget,
+    );
+    tokio::pin!(archive);
+    tokio::select! {
+        biased;
+        result = &mut archive => panic!("archive finished before settlement: {result:?}"),
+        () = async {
+            cancel_rx.await.unwrap();
+            stopped_tx.send(()).unwrap();
+            tokio::time::sleep(budget / 2).await;
+        } => {}
+    }
+    assert!(handler.native_task_holds_capacity("task-1"));
+    assert!(!handler.is_active_local_task("task-1"));
+    // Both the deadline and notification are ready when the archive resumes.
+    tokio::time::advance(budget + Duration::from_millis(1)).await;
+    complete_interrupted_archive_turn(&handler);
+    let response = archive.await.unwrap();
+    assert_eq!(response["accepted"], false);
+    assert_eq!(response["code"], "runtime_task_stop_timeout");
+    assert_ne!(handler.store.get_task("task-1").unwrap().status, "archived");
+    let _ = fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn archive_drains_queued_turns_and_waits_for_active_turn_stop() {
     let root =

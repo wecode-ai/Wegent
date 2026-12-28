@@ -34,7 +34,11 @@ export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
     arm,
     wait,
     release,
+    trackAppServer() {
+      return writeFile(join(directory, 'track-pid'), '')
+    },
     async appServerPid(turnId) {
+      await rm(join(directory, 'track-pid'))
       return Number(await readFile(join(directory, encodeURIComponent(turnId) + '.pid'), 'utf8'))
     },
     async prepareApp({ appEnvironment }) {
