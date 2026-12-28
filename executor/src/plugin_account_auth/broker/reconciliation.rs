@@ -11,6 +11,7 @@ pub(super) struct Config {
     pub(super) cloud: bool,
     pub(super) cancel: watch::Receiver<bool>,
     pub(super) requested: mpsc::Receiver<ReconciliationRequest>,
+    pub(super) inventory_updates: watch::Sender<super::super::recovery::Inventory>,
     pub(super) recovery_requested: Option<mpsc::Receiver<super::super::recovery::Hint>>,
     pub(super) pending_logins: Arc<PendingLogins>,
     pub(super) interval: Duration,
@@ -33,6 +34,7 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(transport: T, conf
         cancel,
         requested,
         recovery_requested,
+        inventory_updates,
         pending_logins,
         interval,
     } = config;
@@ -40,7 +42,7 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(transport: T, conf
     let resume_transport = transport.clone();
     let login_cancel = cancel.clone();
     let source_cancel = cancel.clone();
-    let (inventory_updates, source_inventory) = watch::channel(None);
+    let source_inventory = inventory_updates.subscribe();
     let source_logins = pending_logins.clone();
     let ordinary = Ordinary {
         cloud,

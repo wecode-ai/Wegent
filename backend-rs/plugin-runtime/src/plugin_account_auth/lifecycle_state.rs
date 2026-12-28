@@ -143,6 +143,17 @@ fn pending_recovery_state(recovery: &Value, now: f64) -> Option<&'static str> {
     )
 }
 
+fn default_reason(state: &str) -> &'static str {
+    match state {
+        "needs_auth" => "plugin_auth_reconnect_required",
+        "refreshing" => "plugin_auth_refresh_in_progress",
+        "refresh_required" => "plugin_auth_refresh_required",
+        "recovering" => "plugin_auth_recovery_pending",
+        "waiting_source" => "plugin_auth_source_unavailable",
+        _ => "",
+    }
+}
+
 fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &Value) -> Value {
     let recovery = current_recovery(spec);
     let state = if spec["oauthRefresh"]["state"] == "in_flight" && !refresh_abandoned(spec, now) {
@@ -173,14 +184,7 @@ fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &V
             .as_str()
             .unwrap_or("plugin_auth_reconnect_required")
     } else {
-        match state {
-            "needs_auth" => "plugin_auth_reconnect_required",
-            "refreshing" => "plugin_auth_refresh_in_progress",
-            "refresh_required" => "plugin_auth_refresh_required",
-            "recovering" => "plugin_auth_recovery_pending",
-            "waiting_source" => "plugin_auth_source_unavailable",
-            _ => "",
-        }
+        default_reason(state)
     };
     json!({
         "status":status,"managedState":state,
@@ -236,9 +240,9 @@ pub(super) fn no_device_grant<T>(rows: &[T], spec: impl Fn(&T) -> &Value, now: f
         return selection_required();
     };
     // Do not disclose an ungranted account or connection to the caller.
-    if pending_recovery_state(current_recovery(spec(row)), now) == Some("recovering") {
-        return json!({"status":"recovering","managedState":"recovering","probeOutcome":"confirmed",
-            "reasonCode":"plugin_auth_recovery_pending","actionScope":"managed"});
+    if let Some(state) = pending_recovery_state(current_recovery(spec(row)), now) {
+        return json!({"status":state,"managedState":state,"probeOutcome":"confirmed",
+            "reasonCode":default_reason(state),"actionScope":"managed"});
     }
     json!({"status":"need_login","managedState":"needs_auth","probeOutcome":"reauth_required",
         "reasonCode":"plugin_auth_device_not_granted","actionScope":"managed"})
@@ -271,6 +275,11 @@ mod tests {
             status(std::slice::from_ref(&claimed))["managedState"],
             "recovering"
         );
+        claimed["authRecovery"]["expires_at"] = json!(99);
+        let waiting = status(std::slice::from_ref(&claimed));
+        assert_eq!(waiting["managedState"], "waiting_source");
+        assert_eq!(waiting["probeOutcome"], "confirmed");
+        assert_eq!(waiting["reasonCode"], "plugin_auth_source_unavailable");
         claimed["credentialGeneration"] = json!(3);
         assert_eq!(status(&[claimed]), required);
         assert!(!check_after_refusal("plugin_auth_permission_denied"));

@@ -299,6 +299,20 @@ pub(super) async fn verify_refresh_relogin(
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.expires_at',1) WHERE user_id=? AND kind='ConnectorRecoveryPending' AND namespace='plugin-auth' AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.request_id'))=?",(OWNER,ticket["request_id"].as_str().unwrap())).await?;
         let waiting = api.call(token,"plugin.auth.local_lifecycle",json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status","connection_id":connection["id"]}),200).await;
         assert_eq!(waiting["managedState"], "waiting_source");
+        let ungranted = api
+            .call(
+                &other,
+                "plugin.auth.local_lifecycle",
+                json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status"}),
+                200,
+            )
+            .await;
+        assert_eq!(ungranted["status"], "waiting_source");
+        assert_eq!(ungranted["managedState"], "waiting_source");
+        assert_eq!(ungranted["probeOutcome"], "confirmed");
+        assert_eq!(ungranted["reasonCode"], "plugin_auth_source_unavailable");
+        assert!(ungranted.get("account_id").is_none());
+        assert!(ungranted.get("connection_id").is_none());
         assert_eq!(ticket["state"], "pending");
         assert!(ticket.get("credential").is_none());
         let revision = installed_write_revision(mysql, id).await?;

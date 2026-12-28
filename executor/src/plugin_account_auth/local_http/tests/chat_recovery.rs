@@ -24,6 +24,21 @@ impl PluginAuthTransport for HttpRefusal {
     }
 }
 
+fn codex_shell(task: &str, ephemeral: bool) -> HashMap<String, String> {
+    let request = crate::protocol::ExecutionRequest {
+        task_id: task.to_owned(),
+        ephemeral,
+        ..Default::default()
+    };
+    crate::agents::task_identity_thread_config(&request)
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let name = key.strip_prefix("shell_environment_policy.set.")?;
+            Some((name.to_owned(), value.as_str()?.to_owned()))
+        })
+        .collect()
+}
+
 async fn run_plugin(env: &HashMap<String, String>, slug: &str) -> Value {
     reqwest::Client::new()
         .post(&env["WEGENT_PLUGIN_AUTH_BROKER"])
@@ -83,7 +98,8 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     .unwrap();
     let first = chat::bind("first").unwrap();
     let _second = chat::bind("second").unwrap();
-    let shell = broker::task_environment("first");
+    let shell = codex_shell("first", false);
+    let temporary = codex_shell("first", true);
     response("first", "t1", "response.created");
     response("second", "t1", "response.created");
     let rejected = json!({"error":"plugin_auth_exchange_rejected"});
@@ -115,10 +131,22 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     let mut duplicate = json!({});
     delivery.finish("delayed", "response.completed", &mut duplicate);
     assert_eq!(duplicate, json!({}));
+    let superseded = chat::bind("first").unwrap();
+    let old_shell = broker::task_environment("first");
     let _resumed = chat::bind("first").unwrap();
     response("first", "t2", "response.created");
+    // A detached child of the previous turn still holds the old environment.
+    let stale_result = run_plugin(&shell, "gitlab-intra").await;
+    let superseded_result = run_plugin(&old_shell, "gitlab-intra").await;
+    drop(superseded);
+    // In-memory threads retain their initial business environment across turns.
+    assert_eq!(run_plugin(&temporary, "gitlab-intra").await, rejected);
+    let shell = codex_shell("first", false);
     assert_eq!(run_plugin(&shell, "unmarked").await, rejected);
     assert_eq!(response("first", "t2", "response.failed"), json!({}));
+    for result in [stale_result, superseded_result] {
+        assert_eq!(result["error"], "plugin_auth_broker_unauthorized");
+    }
     response("first", "multi", "response.created");
     for slug in ["gitlab-intra", "gitlab-intra", "mail"] {
         assert_eq!(run_plugin(&shell, slug).await, rejected);

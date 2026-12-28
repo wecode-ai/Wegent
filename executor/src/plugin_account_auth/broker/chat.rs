@@ -10,7 +10,6 @@ mod rejection;
 pub(super) use rejection::issue;
 pub(in crate::plugin_account_auth) use rejection::resolve;
 pub(super) use rejection::Rejections;
-use ring::hmac;
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -49,8 +48,13 @@ fn command_key(request: &ExecutionRequest) -> u64 {
 
 const MAX_COMMANDS: usize = 8;
 
-type Sessions = Mutex<HashMap<String, Arc<Session>>>;
-pub(super) type Registry = Arc<Sessions>;
+#[derive(Default)]
+pub(super) struct Sessions {
+    by_task: HashMap<String, String>,
+    by_token: HashMap<String, Arc<Session>>,
+}
+
+pub(super) type Registry = Arc<Mutex<Sessions>>;
 
 type Installation = Arc<tokio::sync::OnceCell<Option<(String, String)>>>;
 
@@ -129,76 +133,93 @@ pub(super) struct Session {
 
 pub(crate) struct Lease {
     registry: Registry,
+    task: String,
     token: String,
-    session: Arc<Session>,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut sessions = self.registry.lock().expect("chat broker registry");
-        if sessions
-            .get(&self.token)
-            .is_some_and(|s| Arc::ptr_eq(s, &self.session))
-        {
-            sessions.remove(&self.token);
+        // A replacement lease may already own this task.
+        if sessions.by_token.remove(&self.token).is_some() {
+            sessions.by_task.remove(&self.task);
         }
     }
-}
-
-// Resumed Codex threads retain their shell environment. Keep the same handle
-// for that task within a broker lifetime, but accept it only during a live lease.
-fn token(endpoint: &Endpoint, task: &str, revision: u64) -> String {
-    use std::fmt::Write;
-    let mut context = hmac::Context::with_key(&endpoint.chat_key);
-    context.update(b"chat-task\0");
-    context.update(&revision.to_be_bytes());
-    context.update(task.as_bytes());
-    let mut result = String::with_capacity(64);
-    for byte in context.sign().as_ref() {
-        write!(result, "{byte:02x}").expect("string write");
-    }
-    result
 }
 
 pub(crate) fn bind(task: &str) -> Option<Lease> {
     let active = endpoint().lock().ok()?;
     let endpoint = active.as_ref().filter(|_| !task.is_empty())?;
     let revision = endpoint.pending_logins.revision();
-    let lease = Lease {
+    // Detached children retain their environment. Never reactivate an old
+    // bearer, even when the owner and task are unchanged.
+    let (token, _) = super::new_token().ok()?;
+    let session = Arc::new(Session {
+        revision,
+        turn: Mutex::default(),
+    });
+    let mut sessions = endpoint.chats.lock().ok()?;
+    if let Some(old) = sessions.by_task.insert(task.to_owned(), token.clone()) {
+        sessions.by_token.remove(&old);
+    }
+    sessions.by_token.insert(token.clone(), session);
+    Some(Lease {
         registry: endpoint.chats.clone(),
-        token: token(endpoint, task, revision),
-        session: Arc::new(Session {
-            revision,
-            turn: Mutex::default(),
-        }),
-    };
-    lease
-        .registry
-        .lock()
-        .ok()?
-        .insert(lease.token.clone(), lease.session.clone());
-    Some(lease)
+        task: task.to_owned(),
+        token,
+    })
+}
+
+impl Sessions {
+    fn lookup(&self, revision: u64, token: &str) -> Option<&Arc<Session>> {
+        let session = self.by_token.get(token)?;
+        (session.revision == revision).then_some(session)
+    }
+}
+
+// Implicit plugin calls are possible unless the current owner's snapshot
+// positively identifies an empty inventory. Never load a manifest on admission.
+fn empty_inventory(
+    inventory: &super::super::recovery::Inventory,
+    owner: u64,
+    version: u64,
+) -> bool {
+    inventory
+        .as_ref()
+        .is_some_and(|(revision, activation, entries)| {
+            *revision == owner && *activation == version && entries.is_empty()
+        })
 }
 
 pub(super) fn task_token(endpoint: &Endpoint, task: &str) -> Option<String> {
     if task.is_empty() {
         return None;
     }
-    let key = token(endpoint, task, endpoint.pending_logins.revision());
-    endpoint
-        .chats
-        .lock()
-        .ok()?
-        .contains_key(&key)
-        .then_some(key)
+    let revision = endpoint.pending_logins.revision();
+    if empty_inventory(
+        &endpoint.inventory.borrow(),
+        revision,
+        crate::services::capability_activation::inventory_revision(),
+    ) {
+        return None;
+    }
+    let sessions = endpoint.chats.lock().ok()?;
+    let token = sessions.by_task.get(task)?;
+    sessions.lookup(revision, token)?;
+    Some(token.clone())
 }
 
 pub(super) fn lookup(endpoint: &Endpoint, provided: &str) -> Option<Arc<Session>> {
     if provided.len() != 64 {
         return None;
     }
-    let session = endpoint.chats.lock().ok()?.get(provided)?.clone();
-    (session.revision == endpoint.pending_logins.revision()).then_some(session)
+    let revision = endpoint.pending_logins.revision();
+    endpoint
+        .chats
+        .lock()
+        .ok()?
+        .lookup(revision, provided)
+        .cloned()
 }
 
 pub(crate) fn is_bound(provided: &str) -> bool {
@@ -213,14 +234,17 @@ pub(crate) fn is_bound(provided: &str) -> bool {
 // access as soon as the shell exits, even if delivery has not run yet.
 pub(crate) struct Delivery {
     session: Arc<Session>,
-    registry: std::sync::Weak<Sessions>,
+    registry: std::sync::Weak<Mutex<Sessions>>,
 }
 
 pub(crate) fn delivery(task: &str) -> Option<Delivery> {
     let active = endpoint().lock().ok()?;
     let endpoint = active.as_ref()?;
-    let key = token(endpoint, task, endpoint.pending_logins.revision());
-    let session = endpoint.chats.lock().ok()?.get(&key)?.clone();
+    let revision = endpoint.pending_logins.revision();
+    let sessions = endpoint.chats.lock().ok()?;
+    let session = sessions
+        .lookup(revision, sessions.by_task.get(task)?)?
+        .clone();
     Some(Delivery {
         session,
         registry: Arc::downgrade(&endpoint.chats),
@@ -367,6 +391,15 @@ fn installed_identity(home: &std::path::Path, id: u64) -> Option<(String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_current_empty_inventory_can_omit_chat_credentials() {
+        let empty = Some((1, 2, Default::default()));
+        assert!(empty_inventory(&empty, 1, 2));
+        assert!(!empty_inventory(&empty, 1, 3));
+        assert!(!empty_inventory(&empty, 2, 2));
+        assert!(!empty_inventory(&None, 1, 2));
+    }
 
     #[tokio::test]
     async fn only_the_successful_retry_retires_its_own_command() {

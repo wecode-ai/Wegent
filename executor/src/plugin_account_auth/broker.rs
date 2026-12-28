@@ -67,6 +67,7 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 struct Endpoint {
     sources: source::Registry,
     chats: chat::Registry,
+    inventory: watch::Receiver<super::recovery::Inventory>,
     rejections: chat::Rejections,
     chat_key: Arc<ring::hmac::Key>,
     url: String,
@@ -462,7 +463,9 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
                 .await
             })
         });
+    let (inventory_updates, inventory) = watch::channel(None);
     let endpoint_value = Endpoint {
+        inventory,
         sources: Default::default(),
         chats: Default::default(),
         rejections: Default::default(),
@@ -507,6 +510,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             cancel: cancel.subscribe(),
             requested,
             recovery_requested: Some(recovery_requested),
+            inventory_updates,
             pending_logins,
             interval: reconciliation::audit_interval(jitter),
         },
@@ -544,10 +548,12 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
 fn new_token() -> Result<(String, u8), AuthError> {
     let mut nonce = [0u8; 32];
     getrandom::fill(&mut nonce).map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
-    Ok((
-        nonce.iter().map(|byte| format!("{byte:02x}")).collect(),
-        nonce[0],
-    ))
+    use std::fmt::Write as _;
+    let mut token = String::with_capacity(64);
+    for byte in nonce {
+        write!(token, "{byte:02x}").expect("string write");
+    }
+    Ok((token, nonce[0]))
 }
 
 fn require_account_scope(

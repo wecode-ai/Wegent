@@ -26,7 +26,7 @@ use tokio::{
 use crate::{
     agents::{
         runtime_capabilities,
-        task_identity::{is_backend_task, task_identity_env, TASK_SCOPED_ENV_KEYS},
+        task_identity::{is_backend_task, shell_identity_env, TASK_SCOPED_ENV_KEYS},
     },
     attachments::{process_prompt, AttachmentPromptProcessor, AttachmentRecord},
     image_preprocessor::prepare_image_bytes_for_model_with_short_edge_limit,
@@ -5776,7 +5776,9 @@ pub(crate) fn task_identity_thread_config(request: &ExecutionRequest) -> Map<Str
             && crate::task_runtime::mcp::native_project_manager(request).unwrap_or(true));
     let mut config = external_work::permission_config(request);
     config.extend(
-        task_identity_env(request)
+        // Temporary threads never resume and retain their original environment.
+        // Keep their business broker available without reusing a chat bearer.
+        shell_identity_env(request, !request.uses_ephemeral_codex_thread())
             .into_iter()
             // External work can declare local files without inheriting account credentials.
             .filter(|(key, _)| {
