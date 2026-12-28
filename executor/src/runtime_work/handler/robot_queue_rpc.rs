@@ -75,7 +75,7 @@ impl RuntimeWorkRpcHandler {
     async fn drain_local_issue_queue(&self) {
         loop {
             let available = {
-                let scheduler = self
+                let mut scheduler = self
                     .turn_scheduler
                     .lock()
                     .expect("runtime turn scheduler lock should not be poisoned");

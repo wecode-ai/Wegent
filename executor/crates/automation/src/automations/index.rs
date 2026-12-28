@@ -324,15 +324,30 @@ impl AutomationStore {
             .cloned()
     }
 
-    /// A settled occurrence keeps its claim for deduplication, not calendar exclusion.
-    pub fn calendar_claim_settled(&self, calendar: &str, run_id: &str) -> Result<bool, String> {
-        Ok(self.lock_state()?.run(run_id).is_some_and(|run| {
-            run.automation_id == calendar
-                && !matches!(
-                    run.status,
-                    AutomationRunStatus::Pending | AutomationRunStatus::Running
-                )
-        }))
+    /// Resolve claims against one snapshot. Settled runs still deduplicate their own event.
+    pub fn unsettled_calendar_claims<'a>(
+        &self,
+        claims: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Result<HashSet<String>, String> {
+        let mut claims = claims.peekable();
+        if claims.peek().is_none() {
+            return Ok(HashSet::new());
+        }
+        let state = self.lock_state()?;
+        let mut busy = HashSet::new();
+        for (calendar, run_id) in claims {
+            // Retention never prunes pending or running runs. The event claim outlives history.
+            if state.run(run_id).is_some_and(|run| {
+                run.automation_id != calendar
+                    || matches!(
+                        run.status,
+                        AutomationRunStatus::Pending | AutomationRunStatus::Running
+                    )
+            }) {
+                busy.insert(calendar.to_owned());
+            }
+        }
+        Ok(busy)
     }
 
     pub fn calendar_running(&self, id: &str) -> Result<bool, String> {

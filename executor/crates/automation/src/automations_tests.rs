@@ -522,6 +522,14 @@ fn owned_recurring_arrangements_catch_up_once_and_keep_active_runs_when_pruning(
     assert!(store.get_run("skipped-0").is_some());
     assert!(store.due(now).unwrap().is_empty());
     assert!(store.get_run("skipped-0").is_none());
+    assert!(store
+        .unsettled_calendar_claims([("recurring", "skipped-0")].into_iter())
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .unsettled_calendar_claims([("recurring", run.id.as_str())].into_iter())
+        .unwrap()
+        .contains("recurring"));
     assert_eq!(
         store.get_run(&run.id).unwrap().status,
         AutomationRunStatus::Pending

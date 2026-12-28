@@ -2256,6 +2256,19 @@ impl RuntimeWorkStore {
         self.read_loaded_task(local_task_id, read)
     }
 
+    pub(super) fn changed_automatic_tasks(
+        &self,
+        cursor: &mut Option<Arc<()>>,
+        automatic: &HashMap<String, usize>,
+        dirty: &HashSet<String>,
+    ) -> Option<HashSet<String>> {
+        self.index
+            .lock()
+            .ok()?
+            .tasks
+            .changed_automatic_tasks(cursor, automatic, dirty)
+    }
+
     /// Read the live index after an explicit refresh outside another subsystem's lock.
     pub(super) fn read_loaded_task<T>(
         &self,

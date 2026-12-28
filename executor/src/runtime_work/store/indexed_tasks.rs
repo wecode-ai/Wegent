@@ -11,6 +11,12 @@ use super::*;
 pub(super) struct IndexedTasks {
     links: HashMap<String, RuntimeTaskLink>,
     #[serde(skip)]
+    interaction_cursor: Option<Arc<()>>,
+    #[serde(skip)]
+    changed_tasks: HashSet<String>,
+    #[serde(skip)]
+    watched_tasks: HashSet<String>,
+    #[serde(skip)]
     encoded: HashMap<String, Vec<u8>>,
     #[serde(skip)]
     attachments: HashMap<String, super::attachment_index::AttachmentIndex>,
@@ -30,6 +36,44 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
+    // A scheduler rollback or whole-index reload invalidates the consumer cursor.
+    // Reconcile once in that case, then check only links touched since the last drain.
+    pub(super) fn changed_automatic_tasks(
+        &mut self,
+        cursor: &mut Option<Arc<()>>,
+        automatic: &HashMap<String, usize>,
+        dirty: &HashSet<String>,
+    ) -> Option<HashSet<String>> {
+        let current = cursor
+            .as_ref()
+            .zip(self.interaction_cursor.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+        if current {
+            for id in dirty {
+                if automatic.contains_key(id) {
+                    self.watched_tasks.insert(id.clone());
+                } else {
+                    self.watched_tasks.remove(id);
+                }
+            }
+            if self.changed_tasks.is_empty() && dirty.is_empty() {
+                return Some(HashSet::new());
+            }
+        } else {
+            self.watched_tasks = automatic.keys().cloned().collect();
+        }
+        self.interaction_cursor = Some(Arc::new(()));
+        *cursor = self.interaction_cursor.clone();
+        current.then_some(std::mem::take(&mut self.changed_tasks))
+    }
+
+    fn mark_changed(&mut self, id: &str) {
+        // Unrelated transcript writes must never invalidate the scheduler's entire queue.
+        if self.watched_tasks.contains(id) {
+            self.changed_tasks.insert(id.to_owned());
+        }
+    }
+
     pub(super) fn task_attachment_index(
         &self,
         id: &str,
@@ -160,6 +204,7 @@ impl IndexedTasks {
         } else {
             self.attachments.insert(id.clone(), attachments);
         }
+        self.mark_changed(&id);
         self.links.insert(id, task)
     }
 
@@ -180,6 +225,7 @@ impl IndexedTasks {
         } else {
             self.attachments.insert(id.clone(), index);
         }
+        self.mark_changed(&id);
         self.links.insert(id, task)
     }
 
@@ -191,6 +237,7 @@ impl IndexedTasks {
     ) -> Option<RuntimeTaskLink> {
         task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
+        self.mark_changed(&id);
         self.links.insert(id, task)
     }
 
@@ -198,6 +245,7 @@ impl IndexedTasks {
         self.encoded.remove(id);
         self.attachments.remove(id);
         self.native_child_results.remove(id);
+        self.mark_changed(id);
         self.links.remove(id)
     }
 
@@ -233,6 +281,7 @@ impl IndexedTasks {
     // Transcript edits leave the live subscription layout untouched.
     pub(super) fn transcript_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
         self.encoded.remove(id);
+        self.mark_changed(id);
         self.links.get_mut(id)
     }
 
@@ -250,6 +299,7 @@ impl IndexedTasks {
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut RuntimeTaskLink)> {
+        self.interaction_cursor = None;
         self.encoded.clear();
         self.links.iter_mut().map(|(id, task)| {
             task.task_list_connection_events = Default::default();
@@ -258,6 +308,7 @@ impl IndexedTasks {
     }
 
     pub(super) fn merge(&mut self, tasks: HashMap<String, PersistedRuntimeTask>) {
+        self.interaction_cursor = None;
         self.encoded.clear();
         self.links.retain(|id, _| tasks.contains_key(id));
         for (id, persisted) in tasks {

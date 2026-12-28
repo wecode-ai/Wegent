@@ -526,3 +526,68 @@ fn peek_available_seqs_skips_active_session_followups_via_task_heads_and_preserv
     assert_eq!(next[0].local_task_id, "idle-other");
     assert_eq!(scheduler.queued(RuntimeTaskKind::Personal), 257);
 }
+
+#[test]
+fn quota_deadlines_restore_fifo_across_tasks_without_polling_waiting_turns() {
+    let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
+    let deadline = now_ms() + 3_600_000;
+    let mut waiting = turn("first", Value::Null);
+    waiting.request.extra.insert(
+        super::quota_recovery::MARKER.to_owned(),
+        json!({
+            "nextCheckAt": deadline, "account": null,
+            "recovery": {"threadId": "th", "turnId": "tn"}
+        }),
+    );
+    scheduler.enqueue_queued(waiting);
+    let kind = RuntimeTaskKind::Personal;
+    assert_eq!(scheduler.available(kind), 2);
+    assert!(!scheduler.has_ready_queued_kind(kind));
+    assert!(scheduler.peek_available_seqs().is_empty());
+
+    scheduler.enqueue_queued(turn("second", Value::Null));
+    scheduler.enqueue_queued(turn("first", Value::Null));
+    let before = scheduler.peek_available_seqs();
+    scheduler.queued_turns.wake_due(deadline);
+    let after = scheduler.peek_available_seqs();
+    assert_eq!(after.len(), 2);
+    assert_eq!(before.len(), 2);
+    assert!(after[0] < before[0]);
+    assert_eq!(after[1], before[0]);
+}
+
+#[test]
+fn disconnected_account_queue_keeps_slots_free_and_wakes_in_original_order() {
+    for count in [16, 4096] {
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
+        scheduler.bind_backend_connection(Arc::new(Mutex::new(None)));
+        for i in 0..count {
+            let mut waiting = turn(&format!("account-{i}"), Value::Null);
+            waiting
+                .request
+                .extra
+                .insert("savedRoleGrantAccount".into(), json!({"controlUserId": 1}));
+            scheduler.enqueue_queued(waiting);
+        }
+        let kind = RuntimeTaskKind::Personal;
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert!(!scheduler.has_ready_queued_kind(kind));
+            assert_eq!(scheduler.available(kind), 2);
+            assert!(scheduler.peek_available_seqs().is_empty());
+        }
+        eprintln!(
+            "{count} account waits, 1000 admission checks: {:?}",
+            start.elapsed()
+        );
+        scheduler.enqueue_queued(turn("account-0", Value::Null));
+        scheduler.enqueue_queued(turn("independent", Value::Null));
+        assert_eq!(scheduler.available(kind), 0);
+        let before = scheduler.peek_available_seqs();
+        scheduler.backend_connection = None;
+        let after = scheduler.peek_available_seqs();
+        assert_eq!(after.len(), 2);
+        assert_eq!(before.len(), 2);
+        assert!(after[0] < after[1] && after[1] < before[0]);
+    }
+}

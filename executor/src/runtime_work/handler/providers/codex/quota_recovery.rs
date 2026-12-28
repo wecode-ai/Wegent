@@ -23,6 +23,10 @@ pub(super) fn wait(turn: &SpawnTurnRequest) -> Option<QuotaWait> {
     serde_json::from_value(turn.request.extra.get(MARKER)?.clone()).ok()
 }
 
+pub(super) fn next_check_at(turn: &SpawnTurnRequest) -> Option<i64> {
+    wait(turn).map(|wait| wait.next_check_at)
+}
+
 pub(super) fn is_ready(turn: &SpawnTurnRequest, now: i64) -> bool {
     // Malformed records never become an ordinary prompt submission.
     !turn.request.extra.contains_key(MARKER)

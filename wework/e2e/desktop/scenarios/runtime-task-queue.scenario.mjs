@@ -1,3 +1,4 @@
+import { ADMISSION_PROMPTS, verifyReadyAdmission } from '../modules/runtime-ready-admission.mjs'
 import {
   CONVERSATION_QUEUE_PROMPTS,
   createHeldQueueModel,
@@ -47,6 +48,7 @@ const PROMPTS = {
   followUpCancel: 'QUEUE_FOLLOW_UP_CANCEL_WEWORK_DESKTOP_E2E',
   followUpForce: 'QUEUE_FOLLOW_UP_FORCE_WEWORK_DESKTOP_E2E',
   ...CONVERSATION_QUEUE_PROMPTS,
+  ...ADMISSION_PROMPTS,
 }
 
 async function waitForNewTaskRow(control, knownRows, timeoutMs) {
@@ -582,6 +584,7 @@ export function createDesktopScenario({
       })
       releases.get(PROMPTS.fifth)?.()
       await waitForCompletedRuntimeTaskThread(control, fifth.taskId, uiTimeoutMs)
+      await verifyReadyAdmission({ control, workspacePath, uiTimeoutMs, requests, releases })
       await ownerConcurrency.verify(control)
       await goalConcurrency.verify(control)
       await boardRefresh.verify(control)

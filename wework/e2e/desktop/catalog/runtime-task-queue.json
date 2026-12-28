@@ -8,6 +8,7 @@
     "wework/e2e/desktop/modules/cloud-worktree-flows.mjs",
     "wework/e2e/desktop/modules/runtime-concurrency-execution.mjs",
     "wework/e2e/desktop/modules/runtime-queue-controls.mjs",
+    "wework/e2e/desktop/modules/runtime-ready-admission.mjs",
     "wework/e2e/desktop/modules/runtime-goal-concurrency.mjs",
     "wework/e2e/desktop/modules/runtime-concurrency-settings.mjs",
     "wework/e2e/desktop/scenarios/runtime-task-queue.scenario.mjs"

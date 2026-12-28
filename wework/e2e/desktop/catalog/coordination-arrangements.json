@@ -1,6 +1,6 @@
 {
   "resourceBudget": "local",
   "order": 39000,
-  "scenario": "./scenarios/serialized-calendar-arrangements.scenario.mjs",
+  "scenario": "./scenarios/retained-calendar-claims.scenario.mjs",
   "scenarioOnly": true
 }

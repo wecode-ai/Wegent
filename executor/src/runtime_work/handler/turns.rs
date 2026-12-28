@@ -1320,7 +1320,7 @@ impl RuntimeWorkRpcHandler {
             );
         }
         if turn.request.extra.contains_key("standInSchedule") {
-            let scheduler = self
+            let mut scheduler = self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");

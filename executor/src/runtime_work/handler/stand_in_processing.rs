@@ -325,34 +325,32 @@ impl RuntimeWorkRpcHandler {
         let intake = store
             .pending_stand_in_events(user)
             .map_err(settings_error)?;
+        let mut claims = Vec::new();
         let mut busy_calendars = HashSet::new();
         let mut checked = HashSet::new();
         for event in intake.iter().filter(|event| event["kind"] == "calendar") {
             let Some(id) = event["automationId"].as_str() else {
                 continue;
             };
-            let claimed = event["id"]
+            if event["id"]
                 .as_str()
-                .is_some_and(|key| outstanding.contains(key));
-            // Keep the original event excluded by outstanding, but release later occurrences.
-            if claimed
+                .is_some_and(|key| outstanding.contains(key))
+            {
+                claims.push((id, event["runId"].as_str().unwrap_or_default()));
+            } else if checked.insert(id)
                 && self
                     .automation_store
-                    .calendar_claim_settled(id, event["runId"].as_str().unwrap_or_default())
+                    .calendar_running(id)
                     .map_err(|error| AppIpcError::new("calendar_store_error", error))?
-            {
-                continue;
-            }
-            if claimed
-                || (checked.insert(id)
-                    && self
-                        .automation_store
-                        .calendar_running(id)
-                        .map_err(|error| AppIpcError::new("calendar_store_error", error))?)
             {
                 busy_calendars.insert(id.to_owned());
             }
         }
+        busy_calendars.extend(
+            self.automation_store
+                .unsettled_calendar_claims(claims.into_iter())
+                .map_err(|error| AppIpcError::new("calendar_store_error", error))?,
+        );
         let mut pending: Vec<Value> = intake
             .into_iter()
             .filter(|event| {
