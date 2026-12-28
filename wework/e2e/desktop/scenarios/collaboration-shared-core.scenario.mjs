@@ -318,9 +318,26 @@ async function verifySharedDesktopLayout(control) {
   await resize(boardSidebar, boardHandle, initialWidth)
 }
 
-async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
-  const boardTab = scoped('[data-testid="workspace-tab-select-fixed-board"]')
-  const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
+// The project modal covers the entire sidebar, including the view switcher.
+// Use a second workspace so both tab controls stay outside the modal.
+const mainWorkspace = '[data-testid="workspace-tab-select-main-workspace"]'
+
+async function prepareDraftSwitch(control, timeoutMs) {
+  const options = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-add"]', options)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-add-task"]', options)
+  const selected = '[data-testid^="workspace-tab-select-task-"][aria-selected="true"]'
+  await control.command('waitFor', selected, options)
+  const id = await control.command('getAttribute', selected, { value: 'data-tab-id' })
+  assert.match(id, /^task-/)
+  await control.command('clickWhenEnabled', mainWorkspace, options)
+  await control.command('waitFor', mainWorkspace + '[aria-selected="true"]', options)
+  return id
+}
+
+async function verifyIssueDraftTabSwitch(control, panel, timeoutMs, taskId) {
+  const taskTab = `[data-testid="workspace-tab-select-${taskId}"]`
+  const taskSidebar = `[data-workspace-tab-content="${taskId}"] [data-testid="desktop-sidebar"]`
   const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
   const opened = await readIssueCreateOwnership()
@@ -343,8 +360,8 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
   await withProjectRenderer(async (client, target) => {
     const send = (method, params) => client({ action: 'command', target, method, params })
     await send('Page.bringToFront')
-    await clickControlWithMouse(control, send, FIXED_TASK_TAB_SELECT)
-    await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, {
+    await clickControlWithMouse(control, send, taskTab)
+    await control.command('waitFor', `${taskTab}[aria-selected="true"]`, {
       timeoutMs,
     })
     await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
@@ -377,7 +394,7 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
     )
     assert.equal(newTask.hitTestVisible, true, 'Inactive Issue dialog blocked the Tasks sidebar')
 
-    await clickControlWithMouse(control, send, boardTab)
+    await clickControlWithMouse(control, send, mainWorkspace)
   })
   await control.command('waitFor', panel, { visible: true, timeoutMs })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
@@ -416,6 +433,9 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
     'Board sidebar create group button is outside the viewport'
   )
   assert.equal(createGroup.hitTestVisible, false, 'Issue dialog stopped blocking the Board sidebar')
+  const close = `[data-testid="workspace-tab-close-${taskId}"]`
+  await control.command('click', close)
+  await control.command('waitFor', taskTab, { visible: false, timeoutMs })
 }
 
 async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
@@ -1070,6 +1090,7 @@ export function createDesktopScenario({
         await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
         await verifyCollaborationBoardIssueModal(control, workspace.id)
         await assertIssueCreateClosed('Cancelling Issue creation')
+        const draftSwitchTab = await prepareDraftSwitch(control, DEFAULT_STEP_TIMEOUT_MS)
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -1108,7 +1129,12 @@ export function createDesktopScenario({
         await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
           value: ISSUE_DESCRIPTION,
         })
-        await verifyIssueDraftTabSwitch(control, createIssuePanel, DEFAULT_STEP_TIMEOUT_MS)
+        await verifyIssueDraftTabSwitch(
+          control,
+          createIssuePanel,
+          DEFAULT_STEP_TIMEOUT_MS,
+          draftSwitchTab
+        )
         await control.command('click', scoped('[data-testid="cloud-todo-create-confirm"]'))
         issue = await waitForApiValue(
           async () => {

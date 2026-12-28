@@ -28,6 +28,8 @@ import { assistantConnectorReply } from '../modules/assistant-connector-market.m
 import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
 import { startCredentialCatalog } from '../modules/connector-credentials.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
+import { waitForBlankConversation } from '../modules/memory-tool-flows.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { waitForConnectorNativeTurn } from '../modules/connector-native-turn.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
@@ -642,10 +644,16 @@ export async function createDesktopScenario({
         `[data-testid="connector-connection-${CONNECTOR_OAUTH_SLUG}"]`,
         { timeoutMs: uiTimeoutMs }
       )
-      await control.command('navigate', 'body', { value: '/' })
-      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
-        timeoutMs: workbenchReadyTimeoutMs,
-      })
+      // Routing the plugin tab to / would create a temporary second task workspace.
+      // Start the turn in Tasks so reload restores the same conversation.
+      const leaveSettings = async () => {
+        await control.command('clickWhenEnabled', testId('settings-back-button'), { visible: true })
+        await control.command('waitFor', testId('settings-back-button'), { visible: false })
+      }
+      await leaveSettings()
+      await selectDesktopView(control, 'task', uiTimeoutMs)
+      await control.command('clickWhenEnabled', testId('new-chat-button'), { visible: true })
+      await waitForBlankConversation(control, ACTIVE_COMPOSER_SELECTOR)
 
       // A catalog entry is not execution evidence. Send one new model turn
       // through the actual Codex -> local MCP -> backend -> upstream path.
@@ -694,7 +702,7 @@ export async function createDesktopScenario({
         )
       }
       await synchronizeMode('lazy')
-      await control.command('navigate', 'body', { value: '/' })
+      await leaveSettings()
       // A mounted blank composer can precede restoration of the task tab.
       // Wait for its owner and transcript before filling the follow-up.
       await waitForWorkbenchDebugState(
@@ -729,7 +737,7 @@ export async function createDesktopScenario({
         [{ name: 'echo', arguments: { value: LAZY_PROMPT } }]
       )
       await synchronizeMode('static')
-      await control.command('navigate', 'body', { value: '/' })
+      await leaveSettings()
 
       await captureScreenshot(control, 'connector-oauth.png', ACTIVE_WORKBENCH_SELECTOR)
       assert.ok(connectorAppId > 0)

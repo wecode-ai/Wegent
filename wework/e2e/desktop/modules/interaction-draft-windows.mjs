@@ -67,7 +67,7 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
   control.activateWindow('main')
   const restoreMainTab = async () => {
     const selector = `[data-testid=${JSON.stringify(activeTab)}]`
-    const options = { visible: true, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+    const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
     await main.command('clickWhenEnabled', selector, options)
     await main.command('waitFor', selector + '[aria-selected="true"]', options)
     await main.command('focusMainWindow', 'body')

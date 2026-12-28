@@ -98,6 +98,17 @@ export async function pathExists(path) {
   }
 }
 
+// A retained detail or settings page has its own route. Return to the catalog
+// before leaving so reopening Plugins selects the same workspace.
+export async function returnToPluginCatalog(control) {
+  const back = [testId('plugin-management-back-button'), testId('plugin-detail-back-button')].join(
+    ', '
+  )
+  if (!Number(await control.command('getElementCount', back, { visible: true }))) return
+  await control.command('clickWhenEnabled', back, { visible: true })
+  await control.command('waitFor', testId('plugins-search-input'), { visible: true })
+}
+
 export async function openPlugin(control, fixture) {
   await control.command('clickWhenEnabled', testId('plugins-button'), { visible: true })
   await control.command('clickIfPresent', testId('plugin-detail-back-button'))

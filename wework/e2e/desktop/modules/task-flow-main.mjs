@@ -4493,19 +4493,18 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         firstTaskWorkspacePath,
         'The first task did not expose a workspace path for review restoration'
       )
-      const activeWorkspaceTabSelector = '[data-tab-kind="task"][aria-selected="true"]'
+      const activeWorkspaceTabSelector = '[data-workspace-tab-content][aria-hidden="false"]'
       await control.command('waitFor', activeWorkspaceTabSelector, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
-      const activeWorkspaceTabTestId = await control.command(
+      const activeWorkspaceTabId = await control.command(
         'getAttribute',
         activeWorkspaceTabSelector,
-        { value: 'data-testid' }
+        { value: 'data-workspace-tab-content', visible: true }
       )
-      const activeWorkspaceTabId = activeWorkspaceTabTestId.replace('workspace-tab-select-', '')
       assert.ok(
-        activeWorkspaceTabId === 'fixed-task' || activeWorkspaceTabId.startsWith('task-'),
-        `Expected an active task workspace tab, received ${activeWorkspaceTabTestId}`
+        activeWorkspaceTabId === 'fixed-task' || activeWorkspaceTabId?.startsWith('task-'),
+        `Expected an active task workspace tab, received ${activeWorkspaceTabId}`
       )
       const activeTaskWorkbenchSelector =
         `[data-testid="workspace-tab-content-${activeWorkspaceTabId}"] ` +

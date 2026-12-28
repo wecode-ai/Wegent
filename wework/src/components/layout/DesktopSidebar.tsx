@@ -9,7 +9,7 @@ import { SidebarDeviceList } from './SidebarDeviceList'
 import { useSidebarDeviceLabels, useTaskDeviceActions } from './useSidebarDevices'
 import { getSidebarDeviceIndex, indexSidebarTasks, orderSidebarGroups } from './sidebarDeviceGroups'
 import { standaloneTaskTargets } from '@/lib/workbench-device'
-import { memo, useMemo, useRef } from 'react'
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, Plus, Search, UserRound } from 'lucide-react'
 import {
@@ -67,17 +67,26 @@ import { useDesktopSidebarModel } from './useDesktopSidebarModel'
 const delegationGroupId = (group: RuntimeSidebarDelegationGroup) => group.key
 
 export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebarProps) {
+  // Keep tool dialogs mounted independently of the collapsible controls and worklist.
+  const [toolDialog, setToolDialog] = useState<ReactNode>(null)
   return (
     <SidebarTaskRenameProvider
       scope={getDesktopSidebarStorageScope(props.user)}
       onRename={props.onRenameRuntimeTask}
     >
-      <DesktopSidebarContent {...props} />
+      <DesktopSidebarContent props={props} setToolDialog={setToolDialog} />
+      {toolDialog}
     </SidebarTaskRenameProvider>
   )
 })
 
-function DesktopSidebarContent(props: DesktopSidebarProps) {
+const DesktopSidebarContent = memo(function DesktopSidebarContent({
+  props,
+  setToolDialog,
+}: {
+  props: DesktopSidebarProps
+  setToolDialog: (dialog: ReactNode) => void
+}) {
   const model = useDesktopSidebarModel(props)
   const worklistScrollTop = useRef(0)
   const {
@@ -353,7 +362,7 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
                     action={
                       <>
                         {newTask}
-                        <SidebarTools compact model={model} />
+                        <SidebarTools compact model={model} setToolDialog={setToolDialog} />
                       </>
                     }
                   />
@@ -421,7 +430,7 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
                   setSidebarScrolled(viewport.scrollTop > 0)
                 }}
               >
-                {!unified && <SidebarTools model={model} />}
+                {!unified && <SidebarTools model={model} setToolDialog={setToolDialog} />}
                 {priorityFilterActive && runtimeWorkLoadStatus}
                 {priorityFilterActive ? (
                   <DesktopSidebarPrioritySection
@@ -942,7 +951,7 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
             containerRef={settingsMenuRef}
           />
 
-          {<DesktopSidebarReleaseNotesDialog {...model.releaseNotesDialog} />}
+          <DesktopSidebarReleaseNotesDialog {...model.releaseNotesDialog} />
 
           <DesktopSidebarStandaloneDialog {...model.standaloneDialog} />
           <DesktopSidebarArchiveDialogs {...model.archiveDialogs} />
@@ -951,4 +960,4 @@ function DesktopSidebarContent(props: DesktopSidebarProps) {
       </div>
     </DesktopSidebarFrame>
   )
-}
+})

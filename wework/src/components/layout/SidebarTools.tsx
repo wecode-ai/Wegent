@@ -75,7 +75,15 @@ export function SidebarAccountTools({ model }: { model: Tools }) {
   return account ? <ToolShortcut item={account} model={model} /> : null
 }
 
-export function SidebarTools({ model, compact = false }: { model: Tools; compact?: boolean }) {
+export function SidebarTools({
+  model,
+  compact = false,
+  setToolDialog,
+}: {
+  model: Tools
+  compact?: boolean
+  setToolDialog: (dialog: ReactNode) => void
+}) {
   const {
     sidebarNavigation,
     devices,
@@ -89,7 +97,6 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
     t,
   } = model
   const tabs = useOptionalWorkspaceTabs()
-  const [dialog, setDialog] = useState<ReactNode>(null)
   const [open, setOpen] = useState(false)
   const theme = useCollaborationPortalTheme()
   const label = t('workbench.more_tools')
@@ -115,9 +122,8 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
               cloudWorkStatus={cloudWorkStatus}
               selected={activeItem === (item.activeItem ?? item.id)}
               onOpenDialog={render => {
-                // A dialog must outlive the menu that transfers focus to it.
                 setOpen(false)
-                setDialog(render(() => setDialog(null)))
+                setToolDialog(render(() => setToolDialog(null)))
               }}
               onNavigate={path => go(path, title)}
               onOpenSettings={settingsPage =>
@@ -161,13 +167,7 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
       })}
     </nav>
   )
-  if (!compact)
-    return (
-      <>
-        {menu}
-        {dialog}
-      </>
-    )
+  if (!compact) return menu
   return (
     <>
       {shortcut && <ToolShortcut item={shortcut} model={model} />}
@@ -200,7 +200,6 @@ export function SidebarTools({ model, compact = false }: { model: Tools; compact
           </PopoverContent>
         </Popover>
       )}
-      {dialog}
     </>
   )
 }

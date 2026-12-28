@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { requestExecutor } from './executor-rpc.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { reloadMainWindow } from './workspace-flows.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import {
   assistantMessage,
@@ -422,6 +423,11 @@ export function createStandInProposalRegression({
           ),
         },
       })
+      // The fixture writes directly to the executor, outside the open assistant's settings store.
+      await reloadMainWindow(
+        control,
+        'The assistant should load the original group from the executor'
+      )
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command(
         'waitFor',
@@ -507,9 +513,7 @@ export function createStandInProposalRegression({
         text: '配置未应用',
       })
       assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId: USER }), saved)
-      const readyCount = control.readyCount
-      await control.command('reloadMainWindow', 'body')
-      await control.awaitReadyAfter(readyCount)
+      await reloadMainWindow(control, 'The applied group settings should survive reload')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command('waitFor', `[data-testid="stand-in-overview-role-${ROLE}"]`)
       assert.deepEqual(await rpc(control, 'runtime.stand_in.personal.get', { userId: USER }), saved)
