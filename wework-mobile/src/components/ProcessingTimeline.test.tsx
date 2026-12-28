@@ -64,6 +64,7 @@ describe('ProcessingTimeline streaming ownership', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer!.unmount())
     renderer = undefined
+    dismissKeyboard.mockClear()
   })
   const tool = (id: string, status: 'streaming' | 'done' | 'error'): ChatProcessingBlock => ({
     id,
@@ -587,6 +588,33 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(labels()).toContain('pwd')
     await act(() => toggle.props.onPress())
     expect(labels()).not.toContain(cmd)
+  })
+
+  it('keeps plain search taps inside the scroll viewport each time a settled group opens', async () => {
+    const calls = Array.from({ length: 20 }, (_, index) => ({
+      ...tool(`search-${index}`, 'done'),
+      type: 'tool' as const,
+      toolName: 'grep',
+      toolInput: { pattern: `search term ${index}` },
+    }))
+    await update(message(calls, '检查完成。'))
+    const toggle = nodes('processing-segment-toggle')[0]!
+    for (const count of [1, 2]) {
+      await act(() => toggle.props.onPress())
+      const viewport = nodes('processing-segment-scroll')[0]!
+      expect(viewport.props.data).toHaveLength(calls.length)
+      const row = viewport.find(
+        node =>
+          node.type === ('Pressable' as never) &&
+          node.findAllByProps({ children: 'search term 0' }).length > 0
+      )
+      expect(row.props.accessible).toBe(false)
+      await act(() => row.props.onPress())
+      expect(dismissKeyboard).toHaveBeenCalledTimes(count)
+      expect(toggle.props.accessibilityState.expanded).toBe(true)
+      await act(() => toggle.props.onPress())
+      expect(nodes('processing-segment-scroll')).toHaveLength(0)
+    }
   })
 
   it('keeps the active preview mounted between consecutive tool calls', async () => {

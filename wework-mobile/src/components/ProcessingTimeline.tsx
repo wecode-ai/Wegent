@@ -584,7 +584,12 @@ const CommandLine = memo(function CommandLine({ command, id }: { command: string
 })
 
 function renderToolDetail({ item }: { item: ChatToolBlock }) {
-  return renderDetail(item)
+  // Keep taps inside the list so an ancestor cannot block the iOS pan gesture.
+  return (
+    <Pressable accessible={false} onPress={Keyboard.dismiss} testID={`tool-detail-${item.id}`}>
+      {renderDetail(item)}
+    </Pressable>
+  )
 }
 
 const ToolActivityDetail = memo(function ToolActivityDetail({ block }: { block: ChatToolBlock }) {
