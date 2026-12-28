@@ -1276,12 +1276,17 @@ mod tests {
         }
     }
 
+    fn poll_once<F: std::future::Future>(fut: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        fut.poll(&mut cx)
+    }
+
     #[tokio::test]
     async fn reserve_sending_async_rolls_back_on_cancel_without_touching_existing_entries() {
         let temp = tempfile::tempdir().unwrap();
         let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
 
-        // Case 1: cancelled while blocking reservation is in flight before CAS.
+        // Case 1: cancelled while blocking reservation is in flight before result_tx.send.
         let key_before_cas = ActionOutbox::key_for_email(&EmailOutboxKey {
             user: 7,
             provider: "@example/mail/inbox",
@@ -1294,25 +1299,20 @@ mod tests {
             text: &json!("body"),
             reply: true,
         });
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let outbox_clone = outbox.clone();
-        let key_clone = key_before_cas.clone();
-        let task = tokio::spawn(async move {
-            outbox_clone
-                .reserve_sending_async_with_hooks(
-                    key_clone,
-                    move || {
-                        let _ = entered_tx.send(());
-                        let _ = release_rx.recv();
-                    },
-                    || {},
-                )
-                .await
-        });
-        entered_rx.await.unwrap();
-        task.abort();
-        let _ = task.await;
+        {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key_before_cas.clone(),
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+                || {},
+            ));
+            assert!(poll_once(fut.as_mut()).is_pending());
+            entered_rx.recv().unwrap();
+        }
         let _ = release_tx.send(());
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1326,7 +1326,7 @@ mod tests {
         }
         outbox.rollback_sending_async(key_before_cas).await.unwrap();
 
-        // Case 2: cancelled after CAS transitions to RESERVED but before await returns.
+        // Case 2: cancelled after result_tx.send(Ok(Reserved)) but before the future is polled again.
         let key_after_cas = ActionOutbox::key_for_email(&EmailOutboxKey {
             user: 7,
             provider: "@example/mail/inbox",
@@ -1339,25 +1339,28 @@ mod tests {
             text: &json!("body"),
             reply: true,
         });
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (allow_send_tx, allow_send_rx) = std::sync::mpsc::channel();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let outbox_clone = outbox.clone();
-        let key_clone = key_after_cas.clone();
-        let task = tokio::spawn(async move {
-            outbox_clone
-                .reserve_sending_async_with_hooks(
-                    key_clone,
-                    || {},
-                    move || {
-                        let _ = entered_tx.send(());
-                        let _ = release_rx.recv();
-                    },
-                )
-                .await
-        });
-        entered_rx.await.unwrap();
-        task.abort();
-        let _ = task.await;
+        {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key_after_cas.clone(),
+                move || {
+                    let _ = allow_send_rx.recv();
+                },
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+            ));
+            // First poll schedules `spawn_blocking` and parks on `result_rx` while `before_send`
+            // guarantees `result_tx.send` cannot complete during the initial poll.
+            assert!(poll_once(fut.as_mut()).is_pending());
+            allow_send_tx.send(()).unwrap();
+            // Wait until `reserve_sending` persisted `sending` and sent `Ok(Reserved)`.
+            // Leaving this block drops `fut` (and `ack_tx`) without polling again.
+            entered_rx.recv().unwrap();
+        }
         let _ = release_tx.send(());
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1367,7 +1370,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 other => {
-                    panic!("expected drop-guard rollback to clear reservation: {other:?}")
+                    panic!("expected inline rollback to clear reservation: {other:?}")
                 }
             }
         }
@@ -1393,25 +1396,20 @@ mod tests {
                 .unwrap(),
             OutboxReservation::Reserved
         );
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let outbox_clone = outbox.clone();
-        let key_clone = key_existing.clone();
-        let task = tokio::spawn(async move {
-            outbox_clone
-                .reserve_sending_async_with_hooks(
-                    key_clone,
-                    move || {
-                        let _ = entered_tx.send(());
-                        let _ = release_rx.recv();
-                    },
-                    || {},
-                )
-                .await
-        });
-        entered_rx.await.unwrap();
-        task.abort();
-        let _ = task.await;
+        {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key_existing.clone(),
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+                || {},
+            ));
+            assert!(poll_once(fut.as_mut()).is_pending());
+            entered_rx.recv().unwrap();
+        }
         let _ = release_tx.send(());
         assert_eq!(
             outbox
@@ -1444,29 +1442,28 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
+        let (allow_send_tx, allow_send_rx) = std::sync::mpsc::channel();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let outbox_clone = outbox.clone();
-        let key_clone = key.clone();
-        let task = runtime.spawn(async move {
-            outbox_clone
-                .reserve_sending_async_with_hooks(
-                    key_clone,
-                    || {},
-                    move || {
-                        let _ = entered_tx.send(());
-                        let _ = release_rx.recv();
-                    },
-                )
-                .await
+        runtime.block_on(async {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key.clone(),
+                move || {
+                    let _ = allow_send_rx.recv();
+                },
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+            ));
+            // First poll schedules `spawn_blocking` and parks on `result_rx`; `before_send`
+            // guarantees `result_tx.send` cannot complete during this initial poll.
+            assert!(poll_once(fut.as_mut()).is_pending());
+            allow_send_tx.send(()).unwrap();
+            // Wait until `reserve_sending` persisted `sending` and sent `Ok(Reserved)`.
+            // Leaving this block drops `fut` (and `ack_tx`) without polling again.
+            entered_rx.recv().unwrap();
         });
-        // Poll the spawned task once so it schedules spawn_blocking and parks on result_rx.
-        runtime.block_on(tokio::task::yield_now());
-        // Wait until reserve_sending has persisted `sending` and sent the result, while the
-        // single-threaded runtime is idle so `task` has not polled `result_rx` or sent ack.
-        entered_rx.recv().unwrap();
-        task.abort();
-        assert!(runtime.block_on(task).unwrap_err().is_cancelled());
         let _ = release_tx.send(());
         drop(runtime);
 
