@@ -516,21 +516,17 @@ impl ActionOutbox {
     }
 
     pub(crate) fn key_for_email(input: &EmailOutboxKey<'_>) -> String {
-        let normalize = |value: &Value| match value.as_str() {
-            Some(text) => Value::String(text.trim().to_owned()),
-            None => value.clone(),
-        };
         format!(
             "{:x}",
             Sha256::digest(
                 json!([
                     input.user,
                     input.provider,
-                    normalize(input.profile),
+                    input.profile,
                     input.source_id,
-                    normalize(input.message_id),
+                    input.message_id,
                     input.work_id,
-                    normalize(input.to),
+                    input.to,
                     input.subject,
                     input.text,
                     input.reply
@@ -1097,32 +1093,86 @@ mod tests {
     }
 
     #[test]
-    fn key_for_email_normalizes_whitespace_on_profile_message_id_and_recipient() {
-        let clean = ActionOutbox::key_for_email(&EmailOutboxKey {
+    fn key_for_email_preserves_raw_fields_and_opaque_message_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+
+        let message_a = ActionOutbox::key_for_email(&EmailOutboxKey {
             user: 7,
             provider: "@example/mail/inbox",
             profile: &json!("alice@example.com"),
             source_id: &json!("INBOX"),
-            message_id: &json!("INBOX:12"),
+            message_id: &json!("message-1"),
             work_id: "work-1",
             to: &json!("bob@example.com"),
             subject: &json!("Re: hi"),
             text: &json!("body"),
             reply: true,
         });
-        let padded = ActionOutbox::key_for_email(&EmailOutboxKey {
+        let message_b = ActionOutbox::key_for_email(&EmailOutboxKey {
             user: 7,
             provider: "@example/mail/inbox",
-            profile: &json!("  alice@example.com \t"),
+            profile: &json!("alice@example.com"),
             source_id: &json!("INBOX"),
-            message_id: &json!(" INBOX:12\n"),
+            message_id: &json!(" message-1 "),
             work_id: "work-1",
-            to: &json!("  bob@example.com "),
+            to: &json!("bob@example.com"),
             subject: &json!("Re: hi"),
             text: &json!("body"),
             reply: true,
         });
-        assert_eq!(clean, padded);
+        assert_ne!(
+            message_a, message_b,
+            "opaque provider message IDs with distinct whitespace must not collide"
+        );
+
+        let padded_input = EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!(" alice@example.com "),
+            source_id: &json!("INBOX"),
+            message_id: &json!("message-2"),
+            work_id: "work-1",
+            to: &json!(" bob@example.com "),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        };
+        let legacy_raw_key = format!(
+            "{:x}",
+            Sha256::digest(
+                json!([
+                    7,
+                    "@example/mail/inbox",
+                    " alice@example.com ",
+                    "INBOX",
+                    "message-2",
+                    "work-1",
+                    " bob@example.com ",
+                    "Re: hi",
+                    "body",
+                    true
+                ])
+                .to_string()
+                .as_bytes()
+            )
+        );
+        let computed_key = ActionOutbox::key_for_email(&padded_input);
+        assert_eq!(computed_key, legacy_raw_key);
+
+        assert_eq!(
+            outbox.reserve_sending(&legacy_raw_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        outbox
+            .commit_sent(&legacy_raw_key, "<sent-raw@example.com>", None)
+            .unwrap();
+        match outbox.reserve_sending(&computed_key).unwrap() {
+            OutboxReservation::DuplicateSent(entry) => {
+                assert_eq!(entry.message_id.as_deref(), Some("<sent-raw@example.com>"));
+            }
+            OutboxReservation::Reserved => panic!("pre-upgrade raw key receipt must match"),
+        }
     }
 
     #[tokio::test]
