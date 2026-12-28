@@ -1,4 +1,4 @@
-import type { Site, SiteAccessAudience, SitesApi } from '@/api/sites'
+import type { SiteDepartmentTarget, Site, SiteAccessAudience, SitesApi } from '@/api/sites'
 import { ApiError } from '@/api/http'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createRequestId } from '@/lib/request-id'
@@ -60,21 +60,14 @@ function SiteAccessDialogContent({
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const [audienceDraft, setAudienceDraft] = useState<SiteAccessAudience | null>(null)
   const [subjectsDraft, setSubjectsDraft] = useState<string[] | null>(null)
-  const [departmentDraft, setDepartmentDraft] = useState<Record<string, string> | null>(null)
+  const [departmentDraft, setDepartmentDraft] = useState<SiteDepartmentTarget[] | null>(null)
   const [conflict, setConflict] = useState(false)
   const audience = audienceDraft ?? snapshot.data?.audience ?? 'all'
   const subjects = subjectsDraft ?? snapshot.data?.subjects ?? []
   const departmentSharing = snapshot.data?.department_sharing === true
-  const versionedPolicy = snapshot.data?.department_ids !== undefined || departmentSharing
-  const departments =
-    departmentDraft ??
-    Object.fromEntries(
-      (snapshot.data?.department_ids ?? []).map(id => [
-        id,
-        snapshot.data?.department_names?.[id] ?? id,
-      ])
-    )
-  const departmentCount = Object.keys(departments).length
+  const versionedPolicy = snapshot.data?.department_targets !== undefined || departmentSharing
+  const departments = departmentDraft ?? snapshot.data?.department_targets ?? []
+  const departmentCount = departments.length
   const emptySelection = audience === 'custom' && !subjects.length && !departmentCount
   const loading = snapshot.status === 'idle' || snapshot.status === 'loading'
   const loadFailed = snapshot.status === 'error'
@@ -125,12 +118,24 @@ function SiteAccessDialogContent({
       }
       setSubjectsDraft([...subjects, target.displayName])
     } else {
-      if (Object.hasOwn(departments, target.entityId)) return
+      if (
+        departments.some(
+          d => d.entity_type === target.entityType && d.entity_id === target.entityId
+        )
+      )
+        return
       if (departmentCount >= 100) {
         setError(t('access_departments_limit'))
         return
       }
-      setDepartmentDraft({ ...departments, [target.entityId]: target.displayName })
+      setDepartmentDraft([
+        ...departments,
+        {
+          entity_type: target.entityType,
+          entity_id: target.entityId,
+          display_name: target.displayName,
+        },
+      ])
     }
     editSelection()
   }
@@ -138,9 +143,7 @@ function SiteAccessDialogContent({
     if (type === 'user') {
       setSubjectsDraft(subjects.filter(subject => subject !== id))
     } else {
-      const next = { ...departments }
-      delete next[id]
-      setDepartmentDraft(next)
+      setDepartmentDraft(departments.filter(d => d.entity_type !== type || d.entity_id !== id))
     }
     editSelection()
   }
@@ -148,7 +151,6 @@ function SiteAccessDialogContent({
   const save = async () => {
     if (operation.current || loading || loadFailed || conflict || emptySelection || !snapshot.data)
       return
-    const departmentIds = audience === 'custom' ? Object.keys(departments).sort() : []
     operation.current = true
     setSaving(true)
     setSaved(false)
@@ -157,7 +159,7 @@ function SiteAccessDialogContent({
       audience,
       subjects: audience === 'custom' ? [...subjects].sort() : [],
       ...(versionedPolicy && {
-        department_ids: departmentIds,
+        department_targets: audience === 'custom' ? departments : [],
         expected_revision_number: snapshot.data.revision_number,
       }),
     }
