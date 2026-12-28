@@ -1,5 +1,6 @@
 import { openConnectorAuthorizationWindow } from '@/lib/connector-authorization-window'
 import { useState } from 'react'
+import { managedToolError } from './pluginConnectorHealthState'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
 import {
   authorizeWegentConnector,
@@ -262,7 +263,7 @@ export function usePluginWorkspaceConnectors({
         selectedPluginId ??
         (plugin && 'id' in plugin ? plugin.id : null)
       if (pluginId == null || !detailIsCurrent()) return
-      setPluginDetailActionError({ pluginId, message, source })
+      setPluginDetailActionError({ pluginId, message, source, connectorSlug: slug })
     }
     const connectors =
       plugin && 'raw' in plugin
@@ -301,7 +302,7 @@ export function usePluginWorkspaceConnectors({
           slug,
           target,
           t,
-          true
+          'login'
         )
         if (!detailIsCurrent()) return
         if (error) {
@@ -403,14 +404,15 @@ export function usePluginWorkspaceConnectors({
             return
           }
           reportDetailError(
-            getErrorMessage(
-              error,
-              t(
-                githubCli
-                  ? 'workbench.gh_health_failed'
-                  : 'workbench.plugins_local_auth_health_failed'
-              )
-            ),
+            managedToolError(error, target, t) ??
+              getErrorMessage(
+                error,
+                t(
+                  githubCli
+                    ? 'workbench.gh_health_failed'
+                    : 'workbench.plugins_local_auth_health_failed'
+                )
+              ),
             'auth-health'
           )
           return

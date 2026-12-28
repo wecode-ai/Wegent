@@ -267,7 +267,7 @@ async fn resolve_managed_tool(
         .join(version)
         .join(&target);
     let installed = install_dir.join(binary_name);
-    if installed.is_file() {
+    if managed_binary_ready(&installed)? {
         return Ok(installed);
     }
     if !prepare {
@@ -278,6 +278,30 @@ async fn resolve_managed_tool(
     }
     download_managed_tool(artifact, &install_dir, &installed).await?;
     Ok(installed)
+}
+
+fn managed_binary_ready(path: &Path) -> Result<bool, AppIpcError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(value) if value.is_file() => value,
+        Ok(_) => {
+            return Err(AppIpcError::new(
+                "local_auth_tool_install_failed",
+                "Invalid tool path",
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(AppIpcError::new(
+                "local_auth_tool_install_failed",
+                error.to_string(),
+            ))
+        }
+    };
+    #[cfg(unix)]
+    if metadata.permissions().mode() & 0o111 == 0 {
+        return Ok(false);
+    }
+    Ok(metadata.len() > 0)
 }
 
 fn executor_home() -> Result<PathBuf, AppIpcError> {
@@ -344,7 +368,20 @@ async fn download_managed_tool(
             "Managed tool archive is too large",
         ));
     }
-    let actual_sha = format!("{:x}", Sha256::digest(&bytes));
+    let artifact = artifact.clone();
+    let (dir, path) = (install_dir.to_owned(), installed.to_owned());
+    tokio::task::spawn_blocking(move || install_managed_tool(&bytes, &artifact, &dir, &path))
+        .await
+        .map_err(|_| AppIpcError::new("local_auth_tool_install_failed", "Tool installer stopped"))?
+}
+
+fn install_managed_tool(
+    bytes: &[u8],
+    artifact: &LocalAuthArtifactSpec,
+    install_dir: &Path,
+    installed: &Path,
+) -> Result<(), AppIpcError> {
+    let actual_sha = format!("{:x}", Sha256::digest(bytes));
     if actual_sha != artifact.sha256.to_ascii_lowercase() {
         return Err(AppIpcError::new(
             "local_auth_tool_checksum_failed",
@@ -357,7 +394,13 @@ async fn download_managed_tool(
         .prefix(".download-")
         .tempfile_in(install_dir)
         .map_err(|error| AppIpcError::new("local_auth_tool_install_failed", error.to_string()))?;
-    let binary = extract_managed_binary(&bytes, artifact)?;
+    let binary = extract_managed_binary(bytes, artifact)?;
+    if binary.is_empty() {
+        return Err(AppIpcError::new(
+            "local_auth_tool_binary_missing",
+            "Empty tool binary",
+        ));
+    }
     temporary
         .as_file_mut()
         .write_all(&binary)
@@ -369,7 +412,6 @@ async fn download_managed_tool(
     mark_executable(temporary.path())?;
     match temporary.persist(installed) {
         Ok(_) => Ok(()),
-        Err(_error) if installed.is_file() => Ok(()),
         Err(error) => Err(AppIpcError::new(
             "local_auth_tool_install_failed",
             error.error.to_string(),
@@ -530,5 +572,28 @@ mod tests {
             b"managed glab"
         );
         assert!(extract_zip_binary(&bytes, "bin/missing.exe").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("glab.exe");
+        fs::write(&path, b"").unwrap();
+        assert!(!managed_binary_ready(&path).unwrap());
+        let mut artifact = LocalAuthArtifactSpec {
+            url: String::new(),
+            sha256: "a".repeat(64),
+            archive: "zip".into(),
+            binary_path: "bin/glab.exe".into(),
+        };
+        let error = install_managed_tool(&bytes, &artifact, dir.path(), &path).unwrap_err();
+        assert_eq!(error.code, "local_auth_tool_checksum_failed");
+        assert!(!managed_binary_ready(&path).unwrap());
+        artifact.sha256 = format!("{:x}", Sha256::digest(&bytes));
+        install_managed_tool(&bytes, &artifact, dir.path(), &path).unwrap();
+        assert!(managed_binary_ready(&path).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"managed glab");
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(!managed_binary_ready(&path).unwrap());
+        }
     }
 }
