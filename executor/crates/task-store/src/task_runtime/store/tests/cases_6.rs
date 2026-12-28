@@ -298,6 +298,120 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
 }
 
 #[test]
+fn retained_issue_links_restore_only_runtime_owned_progress() {
+    let (_directory, store) = store();
+    let project = local_project(&store);
+    let create = |title: &str, status: &str| {
+        store
+            .create_task(
+                &project.id,
+                TaskCreate {
+                    title: title.into(),
+                    status: status.into(),
+                    ..task_input()
+                },
+            )
+            .unwrap()
+            .id
+    };
+    let first = create("First", "in_review");
+    let second = create("Second", "pending");
+    let manual = create("Manual", "in_progress");
+    let address: RuntimeTaskAddress =
+        serde_json::from_value(json!({"deviceId":"local-device","taskId":"task"})).unwrap();
+    let bind = |item: &str| {
+        store
+            .bind_task(&project.id, Some(item), None, address.clone(), None)
+            .unwrap()
+            .id
+    };
+    let status = |item: &str| store.get_task(&project.id, item).unwrap().status.unwrap();
+    let observe = |at| {
+        store
+            .project_bound_task_status("local-device", "task", "running", at)
+            .unwrap()
+    };
+    let a = bind(&first);
+    assert_eq!(observe(10), 1);
+    assert_eq!(status(&first), "in_progress");
+    let b = bind(&second);
+    assert_eq!(status(&first), "in_review");
+    for i in 1..=2 {
+        assert_eq!(observe(10 + i * 2), 1);
+        assert_eq!(status(&first), "in_review");
+        assert_eq!(bind(&first), a);
+        assert_eq!(status(&second), "pending");
+        assert_eq!(observe(11 + i * 2), 1);
+        assert_eq!(bind(&second), b);
+        assert_eq!(status(&first), "in_review");
+        assert_eq!(store.list_task_bindings(&first).unwrap().len(), 1);
+        assert_eq!(store.list_task_bindings(&second).unwrap().len(), 1);
+    }
+    bind(&manual);
+    assert_eq!(observe(20), 0);
+    assert!(store
+        .unlink_issue("local-device", "task", &project.id, &manual)
+        .unwrap());
+    assert_eq!(status(&manual), "in_progress");
+    assert_eq!(
+        store
+            .find_user_task_binding("local-device", "task")
+            .unwrap()
+            .id,
+        b
+    );
+    assert_eq!(observe(30), 1);
+    store
+        .unbind_task("local-device", "task", Some(&second))
+        .unwrap();
+    assert_eq!(status(&second), "pending");
+    assert_eq!(
+        store
+            .find_user_task_binding("local-device", "task")
+            .unwrap()
+            .id,
+        a
+    );
+    assert_eq!(observe(40), 1);
+    let mut other = address.clone();
+    other.task_id = "other".into();
+    store
+        .bind_task(&project.id, Some(&first), None, other, None)
+        .unwrap();
+    store
+        .unbind_task("local-device", "task", Some(&first))
+        .unwrap();
+    assert_eq!(status(&first), "in_progress");
+    store
+        .unbind_task("local-device", "other", Some(&first))
+        .unwrap();
+    assert_eq!(status(&first), "in_review");
+}
+
+#[test]
+fn issue_link_index_upgrade_isolates_invalid_legacy_metadata() {
+    let (directory, store) = store();
+    let project = local_project(&store);
+    let address: RuntimeTaskAddress =
+        serde_json::from_value(json!({"deviceId":"local-device","taskId":"legacy"})).unwrap();
+    let row = store
+        .bind_task(&project.id, None, None, address, None)
+        .unwrap();
+    let db = store.connection().unwrap();
+    db.execute_batch("DROP INDEX ix_issue_link_target").unwrap();
+    db.execute("UPDATE loop_items SET metadata='{' WHERE id=?1", [&row.id])
+        .unwrap();
+    drop(db);
+    drop(store);
+    let reopened = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    assert!(reopened.get_project(&project.id).is_ok());
+    assert!(reopened
+        .list_task_bindings("another-item")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn keeps_one_system_binding_alongside_the_current_user_binding() {
     let (_directory, store) = store();
     let user_project = local_project(&store);
@@ -340,8 +454,18 @@ fn keeps_one_system_binding_alongside_the_current_user_binding() {
         )
         .unwrap();
     let user_binding = store
-        .bind_task(&user_project.id, Some(&user_task.id), None, address, None)
+        .bind_task(
+            &user_project.id,
+            Some(&user_task.id),
+            None,
+            address.clone(),
+            None,
+        )
         .unwrap();
+    assert!(matches!(
+        store.bind_task_if_current(&user_project.id, None, None, address, None, Some("")),
+        Err(TaskRuntimeError::VersionConflict)
+    ));
 
     assert_eq!(system_binding.binding_type, "system");
     assert_eq!(user_binding.binding_type, "user");

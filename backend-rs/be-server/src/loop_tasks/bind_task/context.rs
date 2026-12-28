@@ -124,7 +124,8 @@ async fn unlink(
     if let Some(id) = item {
         ensure_binding_shadow(issues, http, id, user).await?
     }
-    run(
+    let return_selection = item.is_some() && body.expected_project_id.is_some();
+    let receipt = run(
         issues.mysql,
         async |tx| {
             if let Some(id) = item {
@@ -132,6 +133,13 @@ async fn unlink(
                     .await
                     .map_err(internal)?
                     .ok_or_else(todo_not_found)?;
+                if body
+                    .expected_project_id
+                    .as_deref()
+                    .is_some_and(|project| project != issue.entity.cloud_project_id)
+                {
+                    return Err(todo_not_found());
+                }
                 if issue.entity.cloud_project_id.is_empty() {
                     let participant: Option<brz_mysql::MysqlRow> = tx
                         .fetch_optional(participation_sql(id, user), ())
@@ -144,14 +152,27 @@ async fn unlink(
                         .map_err(HttpError::into_fastapi)?;
                 }
             }
-            unlink_on(tx, user, &body.device_id, &body.task_id, item)
-                .await
-                .map_err(internal)?;
-            Ok(Completion::Commit(()))
+            let removed = unlink_on(
+                tx,
+                user,
+                &body.device_id,
+                &body.task_id,
+                item,
+                body.expected_binding_id.as_deref(),
+                return_selection,
+            )
+            .await
+            .map_err(internal)?;
+            Ok(Completion::Commit(removed.ok_or_else(binding_changed)?))
         },
         FastApiError::internal,
     )
     .await?;
+    if return_selection {
+        let bytes = serde_json::to_vec(&json!({"current": receipt.next}))
+            .map_err(|_| FastApiError::internal())?;
+        return Ok(Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"));
+    }
     Ok(Response::empty(StatusCode::NO_CONTENT))
 }
 

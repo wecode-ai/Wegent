@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Transactional persistence for binding a Runtime session to one Issue.
+//! Transactional persistence for Issue links on a runtime session.
 //!
 //! Mirrors `LoopItemService._bind_task` (`app/services/loop_items/service.py`)
 //! and `require_conversation_reservation`
@@ -64,7 +64,9 @@ pub async fn owned_device_aliases_on<T: MysqlTransaction>(
 }
 
 const LIVE: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
-const LINKED: &str = "(loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
+// Match the functional index, including both legacy DATETIME sentinels.
+// Numeric timestamps keep the indexed expression independent of connection charset.
+pub(super) const LINKED: &str = "IF(loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN (19700101000000,19700101000001),1,0)=1";
 
 pub async fn reserve_on(
     tx: &mut impl MysqlTransaction,
@@ -113,24 +115,58 @@ pub async fn reserve_on(
     Ok(None)
 }
 
-/// End all live bindings in the caller's device identity set in one statement.
+/// The next selection is read under the same writer lock as the deletion.
+pub struct UnlinkReceipt {
+    pub next: Option<Value>,
+}
+
+/// Removing the composer context without an Issue ID ends only its newest link.
 pub async fn unlink_on(
     tx: &mut impl MysqlTransaction,
     user: i32,
     device: &str,
     task: &str,
     item: Option<&str>,
-) -> MysqlResult<()> {
+    binding: Option<&str>,
+    return_selection: bool,
+) -> MysqlResult<Option<UnlinkReceipt>> {
     let aliases = owned_device_aliases_on(tx, user, device).await?;
     if aliases.is_empty() {
-        return Ok(());
+        return Ok(binding.is_none().then_some(UnlinkReceipt { next: None }));
     }
     let ids = binding_device_literals(aliases);
-    let scope = item
+    let mut scope = item
         .map(|id| format!(" AND loop_item_id={}", q(id)))
         .unwrap_or_default();
-    tx.execute(format!("UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE resource_type='execution' AND task_user_id=? AND task_id=? AND device_id IN ({ids}) AND {LIVE} AND {LINKED}{scope}"),(user,task)).await?;
-    Ok(())
+    if let Some(id) = binding {
+        scope.push_str(&format!(" AND id={}", q(id)));
+    }
+    let owner = format!(
+        "resource_type='execution' AND task_user_id=? AND task_id=? AND device_id IN ({ids}) AND {LIVE} AND {LINKED}"
+    );
+    let newest = "ORDER BY sort_order DESC, linked_at DESC, id DESC LIMIT 1";
+    let updated = tx.execute(format!(
+        "UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE {owner}{scope} {newest}"
+    ), (user,task)).await?;
+    if binding.is_some() && updated.rows_affected != 1 {
+        return Ok(None);
+    }
+    let next = if return_selection {
+        let row: Option<MysqlRow> = tx.fetch_optional(format!(
+            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} {newest} FOR UPDATE"
+        ), (user,task)).await?;
+        row.map(|row| -> MysqlResult<Value> {
+            Ok(serde_json::json!({
+                "id": row.get_required::<String>("id")?,
+                "cloud_project_id": row.get::<String>("cloud_project_id")?,
+                "loop_item_id": row.get::<String>("loop_item_id")?,
+            }))
+        })
+        .transpose()?
+    } else {
+        None
+    };
+    Ok(Some(UnlinkReceipt { next }))
 }
 
 fn merge_metadata(mut stored: Value, changes: &serde_json::Map<String, Value>) -> Option<Value> {
@@ -197,7 +233,7 @@ pub async fn bind_on(
     user: i32,
     input: &TaskBindingInput<'_>,
 ) -> MysqlResult<String> {
-    bind_context_on(tx, &item.cloud_project_id, &item.id, user, input).await
+    bind_unconditionally(tx, &item.cloud_project_id, &item.id, user, input).await
 }
 
 pub async fn bind_project_on(
@@ -206,39 +242,117 @@ pub async fn bind_project_on(
     user: i32,
     input: &TaskBindingInput<'_>,
 ) -> MysqlResult<String> {
-    bind_context_on(tx, project, "", user, input).await
+    bind_unconditionally(tx, project, "", user, input).await
 }
 
-async fn bind_context_on(
+async fn bind_unconditionally(
     tx: &mut impl MysqlTransaction,
     project: &str,
     item_id: &str,
     user: i32,
     input: &TaskBindingInput<'_>,
 ) -> MysqlResult<String> {
+    Ok(bind_context_on(tx, project, item_id, user, input, None)
+        .await?
+        .expect("unconditional binding cannot conflict"))
+}
+
+/// Check the observed binding inside the write transaction. An empty ID requires
+/// an unbound task. None preserves unconditional interactive binding.
+pub async fn bind_context_on(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    item_id: &str,
+    user: i32,
+    input: &TaskBindingInput<'_>,
+    expected_binding_id: Option<&str>,
+) -> MysqlResult<Option<String>> {
     let aliases = owned_device_aliases_on(tx, user, input.device_id).await?;
     let ids = binding_device_literals(aliases);
-    let rows:Vec<MysqlRow>=tx.fetch_all(format!(
-        "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.task_id = {} AND {LINKED} AND {LIVE} AND loop_items.task_user_id = {user} AND loop_items.device_id IN ({ids}) AND loop_items.resource_type IN ('execution') ORDER BY loop_items.linked_at DESC, loop_items.id DESC FOR UPDATE",q(input.task_id)
-    ),()).await?;
-    let existing = if let Some(row) = rows.first() {
-        let same = row
-            .get::<String>("loop_items_loop_item_id")?
-            .unwrap_or_default()
-            == item_id
-            && (!item_id.is_empty()
-                || row.get::<String>("loop_items_cloud_project_id")?.as_deref() == Some(project));
-        same.then_some(row)
-    } else {
-        None
+    let scope = format!(
+        "loop_items.task_id = {} AND {LINKED} AND {LIVE} AND loop_items.task_user_id = {user} AND loop_items.device_id IN ({ids}) AND loop_items.resource_type IN ('execution')",
+        q(input.task_id)
+    );
+    let select = |filter: &str| {
+        format!(
+            "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE {scope}{filter} ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC LIMIT 1 FOR UPDATE"
+        )
     };
-    let stale = rows
+    let active: Option<MysqlRow> = tx.fetch_optional(select(""), ()).await?;
+    let current_id = active
+        .as_ref()
+        .map(|row| row.get_required::<String>("loop_items_id"))
+        .transpose()?;
+    if expected_binding_id
+        .is_some_and(|expected| current_id.as_deref().unwrap_or_default() != expected)
+    {
+        return Ok(None);
+    }
+    let active_item = active
+        .as_ref()
+        .map(|row| row.get::<String>("loop_items_loop_item_id"))
+        .transpose()?
+        .flatten();
+    let same = active
+        .as_ref()
+        .map(|row| -> MysqlResult<bool> {
+            Ok(active_item.as_deref().unwrap_or_default() == item_id
+                && (!item_id.is_empty()
+                    || row.get::<String>("loop_items_cloud_project_id")?.as_deref()
+                        == Some(project)))
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let additive = !item_id.is_empty()
+        && !project.is_empty()
+        && input.stand_in_conversation_id.is_none()
+        && [
+            "workflow_node_id",
+            "dispatch_id",
+            "human_assignment_id",
+            "assignment_id",
+        ]
         .iter()
-        .skip(usize::from(existing.is_some()))
-        .map(|r| r.get_required::<String>("loop_items_id").map(|id| q(&id)))
-        .collect::<MysqlResult<Vec<_>>>()?;
-    if !stale.is_empty() {
-        tx.execute(format!("UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE resource_type='execution' AND id IN ({})",stale.join(",")),()).await?;
+        .all(|key| input.metadata[*key].is_null());
+    // MySQL stores linked_at at second precision. Use the execution row's
+    // sort order so rapid links and reactivations do not depend on random IDs.
+    let link_order = match &active {
+        Some(row) if !same => i64::from(row.get_required::<i32>("loop_items_sort_order")?) + 1,
+        _ => 0,
+    };
+    let existing: Option<MysqlRow> = if same {
+        active
+    } else {
+        if let Some(id) = &current_id
+            && (!additive || active_item.as_deref().is_none_or(str::is_empty))
+        {
+            tx.execute(format!("UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE resource_type='execution' AND id={}",q(id)),()).await?;
+        }
+        if additive && current_id.is_some() {
+            tx.fetch_optional(
+                select(&format!(
+                    " AND loop_items.loop_item_id={} AND loop_items.cloud_project_id={}",
+                    q(item_id),
+                    q(project)
+                )),
+                (),
+            )
+            .await?
+        } else {
+            None
+        }
+    };
+    let existing = existing.as_ref();
+    if !same && let Some(row) = existing {
+        let id: String = row.get_required("loop_items_id")?;
+        tx.execute(
+            format!(
+                "UPDATE loop_items SET sort_order={link_order},linked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE id={}",
+                q(&id)
+            ),
+            (),
+        )
+        .await?;
     }
     let linked = if existing.is_none() {
         Some(chrono::Utc::now())
@@ -264,7 +378,7 @@ async fn bind_context_on(
         && current.sql.is_none()
         && !add_member
     {
-        return Ok(current.id.clone());
+        return Ok(Some(current.id.clone()));
     }
     // SQLAlchemy reflects the LoopNode schema before adapting the first write.
     let schema = LoopNodeSchema::load(tx).await?;
@@ -281,6 +395,7 @@ async fn bind_context_on(
             ("task_user_id", user.to_string()),
             ("linked_by_user_id", user.to_string()),
             ("task_id", q(input.task_id)),
+            ("sort_order", link_order.to_string()),
             ("device_id", q(input.device_id)),
             (
                 "linked_at",
@@ -324,7 +439,7 @@ async fn bind_context_on(
             )
             .await?;
     }
-    Ok(id)
+    Ok(Some(id))
 }
 
 /// Read the stored timestamp and merged metadata before releasing the write transaction.
@@ -417,6 +532,46 @@ mod tests {
         // The same query through the pool must still use the lagging replica.
         assert!(refresh(&mysql, "42").await.is_err());
         assert_eq!(replica.queries().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stale_link_confirmation_cannot_replace_a_concurrent_binding() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let writer = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.contains("FROM kinds") {
+                return (vec![("id", Cell::I32(0))], vec![]);
+            }
+            let row = vec![("loop_items_id", Cell::Text("concurrent".into()))];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let mysql = brz_mysql::MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &writer.url,
+            Default::default(),
+        )
+        .unwrap();
+        let result = mysql
+            .with_transaction(async |tx| {
+                let input = TaskBindingInput {
+                    device_id: "device",
+                    task_id: "task",
+                    task_title: None,
+                    backend_task_id: None,
+                    stand_in_conversation_id: None,
+                    metadata: json!({}),
+                };
+                bind_context_on(tx, "12", "ISSUE-1", 9, &input, Some("original")).await
+            })
+            .await
+            .unwrap();
+        assert!(result.is_none());
+        assert!(
+            !writer
+                .requests()
+                .iter()
+                .any(|q| q.sql.starts_with("UPDATE") || q.sql.starts_with("INSERT"))
+        );
     }
 
     #[test]

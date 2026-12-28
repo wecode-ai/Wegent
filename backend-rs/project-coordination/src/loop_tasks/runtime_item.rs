@@ -29,14 +29,13 @@ fn binding_query(user_id: i32, devices: &[String], task_id: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let task_id = quote_sql_literal(task_id);
+    let linked = super::task_binding::LINKED;
     format!(
         "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
-        WHERE loop_items.task_id = {task_id} AND (loop_items.unlinked_at IS NULL OR \
-        loop_items.unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-        AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
+        WHERE loop_items.task_id = {task_id} AND {linked} AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
         ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_items.task_user_id = {user_id} \
         AND loop_items.device_id IN ({devices}) AND loop_items.resource_type IN ('execution') \
-        ORDER BY loop_items.linked_at DESC, loop_items.id DESC \n LIMIT 1"
+        ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC \n LIMIT 1"
     )
 }
 
@@ -117,7 +116,7 @@ mod tests {
     fn binding_query_scopes_aliases_and_breaks_ties() {
         let sql = binding_query(3, &["a".into(), "b".into()], "task");
         assert!(sql.contains("task_user_id = 3 AND loop_items.device_id IN ('a', 'b')"));
-        assert!(sql.contains("linked_at DESC, loop_items.id DESC"));
+        assert!(sql.contains("sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC"));
         assert!(sql.contains("loop_items.unlinked_at IS NULL"));
         assert!(sql.contains("loop_items.deleted_at IS NULL"));
     }

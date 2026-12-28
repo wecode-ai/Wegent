@@ -2,6 +2,7 @@ import { deferRuntimeDiagnostic, logRuntimeTaskCreateStage } from '@/lib/runtime
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
+import { publishProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
 import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
 import {
   isRuntimeChatStreamDebugEnabled,
@@ -62,6 +63,24 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           })
         }
       }
+    }
+    if (event.event === 'project.task.linked' || event.event === 'project.task.unlinked') {
+      const { deviceId, taskId, projectId, projectStore, itemId } = event.payload
+      if (
+        typeof deviceId === 'string' &&
+        typeof taskId === 'string' &&
+        typeof projectId === 'string' &&
+        (projectStore === 'local' || projectStore === 'backend') &&
+        typeof itemId === 'string'
+      ) {
+        publishProjectSpaceTaskBindingChanged({
+          type: event.event === 'project.task.linked' ? 'bound' : 'unbound',
+          task: { deviceId, taskId },
+          project: { projectStore, projectId },
+          itemId,
+        })
+      }
+      return
     }
     try {
       observeRuntimePluginInvocation(event)

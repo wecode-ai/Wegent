@@ -199,6 +199,24 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           }
         )
       }
+      if (!cloudFollowup) {
+        steps.push(
+          {
+            name: 'link_current_task',
+            args: () => ({ space, item_id: issue.id }),
+            verify: value => assert.equal(value.state, 'linked'),
+          },
+          {
+            name: 'get_current_context',
+            args: () => ({}),
+            verify: value => {
+              assert.deepEqual(value.space_ref, space)
+              assert.equal(value.item_id, issue.id)
+              assert.equal(value.item.status, issue.status)
+            },
+          }
+        )
+      }
       async function sendAndWait(prompt, completion) {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await control.command(
@@ -226,8 +244,18 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await openProject()
       const prompt = target.member
         ? `${PROMPT} Invite ${target.member.user_name} to the Issue only, verify and revoke that invitation, then add them to the project and verify their role.`
-        : PROMPT
+        : PROMPT + ' Link this conversation to that Issue and verify the link.'
       await sendAndWait(prompt, COMPLETE)
+      if (!cloudFollowup) {
+        await control.command(
+          'waitFor',
+          ACTIVE_WORKBENCH_SELECTOR + ' [data-testid="work-item-guide-summary-title"]',
+          {
+            text: issue.title,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+      }
       assert.equal(stepIndex, steps.length)
       const comments = await readComments(project, issue)
       assert.equal(comments.filter(comment => comment === COMMENT).length, 1)

@@ -551,6 +551,53 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
     ).await.unwrap();
     assert_eq!(response["id"], id);
     assert_eq!(response["loop_item_id"], "EXT-1");
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('EXT-2','task','1001',7,'',NOW(),NOW())",
+        (),
+    ).await.unwrap();
+    for target in ["EXT-2", "EXT-1", "EXT-2"] {
+        let binding = bind_task(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            state.task_store.as_ref(),
+            target,
+            7,
+            &input,
+        )
+        .await
+        .unwrap();
+        let actual = crate::json_contract_tests::serialized(binding).unwrap();
+        assert_eq!(actual["loop_item_id"], target);
+        if target == "EXT-1" {
+            assert_eq!(actual["id"], id);
+        }
+        let links:Vec<String>=writer.mysql.fetch_all(
+            "SELECT loop_item_id FROM loop_items WHERE resource_type='execution' AND task_user_id=7 AND task_id='session'
+             AND unlinked_at IS NULL ORDER BY sort_order DESC, linked_at DESC, id DESC",()
+        ).await.unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0], target);
+        assert_ne!(links[0], links[1]);
+    }
+    use wegent_project_coordination::loop_tasks::task_binding::unlink_on;
+    mysql
+        .with_transaction(async |tx| {
+            let stale =
+                unlink_on(tx, 7, "device", "session", Some("EXT-2"), Some(&id), true).await?;
+            assert!(stale.is_none());
+            let current = unlink_on(tx, 7, "device", "session", None, None, true)
+                .await?
+                .unwrap();
+            assert_eq!(current.next.unwrap()["id"], id);
+            let last = unlink_on(tx, 7, "device", "session", Some("EXT-1"), Some(&id), true)
+                .await?
+                .unwrap();
+            assert!(last.next.is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
     mysql.close().await;
     writer.close().await;
     reader.close().await;

@@ -364,7 +364,7 @@ When delegating a new independent issue, check which resources the agent provide
 
 Issue **Participants → +** supports search and multiple selections. The assignee picker also searches outside the project; confirmation grants management of that Issue only. See [Issue collaboration](./projects.md#project-controls).
 
-Link an existing task: **Collaboration → Issue details → My tasks → Link existing task**. See [Projects and Issues](./projects.md).
+Ask AI to link the current task in a personal conversation, or go to **Collaboration → Issue details → My tasks → Link existing task**. See [Link an existing task](./projects.md#issue-linked-existing-tasks).
 
 Create a child from a comment: **Collaboration → Issue details → top-level comment action row → Create child Issue beside Reply**. Thread replies retain their own action. Under an assistant reply, choose **Copy** to copy the original Markdown for another task, conversation, or AI agent. See [Create child Issues from comments](./projects.md#comment-child-issues) for availability and steps.
 

@@ -311,13 +311,13 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 53 AND max(name = 'ix_stand_in_role_remote_due') = 0 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 60 AND max(name = 'ix_stand_in_role_remote_due') = 0 FROM sqlite_master
          WHERE (type = 'table' AND name IN (
-                    'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
+                    'local_issue_progress', 'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
                     'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
                     'project_router_pending', 'project_router_receipts'))
             OR (type = 'index' AND name IN (
-                    'ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
+                    'ix_current_task_link', 'ix_current_device_link', 'ix_issue_link_target', 'ix_retained_task_link', 'ix_current_issue_tasks', 'ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                     'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
                     'ix_stand_in_role_request_conversation', 'ix_stand_in_prepared_request_root',
                     'ix_stand_in_role_pending_dispatch', 'ix_stand_in_role_remote_due',
@@ -333,7 +333,7 @@ pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 
                     'ix_project_coordination_legacy_comments', 'ix_project_router_pending_due',
                     'ix_stand_in_delivery_native', 'ix_stand_in_delivery_pending'))
             OR (type = 'trigger' AND name IN (
-                    'enqueue_local_binding_reconciliation',
+                    'clear_local_issue_progress', 'enqueue_local_binding_reconciliation',
                     'project_coordination_loop_items_insert', 'project_coordination_loop_items_delete',
                     'project_coordination_loop_items_update', 'project_coordination_loop_item_comments_insert',
                     'project_coordination_loop_item_comments_delete', 'project_coordination_loop_item_comments_update',
@@ -373,6 +373,32 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
          CREATE INDEX IF NOT EXISTS ix_loop_items_runner_history
             ON loop_items(loop_item_id, device_id)
             WHERE resource_type='execution' AND device_id!='';
+         CREATE TABLE IF NOT EXISTS local_issue_progress (
+            item_id TEXT PRIMARY KEY REFERENCES loop_items(id) ON DELETE CASCADE,
+            previous_status TEXT NOT NULL, completed_at TEXT
+         ) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS clear_local_issue_progress
+            AFTER UPDATE OF status ON loop_items
+            WHEN NEW.resource_type='task' AND OLD.status='in_progress' AND NEW.status IS NOT OLD.status
+            BEGIN
+                DELETE FROM local_issue_progress WHERE item_id=NEW.id;
+            END;
+         CREATE INDEX IF NOT EXISTS ix_current_task_link
+            ON loop_items(task_id, device_id)
+            WHERE resource_type='execution' AND unlinked_at IS NULL AND is_default IS NOT 0;
+         CREATE INDEX IF NOT EXISTS ix_current_device_link
+            ON loop_items(device_id, task_id)
+            WHERE resource_type='execution' AND unlinked_at IS NULL AND is_default IS NOT 0 AND loop_item_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS ix_issue_link_target
+            ON loop_items(COALESCE(loop_item_id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.external_item_id') END),
+                          task_id, device_id, COALESCE(cloud_project_id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.project_id') END))
+            WHERE resource_type='execution' AND unlinked_at IS NULL;
+         CREATE INDEX IF NOT EXISTS ix_retained_task_link
+            ON loop_items(task_id,device_id,linked_at)
+            WHERE resource_type='execution' AND unlinked_at IS NULL AND is_default=0;
+         CREATE INDEX IF NOT EXISTS ix_current_issue_tasks
+            ON loop_items(loop_item_id)
+            WHERE resource_type='execution' AND unlinked_at IS NULL AND is_default IS NOT 0;
          CREATE INDEX IF NOT EXISTS ix_loop_items_bound_runtime_task
             ON loop_items(device_id, task_id)
             WHERE resource_type = 'execution' AND unlinked_at IS NULL AND loop_item_id IS NOT NULL;
