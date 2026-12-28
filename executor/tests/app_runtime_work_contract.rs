@@ -9,6 +9,7 @@ use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -30,39 +31,13 @@ async fn env_lock() -> MutexGuard<'static, ()> {
     guard
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 fn set_temp_codex_home(prefix: &str) -> EnvGuard {
-    EnvGuard::set(
-        "CODEX_HOME",
-        &temp_path(prefix, "dir").display().to_string(),
-    )
+    EnvGuard::set("CODEX_HOME", temp_path(prefix, "dir"))
 }
 
 fn set_temp_codex_sqlite_home(prefix: &str) -> (EnvGuard, PathBuf) {
     let sqlite_home = temp_path(prefix, "dir");
-    let guard = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let guard = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     (guard, sqlite_home)
 }
 
@@ -91,9 +66,7 @@ async fn app_runtime_lists_codex_threads_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-list-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-list-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-list-codex-home");
     let log_path = temp_path("wegent-app-runtime-list-log", "jsonl");
@@ -137,9 +110,7 @@ async fn app_runtime_preserves_codex_thread_list_recency_order() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-list-order-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-list-order-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-list-order-codex-home");
     let log_path = temp_path("wegent-app-runtime-list-order-log", "jsonl");
@@ -172,9 +143,7 @@ async fn app_runtime_reads_codex_thread_transcript_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-transcript-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-transcript-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-transcript-codex-home");
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-transcript-log", "jsonl"));
@@ -237,9 +206,7 @@ async fn app_runtime_restores_filtered_legacy_initial_user_message() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-legacy-preview-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-legacy-preview-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-legacy-preview-codex-home");
     let fake_codex = write_fake_legacy_codex(
@@ -277,9 +244,7 @@ async fn app_runtime_does_not_duplicate_legacy_multimodal_user_message() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-legacy-user-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-legacy-user-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-legacy-user-codex-home");
     let fake_codex = write_fake_legacy_codex(
@@ -321,9 +286,7 @@ async fn app_runtime_pages_codex_thread_transcript_from_provider() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-transcript-page-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-transcript-page-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-transcript-page-codex-home");
     let log_path = temp_path("wegent-app-runtime-transcript-page-log", "jsonl");
@@ -387,9 +350,7 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-item-page-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-item-page-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-item-page-codex-home");
     let log_path = temp_path("wegent-app-runtime-item-page-log", "jsonl");
@@ -466,9 +427,7 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-full-transcript-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-full-transcript-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-full-transcript-codex-home");
     let log_path = temp_path("wegent-app-runtime-full-transcript-log", "jsonl");
@@ -518,9 +477,9 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
 async fn app_runtime_persists_local_task_thread_mapping() {
     let _lock = env_lock().await;
     let executor_home = temp_path("wegent-app-runtime-store-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let codex_home = temp_path("wegent-app-runtime-store-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     fs::create_dir_all(&codex_home).unwrap();
     let legacy_path = codex_home.join(".codex-global-state.json");
     fs::write(
@@ -596,12 +555,10 @@ async fn app_runtime_persists_local_task_thread_mapping() {
 async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     let _lock = env_lock().await;
     let home = temp_path("wegent-app-runtime-chat-home", "dir");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let _executor_home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-chat-store-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-chat-store-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-chat-codex-home");
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-chat-log", "jsonl"));
@@ -644,9 +601,7 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-archive-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-archive-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
@@ -728,9 +683,7 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-missing-rollout-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-missing-rollout-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-missing-rollout-codex-home");
     let log_path = temp_path("wegent-app-runtime-missing-rollout-log", "jsonl");
@@ -1082,9 +1035,7 @@ async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-delete-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-delete-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-delete-codex-home");
     let log_path = temp_path("wegent-app-runtime-delete-log", "jsonl");
@@ -1127,9 +1078,7 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-rename-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-rename-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-rename-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
@@ -1193,12 +1142,10 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-search-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-search-home", "dir"),
     );
     let codex_home = temp_path("wegent-app-runtime-search-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     fs::create_dir_all(&codex_home).unwrap();
     fs::write(
         codex_home.join(".codex-global-state.json"),
@@ -1280,9 +1227,7 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-search-archive-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-search-archive-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-search-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
@@ -1327,9 +1272,7 @@ async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-fork-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-fork-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-fork-codex-home");
     let log_path = temp_path("wegent-app-runtime-fork-log", "jsonl");

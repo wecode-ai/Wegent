@@ -107,15 +107,6 @@ export function getConversationSearchProjection(
   return regions
 }
 
-export function conversationSearchText(
-  message: WorkbenchMessage,
-  replyQuestions?: AsyncRequestUserInputReply[]
-): string {
-  return getConversationSearchProjection(message, replyQuestions)
-    .map(region => region.text)
-    .join('\n')
-}
-
 type SearchIndexEntry = {
   messageId: string
   text?: string

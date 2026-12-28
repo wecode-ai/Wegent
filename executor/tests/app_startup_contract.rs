@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use axum::{routing::get, Json, Router};
 use serde_json::json;
@@ -21,35 +22,6 @@ fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 #[test]
 fn default_startup_mode_plans_loopback_http_server_and_stdio_sidecar() {
     let _lock = env_lock();
@@ -62,7 +34,7 @@ fn default_startup_mode_plans_loopback_http_server_and_stdio_sidecar() {
     let _port = EnvGuard::set("PORT", "10088");
     let _host = EnvGuard::remove("HOST");
     let home = unique_home("default");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &home);
 
     let args = CliArgs::parse_from(["wegent-executor"]).unwrap();
     let plan = startup_plan(args).unwrap();
@@ -98,7 +70,7 @@ fn standalone_local_executor_keeps_remote_backend_transport() {
     let _app_ipc_token = EnvGuard::remove("WEGENT_APP_IPC_TOKEN");
     let _device_id = EnvGuard::set("DEVICE_ID", "device-1");
     let home = unique_home("backend");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &home);
 
     let args = CliArgs::parse_from(["wegent-executor"]).unwrap();
     let plan = startup_plan(args).unwrap();
@@ -130,7 +102,7 @@ fn desktop_executor_with_backend_uses_stdio_sidecar() {
     let _app_ipc_token = EnvGuard::remove("WEGENT_APP_IPC_TOKEN");
     let _device_id = EnvGuard::set("DEVICE_ID", "device-1");
     let home = unique_home("desktop-backend");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &home);
 
     let args = CliArgs::parse_from(["wegent-executor"]).unwrap();
     let plan = startup_plan(args).unwrap();
@@ -162,7 +134,7 @@ fn desktop_executor_prefers_local_endpoint_transport() {
     let _app_ipc_token = EnvGuard::set("WEGENT_APP_IPC_TOKEN", "0123456789abcdef0123456789abcdef");
     let _device_id = EnvGuard::set("DEVICE_ID", "device-1");
     let home = unique_home("desktop-endpoint");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &home);
 
     let args = CliArgs::parse_from(["wegent-executor"]).unwrap();
     let plan = startup_plan(args).unwrap();
@@ -194,7 +166,7 @@ fn docker_executor_mode_plans_http_without_stdio_sidecar() {
     let _app_ipc_token = EnvGuard::remove("WEGENT_APP_IPC_TOKEN");
     let _device_id = EnvGuard::set("DEVICE_ID", "device-docker");
     let home = unique_home("docker-mode");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &home);
 
     let args = CliArgs::parse_from(["wegent-executor"]).unwrap();
     let plan = startup_plan(args).unwrap();

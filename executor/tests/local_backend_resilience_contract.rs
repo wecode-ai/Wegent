@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, Notify};
@@ -26,6 +27,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn local_backend_config_uses_heartbeat_call_timeout_env() {
+    let _lock = ENV_LOCK.lock().unwrap();
     let _env = EnvGuard::set("LOCAL_HEARTBEAT_CALL_TIMEOUT", "12");
 
     let config = LocalBackendConfig::from_device_config(DeviceConfig {
@@ -433,34 +435,5 @@ fn local_backend_config() -> LocalBackendConfig {
             std::process::id()
         )),
         update: UpdateConfig::default(),
-    }
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let guard = ENV_LOCK.lock().unwrap();
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self {
-            key,
-            previous,
-            _guard: guard,
-        }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
     }
 }
