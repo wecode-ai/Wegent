@@ -21,7 +21,10 @@ pub enum StandInPermissionMode {
 pub enum StandInCommandApproval {
     Manual,
     Ai,
+    // Legacy settings never authorized unattended execution on source tasks.
     Automatic,
+    #[serde(rename = "automatic-confirmed")]
+    AutomaticConfirmed,
 }
 
 impl StandInCommandApproval {
@@ -30,6 +33,7 @@ impl StandInCommandApproval {
             Self::Manual => "manual",
             Self::Ai => "ai",
             Self::Automatic => "automatic",
+            Self::AutomaticConfirmed => "automatic-confirmed",
         }
     }
 }

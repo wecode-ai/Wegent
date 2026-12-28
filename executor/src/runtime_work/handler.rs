@@ -835,6 +835,7 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    approvals: crate::agents::CodexApprovalPolicy,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
     goal_route_revision: u64,
     local_task_id: String,
@@ -1053,11 +1054,12 @@ struct SideSourceThread {
 impl RuntimeThreadEventRoute {
     fn new(
         local_task_id: String,
-        request: ExecutionRequest,
+        (request, approvals): (ExecutionRequest, crate::agents::CodexApprovalPolicy),
         active: bool,
         generation: u64,
     ) -> Self {
         Self {
+            approvals,
             goal_model_route: None,
             goal_route_revision: 0,
             local_task_id,

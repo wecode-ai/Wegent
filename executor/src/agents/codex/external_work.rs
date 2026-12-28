@@ -250,6 +250,59 @@ mod tests {
     }
 
     #[test]
+    fn unattended_commands_require_a_confirmed_full_grant_and_keep_source_boundaries() {
+        use StandInCommandApproval::AutomaticConfirmed;
+        let mut request: ExecutionRequest = serde_json::from_value(json!({
+            "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true},
+            "runtime_command_approval":"automatic"
+        }))
+        .unwrap();
+        request.stand_in_command_approval = Some(AutomaticConfirmed);
+        assert!(!codex_auto_approve_commands(&request));
+        for permission_mode in [
+            StandInPermissionMode::ReadOnly,
+            StandInPermissionMode::WorkspaceWrite,
+            StandInPermissionMode::FullAccess,
+        ] {
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode,
+                command_approval: Some(AutomaticConfirmed),
+            });
+            assert_eq!(
+                codex_auto_approve_commands(&request),
+                permission_mode == StandInPermissionMode::FullAccess
+            );
+        }
+        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
+        assert!(matches!(
+            codex_mcp_tool_approval(&request),
+            McpToolApproval::Native
+        ));
+        let mut request_permission = json!({"id":1,"method":"item/commandExecution/requestApproval","params":{
+            "command":"tool","reason":"extra permissions required","availableDecisions":["accept","acceptForSession"]
+        }});
+        assert!(automatic_command_approval_id(&request_permission, true).is_none());
+        assert!(prepare_codex_runtime_notification(
+            &request,
+            &mut request_permission
+        ));
+        let result = codex_approval_result(
+            &request_permission,
+            &json!({"answers":{"__codex_approval":{"answers":["allow_session"]}}}),
+        )
+        .unwrap();
+        assert_eq!(result["decision"], "decline");
+        request.extra.insert("origin".into(), json!({
+            "type":"connection_work","initiatedBy":"stand_in","sourceProvider":"example/tool","askBeforeAct":true
+        }));
+        assert!(codex_auto_approve_commands(&request));
+        request
+            .extra
+            .insert("standInManualConfirmation".into(), json!(true));
+        assert!(!codex_auto_approve_commands(&request));
+    }
+
+    #[test]
     fn source_permissions_do_not_select_the_tool_reviewer() {
         let mut request: ExecutionRequest = serde_json::from_value(json!({
             "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":false}

@@ -853,28 +853,43 @@ function StandInSettingsEditor({
                   runtimeWork={runtimeWork}
                   devices={devices}
                   services={services}
-                />
-                <StandInTaskPermissionSettings
-                  value={role.taskPermissions}
-                  channelPolicy={role.channelTaskPolicy}
-                  permissionsDisabled={saving || Boolean(changingDevice && savedRole)}
-                  channelPolicyDisabled={saving}
-                  onChannelPolicyChange={channelTaskPolicy =>
-                    updateRole(role.id, current => ({ ...current, channelTaskPolicy }))
-                  }
-                  onChange={taskPermissions => {
-                    setPermissionEdit(current =>
-                      current?.roleId === role.id
-                        ? current
-                        : {
-                            roleId: role.id,
-                            before: role.taskPermissions,
-                            revision: draft?.cloudDefinitionRevision,
-                          }
-                    )
-                    updateRole(role.id, current => ({ ...current, taskPermissions }))
-                  }}
-                />
+                >
+                  {model => (
+                    <StandInTaskPermissionSettings
+                      model={model}
+                      protectedModes={
+                        usesReadOnlyModelBinding({
+                          model: role.model,
+                          taskPermissions: {
+                            permissionMode: 'read-only',
+                            commandApproval: 'manual',
+                          },
+                        })
+                          ? ['read-only']
+                          : undefined
+                      }
+                      value={role.taskPermissions}
+                      channelPolicy={role.channelTaskPolicy}
+                      permissionsDisabled={saving || Boolean(changingDevice && savedRole)}
+                      channelPolicyDisabled={saving}
+                      onChannelPolicyChange={channelTaskPolicy =>
+                        updateRole(role.id, current => ({ ...current, channelTaskPolicy }))
+                      }
+                      onChange={taskPermissions => {
+                        setPermissionEdit(current =>
+                          current?.roleId === role.id
+                            ? current
+                            : {
+                                roleId: role.id,
+                                before: role.taskPermissions,
+                                revision: draft?.cloudDefinitionRevision,
+                              }
+                        )
+                        updateRole(role.id, current => ({ ...current, taskPermissions }))
+                      }}
+                    />
+                  )}
+                </StandInComposer>
                 <p className="text-xs text-text-secondary">
                   {t('standIn.personal.device_change_help')}
                 </p>

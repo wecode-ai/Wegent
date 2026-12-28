@@ -66,11 +66,17 @@ export async function openStandInSettings(control) {
 
 export async function verifyStandInToolReviewSetting(control, captureScreenshot) {
   const panel = '[data-testid="stand-in-profile-panel"]'
-  const setting = '[data-testid="stand-in-manual-tool-review"]'
+  const setting =
+    '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
   const openExecution = async checked => {
     await openStandInSettings(control)
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
-    await control.command('waitFor', `${setting}[aria-checked="${checked}"]`)
+    await control.command('clickWhenEnabled', setting)
+    const mode = checked ? 'manual' : 'ai'
+    await control.command(
+      'waitFor',
+      `[data-testid="command-approval-${mode}"][aria-current="true"]`
+    )
   }
   const save = async () => {
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
@@ -82,13 +88,13 @@ export async function verifyStandInToolReviewSetting(control, captureScreenshot)
 
   await openExecution(false)
   await captureScreenshot(control, 'assistant-tool-review-default.png', panel)
-  await control.command('clickWhenEnabled', setting)
-  await control.command('waitFor', `${setting}[aria-checked="true"]`)
+  await control.command('clickWhenEnabled', '[data-testid="command-approval-manual"]')
   await save()
   await openExecution(true)
-  await control.command('clickWhenEnabled', setting)
+  await control.command('clickWhenEnabled', '[data-testid="command-approval-ai"]')
   await save()
   await openExecution(false)
+  await control.command('clickWhenEnabled', '[data-testid="command-approval-ai"]')
   await closeStandInSettingsAfterBinding(control)
 }
 
