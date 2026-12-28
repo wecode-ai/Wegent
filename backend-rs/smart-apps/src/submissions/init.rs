@@ -131,50 +131,55 @@ async fn tags(
     Ok(result)
 }
 
-async fn grants(tx: &mut impl MysqlTransaction, id: i64) -> Result<Vec<Value>, FastApiError> {
-    let rows: Vec<(String, String, String)> = tx
-        .fetch_all(
-            "SELECT entity_type, entity_id, entity_display_name FROM resource_members \
-             WHERE resource_type IN ('SmartApp', 'SMART_APP') AND resource_id = ? \
-             AND status IN ('approved', 'APPROVED')",
-            (id,),
-        )
-        .await
-        .map_err(db)?;
-    let targets: Vec<_> = rows
-        .into_iter()
-        .map(|(kind, entity, name)| json!({"entityType":kind,"entityId":entity,"displayName":name}))
-        .collect();
-    if targets.is_empty() {
-        return Err(invalid("Restricted sharing requires at least one target"));
+pub(super) async fn validate_inherited_access(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    visibility: &str,
+) -> Result<(), FastApiError> {
+    if visibility == "restricted" {
+        let grant: Option<i64> = tx
+            .fetch_optional(
+                "SELECT id FROM resource_members \
+                 WHERE resource_type IN ('SmartApp', 'SMART_APP') AND resource_id = ? \
+                 AND status IN ('approved', 'APPROVED') LIMIT 1 FOR SHARE",
+                (id,),
+            )
+            .await
+            .map_err(db)?;
+        if grant.is_none() {
+            return Err(invalid("Restricted sharing requires at least one target"));
+        }
     }
-    Ok(targets)
+    Ok(())
 }
 
 pub(super) async fn newer(
     tx: &mut impl MysqlTransaction,
     id: i64,
+    latest_release_id: i64,
     version: &str,
 ) -> Result<(), FastApiError> {
-    let candidate = Version::parse(version).map_err(|_| invalid("version must be SemVer"))?;
-    // Keep the existing rejection of invalid historical SemVer, even after a newer release.
-    let releases: Vec<String> = tx
-        .fetch_all(
-            "SELECT version FROM smart_app_releases WHERE smart_app_id = ?",
-            (id,),
+    // Publication advances this pointer monotonically under the app row lock.
+    // Use the release PK for SemVer precedence and the unique key for any duplicate.
+    let (latest, duplicate): (Option<String>, i64) = tx
+        .fetch_one(
+            "SELECT (SELECT version FROM smart_app_releases WHERE id = ? AND smart_app_id = ?), \
+                    EXISTS(SELECT 1 FROM smart_app_releases WHERE smart_app_id = ? AND version = ?)",
+            (latest_release_id, id, id, version),
         )
         .await
         .map_err(db)?;
-    let mut older = false;
-    for existing in releases {
-        if version == existing {
-            return Err(conflict("Smart app version already exists"));
-        }
-        let other = Version::parse(&existing)
-            .map_err(|_| conflict("Stored Smart app release version is not SemVer"))?;
-        older |= !candidate.cmp_precedence(&other).is_gt();
+    if duplicate != 0 {
+        return Err(conflict("Smart app version already exists"));
     }
-    if older {
+    if latest_release_id == 0 {
+        return Ok(());
+    }
+    let previous = latest
+        .and_then(|v| Version::parse(&v).ok())
+        .ok_or_else(|| conflict("Stored Smart app release version is not SemVer"))?;
+    let candidate = Version::parse(version).map_err(|_| invalid("version must be SemVer"))?;
+    if !candidate.cmp_precedence(&previous).is_gt() {
         return Err(conflict("Smart app version must be newer than latest"));
     }
     Ok(())
@@ -251,7 +256,7 @@ async fn preflight(
         return Ok(None);
     }
     let app = validate_app(row, request)?;
-    newer(tx, app.id, &request.version).await?;
+    newer(tx, app.id, app.latest_release_id, &request.version).await?;
     if request.icon_data_url.is_some()
         || request
             .screenshot_data_urls
@@ -308,15 +313,19 @@ async fn prepare_app(
         .await
         .map_err(db)?;
     let app = validate_app(row, request)?;
-    if checked.map_or(0, |app| app.latest_release_id) != app.latest_release_id {
-        newer(tx, id, &request.version).await?;
+    let base = checked.map_or(0, |app| app.latest_release_id);
+    if base != app.latest_release_id {
+        if request.scope.is_some() {
+            return Err(conflict("Smart app release changed during publication"));
+        }
+        newer(tx, id, app.latest_release_id, &request.version).await?;
     }
     check_pending(tx, uid, id, &request.version).await?;
     if request.scope.is_none() {
-        if app.visibility == "restricted" {
-            meta["targets"] = Value::Array(grants(tx, id).await?);
-        }
-        meta["scope"] = Value::String(app.visibility);
+        // Null means inherit at promotion, never replay a snapshot of the recipients.
+        validate_inherited_access(tx, id, &app.visibility).await?;
+    } else {
+        meta["baseReleaseId"] = json!(base);
     }
     Ok(id)
 }
@@ -455,9 +464,7 @@ pub(super) async fn initialize(
         && !staged.is_empty()
         && let Ok(storage) = wegent_storage::plugin_package::Storage::new()
     {
-        for key in staged {
-            let _ = storage.delete(&key).await;
-        }
+        let _ = storage.delete_batch(staged).await;
     }
     result
 }

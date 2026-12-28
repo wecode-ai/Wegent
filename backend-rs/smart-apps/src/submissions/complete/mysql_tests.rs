@@ -47,6 +47,7 @@ async fn seed(db: &MysqlService) {
                     | "smart_app_submissions"
                     | "resource_members"
                     | "system_configs"
+                    | "users"
             )
         ) {
             for sql in table["statements"].as_array().unwrap() {
@@ -88,9 +89,9 @@ async fn verify(writer_url: String, reader_url: String) {
     // The current sharing grant and all subsequent writes are invisible on the replica.
     for (db, recipient) in [(&writer, "8"), (&reader, "9")] {
         db.execute(
-            "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id,
+            "INSERT INTO resource_members (id, resource_type, resource_id, entity_type, entity_id,
              entity_display_name, status, requested_at, created_at, updated_at)
-             VALUES ('SmartApp', 42, 'user', ?, 'Recipient', 'approved', NOW(), NOW(), NOW())",
+             VALUES (1, 'SmartApp', 42, 'user', ?, 'Recipient', 'approved', NOW(), NOW(), NOW())",
             (recipient,),
         )
         .await
@@ -99,6 +100,10 @@ async fn verify(writer_url: String, reader_url: String) {
     writer.execute(
         "INSERT INTO system_configs (config_key, config_value, version) VALUES ('marketplace_tags', ?, 1)",
         (json!({"items":[{"id":"new_tag"}]}).to_string(),),
+    ).await.unwrap();
+    reader.execute(
+        "INSERT INTO users (id, user_name, password_hash, is_active, `role`, auth_source, preferences)
+         VALUES (10, 'new-recipient', '', 1, 'user', 'local', '{}')", (),
     ).await.unwrap();
     let mysql =
         wegent_backend_persistence::connection::connect_read_write(&writer_url, Some(&reader_url))
@@ -113,17 +118,23 @@ async fn verify(writer_url: String, reader_url: String) {
 
     let id = verify_submission(&state).await;
     verify_saved_rows(&writer, &reader, id).await;
+    verify_interleaved_sharing(&state, &writer).await;
+    verify_version_checks(&state).await;
     state.mysql.close().await;
     writer.close().await;
     reader.close().await;
 }
 
-async fn verify_submission(state: &SmartAppsState) -> i64 {
-    let body = json!({
-        "smartAppId":42,"name":"demo","displayName":"Demo","version":"1.2.6",
+fn request(version: &str) -> Value {
+    json!({
+        "smartAppId":42,"name":"demo","displayName":"Demo","version":version,
         "filename":"demo.zip","sizeBytes":100,"sha256":"a".repeat(64),
         "summary":"Example","tags":["new_tag"],"releaseNotes":"Updated"
-    });
+    })
+}
+
+async fn verify_submission(state: &SmartAppsState) -> i64 {
+    let body = request("1.2.6");
     let submit = || init::initialize(state, owner(), body.clone());
     let (a, b) = tokio::join!(submit(), submit());
     let (receipt, duplicate) = match (a, b) {
@@ -170,14 +181,15 @@ async fn verify_saved_rows(writer: &MysqlService, reader: &MysqlService, id: i64
         .unwrap();
     assert_eq!(status, "published");
 
-    let grant: String = writer
-        .fetch_one(
-            "SELECT entity_id FROM resource_members WHERE resource_id = 42",
+    let grants: Vec<(i64, String)> = writer
+        .fetch_all(
+            "SELECT id, entity_id FROM resource_members WHERE resource_id = 42",
             (),
         )
         .await
         .unwrap();
-    assert_eq!(grant, "8");
+    // The original writer grant must survive intact, including its row identity.
+    assert_eq!(grants, [(1, "8".to_owned())]);
     let old: i64 = reader
         .fetch_one("SELECT latest_release_id FROM smart_apps WHERE id = 42", ())
         .await
@@ -190,18 +202,28 @@ async fn verify_promotion(state: &SmartAppsState, id: i64, uid: i64) {
         .await
         .map_err(|e| e.status())
         .unwrap();
-    assert_eq!(row.metadata_json.0["targets"][0]["entityId"], "8");
-    let manifest = json!({"name":"demo","version":"1.2.6","displayName":"Updated demo","description":"Example"});
-    let app = checked_app(state, &row, &manifest)
+    let (published, release) = promote_submission(state, &row).await.unwrap();
+    assert_eq!(published.display_name, "Updated demo");
+    assert_eq!(published.latest_release_id, release.id);
+    assert_ne!(release.id, 1);
+    assert_eq!(release.version, "1.2.6");
+    assert_eq!(release.release_notes, "Updated");
+}
+
+async fn promote_submission(
+    state: &SmartAppsState,
+    row: &Submission,
+) -> Result<(PublishedSmartAppRow, ItemRelease), StatusCode> {
+    let manifest = json!({"name":"demo","version":row.version,"displayName":"Updated demo","description":"Example"});
+    let app = checked_app(state, row, &manifest)
         .await
-        .map_err(|e| e.status())
-        .unwrap();
-    let (published, release) = transaction_outcome::run(
+        .map_err(|e| e.status())?;
+    transaction_outcome::run(
         &state.mysql,
         async |tx| {
             promote(
                 tx,
-                &row,
+                row,
                 &app,
                 &manifest,
                 &json!({}),
@@ -215,10 +237,107 @@ async fn verify_promotion(state: &SmartAppsState, id: i64, uid: i64) {
     )
     .await
     .map_err(|e| e.status())
-    .unwrap();
-    assert_eq!(published.display_name, "Updated demo");
-    assert_eq!(published.latest_release_id, release.id);
-    assert_ne!(release.id, 1);
-    assert_eq!(release.version, "1.2.6");
-    assert_eq!(release.release_notes, "Updated");
+}
+
+async fn begin(state: &SmartAppsState, body: Value) -> Submission {
+    let receipt = init::initialize(state, owner(), body)
+        .await
+        .map_err(|e| e.status())
+        .unwrap();
+    start_scan(state, receipt["submissionId"].as_i64().unwrap(), 7)
+        .await
+        .map_err(|e| e.status())
+        .unwrap()
+}
+
+async fn verify_interleaved_sharing(state: &SmartAppsState, writer: &MysqlService) {
+    let mut public = request("1.2.7");
+    public["scope"] = json!("public");
+    promote_submission(state, &begin(state, public).await)
+        .await
+        .unwrap();
+
+    // A slower upload inherits access while the app is still public.
+    let slow = begin(state, request("1.2.9")).await;
+    let mut stale_public = request("1.3.0");
+    stale_public["scope"] = json!("public");
+    let stale_public = begin(state, stale_public).await;
+    let mut restricted = request("1.2.8");
+    restricted["scope"] = json!("restricted");
+    restricted["targets"] = json!([{"entityType":"user","entityId":"10"}]);
+    let (app, _) = promote_submission(state, &begin(state, restricted).await)
+        .await
+        .unwrap();
+    assert_eq!(app.visibility, "restricted");
+
+    assert!(matches!(
+        promote_submission(state, &stale_public).await,
+        Err(StatusCode::CONFLICT)
+    ));
+    let failure = conflict("Publication failed");
+    assert!(
+        reject(state, &stale_public, &failure)
+            .await
+            .map_err(|e| e.status())
+            .unwrap()
+    );
+    let (published, _) = promote_submission(state, &slow).await.unwrap();
+    // An ambiguous commit acknowledgement must not authorize deleting live objects.
+    assert!(
+        !reject(state, &slow, &failure)
+            .await
+            .map_err(|e| e.status())
+            .unwrap()
+    );
+    assert_eq!(published.visibility, "restricted");
+    let grants: Vec<String> = writer
+        .fetch_all(
+            "SELECT entity_id FROM resource_members WHERE resource_id=42",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grants, ["10"]);
+
+    verify_revoked_access(state, writer, published.latest_release_id).await;
+}
+
+async fn verify_revoked_access(state: &SmartAppsState, writer: &MysqlService, release_id: i64) {
+    // A revocation between init and promotion must not be undone either.
+    let pending = begin(state, request("1.2.10")).await;
+    writer
+        .execute("DELETE FROM resource_members WHERE resource_id=42", ())
+        .await
+        .unwrap();
+    assert!(matches!(
+        promote_submission(state, &pending).await,
+        Err(StatusCode::UNPROCESSABLE_ENTITY)
+    ));
+    let latest: i64 = writer
+        .fetch_one("SELECT latest_release_id FROM smart_apps WHERE id=42", ())
+        .await
+        .unwrap();
+    assert_eq!(latest, release_id);
+    let members: i64 = writer
+        .fetch_one(
+            "SELECT COUNT(*) FROM resource_members WHERE resource_id=42",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(members, 0);
+}
+
+async fn verify_version_checks(state: &SmartAppsState) {
+    for (version, expected) in [
+        ("1.2.5", "Smart app version already exists"),
+        ("1.2.9+build", "Smart app version must be newer than latest"),
+        ("1.2.9-rc.1", "Smart app version must be newer than latest"),
+    ] {
+        let err = init::initialize(state, owner(), request(version))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::CONFLICT);
+        assert_eq!(err.body_json()["detail"], expected);
+    }
 }

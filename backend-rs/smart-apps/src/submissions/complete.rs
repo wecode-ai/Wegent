@@ -93,25 +93,7 @@ async fn complete(
     let uid = i64::from(user.id);
     let id = submission_id;
     let row = start_scan(state, id, uid).await?;
-    // The locked submission already contains the immutable upload metadata.
-    let (app, release) = match publish(state, &row).await {
-        Ok(result) => result,
-        Err(error) => {
-            // A concurrent cancellation or committed publication must win over rejection.
-            let message: String = error
-                .detail_message()
-                .unwrap_or("Smart app publication failed")
-                .chars()
-                .take(1000)
-                .collect();
-            state.mysql.execute(
-                "UPDATE smart_app_submissions SET status='rejected', error_message=?, updated_at=? \
-                 WHERE id=? AND owner_user_id=? AND status='scanning'",
-                (message, Local::now().naive_local(), id, uid),
-            ).await.map_err(db)?;
-            return Err(error);
-        }
-    };
+    let (app, release) = finish_scan(state, &row).await?;
     let response = json!({
         "id": id, "smartAppId": app.id, "version": release.version, "status": "published",
         "error": row.error_message, "createdAt": pydantic_datetime(row.created_at)
@@ -147,23 +129,110 @@ async fn start_scan(state: &SmartAppsState, id: i64, uid: i64) -> Result<Submiss
     .await
 }
 
-async fn cleanup(storage: &Storage, key: &str, metadata: &Value) {
-    let _ = storage.delete(key).await;
-    if let Some((prefix, _)) = key.rsplit_once('/') {
-        let prefix = format!("{prefix}/");
-        for asset in metadata
-            .get("icon")
-            .into_iter()
-            .chain(metadata["screenshots"].as_array().into_iter().flatten())
-        {
-            if let Some(key) = asset["key"]
-                .as_str()
-                .filter(|key| key.starts_with(&prefix) && !key.contains(".."))
-            {
-                let _ = storage.delete(key).await;
+// A commit can succeed on MySQL even when its acknowledgement is lost.
+// Serialize rejection with that commit before removing any release objects.
+async fn reject(
+    state: &SmartAppsState,
+    row: &Submission,
+    error: &FastApiError,
+) -> Result<bool, FastApiError> {
+    transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let status: String = tx
+                .fetch_one(
+                    "SELECT status FROM smart_app_submissions \
+                     WHERE id=? AND owner_user_id=? FOR UPDATE",
+                    (row.id, row.owner_user_id),
+                )
+                .await
+                .map_err(db)?;
+            if status != "scanning" {
+                return Ok(Completion::Commit(matches!(
+                    status.as_str(),
+                    "cancelled" | "rejected"
+                )));
             }
+            let message: String = error
+                .detail_message()
+                .unwrap_or("Smart app publication failed")
+                .chars()
+                .take(1000)
+                .collect();
+            tx.execute(
+                "UPDATE smart_app_submissions SET status='rejected', error_message=?, \
+                 updated_at=? WHERE id=?",
+                (message, Local::now().naive_local(), row.id),
+            )
+            .await
+            .map_err(db)?;
+            Ok(Completion::Commit(true))
+        },
+        FastApiError::unhandled,
+    )
+    .await
+}
+
+async fn finish_scan(
+    state: &SmartAppsState,
+    row: &Submission,
+) -> Result<(PublishedSmartAppRow, ItemRelease), FastApiError> {
+    let storage = match Storage::new() {
+        Ok(storage) => storage,
+        Err(error) => {
+            let error = storage_error(error);
+            reject(state, row, &error).await?;
+            return Err(error);
+        }
+    };
+    let mut objects = assets::ReleaseObjects {
+        storage: &storage,
+        app_id: row.smart_app_id,
+        submission_id: row.id,
+        created: vec![],
+    };
+    let result = publish(state, row, &mut objects).await;
+    let mut discard = vec![];
+    if let Err(error) = &result {
+        if !reject(state, row, error).await? {
+            return result;
+        }
+        discard = objects.created;
+    }
+    discard.extend(staging_keys(row));
+    if storage.delete_batch(discard).await.is_err() {
+        tracing::warn!(
+            submission_id = row.id,
+            "Failed to clean up Smart app upload objects"
+        );
+    }
+    result
+}
+
+fn staging_keys(row: &Submission) -> Vec<String> {
+    let key = &row.staging_storage_key;
+    let Some((prefix, _)) = key.rsplit_once('/') else {
+        return vec![];
+    };
+    if !prefix.starts_with(&format!("smart-apps/staging/{}/", row.owner_user_id))
+        || key.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return vec![];
+    }
+    let meta = &row.metadata_json.0;
+    let mut keys = vec![key.clone()];
+    for asset in meta
+        .get("icon")
+        .into_iter()
+        .chain(meta["screenshots"].as_array().into_iter().flatten())
+    {
+        if let Some(key) = asset["key"].as_str().filter(|k| {
+            !k.contains("..") && k.rsplit_once('/').is_some_and(|(dir, _)| dir == prefix)
+        }) {
+            keys.push(key.to_owned());
         }
     }
+    keys
 }
 
 async fn checked_app(
@@ -188,7 +257,15 @@ async fn checked_app(
                         && version == text(manifest, "version")
                 })
                 .ok_or_else(|| bad("Uploaded Smart app identity does not match the submission"))?;
-            init::newer(tx, app_id, version).await?;
+            init::newer(tx, app_id, app.latest_release_id, version).await?;
+            // Older submissions materialized inherited grants without a base revision.
+            // Only a first publication can safely apply an unbound explicit scope.
+            let meta = &row.metadata_json.0;
+            if !meta["scope"].is_null()
+                && meta["baseReleaseId"].as_i64().unwrap_or(0) != app.latest_release_id
+            {
+                return Err(conflict("Smart app release changed during publication"));
+            }
             Ok(Completion::Commit(app))
         },
         FastApiError::unhandled,
@@ -199,24 +276,17 @@ async fn checked_app(
 async fn publish(
     state: &SmartAppsState,
     row: &Submission,
+    objects: &mut assets::ReleaseObjects<'_>,
 ) -> Result<(PublishedSmartAppRow, ItemRelease), FastApiError> {
-    let storage = Storage::new().map_err(storage_error)?;
     let key = &row.staging_storage_key;
-    let bytes = storage.get(key).await.map_err(storage_error)?;
+    let bytes = objects.storage.get(key).await.map_err(storage_error)?;
     verify_package(&bytes, row.size_bytes, &row.sha256)?;
     let (manifest, report) = parse(&bytes)?;
-    let app_id = row.smart_app_id;
-    let version = &row.version;
-    let meta = &row.metadata_json.0;
     let app = checked_app(state, row, &manifest).await?;
-    let release_key = format!("smart-apps/releases/{app_id}/{version}/{}.zip", row.sha256);
-    storage
-        .put(&release_key, &bytes)
-        .await
-        .map_err(storage_error)?;
+    let release_key = objects.package(&row.version, &row.sha256, &bytes).await?;
     drop(bytes);
-    let activated = assets::activate(&storage, key, app_id, meta).await?;
-    let published = transaction_outcome::run(
+    let activated = objects.activate(key, &row.metadata_json.0, &app).await?;
+    transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let result =
@@ -225,9 +295,7 @@ async fn publish(
         },
         FastApiError::unhandled,
     )
-    .await?;
-    cleanup(&storage, key, meta).await;
-    Ok(published)
+    .await
 }
 
 async fn insert_release(
@@ -291,9 +359,9 @@ async fn promote(
     activated: &assets::Activated,
 ) -> Result<(PublishedSmartAppRow, ItemRelease), FastApiError> {
     let meta = &row.metadata_json.0;
+    let inherit = meta["scope"].is_null();
     let release = insert_release(tx, row, manifest, report, release_key).await?;
     update_app(tx, app, manifest, meta, release.id, activated).await?;
-    replace_grants(tx, app.id, row.owner_user_id, meta).await?;
 
     // If the owner cancelled during the scan, roll back the entire promotion.
     let result = tx
@@ -309,10 +377,15 @@ async fn promote(
     }
 
     // Read back the updated app while its release pointer still belongs to this transaction.
-    let published = tx
+    let published: PublishedSmartAppRow = tx
         .fetch_one(format!("{SMART_APP_SELECT}smart_apps.id = ?"), (app.id,))
         .await
         .map_err(db)?;
+    if inherit {
+        init::validate_inherited_access(tx, app.id, &published.visibility).await?;
+    } else {
+        replace_grants(tx, app.id, row.owner_user_id, meta).await?;
+    }
     Ok((published, release))
 }
 
