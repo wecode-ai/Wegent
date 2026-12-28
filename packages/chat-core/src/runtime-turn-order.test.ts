@@ -465,6 +465,34 @@ describe("native positions mixed with streamed turns", () => {
     expect(ids(changed)).toEqual(['latest', 'older'])
   })
 
+  it('keeps long reply prefixes immutable and indexed across tail updates', () => {
+    let reads = 0
+    const items = Array.from({ length: 300 }, (_, index) => ({
+      get id() {
+        if (index === 0) reads++
+        return String(index)
+      },
+      type: 'assistant_text' as const,
+      content: 'reply',
+      createdAt: '2026-10-20T02:32:26Z',
+    }))
+    const live = reduceRuntimeConversationTurns([{ id: 't', status: 'streaming', items }], {
+      type: 'block_created',
+      subtaskId: 't',
+      block: { type: 'text', id: 'tail', subtaskId: 't', content: 'a', status: 'streaming', createdAt: 1 },
+    })
+    reads = 0
+    const updated = reduceRuntimeConversationTurns(live, {
+      type: 'block_updated',
+      subtaskId: 't',
+      blockId: 'tail',
+      updates: { content: 'ab' },
+    })
+    expect(reads).toBe(0)
+    expect(live[0].items.at(-1)).toMatchObject({ block: { content: 'a' } })
+    expect(updated[0].items.at(-1)).toMatchObject({ block: { content: 'ab' } })
+  })
+
   it('indexes new assistant IDs without changing older snapshots on discard', () => {
     const initial = hydrateRuntimeConversationTurns(
       [],
