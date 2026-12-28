@@ -18,6 +18,11 @@ async fn delegated_oauth_permissions() -> Result<()> {
         mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id DROP DEFAULT",()).await?;
         ensure!(super::upgrade(mysql).await.is_err());
         mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id SET DEFAULT 0",()).await?;
+        // Even an invisible unique index participates in duplicate-key updates.
+        mysql.execute("CREATE UNIQUE INDEX uniq_review_only ON oauth_model_grants(review_version) INVISIBLE",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("DROP INDEX uniq_review_only ON oauth_model_grants",()).await?;
+        mysql.execute("CREATE INDEX idx_review_only ON oauth_model_grants(review_version)",()).await?;
         // A longer unique key would allow duplicate grants for the same user and review.
         mysql.execute("ALTER TABLE oauth_model_grants DROP INDEX uniq_user_review,
             ADD UNIQUE KEY uniq_user_review(user_id,review_version,id DESC)",()).await?;
@@ -234,7 +239,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             .as_u16()
             == 400
     );
-    let consent = async || -> Result<String> {
+    let consent = async |account: &str| -> Result<String> {
         let start = authorize(CALLBACK).send().await?;
         ensure!(
             start.status().as_u16() == 302,
@@ -244,12 +249,12 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
         );
         let id = param(start.headers()["location"].to_str()?, "request_id")?;
         let preview = format!("{oauth}/requests/{id}");
-        let info = ok(http.get(&preview)?.bearer_auth(&user).send().await?).await?;
+        let info = ok(http.get(&preview)?.bearer_auth(account).send().await?).await?;
         ensure!(info["developer"] == "account2" && info["purpose"] == "drafting");
         let approve = || {
             http.post(format!("{preview}/approve"))
                 .unwrap()
-                .bearer_auth(&user)
+                .bearer_auth(account)
         };
         let decision = ok(approve().send().await?).await?;
         ensure!(approve().send().await?.status().as_u16() == 400);
@@ -267,7 +272,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
         ])
     };
     let login = async || -> Result<Value> {
-        let code = consent().await?;
+        let code = consent(&user).await?;
         let tokens = ok(exchange(&code).send().await?).await?;
         ensure!(exchange(&code).send().await?.status().as_u16() == 400);
         Ok(tokens)
@@ -289,6 +294,24 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             .as_u16()
             == 401
     );
+    // An unexpected unique key added after provisioning must not cross account boundaries.
+    app.mysql
+        .execute(
+            "CREATE UNIQUE INDEX uniq_review_only ON oauth_model_grants(review_version)",
+            (),
+        )
+        .await?;
+    let conflict = consent(&dev).await?;
+    let rejected = exchange(&conflict).send().await?;
+    ensure!(rejected.status().as_u16() == 400);
+    ensure!(rejected.json::<Value>().await?["error"] == "invalid_grant");
+    app.mysql
+        .execute("DROP INDEX uniq_review_only ON oauth_model_grants", ())
+        .await?;
+    let independent = consent(&dev).await?;
+    let other = ok(exchange(&independent).send().await?).await?;
+    ensure!(ok(identity(&other["access_token"]).send().await?).await?["id"] == 2);
+    ensure!(ok(identity(access).send().await?).await?["id"] == 3);
     let proxy = |token: &Value| {
         http.post(format!(
             "{base}/runtime-work/llm-responses-proxy/chat/completions"
@@ -351,7 +374,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
     for session in [&rotated, &second] {
         ensure!(ok(identity(&session["access_token"]).send().await?).await?["id"] == 3);
     }
-    let outstanding = consent().await?;
+    let outstanding = consent(&user).await?;
     ok(http.delete(&withdraw)?.bearer_auth(&user).send().await?).await?;
     ensure!(list().await? == json!({"items":[],"next":null}));
     let current = login().await?;

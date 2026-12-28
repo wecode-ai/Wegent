@@ -130,7 +130,7 @@ async fn exchange(
     {
         return Err(invalid("invalid_grant"));
     }
-    let grant = request.grant_id.ok_or_else(|| invalid("invalid_grant"))?;
+    let grant = request.grant.ok_or_else(|| invalid("invalid_grant"))?;
     let mysql = &app.mysql;
     // Revoked sessions lose their parent immediately. Reclaim their hashes in
     // bounded batches at expiry, independent of the number of devices revoked.
@@ -144,8 +144,8 @@ async fn exchange(
         "INSERT INTO oauth_model_sessions(grant_id,access_hash,refresh_hash,expires_at,refresh_until)
          SELECT g.id,?,?,UTC_TIMESTAMP()+INTERVAL 1 HOUR,UTC_TIMESTAMP()+INTERVAL 30 DAY
          FROM oauth_model_grants g JOIN users u ON u.id=g.user_id AND u.is_active=1
-         WHERE g.id=? AND g.review_version=?",
-        (access,refresh,grant,client.version.as_str())
+         WHERE g.id=? AND g.user_id=? AND g.review_version=?",
+        (access,refresh,grant.id,grant.user_id,client.version.as_str())
     ).await.map_err(internal)?;
     if issued.rows_affected != 1 {
         return Err(invalid("invalid_grant"));
