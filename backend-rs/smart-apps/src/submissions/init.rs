@@ -214,7 +214,7 @@ fn scan_timeout_seconds(value: Option<&str>) -> u32 {
         .max(1)
 }
 
-fn scan_timeout() -> std::time::Duration {
+pub(super) fn scan_timeout() -> std::time::Duration {
     let value = crate::config::env_or_dotenv("PLUGIN_SUBMISSION_SCAN_TIMEOUT_SECONDS");
     std::time::Duration::from_secs(u64::from(scan_timeout_seconds(value.as_deref())))
 }

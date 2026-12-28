@@ -140,14 +140,32 @@ async fn touch_submission(state: &SmartAppsState, id: i64) -> Result<(), FastApi
 /// Dropping the guard stops the refreshes.
 struct PublishLease {
     task: tokio::task::JoinHandle<()>,
+    state: std::sync::Arc<LeaseState>,
+}
+
+struct LeaseState {
+    renewed_at: std::sync::Mutex<std::time::Instant>,
+    lost: std::sync::atomic::AtomicBool,
+    timeout: std::time::Duration,
 }
 
 impl PublishLease {
     fn start(mysql: brz_mysql::MysqlService, id: i64) -> Self {
-        Self::start_every(mysql, id, init::scan_lease_interval())
+        Self::start_with(mysql, id, init::scan_lease_interval(), init::scan_timeout())
     }
 
-    fn start_every(mysql: brz_mysql::MysqlService, id: i64, interval: std::time::Duration) -> Self {
+    fn start_with(
+        mysql: brz_mysql::MysqlService,
+        id: i64,
+        interval: std::time::Duration,
+        timeout: std::time::Duration,
+    ) -> Self {
+        let state = std::sync::Arc::new(LeaseState {
+            renewed_at: std::sync::Mutex::new(std::time::Instant::now()),
+            lost: std::sync::atomic::AtomicBool::new(false),
+            timeout,
+        });
+        let task_state = std::sync::Arc::clone(&state);
         let task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -160,12 +178,35 @@ impl PublishLease {
                         (now, id),
                     )
                     .await;
-                if matches!(refreshed, Ok(updated) if updated.rows_affected == 0) {
-                    break;
+                match refreshed {
+                    Ok(updated) if updated.rows_affected == 0 => {
+                        task_state
+                            .lost
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
+                    Ok(_) => {
+                        *task_state.renewed_at.lock().unwrap() = std::time::Instant::now();
+                    }
+                    Err(_) => {}
                 }
             }
         });
-        Self { task }
+        Self { task, state }
+    }
+
+    /// Stop publication once renewals have stalled for half the scan cutoff,
+    /// so it cannot keep writing objects a reclaimer is about to cancel.
+    fn ensure(&self) -> Result<(), FastApiError> {
+        let lost = self.state.lost.load(std::sync::atomic::Ordering::SeqCst);
+        let renewed_at = *self.state.renewed_at.lock().unwrap();
+        if lost {
+            return Err(conflict("Submission is not scanning"));
+        }
+        if renewed_at.elapsed() > self.state.timeout / 2 {
+            return Err(conflict("Smart app publication lease expired"));
+        }
+        Ok(())
     }
 }
 
@@ -195,8 +236,8 @@ async fn complete(
         FastApiError::unhandled,
     )
     .await?;
-    let _lease = PublishLease::start(state.mysql.clone(), id);
-    let (app_id, key) = match publish(state, id, uid).await {
+    let lease = PublishLease::start(state.mysql.clone(), id);
+    let (app_id, key) = match publish(state, id, uid, &lease).await {
         Ok(result) => result,
         Err(error) => {
             let row = submission(state, id).await?;
@@ -261,7 +302,12 @@ fn from_refresh(row: &MysqlRow) -> Result<PublishedSmartAppRow, FastApiError> {
         published_at: row.get_at(18).map_err(db)?,
     })
 }
-async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, String), FastApiError> {
+async fn publish(
+    state: &SmartAppsState,
+    id: i64,
+    uid: i64,
+    lease: &PublishLease,
+) -> Result<(i64, String), FastApiError> {
     let row = submission(state, id).await?;
     let app_id: i64 = row.get_at(1).map_err(db)?;
     let version: String = row.get_at(3).map_err(db)?;
@@ -292,21 +338,18 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
 
     let release_key = format!("smart-apps/releases/{app_id}/{version}/{digest}.zip");
     let mut created = Vec::new();
-    if storage
-        .put(&release_key, &bytes)
-        .await
-        .map_err(storage_error)?
-    {
-        created.push(release_key.clone());
-    }
-    let activated = match assets::activate(&storage, &key, app_id, &meta, &mut created).await {
-        Ok(activated) => activated,
-        Err(error) => {
-            discard_failed_publication(state, app_id, id, &version, &created).await;
-            return Err(error);
+    let outcome: Result<(), FastApiError> = async {
+        lease.ensure()?;
+        if storage
+            .put(&release_key, &bytes)
+            .await
+            .map_err(storage_error)?
+        {
+            created.push(release_key.clone());
         }
-    };
-    let published = transaction_outcome::run(&state.mysql,async |tx|{
+        let activated = assets::activate(&storage, &key, app_id, &meta, &mut created).await?;
+        lease.ensure()?;
+        transaction_outcome::run(&state.mysql,async |tx|{
  let created=Local::now().naive_local();
  let published=Local::now().naive_local();
  let sql="INSERT INTO smart_app_releases (smart_app_id, version, manifest_json, release_notes, storage_key, sha256, size_bytes, scan_status, scan_report_json, extensions_json, created_by_user_id, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?, ?, ?)";
@@ -317,11 +360,13 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
      return Err(conflict("Submission is not scanning"));
  }
  Ok(Completion::Commit(()))
- },FastApiError::unhandled).await;
-    if published.is_err() {
+ },FastApiError::unhandled).await
+    }
+    .await;
+    if outcome.is_err() {
         discard_failed_publication(state, app_id, id, &version, &created).await;
     }
-    published?;
+    outcome?;
     Ok((app_id, key))
 }
 
@@ -562,8 +607,12 @@ async fn publish_lease_renews_the_scanning_lease_until_dropped() {
             })
             .count()
     };
-    let lease =
-        PublishLease::start_every(db.mysql.clone(), 7, std::time::Duration::from_millis(20));
+    let lease = PublishLease::start_with(
+        db.mysql.clone(),
+        7,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_secs(60),
+    );
     // A slow storage transfer keeps running while the lease refreshes on its own timer.
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     drop(lease);
@@ -575,6 +624,29 @@ async fn publish_lease_renews_the_scanning_lease_until_dropped() {
     );
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     assert_eq!(refreshes(&db), renewed, "lease kept refreshing after drop");
+}
+
+#[tokio::test]
+async fn publish_lease_stops_publication_when_renewals_stall() {
+    use wegent_backend_test_support::mysql_rows::MysqlRows;
+    let db = MysqlRows::start_results_with_text_updates(|_| (vec![], vec![])).await;
+    let lease = PublishLease::start_with(
+        db.mysql.clone(),
+        7,
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_millis(100),
+    );
+    assert!(
+        lease.ensure().is_ok(),
+        "a fresh lease must allow publication"
+    );
+    // The first renewal is immediate; the next one is an interval away, so the
+    // lease cannot be trusted once half the cutoff passes without a renewal.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert!(
+        lease.ensure().is_err(),
+        "stalled renewals must stop publication"
+    );
 }
 
 #[test]
