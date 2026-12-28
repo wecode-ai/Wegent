@@ -1,4 +1,5 @@
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
+import { invokeCurrentWindow } from '@/desktop/currentWindow'
 import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
 
 type ConfirmClose = () => boolean
@@ -28,7 +29,7 @@ export async function installRuntimeTaskCloseGuard(
 
 export async function requestWindowClose(): Promise<void> {
   try {
-    await invokeDesktopHost<void>('window.close')
+    await invokeCurrentWindow<void>('window.close')
   } catch (error) {
     console.error('[window] failed to request close', error)
   }

@@ -1448,6 +1448,15 @@ async function openWorkspaceWindow(input: {
   }
 }
 
+/** Resolves the native window behind a renderer's desktop window label. */
+function labeledWindow(label: string): BrowserWindow | null {
+  if (label === 'main') return mainWindow
+  if (label === 'popout-window') return popoutWindow
+  if (label === 'system-drag-panel') return systemDragWindow
+  if (label === 'process-explorer') return processExplorerWindow
+  return workspaceWindows.get(label) ?? null
+}
+
 async function restoreFixedWorkspaceWindows(): Promise<void> {
   const descriptors = fixedWorkspaceWindowDescriptors(await requiredPreferences().read())
   await Promise.all(
@@ -3536,16 +3545,8 @@ async function configureDesktopRuntime(): Promise<void> {
         },
         {
           disconnectMcpAppSession: sessionId => mcpAppRuntime?.dispose(sessionId),
-          captureTarget: windowLabel =>
-            windowLabel === 'main'
-              ? (mainWindow?.webContents ?? null)
-              : windowLabel === 'popout-window'
-                ? (popoutWindow?.webContents ?? null)
-                : windowLabel === 'system-drag-panel'
-                  ? (systemDragWindow?.webContents ?? null)
-                  : windowLabel === 'process-explorer'
-                    ? (processExplorerWindow?.webContents ?? null)
-                    : (workspaceWindows.get(windowLabel)?.webContents ?? null),
+          captureTarget: windowLabel => labeledWindow(windowLabel)?.webContents ?? null,
+          labeledWindow,
           cancelCloseToTray: cancelMainWindowClose,
           closeToTray: closeMainWindowToTray,
           focusMainWindow: reactivateMainWindow,

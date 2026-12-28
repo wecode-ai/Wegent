@@ -1,4 +1,4 @@
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { invokeCurrentWindow } from '@/desktop/currentWindow'
 import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -23,7 +23,7 @@ export function WindowFrameControls({ className }: { className?: string }) {
 
   const handleMinimize = useCallback(async () => {
     try {
-      await invokeDesktopHost<void>('window.minimize')
+      await invokeCurrentWindow<void>('window.minimize')
     } catch {
       // Ignore
     }
@@ -31,7 +31,7 @@ export function WindowFrameControls({ className }: { className?: string }) {
 
   const handleMaximize = useCallback(async () => {
     try {
-      await invokeDesktopHost<void>('window.toggleMaximize')
+      await invokeCurrentWindow<void>('window.toggleMaximize')
       await updateMaximized()
     } catch {
       // Ignore
@@ -92,7 +92,7 @@ function createWindowFrameState() {
     if (!listeners.size) return
     const request = ++revision
     try {
-      const state = await invokeDesktopHost<{ maximized: boolean }>('window.getState')
+      const state = await invokeCurrentWindow<{ maximized: boolean }>('window.getState')
       if (request !== revision || !listeners.size || state.maximized === maximized) return
       maximized = state.maximized
       listeners.forEach(listener => listener())
