@@ -224,6 +224,29 @@ fn conversation_client_message_id(payload: &Value) -> Option<String> {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn prepare_stand_in_identity(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        role_id: Option<&str>,
+    ) -> Result<(), AppIpcError> {
+        if store
+            .assistant_is_stopped(user, role_id.unwrap_or("@primary"))
+            .map_err(settings_error)?
+        {
+            return Err(AppIpcError::new(
+                "stand_in_role_stopped",
+                "This assistant is stopped",
+            ));
+        }
+        if role_id.is_none() {
+            store
+                .materialize_implicit_primary(user, &self.device_id)
+                .map_err(settings_error)?;
+        }
+        Ok(())
+    }
+
     // Older executors could overwrite an archived task's status with a failed resume.
     // Reconcile only when the persisted failure identifies this exact native thread.
     pub(super) async fn reconcile_failed_archived_identity(
@@ -614,20 +637,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "message is required"))?;
         let role_id = payload["roleId"].as_str();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        if store
-            .assistant_is_stopped(user, role_id.unwrap_or("@primary"))
-            .map_err(settings_error)?
-        {
-            return Err(AppIpcError::new(
-                "stand_in_role_stopped",
-                "This assistant is stopped",
-            ));
-        }
-        if role_id.is_none() {
-            store
-                .materialize_implicit_primary(user, &self.device_id)
-                .map_err(settings_error)?;
-        }
+        self.prepare_stand_in_identity(&store, user, role_id)?;
         let personal = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
