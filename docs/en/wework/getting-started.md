@@ -23,7 +23,7 @@ If the initial privacy prompt appears, read the collection notice and choose **A
 
 ## Home tips
 
-Select **New task** in the sidebar to see a daily tip above the main composer. Each tip starts with the area it applies to. For example, the **Task sidebar** shows tasks waiting to run, while the **Task composer** shows messages waiting to be sent.
+Select **New task** in the sidebar to see a tip above the main composer. Each time you return to the new task page, the next tip appears automatically. Each tip starts with the area it applies to. For example, the **Task sidebar** shows tasks waiting to run, while the **Task composer** shows messages waiting to be sent.
 
 Select **Next tip** to cycle through tips without losing your draft. In narrow panes, the button shows only a right arrow. New tips ship with app updates. Tips are hidden in pop-out windows and existing conversations.
 
