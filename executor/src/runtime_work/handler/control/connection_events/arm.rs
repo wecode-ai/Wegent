@@ -4,6 +4,7 @@ use super::*;
 impl RuntimeWorkRpcHandler {
     pub(super) async fn arm_event_subscription(
         &self,
+        context: &ControlContext,
         link: &RuntimeTaskLink,
         records: &serde_json::Map<String, Value>,
         args: &Value,
@@ -31,6 +32,7 @@ impl RuntimeWorkRpcHandler {
         } else if intent["source"].get("observeCurrentStatus").is_some() {
             return Err(invalid("Current Git status observation requires git_wait"));
         }
+        let ci_binding = (!timer).then(|| ci::binding(link)).flatten();
         let mut migrated_key = None;
         let merge = args["git_wait"] == "merge";
         if let Some(record) = records.get(&id) {
@@ -56,7 +58,8 @@ impl RuntimeWorkRpcHandler {
             let active = records
                 .iter()
                 .filter(|(_, candidate)| {
-                    conditions::same_merge_wait(candidate, &intent, &record["session"])
+                    candidate.get("ci_binding") == ci_binding.as_ref()
+                        && conditions::same_merge_wait(candidate, &intent, &record["session"])
                 })
                 .max_by_key(|(_, candidate)| {
                     candidate["intent"] == intent || candidate["intent"] == previous_intent
@@ -74,7 +77,14 @@ impl RuntimeWorkRpcHandler {
                 Sha256::digest(wegent_protocol::connection_events::canonical_json(&intent))
             );
             let replacement = format!("merge-wait-v2:{active_id}:{digest}");
-            if let Some(migrated) = records.get(&self.subscription_id(task, &replacement)) {
+            // The derived key may already be terminal and outside the active set.
+            let replacement_id = self.subscription_id(task, &replacement);
+            let prior = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", &replacement_id),
+                |state| Ok(state["operations"].get(&replacement_id).cloned()),
+            )?;
+            if let Some(migrated) = prior.as_ref() {
                 if migrated["intent"] != intent {
                     return Err(invalid("Merge wait replacement key already exists"));
                 }
@@ -99,7 +109,11 @@ impl RuntimeWorkRpcHandler {
         }
         let merge_waits: Vec<_> = records
             .iter()
-            .filter(|(_, record)| merge && conditions::same_merge_wait(record, &intent, &session))
+            .filter(|(_, record)| {
+                merge
+                    && record.get("ci_binding") == ci_binding.as_ref()
+                    && conditions::same_merge_wait(record, &intent, &session)
+            })
             .collect();
         let wants_goal_wait = intent["wait_for_event"] == true;
         let goal = if wants_goal_wait
@@ -151,9 +165,16 @@ impl RuntimeWorkRpcHandler {
                 && record["waiting_goal"] == json!(waiting_goal)
                 && (!wants_goal_wait || record["wait_for_event"] == true)
             {
+                if ci_binding.is_some() {
+                    Box::pin(self.authorize_ci_task(context, link)).await?;
+                }
                 return Ok(public_subscription(record));
             }
             superseded.push(old_id.as_str());
+        }
+        if ci_binding.is_some() {
+            ci::verify_discovery(task, &args["source"]).await?;
+            self.check_current_ci_binding(link)?;
         }
         source["enabledAfter"] = json!(chrono::Utc::now().to_rfc3339());
         source["policy"] = json!({"automatic":false,"askBeforeAct":true});
@@ -181,6 +202,16 @@ impl RuntimeWorkRpcHandler {
             "intent":intent,"source":source,"match":intent["match"],"continuation":intent["continuation"],
             "wait_for_event":intent["wait_for_event"],"observation_id":observation_id,"after_sequence":after_sequence,"initial_sequence":after_sequence,"status":if waiting_goal.is_some() { "preparing" } else { "armed" },
             "waiting_goal":waiting_goal});
+        if timer && link.runtime == "acp" {
+            if let Some(turn) = timer::acp_generation(link) {
+                record["timer_turn"] = turn;
+            }
+        }
+        if let Some(binding) = ci_binding {
+            record["ci_binding"] = binding;
+            // Discovery and activation may outlive the Issue assignment.
+            Box::pin(self.authorize_ci_task(context, link)).await?;
+        }
         if !timer && scope.is_none() && self.cloud_connection_observations.load(Ordering::Acquire) {
             let owner = Self::local_connection_user(&self.require_runtime_connection()?)?;
             let device = self.cloud_device_id()?;
@@ -195,7 +226,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.save_event_subscription_replacing(&id, &record, &superseded)?;
         for old_id in superseded {
-            self.remove_queued_event_continuation(&records[old_id])
+            self.remove_queued_event_continuation(old_id, &records[old_id])
                 .await?;
         }
         if record["status"] == "preparing" {
@@ -213,10 +244,12 @@ impl RuntimeWorkRpcHandler {
                 &self.event_subscription_path(),
                 event_store::Scope::Activation(&observation_id, &id),
                 |state| {
-                    let stored = &state["observations"][&observation_id];
-                    let observation =
-                        json!({"sequence":stored["sequence"],"events":stored["events"]});
+                    // Preserve the full capture, including provider status and collection time.
+                    // Move it out temporarily instead of copying the entire event history.
+                    let observation = state["observations"][&observation_id].take();
+                    observations::validate_observation(&observation)?;
                     observations::capture_consumers(state, &observation_id, &observation);
+                    state["observations"][&observation_id] = observation;
                     state["operations"]
                         .get(&id)
                         .cloned()

@@ -2,7 +2,8 @@
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
     actor_role_directory, coordination_is_current, denied, owned_role_task,
-    retryable_role_dispatch, role_attempt, role_intent_matches_link, role_request_is_retry,
+    retryable_role_dispatch, role_assignment_status, role_attempt, role_intent_matches_link,
+    role_request_is_retry,
 };
 use super::stand_in_task_permissions::{
     inherited_task_permission_inputs_match, AssistantPermissionAuthority, InitialStandInPermissions,
@@ -452,7 +453,7 @@ impl RuntimeWorkRpcHandler {
         if role_attempt(link) < attempt
             && link.interaction_status.is_none()
             && !busy
-            && (completed || (retrying && link.status == "failed"))
+            && (completed || (retrying && role_assignment_status(link) == "failed"))
         {
             return Ok(());
         }

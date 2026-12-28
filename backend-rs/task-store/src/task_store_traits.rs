@@ -786,6 +786,12 @@ pub trait TaskStore:
         None
     }
 
+    /// Group candidate owners by the task table holding their current writes.
+    /// For non-base tables, callers must also check unmigrated base rows.
+    fn task_tables_for_owners(&self, owners: &[i64]) -> Vec<(String, Vec<i64>)> {
+        vec![("tasks".into(), owners.to_vec())]
+    }
+
     /// The physical `subtasks` tables a query without a shard key must read.
     ///
     /// The default store owns one table. A deployment that shards `subtasks`

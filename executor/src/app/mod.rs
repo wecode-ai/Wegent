@@ -208,13 +208,26 @@ pub async fn run_with_shell_environment(
     // take the agent processes it drove down with us instead of letting them
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
-    crate::agents::agent_shutdown_deadline();
+    let deadline = crate::agents::agent_shutdown_deadline();
     terminate_configuration_process_groups();
     let stopped = crate::agents::terminate_agent_processes()
         .await
         .map_err(AppError::AgentShutdown);
     if let Some(task) = python_prewarm {
         task.abort();
+    }
+    // Reuse the existing stop deadline. Never extend shutdown for a busy
+    // database. Pending removals remain durable even if checkpointing fails.
+    let checkpoint = tokio::task::spawn_blocking(move || {
+        crate::workbench_control::checkpoint_ci_waits(deadline)
+    });
+    match tokio::time::timeout_at(deadline.into(), checkpoint).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            log_executor_event("CI wait checkpoint failed", &[("error", e.to_string())])
+        }
+        Ok(Err(e)) => log_executor_event("CI wait checkpoint stopped", &[("error", e.to_string())]),
+        Err(_) => log_executor_event("CI wait checkpoint timed out", &[]),
     }
     outcome.and(stopped.map(|_| ()))
 }
