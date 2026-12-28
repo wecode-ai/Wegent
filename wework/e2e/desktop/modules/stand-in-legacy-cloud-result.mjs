@@ -10,6 +10,7 @@ import {
 } from './response-protocol.mjs'
 import { CLOUD_PUBLIC_MODEL_NAME, CLOUD_PUBLIC_MODEL_OPTIONS, MODEL_API_KEY } from './shared.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
+import { createModelResultRetryStory } from './stand-in-model-result-retry.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { withTimeout } from './wait.mjs'
 
@@ -50,6 +51,7 @@ function assertCloudGatewayRequest(request, body, phase) {
 
 export function createLegacyCloudResultStory() {
   let childTaskId
+  const retry = createModelResultRetryStory()
   let workerRuns = 0
   let resultGatewayCalls = 0
   const workerStarted = Promise.withResolvers()
@@ -59,6 +61,8 @@ export function createLegacyCloudResultStory() {
     release: () => releaseWorker.resolve(),
 
     async handleModel(request, body, latest) {
+      const report = retry.model(latest)
+      if (report) return report
       if (
         latest.includes('A specialist task on another device has finished.') &&
         latest.includes(WORKER_RESULT)
@@ -282,6 +286,7 @@ export function createLegacyCloudResultStory() {
             2
           )
         )
+        await retry.verify({ cloud, remote, parentTaskId, userId, timeoutMs })
       } finally {
         releaseWorker.resolve()
       }
