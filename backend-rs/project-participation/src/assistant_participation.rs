@@ -12,9 +12,7 @@ use crate::ParticipationState;
 use wegent_http_compat::FastApiError;
 use wegent_identity::flexible_auth::FlexibleUser;
 use wegent_project_coordination::cloud_projects::{self, members::has_permission};
-use wegent_project_coordination::loop_tasks::loop_repository::{
-    LoopItemRepository, TaskItemFullRow,
-};
+use wegent_project_coordination::loop_tasks::loop_repository::TaskItemFullRow;
 use wegent_project_coordination::loop_tasks::{
     http_error::HttpError, item_access::require_item_access,
 };
@@ -413,12 +411,9 @@ async fn accessible_item(
     item_id: &str,
     user_id: i32,
 ) -> Result<(TaskItemFullRow, Option<String>), FastApiError> {
-    state.support.ensure_issue_shadow(item_id, user_id).await?;
-    let item = LoopItemRepository::new(&state.mysql)
-        .get_task_item_entity(item_id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::todo_not_found)?;
+    let item =
+        crate::issue_access::load_shadow(state.issues(), &state.attachment_http, item_id, user_id)
+            .await?;
     let access = require_item_access(&state.mysql, &item, user_id).await?;
     Ok((item, access.role))
 }
@@ -803,11 +798,15 @@ async fn verify_managed_sources(
 ) -> Result<(), FastApiError> {
     for source in sources {
         if let Some(task_id) = managed_task_id(source) {
-            let owner = state
-                .support
-                .active_owner(task_id)
+            let owner =
+                wegent_task_views::task_detail_api::repository::get_active_non_deleted_task(
+                    state.task_store.as_ref(),
+                    task_id,
+                    None,
+                )
                 .await
-                .map_err(HttpError::internal)?;
+                .map_err(HttpError::internal)?
+                .map(|task| task.user_id);
             source.available = i32::from(owner == Some(i64::from(source.owner_user_id)));
         }
     }

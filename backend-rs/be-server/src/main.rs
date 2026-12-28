@@ -32,16 +32,16 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
     let mut state = build_prepared_app_state().await?;
     state.public_feedback_channel = true;
     let state = Arc::new(state);
-    use wegent_backend_rs::dingtalk_chatbot_runtime::{DefaultStaffMapper, serve_with_dingtalk};
+    use wegent_backend_rs::dingtalk_chatbot_runtime::{StaffMapper, serve_with_dingtalk};
     let application = Application::build(Arc::clone(&state))
         .await?
-        .with_background_jobs(|registry| {
-            wegent_backend_rs::background_jobs::register_standalone_jobs(registry, state.clone())
+        .with_background_jobs(move |registry| {
+            wegent_backend_rs::background_jobs::register_standalone_jobs(registry, &state)
         })?;
     serve_with_dingtalk(
-        state,
-        |_| Ok(DefaultStaffMapper),
-        run_hybrid(config, application),
+        application,
+        |_| Ok(StaffMapper::default()),
+        |app| run_hybrid(config, app),
     )
     .await
 }

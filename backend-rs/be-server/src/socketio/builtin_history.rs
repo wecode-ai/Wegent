@@ -9,7 +9,8 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use wegent_plugin_runtime::BuiltinHistoryQueue;
 
-use crate::{shutdown_state::ShutdownState, state::AppState};
+use crate::shutdown_state::ShutdownState;
+use wegent_plugin_runtime::PluginState;
 
 use super::runtime::DeviceJob;
 
@@ -18,40 +19,36 @@ const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 pub(super) async fn run_worker(
     accounts: mpsc::Receiver<i64>,
-    state: Arc<AppState>,
+    plugins: Arc<PluginState>,
+    shutdown: Arc<ShutdownState>,
     registration: mpsc::Sender<DeviceJob>,
 ) {
-    let queue = state.builtin_history.clone();
-    let shutdown = Arc::clone(&state.shutdown);
+    let queue = plugins.builtin_history.clone();
     run_accounts(accounts, queue, shutdown, move |user_id| {
-        let state = Arc::clone(&state);
+        let plugins = Arc::clone(&plugins);
         let registration = registration.clone();
-        async move { process_account(&state, &registration, user_id).await }
+        async move { process_account(&plugins, &registration, user_id).await }
     })
     .await;
 }
 
 async fn process_account(
-    state: &AppState,
+    plugins: &PluginState,
     registration: &mpsc::Sender<DeviceJob>,
     user_id: i64,
 ) -> MysqlResult<bool> {
-    let plugins = state.plugin_runtime_state();
-    if !wegent_plugin_runtime::refresh_builtin_history(&plugins, user_id).await? {
+    if !wegent_plugin_runtime::refresh_builtin_history(plugins, user_id).await? {
         return Ok(false);
     }
     dispatch_devices(
-        &state.builtin_history,
+        &plugins.builtin_history,
         registration,
         user_id,
-        |record_id, device_id| {
-            let plugins = &plugins;
-            async move {
-                wegent_plugin_runtime::reconcile_builtin_for_device(
-                    plugins, user_id, record_id, &device_id,
-                )
-                .await
-            }
+        |record_id, device_id| async move {
+            wegent_plugin_runtime::reconcile_builtin_for_device(
+                plugins, user_id, record_id, &device_id,
+            )
+            .await
         },
     )
     .await
@@ -104,6 +101,8 @@ async fn run_accounts<F, J>(
     let mut waiting = BTreeSet::<(Instant, i64)>::new();
     let mut in_flight = tokio::task::JoinSet::new();
     let mut owners = HashMap::new();
+    let stopping = shutdown.wait();
+    tokio::pin!(stopping);
     loop {
         if shutdown.is_terminating() {
             break;
@@ -122,8 +121,9 @@ async fn run_accounts<F, J>(
         let wake_at = waiting
             .first()
             .filter(|_| in_flight.len() < MAX_IN_FLIGHT)
-            .map_or_else(|| Instant::now() + RETRY_AFTER, |(at, _)| *at);
+            .map(|(at, _)| *at);
         tokio::select! {
+            () = &mut stopping => break,
             account = accounts.recv() => {
                 let Some(user_id) = account else { break; };
                 waiting.insert((Instant::now(), user_id));
@@ -142,7 +142,11 @@ async fn run_accounts<F, J>(
                     waiting.insert((Instant::now() + RETRY_AFTER, user_id));
                 }
             }
-            () = tokio::time::sleep_until(wake_at) => {}
+            () = async {
+                if let Some(at) = wake_at {
+                    tokio::time::sleep_until(at).await;
+                }
+            }, if wake_at.is_some() => {}
         }
     }
     queue.close();
@@ -292,6 +296,7 @@ mod tests {
         let (sender, accounts) = mpsc::channel(8);
         queue.install(sender).unwrap();
         let shutdown = Arc::new(ShutdownState::default());
+        let gateway = shutdown.gateway_workers();
         let active = Arc::new(AtomicUsize::new(0));
         let (started, mut starts) = mpsc::unbounded_channel();
         let worker = tokio::spawn(run_accounts(
@@ -320,9 +325,11 @@ mod tests {
         }
         assert_eq!(active.load(Ordering::SeqCst), MAX_IN_FLIGHT);
         assert!(starts.try_recv().is_err());
-        shutdown.initiate();
-        tokio::time::advance(RETRY_AFTER).await;
-        worker.await.unwrap();
+        drop(gateway);
+        tokio::time::timeout(RETRY_AFTER / 2, worker)
+            .await
+            .expect("gateway exit must wake the worker before its next retry")
+            .unwrap();
         assert_eq!(active.load(Ordering::SeqCst), 0);
         assert!(queue.request(9, 91, "closed").is_err());
     }

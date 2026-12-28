@@ -1,4 +1,4 @@
-import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { deferRuntimeDiagnostic, logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
@@ -193,7 +193,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         if (measureHandler) {
           const durationMs = performance.now() - startedAt
           if (durationMs >= 16) {
-            logRuntimeTaskCreateStage(
+            deferRuntimeDiagnostic(
               event.event === 'runtime.turn.updated'
                 ? 'runtime-slow-turn-handler'
                 : event.event === 'response.created'
@@ -244,7 +244,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       if (measureTurn) {
         const endedAt = performance.now()
         if (endedAt - startedAt >= 50) {
-          logRuntimeTaskCreateStage('runtime-slow-native-turn', {
+          deferRuntimeDiagnostic('runtime-slow-native-turn', {
             sequence: event.sequence,
             pendingEvent,
             flushMs: flushedAt - startedAt,

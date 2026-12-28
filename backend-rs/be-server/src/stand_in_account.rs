@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use brz_http_server::{Query, StatusCode};
-use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlService, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wegent_backend_persistence::assistant_account::{ACCOUNT_KIND, DEFAULT_NAME, NAMESPACE};
@@ -20,7 +20,6 @@ use crate::{
     attachments::upload::Param,
     auth::{RuntimeAccount, SessionUser},
     http_compat::FastApiError,
-    state::AppState,
 };
 
 const SELECT: &str = "SELECT kind,name,json AS document FROM kinds WHERE user_id=? AND namespace=? AND kind IN ('PersonalAssistantSettings','Team','Bot','Ghost') AND is_active=true";
@@ -653,7 +652,7 @@ struct AccountQuery {
 
 #[brz_http_server::get("/api/v1/personal-assistant")]
 async fn get(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     query: Query<AccountQuery>,
 ) -> Result<Value, FastApiError> {
@@ -665,12 +664,12 @@ async fn get(
                 "Invalid personal assistant role ID",
             ));
         }
-        let permissions = read_role_task_permissions(&state.mysql, user, &role)
+        let permissions = read_role_task_permissions(mysql, user, &role)
             .await
             .map_err(internal)?;
         return Ok(json!({"roleId": role, "taskPermissions": permissions}));
     }
-    read_account(&state.mysql, user).await.map_err(internal)
+    read_account(mysql, user).await.map_err(internal)
 }
 
 async fn read_role_task_permissions(
@@ -718,7 +717,7 @@ async fn read_account(mysql: &brz_mysql::MysqlService, user: i64) -> MysqlResult
 
 #[brz_http_server::post("/api/v1/personal-assistant")]
 async fn initialize(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     body: Initialize,
 ) -> Result<Value, FastApiError> {
@@ -728,7 +727,7 @@ async fn initialize(
             "Invalid personal assistant definitions",
         ));
     }
-    initialize_for(&state.mysql, i64::from(user.id), body)
+    initialize_for(mysql, i64::from(user.id), body)
         .await
         .map_err(definition_storage_error)
 }
@@ -810,22 +809,22 @@ async fn initialize_for(
 
 #[brz_http_server::patch("/api/v1/personal-assistant")]
 async fn update(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     body: AccountChange,
 ) -> Result<Value, FastApiError> {
     let user = i64::from(user.id);
     match body {
-        AccountChange::Visibility(change) => group_visibility::update(state, user, change).await,
-        AccountChange::Definitions(change) => update_definition(state, user, change).await,
+        AccountChange::Visibility(change) => group_visibility::update(mysql, user, change).await,
+        AccountChange::Definitions(change) => update_definition(mysql, user, change).await,
         AccountChange::StopIntent(change) => {
-            update_stop_intent(state, user, change.stop_intent).await
+            update_stop_intent(mysql, user, change.stop_intent).await
         }
     }
 }
 
 async fn update_definition(
-    state: &AppState,
+    mysql: &MysqlService,
     user: i64,
     body: DefinitionChange,
 ) -> Result<Value, FastApiError> {
@@ -844,7 +843,7 @@ async fn update_definition(
             "Invalid assistant instructions",
         ));
     }
-    let outcome = replace_definitions(&state.mysql, user, body)
+    let outcome = replace_definitions(mysql, user, body)
         .await
         .map_err(definition_storage_error)?;
     outcome.ok_or_else(definition_conflict)
@@ -866,7 +865,7 @@ enum StopIntentOutcome {
 }
 
 async fn update_stop_intent(
-    state: &AppState,
+    mysql: &MysqlService,
     user: i64,
     body: StopIntentChange,
 ) -> Result<Value, FastApiError> {
@@ -876,10 +875,7 @@ async fn update_stop_intent(
             "Invalid assistant stop intent",
         ));
     }
-    match set_stop_intent(&state.mysql, user, body)
-        .await
-        .map_err(internal)?
-    {
+    match set_stop_intent(mysql, user, body).await.map_err(internal)? {
         StopIntentOutcome::Updated(view) => Ok(view),
         StopIntentOutcome::DeviceNotFound => Err(FastApiError::detail(
             StatusCode::NOT_FOUND,

@@ -388,6 +388,7 @@ if [ "${1:-}" = "acp" ]; then
 fi
 for arg in "$@"; do
     if [ "$arg" = "--login" ]; then
+        [ -n "${SSH_CONNECTION:-}" ] || exit 45
         printf '%s\n' 'https://accounts.google.com/o/oauth2/auth?state=concurrent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
         read -r submitted_code
         [ "$submitted_code" = "4/concurrent-code" ] || exit 51
@@ -395,6 +396,7 @@ for arg in "$@"; do
         exit 0
     fi
 done
+[ -z "${SSH_CONNECTION+x}" ] || exit 44
 read -r request
 printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}'
 read -r request

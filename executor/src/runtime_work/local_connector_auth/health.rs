@@ -101,7 +101,7 @@ pub(super) async fn probe_local_health(
     if spec.account_auth && prefers_local_login(spec, payload) && device_grant_denied(&result) {
         return Ok(disabled(DEVICE_NOT_GRANTED));
     }
-    Ok(normalize_status_response(&result, spec, None))
+    Ok(normalize_status_response(&result, spec))
 }
 
 fn device_grant_denied(result: &Value) -> bool {
@@ -254,11 +254,7 @@ pub(super) async fn project_managed_health(
     Ok(projected)
 }
 
-pub(super) fn normalize_status_response(
-    result: &Value,
-    spec: &LocalAuthSpec,
-    qr_image: Option<Value>,
-) -> Value {
+pub(super) fn normalize_status_response(result: &Value, spec: &LocalAuthSpec) -> Value {
     let status = result
         .get(&spec.status_field)
         .and_then(Value::as_str)
@@ -279,10 +275,13 @@ pub(super) fn normalize_status_response(
         "rawStatus": status,
         "hint": result.get("hint").cloned().unwrap_or(Value::Null),
         "sid": result.get("sid").cloned().unwrap_or(Value::Null),
-        "qrPath": result.get(&spec.qr_field).cloned().unwrap_or(Value::Null),
     });
-    if let Some(image) = qr_image {
-        output["qrImage"] = image;
+    // A provider can leave a stale or already deleted file path on a completed challenge.
+    if matches!(
+        normalized.as_str(),
+        "waiting_scan" | "need_scan" | "need_login"
+    ) {
+        output["qrPath"] = result.get(&spec.qr_field).cloned().unwrap_or(Value::Null);
     }
     if let Some(title) = result.get("title") {
         output["title"] = title.clone();
@@ -316,8 +315,8 @@ pub(super) fn normalize_status_response(
     output
 }
 
-pub(super) fn read_qr_image(result: &Value, qr_field: &str) -> Result<Option<Value>, AppIpcError> {
-    let Some(path) = result.get(qr_field).and_then(Value::as_str) else {
+pub(super) fn read_qr_image(result: &Value) -> Result<Option<Value>, AppIpcError> {
+    let Some(path) = result.get("qrPath").and_then(Value::as_str) else {
         return Ok(None);
     };
     let path = PathBuf::from(path);

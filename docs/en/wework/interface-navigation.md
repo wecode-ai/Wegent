@@ -87,6 +87,7 @@ For clone authentication failures, execution-environment device errors or Git au
 | Record a project issue or create a task | Collaboration → My work → Project work in the header | Available if you can create project issues. Collapsing the composer retains your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Start an independent issue | Collaboration → New issue, or My work → New issue when Needs my action is empty | Sign in to the cloud and enter a title to track it yourself. See [Independent issues](./projects.md#independent-issues). |
 | Group code projects by device | Tasks → left sidebar → Project spaces → … → Group by device | Available for unpinned projects from multiple devices. See [Use the project sidebar](./workbench.md#project-sidebar). |
+| Group standalone tasks by device | Tasks → left sidebar → Tasks → … → Group by device | Available when visible unpinned tasks span devices. See [Use the project sidebar](./workbench.md#project-sidebar). |
 | Open navigation in a narrow window | Collaboration → Collaboration navigation at the top | Choose My work, Projects, Agents or a group. Choosing a destination closes the navigation and keeps your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Browse my issues | Collaboration → My work → Needs my action / Created by me / Participating | Selecting My work expands the three lists of independent and project issues. See [Independent issues](./projects.md#independent-issues). |
 | Enable collaboration and contact agents | Collaboration → Agents → I maintain → Basic profile, or agent details → Contact agent | Authorized maintainers can enable or disable collaboration. See [Following up in an independent issue](./projects.md#agent-collaboration). |
@@ -261,6 +262,8 @@ For installation, individual Skills and authorization, see [Plugins and Skills](
 Open **Left sidebar → Plugins → Manage plugins** to [see the categories available for your account and device](./plugins-and-skills.md#plugin-management).
 
 On desktop, open **Left sidebar → Plugins → Create → Add MCP server** to connect a local program or HTTP service. Edit, enable, disable or remove it under **Plugins → Manage plugins → MCP**. See [Custom MCP servers](./plugins-and-skills.md#custom-mcp).
+
+When a plugin in a conversation needs a QR scan, the code opens automatically. To reopen it, choose **Above the task composer → Scan to log in → Show QR code**. See [QR sign-in](./plugins-and-skills.md#plugin-authorization-recovery).
 
 Manage local login for installed plugins under **Left sidebar → Plugins → plugin details → App authorization**. For grouped apps, choose **Manage connection** and select the app. Once connected locally, you can **Log out** without waiting for background sync. See [Local authentication and cloud recovery](./plugins-and-skills.md#plugin-authorization-recovery).
 

@@ -3,32 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Knowledge Base URL utilities.
- *
- * URL format:
- *   /knowledge/default/{kbName}              → Personal KB (namespace="default", current user)
- *   /knowledge/public/{kbName}               → Organization KB (company scope, no namespace in URL)
- *   /knowledge/{namespace}/{kbName}          → Team KB (namespace=team name)
- *
- * With document path:
- *   /knowledge/default/{kbName}/path/to/doc.md
- *   /knowledge/public/{kbName}/path/to/doc.md
- *   /knowledge/{namespace}/{kbName}/path/to/doc.md
- *
- * Reserved prefixes that cannot be used as team namespace names in URLs:
- *   "default", "public", "document", "project", "share"
- */
-
-/** Reserved path prefixes that cannot be used as team namespace names */
-export const KB_URL_RESERVED_PREFIXES = [
-  'default',
-  'public',
-  'document',
-  'project',
-  'share',
-] as const
-
-/**
  * Build the virtual URL for a knowledge base.
  *
  * @param namespace The KB namespace from the backend ("default" for personal, org name for org, team name for team)

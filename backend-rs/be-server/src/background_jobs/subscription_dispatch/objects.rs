@@ -1,13 +1,16 @@
 //! Load, refresh and detach the execution inputs before compiling a subscription.
 use super::super::model;
-use super::{AppState, ChatSessionSetup, ContextData, KindRow};
+use super::{ChatSessionSetup, ContextData, KindRow};
+use crate::task_store::TaskStore;
 use crate::{
     task_store_statements as statements,
     transaction_outcome::{self, Completion},
 };
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
 use serde_json::Value;
+use std::sync::Arc;
 use wegent_identity::user_reader::{USER_BY_ID_QUERY, USER_ENTITY_BY_ID_QUERY};
 use wegent_task_store::{
     projection::task_column, task_store_project::task_by_id_refresh_statement,
@@ -39,13 +42,14 @@ fn subtask_refresh(table: &str) -> String {
 }
 
 pub(super) async fn load(
-    app: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     data: &ContextData,
     setup: &ChatSessionSetup,
 ) -> Result<Option<Objects>> {
-    let tables = app.task_store.message_edit_tables(setup.task_id).await?;
+    let tables = task_store.message_edit_tables(setup.task_id).await?;
     transaction_outcome::run(
-        &app.mysql,
+        mysql,
         async |tx| {
             let objects = load_on(tx, &tables, data, setup).await?;
             Ok(Completion::Rollback(objects))

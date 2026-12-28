@@ -329,6 +329,7 @@ export async function verifyConversationQrAuthorization({
   }
 
   const failurePath = join(homePath, 'conversation-qr-fail')
+  const qrPhase = join(homePath, 'conversation-qr-phase')
   const healthFailure = join(homePath, 'conversation-qr-health-fail')
   const manifests = []
   for (const root of new Set(pluginRoots)) {
@@ -346,9 +347,14 @@ export async function verifyConversationQrAuthorization({
       assert.equal(state.continuations.length, 0)
       await captureScreenshot(control, `plugin-auth-conversation-${action}-qr.png`, 'body')
       if (action === 'resume') {
+        await control.command('click', testId('connector-auth-qr-toggle'))
+        await control.command('waitFor', testId('connector-auth-qr'), { visible: false })
+        await control.command('click', testId('connector-auth-qr-toggle'))
+        await control.command('waitFor', testId('connector-auth-qr'))
         const unsentDraft = 'Unsent follow-up while plugin authorization is pending'
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: unsentDraft })
         await approve(state)
+        await control.command('waitFor', testId('connector-auth-completed'))
         assert.equal(
           await control.command('getValue', ACTIVE_COMPOSER_SELECTOR),
           unsentDraft,
@@ -405,6 +411,16 @@ export async function verifyConversationQrAuthorization({
     assert.equal(failedStart.requests, 1)
     assert.equal(failedStart.continuations.length, 0)
     await rm(failurePath)
+    await control.command('clickWhenEnabled', testId('connector-auth-retry'))
+    await control.command('waitFor', testId('connector-auth-qr'))
+    await writeFile(qrPhase, 'scanned')
+    await control.command('waitFor', testId('connector-auth-scanned'))
+    assert.ok(!(await readTestIds()).includes('connector-auth-qr'), 'Scanned code still visible')
+    await writeFile(qrPhase, 'expired')
+    await control.command('waitFor', testId('connector-auth-retry'))
+    assert.ok(!(await readTestIds()).includes('connector-auth-qr'), 'Expired code still visible')
+    assert.equal(failedStart.continuations.length, 0)
+    await rm(qrPhase)
     await control.command('clickWhenEnabled', testId('connector-auth-retry'))
     await control.command('waitFor', testId('connector-auth-qr'))
     await control.command('click', testId('connector-auth-cancel'))
@@ -478,6 +494,7 @@ export async function verifyConversationQrAuthorization({
     for (const state of authModel.cases.values()) state.release()
     for (const { path, original } of manifests) await writeFile(path, original)
     await rm(failurePath, { force: true })
+    await rm(qrPhase, { force: true })
     await rm(healthFailure, { force: true })
     await logout()
   }

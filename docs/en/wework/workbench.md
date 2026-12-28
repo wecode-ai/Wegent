@@ -169,6 +169,8 @@ The sidebar keeps showing the registered name when a remote device goes offline 
 
 Drag a project within its device group to change its position. To arrange projects across devices, open **…** next to **Project spaces** and clear **Group by device**. This option appears when there are multiple groups. It takes effect immediately and is saved on this device. Switching views keeps the saved order and leaves code folders in place. Creating a task, editing an existing project or reconnecting a device preserves the relative positions of existing projects.
 
+The **Tasks** section groups unpinned standalone tasks by device by default, with this device first. Delegated tasks stay with their parent even when they run elsewhere. When visible tasks span devices, open **…** next to **Tasks** and clear **Group by device** for a combined list. This choice is saved locally and is independent of project grouping. Drag to reorder tasks on the same device.
+
 Select a project name to expand or collapse its runtime tasks. Collapsed projects use a closed-folder icon; expanding a project changes the icon to an open folder so its state is easy to recognize.
 
 New tasks appear immediately at the top of their project's task list. Tasks with a saved drag order continue to follow that manual order; after a new task receives its persisted order, it remains stable within the same project ordering.

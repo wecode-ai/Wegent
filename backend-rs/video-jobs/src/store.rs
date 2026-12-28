@@ -176,7 +176,7 @@ pub async fn save_video_completion(state: &VideoJobs, poll: &Poll, result: &Valu
         poll.subtask_id,
         Delivery::Callback,
         || anyhow::anyhow!("Video terminal delivery lease unavailable"),
-        async {
+        || async {
             // With no event payload the worker can replay only a committed receipt.
             (state.index_poll_completion)(redis.clone(), poll.task_id, poll.subtask_id).await?;
             let mysql = state.mysql.route(ByTaskId(poll.task_id as u64));

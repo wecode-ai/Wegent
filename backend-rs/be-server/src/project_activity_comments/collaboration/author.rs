@@ -6,8 +6,10 @@ use super::super::{
     write::WriteError,
 };
 use super::{Identity, LIVE, Message, authority, conflict, messages, too_early};
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 use serde_json::Value;
 use std::collections::HashSet;
 use wegent_device_identity::resolve_owned_device_alias_on;
@@ -153,7 +155,8 @@ async fn check_assignment(
 }
 
 async fn speaker<'a>(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     tx: &mut MysqlTransactionService,
     runs: &'a [CommentExecution],
     dispatch: &CommentExecution,
@@ -212,7 +215,7 @@ async fn speaker<'a>(
                 || ctx["collaboration_dispatch_execution_id"] != row.id
                 || ctx["dispatch_id"] != who.dispatch_id
                 || !authority::same_device(
-                    &TransactionView::new(tx, &state.mysql),
+                    &TransactionView::new(tx, mysql),
                     row.executor_owner_user_id,
                     &member.execution.runtime_device_id,
                     &who.device_id,
@@ -222,7 +225,8 @@ async fn speaker<'a>(
                 continue;
             }
             if !authority::authorized(
-                state,
+                mysql,
+                redis,
                 tx,
                 member,
                 Some(dispatch),
@@ -266,7 +270,8 @@ async fn speaker<'a>(
 }
 
 pub(super) async fn resolve<'a>(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     tx: &mut MysqlTransactionService,
     runs: &'a [CommentExecution],
     dispatch: &CommentExecution,
@@ -284,7 +289,7 @@ pub(super) async fn resolve<'a>(
         #[mysql(rename = "loop_items_cloud_project_id")]
         project: String,
     }
-    let (id, activity, execution) = speaker(state, tx, runs, dispatch, who, scope).await?;
+    let (id, activity, execution) = speaker(mysql, redis, tx, runs, dispatch, who, scope).await?;
     let agent: Option<Agent> = tx
         .fetch_optional(
             format!(

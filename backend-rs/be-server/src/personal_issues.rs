@@ -1,8 +1,11 @@
 //! First-class Issues with no project or space. Authority is owner or explicit invitation.
 use brz_http_server::{Query, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
+use brz_redis::RedisService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_project_coordination::loop_tasks::issue_invitation::{
     collaborator_exists, collaborator_people,
 };
@@ -14,13 +17,13 @@ use wegent_project_coordination::{
     project_issues::{NEXT_ISSUE_NUMBER_SQL, issue_status_event, reserve_issue_numbers},
     project_store::{DATABASE_NOW_SQL, LIVE as LIVE_PROJECT, default_status_name},
 };
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use crate::socketio::issue_discussion::publish_comment_on;
 use crate::socketio::project_chat_messages::{HistoryPage, fetch_history};
 use crate::{
     auth::{RuntimeAccount, SessionUser},
     http_compat::FastApiError,
-    state::AppState,
 };
 
 pub(crate) mod agent_runs;
@@ -326,11 +329,11 @@ use paging::{ListQuery, list_issues};
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id")]
 async fn get_issue_for_account(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     issue_id: &str,
 ) -> Result<Issue, FastApiError> {
-    let issue = read_issue(&state.mysql, issue_id, user.id, true).await?;
+    let issue = read_issue(mysql, issue_id, user.id, true).await?;
     if user.via_device_key && !issue.can_run_assignment(user.id) {
         return Err(missing());
     }
@@ -338,11 +341,11 @@ async fn get_issue_for_account(
 }
 
 async fn get_issue(
-    state: &AppState,
+    mysql: &MysqlService,
     user: SessionUser,
     issue_id: &str,
 ) -> Result<Issue, FastApiError> {
-    read_issue(&state.mysql, issue_id, user.0.id, true).await
+    read_issue(mysql, issue_id, user.0.id, true).await
 }
 
 async fn read_issue(
@@ -395,13 +398,42 @@ fn assignee_is_invited(input: &Input, owner: i32) -> bool {
 
 #[brz_http_server::post("/api/v1/personal-issues")]
 async fn create_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     body: Input,
 ) -> Result<Issue, FastApiError> {
+    create_and_load_issue(
+        mysql,
+        redis.as_ref(),
+        issue_im_recipient.as_deref(),
+        user,
+        body,
+    )
+    .await
+}
+
+async fn create_and_load_issue(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    user: SessionUser,
+    body: Input,
+) -> Result<Issue, FastApiError> {
     let id = creation_id(user.0.id, &body)?;
-    create_issue_record(state, user.0.id, body, &id, None, None).await?;
-    get_issue(state, user, &id).await
+    create_issue_record(
+        mysql,
+        redis,
+        issue_im_recipient,
+        user.0.id,
+        body,
+        &id,
+        None,
+        None,
+    )
+    .await?;
+    get_issue(mysql, user, &id).await
 }
 
 #[derive(Deserialize)]
@@ -414,7 +446,9 @@ struct CreateLoopIssue<T = Input> {
 }
 
 async fn create_loop_issue(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     user: SessionUser,
     body: CreateLoopIssue,
 ) -> Result<Value, FastApiError> {
@@ -422,7 +456,8 @@ async fn create_loop_issue(
         if body.project_status.is_some() || body.request_id.is_some() {
             return Err(invalid("Project creation fields require a project"));
         }
-        let issue = create_issue(state, user, body.issue).await?;
+        let issue =
+            create_and_load_issue(mysql, redis, issue_im_recipient, user, body.issue).await?;
         return serde_json::to_value(issue).map_err(|_| FastApiError::internal());
     };
     crate::cloud_projects::parse_project_id(&project_id)?;
@@ -440,7 +475,17 @@ async fn create_loop_issue(
     let request_id = normalize_creation_request_id(&request_id)
         .ok_or_else(|| invalid("Invalid Issue request ID"))?;
     let id = format!("issue-{}-{request_id}", user.0.id);
-    create_issue_record(state, user.0.id, body.issue, &id, Some(&target), None).await?;
+    create_issue_record(
+        mysql,
+        redis,
+        issue_im_recipient,
+        user.0.id,
+        body.issue,
+        &id,
+        Some(&target),
+        None,
+    )
+    .await?;
     Ok(json!({"project_id": target.project_id, "issue_id": id}))
 }
 
@@ -501,8 +546,11 @@ async fn participation_notice(
     .await
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn create_issue_record(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     user_id: i32,
     body: Input,
     id: &str,
@@ -527,8 +575,7 @@ async fn create_issue_record(
         &chrono::Utc::now().to_rfc3339(),
     ));
     metadata.share = source.map(|_| share::Share { files: Vec::new() });
-    let created = state
-        .mysql
+    let created = mysql
         .with_transaction(async |tx| {
             if let Some(parent_id) = &body.parent_id {
                 if parent_id == id
@@ -692,10 +739,10 @@ async fn create_issue_record(
         Err(_) => return Err(invalid("Invalid participant")),
     };
     for notice in notices {
-        notifications::deliver(state, notice).await;
+        notifications::deliver(mysql, redis, issue_im_recipient, notice).await;
     }
     if let Some(assignee) = body.assignee_id {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis, assignee).await;
     }
     Ok(())
 }
@@ -791,7 +838,9 @@ fn admitted(result: Admission) -> Result<(), FastApiError> {
 
 #[brz_http_server::patch("/api/v1/personal-issues/:issue_id")]
 async fn update_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: Input,
@@ -802,7 +851,7 @@ async fn update_issue(
     }
     let mut affected = [None, None];
     let mut notices = Vec::new();
-    let result = state.mysql.with_transaction(async |tx| {
+    let result = mysql.with_transaction(async |tx| {
         let Some(row) = locked(tx, issue_id).await?.filter(|row| row.can_read(user.0.id)) else {
             return Ok(Admission::Missing);
         };
@@ -874,12 +923,18 @@ async fn update_issue(
     }).await.map_err(internal)?;
     admitted(result)?;
     for notice in notices {
-        crate::background_jobs::project::notifications::deliver(state, notice).await;
+        crate::background_jobs::project::notifications::deliver(
+            mysql,
+            redis.as_ref(),
+            issue_im_recipient.as_deref(),
+            notice,
+        )
+        .await;
     }
     for assignee in affected.into_iter().flatten() {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis.as_ref(), assignee).await;
     }
-    get_issue(state, user, issue_id).await
+    get_issue(mysql, user, issue_id).await
 }
 
 #[derive(Deserialize)]
@@ -890,13 +945,15 @@ struct Version {
 
 #[brz_http_server::delete("/api/v1/personal-issues/:issue_id")]
 async fn delete_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: Version,
 ) -> Result<Value, FastApiError> {
     let mut assignee = None;
-    let result = state.mysql.with_transaction(async |tx| {
+    let result = mysql.with_transaction(async |tx| {
         let Some(row) = locked(tx, issue_id).await? else { return Ok(Err(Admission::Missing)); };
         if row.creator_id != user.0.id { return Ok(Err(Admission::Missing)); }
         if row.version != body.version { return Ok(Err(Admission::Conflict)); }
@@ -908,14 +965,14 @@ async fn delete_issue(
     }).await.map_err(internal)?;
     match result {
         Ok(()) => {
-            if let Err(error) = share::clean_deleted_share(state, issue_id).await {
+            if let Err(error) = share::clean_deleted_share(mysql, attachment_http, issue_id).await {
                 tracing::warn!(issue_id, %error, "Deleted issue attachment cleanup will be retried");
             }
         }
         Err(reason) => admitted(reason)?,
     }
     if let Some(assignee) = assignee {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis.as_ref(), assignee).await;
     }
     Ok(json!({"deleted":true}))
 }
@@ -979,13 +1036,12 @@ struct CommentInput {
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/comments")]
 async fn list_comments(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     query: Query<DiscussionQuery>,
 ) -> Result<Value, FastApiError> {
-    let messages: Option<Vec<MessageRow>> = state
-        .mysql
+    let messages: Option<Vec<MessageRow>> = mysql
         .with_transaction(async |tx| {
             let Some(row) = locked(tx, issue_id).await? else {
                 return Ok(None);
@@ -1022,7 +1078,9 @@ async fn list_comments(
 
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/comments")]
 async fn comment(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: CommentInput,
@@ -1043,7 +1101,7 @@ async fn comment(
     recipients.sort_unstable();
     recipients.dedup();
     let outcome =
-        crate::transaction_outcome::run_mysql_with_deadlock_retry(&state.mysql, async |tx| {
+        crate::transaction_outcome::run_mysql_with_deadlock_retry(mysql, async |tx| {
             let Some(row) = locked(tx, issue_id).await? else {
                 return Ok(Err(Admission::Missing));
             };
@@ -1125,7 +1183,13 @@ async fn comment(
     match outcome {
         Ok(notices) => {
             for notice in notices {
-                crate::background_jobs::project::notifications::deliver(state, notice).await;
+                crate::background_jobs::project::notifications::deliver(
+                    mysql,
+                    redis.as_ref(),
+                    issue_im_recipient.as_deref(),
+                    notice,
+                )
+                .await;
             }
         }
         Err(reason) => admitted(reason)?,
@@ -1308,14 +1372,13 @@ enum AssociationMode {
 
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/project")]
 async fn associate_project(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: ProjectInput,
 ) -> Result<Value, FastApiError> {
     crate::cloud_projects::parse_project_id(&body.project_id)?;
-    let result = state
-        .mysql
+    let result = mysql
         .with_transaction(async |tx| {
             move_to_project(
                 tx,
@@ -1547,7 +1610,7 @@ mod tests;
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/resources/:kind/:resource_id")]
 #[tracing::instrument(skip_all, name = "collaboration.processing_resource")]
 async fn processing_resource(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     kind: &str,
@@ -1559,8 +1622,7 @@ async fn processing_resource(
         id,
     };
     let invited = collaborator_exists("loop_items.id", "?");
-    let resources = state
-        .mysql
+    let resources = mysql
         .with_transaction(async |tx| {
             // Invitation changes lock this Issue. Check only the requested
             // resource, without fetching other participants or their snapshots.

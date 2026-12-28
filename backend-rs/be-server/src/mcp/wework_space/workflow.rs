@@ -1,6 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
 use crate::{
     background_jobs::{
         project::{notifications, store},
@@ -10,8 +16,10 @@ use crate::{
     issue_assignment::board::Board,
     project_activity_comments::{CommentBody, manager_resume_id, manager_round_turn},
 };
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{Completion, run, run_with_options};
 use wegent_project_coordination::{
     loop_item_executions::{TransactionView, manager_round_finished},
@@ -67,8 +75,12 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn execute(
-    state: &AppState,
+    projects: &wegent_project_coordination::ProjectState,
+    scan: &QueueScan,
+    task_store: &Arc<dyn TaskStore>,
+    frontend_url: &str,
     user: &UserRow,
     c: &Context,
     name: &str,
@@ -80,36 +92,55 @@ pub(super) async fn execute(
         .ok_or("Authenticated Task is not a Wegent board execution")?;
     let id = c.project_id("")?;
     let key = scope["item_id"].as_str().ok_or(NOT_FOUND)?;
-    let permission = access(state, id, user.id).await?;
+    let permission = access(&projects.mysql, id, user.id).await?;
     if name == "get_current_context" {
         let mut out = scope.clone();
-        let project = store::get(&state.mysql, "project", &id.to_string())
+        let project = store::get(&projects.mysql, "project", &id.to_string())
             .await
             .map_err(unavailable)?
             .ok_or(NOT_FOUND)?;
         let meta = project.meta();
         out["space"] = json!({"id":project.id,"name":if project.title.is_empty(){project.name}else{project.title},"description":project.description,"project_key":project.project_key,"version":project.version,"membership_mode":meta["membership_mode"].as_str().unwrap_or("inherit"),"task_provider":permission.project.task_provider(),"tags":meta.get("tags").cloned().unwrap_or(json!([]))});
         out["space_ref"] = json!({"project_store":"backend","space_id":id.to_string()});
-        out["item"] = reads::get_item(state, user, c, id, key).await?;
+        out["item"] = reads::get_item(projects, scan, user, c, id, key).await?;
         return Ok(out);
     }
     if scope["dispatch_role"] != "manager" || !has_permission(&permission.role, "Developer") {
         return Err("Authenticated Task is not a dispatch manager");
     }
+    let resources = AdmissionResources {
+        user_reader: &projects.user_reader,
+        task_store,
+        auth: &scan.queue.auth,
+        erp: &scan.queue.erp,
+        frontend_url,
+        attachment_http: &projects.attachment_http,
+    };
     let board = Board {
-        state,
+        lookup: scan.queue.resource_lookup(),
         actor: user,
         project: id,
     };
     let (response, effects) = run_with_options(
-        &state.mysql,
+        &projects.mysql,
         store::automation_write_options(),
-        async |tx| Box::pin(admit(tx, &board, Source::Managed(c), name, a, key)).await,
+        async |tx| {
+            Box::pin(admit(
+                tx,
+                &board,
+                &resources,
+                Source::Managed(c),
+                name,
+                a,
+                key,
+            ))
+            .await
+        },
         Error::internal,
     )
     .await
     .map_err(|_| "Manager operation rejected")?;
-    effects.publish(state, id).await;
+    effects.publish(&scan.queue, id).await;
     Ok(response)
 }
 
@@ -121,34 +152,57 @@ struct Effects {
     completed: Vec<wegent_project_coordination::project_chat_message::Message>,
 }
 impl Effects {
-    async fn publish(self, state: &AppState, project: i64) {
+    async fn publish(self, queue: &QueueContext, project: i64) {
         use crate::project_activity_comments::{publish_created_message, publish_project_message};
-        let redis = state.socketio_redis.as_ref().or(state.redis.as_ref());
+        let redis = queue.socketio_redis.as_ref().or(queue.redis.as_ref());
         for message in self.completed {
             publish_created_message(redis, &shared_message_payload(&message.view())).await;
         }
         let project = project.to_string();
         for id in self.publish {
-            publish_project_message(state, &project, &id).await;
+            publish_project_message(
+                &queue.mysql,
+                queue.redis.as_ref(),
+                queue.socketio_redis.as_ref(),
+                &project,
+                &id,
+            )
+            .await;
         }
         for notice in self.pending {
-            notifications::deliver(state, notice).await;
+            notifications::deliver(
+                &queue.mysql,
+                queue.redis.as_ref(),
+                queue.recipient.as_deref(),
+                notice,
+            )
+            .await;
         }
         for id in self.wake {
-            robot::wake_after_enqueue(state, id).await;
+            robot::wake_after_enqueue(queue, id).await;
         }
     }
 }
+struct AdmissionResources<'a> {
+    user_reader: &'a Arc<dyn UserByIdReader>,
+    task_store: &'a Arc<dyn TaskStore>,
+    auth: &'a AuthConfig,
+    erp: &'a Arc<dyn ErpProvider + Send + Sync>,
+    frontend_url: &'a str,
+    attachment_http: &'a brz_http::Client,
+}
+
 type Admission = Completion<(Value, Effects)>;
 async fn admit(
     tx: &mut Tx,
     board: &Board<'_>,
+    resources: &AdmissionResources<'_>,
     source: Source<'_>,
     name: &str,
     a: &Value,
     key: &str,
 ) -> Result<Admission, Error> {
-    let (state, user, id) = (board.state, board.actor, board.project);
+    let (lookup, user, id) = (board.lookup, board.actor, board.project);
     // The Issue row serializes its manager decisions and batch receipts. Both
     // entry points use READ COMMITTED so missing receipt and execution keys
     // cannot take conflicting gap locks across otherwise unrelated Issues.
@@ -159,9 +213,12 @@ async fn admit(
         .ok_or_else(denied)?;
     let (project, role) = board.manager_project(tx).await?;
     let (mut manager, task_id) = match source {
-        Source::Managed(c) => (authorize(tx, state, user, c, &issue).await?, c.task_id),
+        Source::Managed(c) => (
+            authorize(tx, lookup, resources.task_store, user, c, &issue).await?,
+            c.task_id,
+        ),
         Source::Http(command) => (
-            routes::authorize_http(tx, board, &issue, command).await?,
+            routes::authorize_http(tx, board, resources.user_reader, &issue, command).await?,
             None,
         ),
     };
@@ -266,7 +323,7 @@ async fn admit(
         let previous_batch = manager
             .open(
                 tx,
-                state,
+                lookup.mysql,
                 &issue.cloud_project_id,
                 &issue.id,
                 &root,
@@ -288,15 +345,24 @@ async fn admit(
                 )));
             }
         }
-        let (result, assignments, notices) =
-            Box::pin(plan::submit(tx, state, user, &issue, &manager, &plan, &mid)).await?;
+        let (result, assignments, notices) = Box::pin(plan::submit(
+            tx,
+            lookup,
+            resources.erp,
+            user,
+            &issue,
+            &manager,
+            &plan,
+            &mid,
+        ))
+        .await?;
         effects.pending = notices;
         effects.wake.extend(
             assignments
                 .iter()
                 .filter_map(|v| v["execution_id"].as_i64()),
         );
-        let frontend = state.oidc_config.frontend_url.trim_end_matches('/');
+        let frontend = resources.frontend_url.trim_end_matches('/');
         let execution_url = task_id.map(|task_id| format!("{frontend}/chat?taskId={task_id}"));
         let mut data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         if let Some(reply) = manager.reply() {
@@ -342,7 +408,7 @@ async fn admit(
         if !prior.is_null() {
             manager.receipt(prior, &digest, "digest")?;
             return Ok(Completion::Rollback((
-                json!(board.read(tx, key).await?),
+                json!(board.read(tx, resources.user_reader, key).await?),
                 effects,
             )));
         }
@@ -350,7 +416,7 @@ async fn admit(
         let previous_batch = manager
             .open(
                 tx,
-                state,
+                lookup.mysql,
                 &issue.cloud_project_id,
                 &issue.id,
                 &root,
@@ -358,11 +424,12 @@ async fn admit(
             )
             .await?;
         let item = if *target == issue.status {
-            board.read(tx, key).await?
+            board.read(tx, resources.user_reader, key).await?
         } else {
             board
                 .manager_status(
                     tx,
+                    resources.user_reader,
                     key,
                     issue.version,
                     target.as_str().ok_or_else(|| invalid("Invalid status"))?,
@@ -375,7 +442,7 @@ async fn admit(
         {
             let completed = Box::pin(crate::issue_assignment::complete_manager_dispatch(
                 tx,
-                state,
+                lookup.mysql,
                 &device.dispatch,
                 a["reason"].as_str(),
             ))
@@ -431,7 +498,7 @@ async fn admit(
     // A retry can adopt the same label if the provider succeeded but commit failed.
     if name == "update_issue_status" && project.task_provider() == "gitlab" {
         let ctx = brz_http_server::Context::current();
-        let http = state.attachment_http.with_context(&ctx);
+        let http = resources.attachment_http.with_context(&ctx);
         let group = member_id(&manager.group);
         let transition = wegent_project_coordination::loop_item_pages::GitLabManagerStatus {
             item: key,
@@ -445,8 +512,8 @@ async fn admit(
             std::time::Duration::from_secs(8),
             Box::pin(transition.sync(
                 &http,
-                &state.auth.jwt_key,
-                &TransactionView::new(tx, &state.mysql),
+                &resources.auth.jwt_key,
+                &TransactionView::new(tx, lookup.mysql),
                 &project,
                 role,
                 user.id,
@@ -581,7 +648,8 @@ fn complete_planning_metadata(mut activity: Value, dispatch: &str, round: &str) 
 
 async fn authorize(
     mut tx: &mut Tx,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
     user: &UserRow,
     c: &Context,
     issue: &store::Node,
@@ -606,7 +674,7 @@ async fn authorize(
         || row.agent_id != o["manager_agent_id"]
         || o["manager_agent_id"] != c.labels["managerAgentId"]
         || group["leader"]["kind"] != "agent"
-        || !robot::authority::authorized_on(state, &mut tx, &row, Some(issue))
+        || !robot::authority::authorized_on(lookup, tx, &row, issue)
             .await
             .map_err(internal)?
     {
@@ -634,7 +702,7 @@ async fn authorize(
     {
         return Err(denied());
     }
-    let tables = state.task_store.table_templates();
+    let tables = task_store.table_templates();
     let (Json(labels),):(Json<Value>,)=tx.route(crate::task_routing::ByTaskId(task as u64)).fetch_optional(format!("SELECT JSON_EXTRACT(json,'$.metadata.labels') FROM {} WHERE id=? AND user_id=? AND kind='Task' AND is_active!=0 FOR UPDATE",tables.tasks),(task,user.id)).await.map_err(internal)?.ok_or_else(denied)?;
     if labels["projectRobotExecutionId"] != execution_id {
         return Err(denied());
@@ -710,7 +778,7 @@ impl Manager {
     async fn open(
         &self,
         tx: &mut Tx,
-        state: &AppState,
+        mysql: &MysqlService,
         project: &str,
         issue: &str,
         root: &Value,
@@ -738,7 +806,7 @@ impl Manager {
             ));
         }
         if !manager_round_finished(
-            &TransactionView::new(tx, &state.mysql),
+            &TransactionView::new(tx, mysql),
             project,
             issue,
             &batch.metadata,
@@ -794,176 +862,6 @@ impl Manager {
     }
 }
 
-#[test]
-fn only_a_newer_comment_can_take_over_an_active_decision() {
-    let mut root = json!({"progress_decision":{"digest":"previous"}});
-    let old = DecisionReply {
-        execution: 3,
-        comment: 10,
-    };
-    let current = DecisionReply {
-        execution: 4,
-        comment: 12,
-    };
-    assert!(old.claim(&mut root, 10, "active").is_err());
-    assert!(current.claim(&mut root, 9, "completed").is_err());
-    current.claim(&mut root, 9, "active").unwrap();
-    assert!(root["progress_decision"].is_null());
-    assert!(old.claim(&mut root, 9, "active").is_err());
-    root["final_decision"] = json!({"digest":"receipt"});
-    let recorded = root.clone();
-    current.claim(&mut root, 9, "completed").unwrap();
-    assert_eq!(root, recorded);
-}
-
-#[cfg(test)]
-fn closed_manager() -> Manager {
-    Manager {
-        agent: "agent".into(),
-        name: "manager".into(),
-        dispatch: "dispatch".into(),
-        group: json!({}),
-        execution: 1,
-        device: None,
-        intent: json!({}),
-        turn: "8".into(),
-        first: "2".into(),
-        has_device_turn: false,
-        live: false,
-    }
-}
-
-#[test]
-fn oversized_automatic_decisions_do_not_shorten_human_or_directed_comments() {
-    let mut manager = closed_manager();
-    let mut text = "界".repeat(crate::project_activity_comments::COMMENT_BYTES / 3);
-    assert_eq!(manager.decision_comment(&text).unwrap().text, text);
-    text.push('!');
-    assert_eq!(
-        manager.decision_comment(&text).unwrap().text,
-        format!("{}…", "界".repeat(500))
-    );
-    manager.intent = json!({"origin_context":{"comment_trigger_message_id":"user"}});
-    assert!(manager.decision_comment(&text).is_err());
-    manager.intent = json!({});
-    manager.execution = 0;
-    assert!(manager.decision_comment(&text).is_err());
-}
-
-#[test]
-fn closed_turn_can_only_replay_its_original_receipt() {
-    let manager = closed_manager();
-    let value = json!({"manager_runtime_task_id":"8","digest":"original"});
-    assert!(manager.receipt(&value, "original", "digest").is_ok());
-    assert!(manager.receipt(&value, "other", "digest").is_err());
-    assert!(
-        manager
-            .receipt(
-                &json!({"manager_runtime_task_id":"7","digest":"original"}),
-                "original",
-                "digest"
-            )
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn only_the_completed_round_turn_can_resume_and_close_its_planning_card() {
-    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Sql};
-    let db = MysqlRows::start_results_with_text_updates(|sql| {
-        if sql.contains("SELECT id, agent_id, metadata") {
-            let row = vec![
-                ("id", Sql::I64(11)),
-                ("agent_id", Sql::Text("agent".into())),
-                (
-                    "metadata",
-                    Sql::Text(
-                        json!({
-                            "activity_type": "manager_assignment",
-                            "dispatch_id": "d",
-                            "coordination_round_id": "r1",
-                            "manager_runtime_task_id": "turn",
-                            "manager_answer_execution_id": 4,
-                            "dispatch_assignments": [{"status":"completed"}]
-                        })
-                        .to_string(),
-                    ),
-                ),
-            ];
-            return (row.clone(), vec![row]);
-        }
-        if sql.contains("SELECT status,metadata") {
-            let row = vec![
-                ("status", Sql::Text("pending".into())),
-                (
-                    "metadata",
-                    Sql::Text(
-                        json!({
-                            "activity_type": "manager_execution",
-                            "dispatch_id": "d",
-                            "coordination_round_id": "r1"
-                        })
-                        .to_string(),
-                    ),
-                ),
-            ];
-            return (row.clone(), vec![row]);
-        }
-        (vec![], vec![])
-    })
-    .await;
-    let state = crate::app_test_support::app(db.mysql.clone());
-    let resume = hash("manager-resume:d:r1");
-    let (planning, ()) = run(
-        &state.mysql,
-        async |tx| {
-            let mut manager = Manager {
-                agent: "agent".into(),
-                name: "manager".into(),
-                dispatch: "d".into(),
-                group: json!({}),
-                execution: 1,
-                device: None,
-                intent: json!({}),
-                turn: "turn".into(),
-                first: hash("[\"d\",\"r0\"]"),
-                has_device_turn: true,
-                live: true,
-            };
-            let root = json!({"last_batch":"batch","last_manager_run":"turn","last_manager_turn":"initial"});
-            assert!(manager.open(tx, &state,"7","issue",&root,"active").await.is_err());
-            manager.first = hash("[\"d\",\"r1\"]");
-            manager.has_device_turn = false;
-            assert!(manager.open(tx, &state,"7","issue",&root,"active").await.is_err());
-            let other_session = json!({"last_batch":"batch","last_manager_run":"other"});
-            assert!(manager.open(tx, &state,"7","issue",&other_session,"active").await.is_err());
-            manager.has_device_turn = true;
-            let batch = manager.open(tx, &state,"7","issue",&root,"active").await?.unwrap();
-            let planning = finish_planning(tx, "7", "issue", batch).await?;
-            Ok(Completion::Commit((planning, ())))
-        },
-        Error::internal,
-    )
-    .await
-    .unwrap();
-    assert_eq!(planning.as_deref(), Some(resume.as_str()));
-    let update = db
-        .queries()
-        .into_iter()
-        .find(|sql| sql.starts_with("UPDATE project_chat_messages SET status='completed'"))
-        .expect("planning card update");
-    assert!(update.contains("metadata=?"));
-    let completed =
-        complete_planning_metadata(json!({"activity_type":"manager_execution"}), "d", "r1");
-    assert_eq!(completed["run_status"], "succeeded");
-    assert_eq!(completed["runtime_turn_id"], hash("[\"d\",\"r1\"]"));
-    assert!(
-        completed["activity_at"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    );
-}
-
 async fn dispatch_execution(
     tx: &mut Tx,
     issue: &store::Node,
@@ -983,3 +881,6 @@ async fn dispatch_execution(
         .ok_or_else(denied)?;
     Ok(row)
 }
+
+#[cfg(test)]
+mod tests;

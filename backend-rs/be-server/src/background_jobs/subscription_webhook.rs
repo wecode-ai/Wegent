@@ -6,12 +6,13 @@ use super::{
     model::{self, Execution, Subscription},
     schedule,
 };
+use crate::background_jobs::BackgroundJobsClient;
 use crate::{
-    AppState,
     http_compat::FastApiError,
     transaction_outcome::{self, Completion},
 };
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
@@ -93,7 +94,8 @@ async fn lookup(tx: &mut impl MysqlTransaction, token: &str) -> Result<Subscript
 
 #[brz_http_server::post("/api/subscriptions/webhook/*webhook_token", access = public)]
 async fn trigger(
-    #[inject(state)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(background_jobs)] background_jobs: &BackgroundJobsClient,
     webhook_token: String,
     #[header("x-webhook-signature")] signature: Option<&str>,
     #[header("origin")] origin: Option<&str>,
@@ -105,7 +107,7 @@ async fn trigger(
         return Err(FastApiError::not_found("Not Found"));
     }
     let (id, sub_id) = transaction_outcome::run(
-        &app.mysql,
+        mysql,
         async |tx| {
             let first = lookup(tx, &webhook_token).await?;
             let secret = first.json.0["_internal"]["webhook_secret"]
@@ -131,7 +133,7 @@ async fn trigger(
         FastApiError::unhandled,
     )
     .await?;
-    dispatch_created(app, id, sub_id, "webhook", origin).await
+    dispatch_created(mysql, background_jobs, id, sub_id, "webhook", origin).await
 }
 
 fn allow_manual(document: &Value) -> Result<(), FastApiError> {
@@ -149,7 +151,8 @@ fn allow_manual(document: &Value) -> Result<(), FastApiError> {
 
 #[brz_http_server::post("/api/subscriptions/:subscription_id/trigger")]
 async fn manual_trigger(
-    #[inject(state)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(background_jobs)] background_jobs: &BackgroundJobsClient,
     #[auth] user: crate::auth::SessionUser,
     subscription_id: i64,
     #[header("origin")] origin: Option<&str>,
@@ -160,7 +163,7 @@ async fn manual_trigger(
         user.0.id
     );
     let id = transaction_outcome::run(
-        &app.mysql,
+        mysql,
         async |tx| {
             let sub: Subscription = tx
                 .fetch_optional(sql.as_str(), ())
@@ -176,7 +179,15 @@ async fn manual_trigger(
         FastApiError::unhandled,
     )
     .await?;
-    dispatch_created(app, id, subscription_id, "manual", origin).await
+    dispatch_created(
+        mysql,
+        background_jobs,
+        id,
+        subscription_id,
+        "manual",
+        origin,
+    )
+    .await
 }
 
 #[test]
@@ -187,15 +198,15 @@ fn manual_trigger_excludes_wiki_schedules() {
 }
 
 async fn dispatch_created(
-    app: &AppState,
+    mysql: &MysqlService,
+    background_jobs: &BackgroundJobsClient,
     id: i64,
     sub_id: i64,
     trigger_type: &str,
     origin: Option<&str>,
 ) -> Result<Response, FastApiError> {
     // Refresh on the writer so a lagging read replica cannot lose a new trigger.
-    let (exec, sub) = app
-        .mysql
+    let (exec, sub) = mysql
         .with_transaction(async |tx| {
             let exec: Execution = tx
                 .fetch_one(model::execution_refresh().replace('?', &id.to_string()), ())
@@ -210,7 +221,9 @@ async fn dispatch_created(
         })
         .await
         .map_err(internal)?;
-    schedule::dispatch(app, &sub, id).await.map_err(internal)?;
+    schedule::dispatch(background_jobs, &sub, id)
+        .await
+        .map_err(internal)?;
     let spec = &sub.json.0["spec"];
     let data = json!({
         "subscription_id":sub_id,"trigger_type":trigger_type,"trigger_reason":exec.trigger_reason,

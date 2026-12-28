@@ -87,6 +87,9 @@ else:
     qr = Path.home() / "conversation-qr.png"
     qr.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII="))
     result = {"status": "ok" if approval.exists() else "waiting_scan", "qr_path": str(qr)}
+    phase = Path.home() / "conversation-qr-phase"
+    if action == "poll" and phase.exists():
+        result["status"] = phase.read_text()
 print(json.dumps(result))
 `
   )

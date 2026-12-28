@@ -188,7 +188,8 @@ async fn deliver_next(session: &Session<'_, impl Sync>, entry: &mut Value) -> Re
             continue;
         }
         let sent =
-            wegent_project_notifications::send_text(&session.state.mysql, &target, &text).await?;
+            wegent_project_notifications::send_text(&session.state.requests.mysql, &target, &text)
+                .await?;
         refs[&id] = json!(
             ["processQueryKey", "messageId", "message_id", "id"]
                 .into_iter()
@@ -261,7 +262,7 @@ async fn submit(
         request["source"] = entry["source"].clone()
     }
     let result = wegent_runtime_work::send_im_question_answer(
-        &crate::runtime_work::request_services(session.state),
+        &session.state.services(),
         session.user,
         &entry["address"],
         request,
@@ -491,7 +492,7 @@ fn actor_allowed(grant: &Value, task: &str, logical: &str, runtime: &str, questi
 /// Authenticate a model-interpreted answer with the server's single-message grant.
 /// The actor address is never used as the destination of the submitted answer.
 pub(crate) async fn interpreted(
-    state: &AppState,
+    state: &RuntimeResources,
     user: i64,
     body: &Value,
 ) -> std::result::Result<Value, wegent_http_compat::FastApiError> {
@@ -515,7 +516,11 @@ pub(crate) async fn interpreted(
     };
     let token = field("replyToken", "reply_token")?;
     let question = field("questionId", "question_id")?;
-    let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
+    let redis = state
+        .requests
+        .redis
+        .as_ref()
+        .ok_or_else(FastApiError::internal)?;
     let cache_key = format!(
         "channel:im_question_reply:{user}:{:x}",
         Sha256::digest(token.as_bytes())
@@ -528,7 +533,7 @@ pub(crate) async fn interpreted(
     }
     let address = &body["address"];
     let identity = resolve_runtime_route_identity(
-        &state.mysql,
+        &state.requests.mysql,
         user,
         address["deviceId"].as_str().ok_or_else(forbidden)?,
     )

@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::config::AuthConfig;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
+use std::sync::Arc;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::loop_tasks::item_access::require_project_item_access_on;
 
 pub(super) fn root_only() -> FastApiError {
@@ -13,14 +18,17 @@ pub(super) fn root_only() -> FastApiError {
 
 #[brz_http_server::post("/api/v1/loop-items/:item_id/restore")]
 async fn restore_issue(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(issue_page_cache)] issue_page_cache: &IssuePageCache,
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     item_id: &str,
     #[auth] principal: TransactionSessionUser,
 ) -> Result<Value, FastApiError> {
     let mut changes = upstream::Closed::default();
     let result = run(
-        &state.mysql,
+        mysql,
         async |tx| {
             let actor = session_user_in_transaction(tx, &principal.user_name)
                 .await
@@ -31,7 +39,7 @@ async fn restore_issue(
             {
                 return Box::pin(upstream::restore(
                     tx,
-                    state,
+                    auth_config,
                     &http,
                     item_id,
                     actor.id,
@@ -50,9 +58,11 @@ async fn restore_issue(
     )
     .await;
     if result.is_ok() {
-        changes.invalidate(state)
+        changes.invalidate(issue_page_cache)
     } else {
-        changes.compensate(state, &http).await
+        changes
+            .compensate(auth_config, issue_page_cache, &http)
+            .await
     }
     match result? {
         Outcome::External(value) => Ok(value),
@@ -61,8 +71,8 @@ async fn restore_issue(
             let visibility = project_visibility(&access.project);
             let facts = access.project_facts(project, &visibility);
             let reads = LoopItemReads {
-                mysql: &state.mysql,
-                user_reader: state.user_reader.as_ref(),
+                mysql,
+                user_reader: user_reader.as_ref(),
             };
             let items = response_values_many_with_role(
                 &reads,

@@ -1,5 +1,4 @@
 import { getRuntimeConfig } from '@/config/runtime'
-import type { DesktopAppKey } from '@/components/layout/DesktopAppSwitcher'
 import { resolveDshApp } from '@/features/dsh-runtime/dshApps'
 import {
   resolveWorkspaceTabKind,
@@ -52,7 +51,7 @@ export function replaceTo(path: string) {
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
-export function resolveDesktopAppRoute(app: DesktopAppKey): string {
+export function resolveDesktopAppRoute(app: string): string {
   const contribution = resolveDshApp(app)
   if (!contribution) return '/'
   return contribution.mode === 'native'

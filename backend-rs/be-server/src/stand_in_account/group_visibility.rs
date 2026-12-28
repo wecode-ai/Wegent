@@ -29,12 +29,11 @@ pub(super) struct Change {
 }
 
 pub(super) async fn update(
-    state: &AppState,
+    mysql: &MysqlService,
     user: i64,
     change: Change,
 ) -> Result<Value, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             lock_account_owner(tx, user).await?;
             let mut rows = account_rows(tx, user).await?;
@@ -64,23 +63,23 @@ pub(super) async fn update(
 }
 
 #[cfg(test)]
-pub(crate) async fn verify_group_visibility(state: &AppState, id: i64, private: bool) {
+pub(crate) async fn verify_group_visibility(mysql: &MysqlService, id: i64, private: bool) {
     let initial = if private {
-        read_account(&state.mysql, id).await.unwrap()
+        read_account(mysql, id).await.unwrap()
     } else {
         let body = serde_json::from_value(json!({"definitions":[
             {"roleId":"@primary","name":"Primary","prompt":"private instructions"},
             {"roleId":"other","name":"Other","prompt":"private role"}
         ]}))
         .unwrap();
-        initialize_for(&state.mysql, id, body).await.unwrap()
+        initialize_for(mysql, id, body).await.unwrap()
     };
     let revision = &initial["assistant"]["revision"];
     let visibility = if private { "private" } else { "owners" };
     let change = |value| {
         serde_json::from_value(json!({"revision":revision,"groupVisibility":value})).unwrap()
     };
-    let saved = update(state, id, change(visibility)).await.unwrap();
+    let saved = update(mysql, id, change(visibility)).await.unwrap();
     assert_eq!(saved["assistant"]["groupVisibility"], visibility);
     assert_eq!(
         initial["assistant"]["definitions"],
@@ -88,9 +87,9 @@ pub(crate) async fn verify_group_visibility(state: &AppState, id: i64, private: 
     );
     if private {
         assert_ne!(saved["assistant"]["revision"], *revision);
-        assert_eq!(read_account(&state.mysql, id).await.unwrap(), saved);
+        assert_eq!(read_account(mysql, id).await.unwrap(), saved);
         assert_eq!(
-            update(state, id, change("owners"))
+            update(mysql, id, change("owners"))
                 .await
                 .unwrap_err()
                 .status(),

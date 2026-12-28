@@ -112,7 +112,7 @@ fn session_start_requires_idle_identity_and_the_exact_current_thread() {
 #[tokio::test]
 async fn conversation_sessions_preserve_reader_totals_for_pending_cached_history() {
     let (_root, handler) = fixture();
-    handler.store.update_task(TASK, |link| {
+    handler.store.update_task_with_transcript(TASK, |link| {
         link.runtime_handle["messages"] = json!([{"id":"answer","turnId":"turn-1","role":"assistant","content":"needle needle needle","status":"done"}]);
         link.runtime_handle["userMessagePresentations"] = json!([{"id":"pending","content":"request"}]);
     });

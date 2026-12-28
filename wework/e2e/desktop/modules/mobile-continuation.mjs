@@ -113,13 +113,33 @@ export function mobileContinuation() {
         pendingMessage,
         RuntimeTaskLifecycleProjection,
         remoteMessages,
+        chatReducer,
         projectMobileRuntimeTranscript,
         hydrateRuntimeTranscript,
       } = mobile
       const api = remoteMessages((path, init) => request(path, JSON.parse(init.body)))
       const lifecycle = new RuntimeTaskLifecycleProjection()
+      let displayed = []
+      const received = text =>
+        displayed.some(message => message.role === 'user' && message.content === text)
       const queue = new FollowUpQueue(
-        { api, lifecycle, publish() {}, dispatch() {} },
+        {
+          api,
+          lifecycle,
+          publish() {},
+          captureReceipt(target) {
+            assert.deepEqual(target, address, 'A follow-up must target the active remote task')
+            return action => {
+              assert.equal(
+                action.type,
+                'follow-up',
+                'Expected an accepted remote follow-up receipt'
+              )
+              displayed = chatReducer(displayed, action)
+              return true
+            }
+          },
+        },
         new FollowUpRegistry(),
         address
       )
@@ -150,6 +170,7 @@ export function mobileContinuation() {
         assert.equal(sent.accepted, true)
         await until(() => held, Boolean, 10_000, 'Mobile source did not reach the model')
         const running = hydrateRuntimeTranscript(previous, await read(), [], true).messages
+        displayed = running
         const prior = running.findIndex(message => message.id === priorReply.id)
         assert.ok(
           prior >= 0 && running.findIndex(message => message.content.includes(start)) > prior,
@@ -157,15 +178,22 @@ export function mobileContinuation() {
         )
         queue.observe(true)
         assert.equal(await submit('guide', guide), '已发送引导')
+        assert.ok(received(guide), 'Guidance receipt missing from the mobile conversation')
         assert.match(await submit('queue', queued), /^已加入队列/)
+        assert.equal(received(queued), false, 'Queued draft displayed as delivered before drain')
         assert.equal(sawQueue, false, 'Queued message interrupted the active turn')
         release.resolve()
         await idle()
         queue.observe(false)
-        await until(() => sawQueue, Boolean, 10_000, 'Queued message did not drain')
+        await until(
+          () => sawQueue && received(queued),
+          Boolean,
+          10_000,
+          'Queued message did not reach both the model and the mobile conversation'
+        )
         await idle()
         const page = await read()
-        const live = hydrateRuntimeTranscript(running, page, [], true).messages
+        const live = hydrateRuntimeTranscript(displayed, page, [], true).messages
         const restored = hydrateRuntimeTranscript([], page, [], false).messages
         const ordered = messages => {
           let index = messages.findIndex(message => message.id === priorReply.id)
@@ -181,6 +209,7 @@ export function mobileContinuation() {
         }
         ordered(live)
         ordered(restored)
+        displayed = live
         const heldTurn = await api.sendMessage(
           address,
           interruptStart,
@@ -191,6 +220,7 @@ export function mobileContinuation() {
         await until(() => interruptHeld, Boolean, 10_000, 'The turn to interrupt did not start')
         queue.observe(true)
         assert.equal(await submit('interrupt', replace), '已打断并发送')
+        assert.ok(received(replace), 'Interrupt receipt missing from the mobile conversation')
         await until(() => replaced, Boolean, 10_000, 'The replacement did not reach the model')
         await idle()
         const final = hydrateRuntimeTranscript([], await read(), [], false).messages

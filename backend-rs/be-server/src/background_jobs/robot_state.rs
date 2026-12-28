@@ -1,4 +1,7 @@
 //! Conditional lifecycle writes preserve process liveness and the winning outcome.
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use wegent_project_notifications::IssueImRecipientResolver;
 use wegent_runtime_execution::runtime_projection::lifecycle::lock_issue_version;
 
 use anyhow::Result;
@@ -15,21 +18,19 @@ use super::{
     model::{COLUMNS, Execution, unset},
     projection,
 };
-use crate::{
-    AppState,
-    sql_support::{StatementArg, render_source_text},
-};
+use crate::sql_support::{StatementArg, render_source_text};
 
 pub(crate) async fn cancel(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     row: &Execution,
     note: &str,
 ) -> Result<Option<Execution>> {
     if row.terminal() {
         return Ok(None);
     }
-    let (changed, messages) = state
-        .mysql
+    let (changed, messages) = mysql
         .with_transaction(async |tx| {
             let terminal = row.can_cancel_without_runtime();
             if terminal {
@@ -44,20 +45,19 @@ pub(crate) async fn cancel(
             let now = Utc::now().naive_utc();
             let changed = row.request_cancellation(tx, note, now).await?;
             let effects = if changed && terminal {
-                projection::terminal_on(tx, state, row, "cancelled", note, note, now, true).await?
+                projection::terminal_on(tx, mysql, row, "cancelled", note, note, now, true).await?
             } else {
                 Effects::default()
             };
             Ok((changed, effects))
         })
         .await?;
-    projection::publish(state, messages).await?;
+    projection::publish(mysql, redis, issue_im_recipient, messages).await?;
     if !changed {
         return Ok(None);
     }
     tracing::info!(execution_id = row.id, previous_status = %row.status, reason = note, "Robot execution cancellation recorded");
-    Ok(state
-        .mysql
+    Ok(mysql
         .fetch_optional(
             format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=?"),
             (row.id,),
@@ -70,26 +70,48 @@ use wegent_project_coordination::loop_item_executions::{
     CancellationPublication, ExecutionCancellations,
 };
 
-pub(crate) struct ProjectCancellations(pub(crate) Arc<AppState>);
+/// Scanning also checks active assignments and stops revoked runtimes.
+pub(crate) struct QueueScan {
+    pub queue: Arc<super::QueueContext>,
+    pub kind_cache_redis: Option<RedisService>,
+    pub attachment_http: brz_http::Client,
+    pub internal_chat: crate::config::InternalChatConfig,
+}
 
 #[async_trait::async_trait]
-impl ExecutionCancellations for ProjectCancellations {
+impl ExecutionCancellations for QueueScan {
     async fn terminal_on(
         &self,
         tx: &mut brz_mysql::MysqlTransactionService,
         row: &Execution,
         note: &str,
     ) -> brz_mysql::MysqlResult<CancellationPublication> {
-        let app = Arc::clone(&self.0);
         let at = row
             .completed_at
             .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
                 reason: "Cancelled execution missing completion time".into(),
             })?;
-        let messages =
-            projection::terminal_on(tx, &app, row, "cancelled", note, note, at, true).await?;
+        let messages = projection::terminal_on(
+            tx,
+            &self.queue.mysql,
+            row,
+            "cancelled",
+            note,
+            note,
+            at,
+            true,
+        )
+        .await?;
+        let queue = Arc::clone(&self.queue);
         Ok(Box::pin(async move {
-            projection::publish(&app, messages).await.map_err(|error| {
+            projection::publish(
+                &queue.mysql,
+                queue.redis.as_ref(),
+                queue.recipient.as_deref(),
+                messages,
+            )
+            .await
+            .map_err(|error| {
                 tracing::error!(%error, "execution cancellation publication failed");
                 brz_mysql::MysqlError::InvalidQuery {
                     reason: "Execution cancellation publication failed".into(),
@@ -99,37 +121,51 @@ impl ExecutionCancellations for ProjectCancellations {
     }
 
     async fn publish_runtime(&self, rows: &[Execution]) {
-        super::wake::cancels(&self.0, rows, "project").await;
+        super::wake::cancels(&self.attachment_http, &self.internal_chat, rows, "project").await;
     }
 }
 
 /// Preserve a queued execution when its immutable calendar cannot classify today.
-pub(crate) async fn defer_workday(state: &AppState, row: &Execution, error: &str) -> Result<()> {
+pub(crate) async fn defer_workday(
+    mysql: &MysqlService,
+    row: &Execution,
+    error: &str,
+) -> Result<()> {
     if row.error_message == error {
         return Ok(());
     }
-    state.mysql.execute(
+    mysql.execute(
         "UPDATE loop_item_executions SET error_message=?,execution_note='workday_calendar_unavailable',updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status=? AND version=?",
         (error,row.id,row.status.as_str(),row.version),
     ).await?;
     Ok(())
 }
 
-pub(crate) async fn fail_preparation(state: &AppState, row: &Execution, error: &str) -> Result<()> {
+pub(crate) async fn fail_preparation(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    row: &Execution,
+    error: &str,
+) -> Result<()> {
     let detail: String = error.chars().take(2000).collect();
-    let messages=state.mysql.with_transaction(async|tx|{
+    let messages=mysql.with_transaction(async|tx|{
         let now=Utc::now().naive_utc();
         let result=tx.execute("UPDATE loop_item_executions SET status='failed',completed_at=?,lease_expires_at='1970-01-01 00:00:01',observed_state='failed',observed_at=?,sync_state='in_sync',termination_reason='runtime_failed',error_message=?,execution_note='execution_configuration_unavailable',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='queued' AND version=?",(now,now,detail.as_str(),row.id,row.version)).await?;
         if result.rows_affected==0{return Ok(Effects::default());}
-        projection::terminal_on(tx,state,row,"failed",&detail,"execution_configuration_unavailable",now,true).await
+        projection::terminal_on(tx,mysql,row,"failed",&detail,"execution_configuration_unavailable",now,true).await
     }).await?;
-    projection::publish(state, messages).await
+    projection::publish(mysql, redis, issue_im_recipient, messages).await
 }
 
 /// Commit the retry reservation before any RPC, without holding a connection
 /// or database locks while waiting for a Runtime acknowledgement.
 async fn begin_recovery(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    attachment_http: &brz_http::Client,
+    internal_chat: &crate::config::InternalChatConfig,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     context: &super::JobContext,
     revoked: &[i64],
 ) -> Result<super::manager_failures::Batch> {
@@ -142,11 +178,10 @@ async fn begin_recovery(
     }
 
     if !revoked.is_empty() {
-        let rows = state
-            .mysql
+        let rows = mysql
             .with_transaction(async |tx| refresh_cancellations(tx, revoked).await)
             .await?;
-        super::wake::cancels(state, &rows, "queue_sweep").await;
+        super::wake::cancels(attachment_http, internal_chat, &rows, "queue_sweep").await;
     }
     if context.cancellation.is_cancelled() {
         anyhow::bail!("Robot queue scan cancelled");
@@ -154,7 +189,7 @@ async fn begin_recovery(
     let mut probe_terminal = true;
     loop {
         let phase = transaction_outcome::run(
-            &state.mysql,
+            mysql,
             async |tx| {
                 if probe_terminal {
                     probe_terminal = false;
@@ -164,7 +199,7 @@ async fn begin_recovery(
                     }
                 }
                 let threshold = Utc::now().naive_utc() - chrono::Duration::seconds(60);
-                let batch = super::manager_failures::Batch::begin(tx, state, threshold).await?;
+                let batch = super::manager_failures::Batch::begin(tx, mysql, threshold).await?;
                 Ok(if batch.changed() {
                     Completion::Commit(Phase::Managers(batch))
                 } else {
@@ -176,7 +211,7 @@ async fn begin_recovery(
         .await?;
         match phase {
             Phase::Terminal(runs) => {
-                projection::repair_terminal(state, runs).await?;
+                projection::repair_terminal(mysql, redis, issue_im_recipient, runs).await?;
             }
             Phase::Managers(batch) => return Ok(batch),
         }
@@ -184,26 +219,39 @@ async fn begin_recovery(
 }
 
 pub(super) async fn recover(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    attachment_http: &brz_http::Client,
+    internal_chat: &crate::config::InternalChatConfig,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     context: &super::JobContext,
     revoked: &[i64],
 ) -> Result<(usize, usize)> {
-    let batch = begin_recovery(state, context, revoked).await?;
+    let batch = begin_recovery(
+        mysql,
+        redis,
+        attachment_http,
+        internal_chat,
+        issue_im_recipient,
+        context,
+        revoked,
+    )
+    .await?;
     let threshold = batch.before;
-    batch.finish(state).await?;
+    batch.finish(mysql, redis, issue_im_recipient).await?;
     let columns = execution_columns();
     let cutoff = render_source_text("?", &[StatementArg::DateTime(threshold)])?;
     let sql = format!(
         "SELECT {columns} FROM loop_item_executions WHERE loop_item_executions.status IN ('claimed', 'cancel_requested', 'running') AND NOT (loop_item_executions.lease_expires_at IS NULL OR loop_item_executions.lease_expires_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_item_executions.lease_expires_at < {cutoff} AND (loop_item_executions.sync_state != 'stale' OR loop_item_executions.status = 'claimed' AND (loop_item_executions.start_requested_at IS NULL OR loop_item_executions.start_requested_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')))"
     );
-    let rows: Vec<ExecutionRow> = state.mysql.fetch_all(sql, ()).await?;
+    let rows: Vec<ExecutionRow> = mysql.fetch_all(sql, ()).await?;
     let (mut requeued, mut unknown) = (0, 0);
     for (index, row) in rows.into_iter().enumerate() {
         let mut row = Execution::from(row);
         // Each recovery ends a transaction. SQLAlchemy expires the remaining
         // candidates, so use their current state and version for the next CAS.
         if index != 0 {
-            let Some(current) = load_execution(state, row.id).await? else {
+            let Some(current) = load_execution(mysql, row.id).await? else {
                 continue;
             };
             row = Execution::from(current);
@@ -216,17 +264,17 @@ pub(super) async fn recover(
         }
         let requeue = row.status == "claimed" && unset(row.start_requested_at);
         if !requeue {
-            if mark_expired_dispatch_unknown(state, row.id, row.version, threshold).await? {
+            if mark_expired_dispatch_unknown(mysql, row.id, row.version, threshold).await? {
                 unknown += 1;
             }
             continue;
         }
-        let (changed,messages)=state.mysql.with_transaction(async|tx|{
+        let (changed,messages)=mysql.with_transaction(async|tx|{
             let result=tx.execute("UPDATE loop_item_executions SET status='queued',queued_at=UTC_TIMESTAMP(6),lease_expires_at='1970-01-01 00:00:01',start_requested_at='1970-01-01 00:00:01',observed_state='unconfirmed',observed_at='1970-01-01 00:00:01',sync_state='pending',termination_reason='',error_message='Claim lease expired before Runtime dispatch',execution_note='claim_lease_expired_before_start',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='claimed' AND version=? AND lease_expires_at > '1970-01-01 00:00:01' AND lease_expires_at < ? AND (start_requested_at IS NULL OR start_requested_at<='1970-01-01 00:00:01')",(row.id,row.version,threshold)).await?;
             if result.rows_affected==0{return Ok((false,Effects::default()));}
             Ok((true, Effects::from(projection::requeued_on(tx,&row).await?)))
         }).await?;
-        projection::publish(state, messages).await?;
+        projection::publish(mysql, redis, issue_im_recipient, messages).await?;
         if changed {
             requeued += 1;
         }
@@ -249,21 +297,19 @@ fn mark_unknown_statement(id: i64, version: i64) -> String {
 /// A late snapshot may already have renewed the lease, even if a later
 /// candidate was reloaded with its new version. Recheck both in the write.
 async fn mark_expired_dispatch_unknown(
-    state: &AppState,
+    mysql: &MysqlService,
     id: i64,
     version: i64,
     before: chrono::NaiveDateTime,
 ) -> Result<bool> {
-    let result = state
-        .mysql
+    let result = mysql
         .execute(mark_unknown_statement(id, version), (before,))
         .await?;
     Ok(result.rows_affected == 1)
 }
 
-async fn load_execution(state: &AppState, id: i64) -> Result<Option<ExecutionRow>> {
-    Ok(state
-        .mysql
+async fn load_execution(mysql: &MysqlService, id: i64) -> Result<Option<ExecutionRow>> {
+    Ok(mysql
         .fetch_optional(
             format!(
                 "SELECT {} FROM loop_item_executions WHERE loop_item_executions.id = {id}",
@@ -314,7 +360,11 @@ fn stall_candidate(start: &str, observation: &str) -> String {
     )
 }
 
-pub(super) async fn stalled(state: &AppState) -> Result<Vec<Execution>> {
+pub(super) async fn stalled(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+) -> Result<Vec<Execution>> {
     let threshold = stall_cutoff();
     let columns = execution_columns();
     let cutoff = render_source_text("?", &[StatementArg::DateTime(threshold)])?;
@@ -328,7 +378,7 @@ pub(super) async fn stalled(state: &AppState) -> Result<Vec<Execution>> {
              AND loop_item_executions.id > {after} ORDER BY loop_item_executions.id LIMIT {PAGE}"
         );
 
-        let rows: Vec<ExecutionRow> = state.mysql.fetch_all(sql, ()).await?;
+        let rows: Vec<ExecutionRow> = mysql.fetch_all(sql, ()).await?;
         let full = rows.len() == PAGE;
         let mut candidates = Vec::new();
         let mut probes = Vec::new();
@@ -343,15 +393,14 @@ pub(super) async fn stalled(state: &AppState) -> Result<Vec<Execution>> {
         }
         // One bounded batch of indexed existence checks, without loading messages.
         if !probes.is_empty() {
-            let found: Vec<(i64,)> = state
-                .mysql
-                .fetch_all(probes.join(" UNION ALL "), args)
-                .await?;
+            let found: Vec<(i64,)> = mysql.fetch_all(probes.join(" UNION ALL "), args).await?;
             let active: std::collections::BTreeSet<_> = found.into_iter().map(|v| v.0).collect();
             for row in candidates {
                 if !active.contains(&row.id)
                     && let Some(cancelled) = cancel(
-                        state,
+                        mysql,
+                        redis,
+                        issue_im_recipient,
                         &row,
                         wegent_project_coordination::project_execution::STALL_NOTE,
                     )
@@ -409,10 +458,24 @@ pub(crate) async fn verify_stall_guard(mysql: &brz_mysql::MysqlService) -> Resul
         })
         .await?;
     let (version,): (i64,) = mysql.fetch_one("SELECT version FROM loop_item_executions WHERE id=? AND lease_expires_at > UTC_TIMESTAMP() AND sync_state='in_sync'",(ids[2],)).await?;
-    assert!(!mark_expired_dispatch_unknown(&app, ids[2], version, Utc::now().naive_utc()).await?);
+    assert!(
+        !mark_expired_dispatch_unknown(&app.mysql, ids[2], version, Utc::now().naive_utc()).await?
+    );
     let (_sender, stop) = tokio::sync::watch::channel(false);
     let context = super::JobContext::for_process("robot", stop);
-    assert_eq!(recover(&app, &context, &[]).await?, (0, 0));
+    assert_eq!(
+        recover(
+            &app.mysql,
+            app.redis.as_ref(),
+            &app.attachment_http,
+            &app.internal_chat,
+            app.issue_im_recipient.as_deref(),
+            &context,
+            &[]
+        )
+        .await?,
+        (0, 0)
+    );
     mysql.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,runtime_device_id,runtime_task_id,content,metadata)
         VALUES ('start','1001','root','agent','device','start-only','开始处理',JSON_OBJECT('collaboration_turn_start',true))", ()).await?;
 
@@ -433,9 +496,24 @@ pub(crate) async fn verify_stall_guard(mysql: &brz_mysql::MysqlService) -> Resul
         )
         .await?;
     mysql.execute("UPDATE loop_item_executions SET version=version+1, observed_at=UTC_TIMESTAMP() WHERE id=?", (ids[5],)).await?;
-    assert!(cancel(&app, &stale, STALL_NOTE).await?.is_none());
+    assert!(
+        cancel(
+            &app.mysql,
+            app.redis.as_ref(),
+            app.issue_im_recipient.as_deref(),
+            &stale,
+            STALL_NOTE
+        )
+        .await?
+        .is_none()
+    );
 
-    let stopped = stalled(&app).await?;
+    let stopped = stalled(
+        &app.mysql,
+        app.redis.as_ref(),
+        app.issue_im_recipient.as_deref(),
+    )
+    .await?;
     assert_eq!(
         stopped.iter().map(|row| row.id).collect::<Vec<_>>(),
         ids[3..5]
@@ -447,7 +525,7 @@ pub(crate) async fn verify_stall_guard(mysql: &brz_mysql::MysqlService) -> Resul
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn prepared_on(
     tx: &mut impl MysqlTransaction,
-    app: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     status: &str,
     payload: &serde_json::Value,
@@ -486,7 +564,7 @@ pub(super) async fn prepared_on(
         effects.messages.push(message);
     }
     if matches!(status, "pending_approval" | "waiting_runtime")
-        && let Some(notice) = projection::notify_on(tx, app, row, status, "").await?
+        && let Some(notice) = projection::notify_on(tx, mysql, row, status, "").await?
     {
         effects.notices.push(notice);
     }
@@ -532,7 +610,20 @@ mod recovery_tests {
         let app = crate::app_test_support::app(fixture.mysql.clone());
         let (_, stop) = tokio::sync::watch::channel(false);
         let context = super::super::JobContext::for_process("robot", stop);
-        assert_eq!(recover(&app, &context, &[]).await.unwrap(), (0, 0));
+        assert_eq!(
+            recover(
+                &app.mysql,
+                app.redis.as_ref(),
+                &app.attachment_http,
+                &app.internal_chat,
+                app.issue_im_recipient.as_deref(),
+                &context,
+                &[]
+            )
+            .await
+            .unwrap(),
+            (0, 0)
+        );
         let commands: Vec<_> = fixture
             .requests()
             .into_iter()
@@ -563,7 +654,16 @@ mod recovery_tests {
         let fixture = MysqlRows::start_results(|_| (vec![("id", Value::I64(1))], vec![])).await;
         let app = crate::app_test_support::app(fixture.mysql.clone());
         let before = Utc::now().naive_utc() - chrono::Duration::minutes(20);
-        assert!(stalled(&app).await.unwrap().is_empty());
+        assert!(
+            stalled(
+                &app.mysql,
+                app.redis.as_ref(),
+                app.issue_im_recipient.as_deref()
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
         let after = Utc::now().naive_utc() - chrono::Duration::minutes(20);
         let query = fixture
             .requests()
@@ -595,7 +695,19 @@ mod recovery_tests {
         let app = crate::app_test_support::app(fixture.mysql.clone());
         let (_, stop) = tokio::sync::watch::channel(false);
         let context = super::super::JobContext::for_process("robot", stop);
-        assert!(recover(&app, &context, &[17, 19]).await.is_err());
+        assert!(
+            recover(
+                &app.mysql,
+                app.redis.as_ref(),
+                &app.attachment_http,
+                &app.internal_chat,
+                app.issue_im_recipient.as_deref(),
+                &context,
+                &[17, 19]
+            )
+            .await
+            .is_err()
+        );
         let commands: Vec<_> = fixture
             .requests()
             .into_iter()

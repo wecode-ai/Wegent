@@ -56,6 +56,7 @@
       "import": "./src/platform/index.ts"
     },
     "./styles.css": "./src/styles.css",
+    "./connector-auth": "./src/conversation/connectorAuth.ts",
     "./markdown": {
       "types": "./src/markdown/index.ts",
       "import": "./src/markdown/index.ts"

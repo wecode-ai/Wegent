@@ -3,12 +3,15 @@
 
 //! Summarize each active group once and distribute it to approved members.
 use super::{GroupSummary, Message, NotificationDelivery, Task, task, title, user};
-use crate::{AppState, config::env_or_dotenv};
+use crate::task_store::TaskStore;
+use crate::{DispatchResources, config::env_or_dotenv};
 use anyhow::Result;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json};
 use chrono::{Duration, Local, NaiveDateTime};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(FromMysqlRow)]
 struct Member {
@@ -18,10 +21,11 @@ struct Member {
 
 #[tracing::instrument(name="notifications.group_summary",skip_all,fields(hours_back=hours))]
 pub async fn daily_summary(
-    state: &AppState,
+    dispatch: &Arc<DispatchResources>,
     delivery: &dyn NotificationDelivery,
     hours: i64,
 ) -> Result<usize> {
+    let state = &dispatch.requests;
     let since = Local::now().naive_local() - Duration::hours(hours);
     let tasks = state
         .task_store
@@ -46,12 +50,12 @@ pub async fn daily_summary(
         if task.user_id > 0 {
             members.entry(task.user_id).or_default().insert(task.id);
         }
-        let conversation = conversation(state, task.id, since).await?;
+        let conversation = conversation(&state.mysql, &state.task_store, task.id, since).await?;
         if conversation.is_empty() {
             continue;
         }
         let title = title(task);
-        let summary = summarize(state, task, &conversation, &title, hours).await;
+        let summary = summarize(dispatch, task, &conversation, &title, hours).await;
         if summary.trim().chars().count() < 20 {
             continue;
         }
@@ -76,7 +80,7 @@ pub async fn daily_summary(
             if summaries.is_empty() {
                 return Ok(false);
             }
-            let Some(user) = user(state, user_id).await? else {
+            let Some(user) = user(&state.mysql, user_id).await? else {
                 return Ok(false);
             };
             delivery
@@ -100,11 +104,12 @@ pub async fn daily_summary(
 }
 
 async fn conversation(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     since: NaiveDateTime,
 ) -> Result<Vec<Message>> {
-    let rows = state.task_store.list_subtasks_by_task(task_id).await?;
+    let rows = task_store.list_subtasks_by_task(task_id).await?;
     let mut rows = rows
         .iter()
         .map(|row| {
@@ -130,7 +135,7 @@ async fn conversation(
             } else {
                 if let std::collections::btree_map::Entry::Vacant(entry) = users.entry(sender) {
                     entry.insert(
-                        user(state, sender)
+                        user(mysql, sender)
                             .await?
                             .map(|u| u.user_name)
                             .unwrap_or_else(|| format!("用户{sender}")),
@@ -178,7 +183,7 @@ fn count_summary(conversation: &[Message]) -> String {
 }
 
 async fn summarize(
-    state: &AppState,
+    dispatch: &Arc<DispatchResources>,
     task: &Task,
     conversation: &[Message],
     title: &str,
@@ -223,7 +228,7 @@ async fn summarize(
         prompt: &prompt,
         model_config: model,
     };
-    match super::super::execution::execute(state, input).await {
+    match super::super::execution::execute(dispatch, input).await {
         Ok(result) => result.content.trim().into(),
         Err(error) => {
             tracing::error!(task_id=task.id,%error,"Group summary generation failed");

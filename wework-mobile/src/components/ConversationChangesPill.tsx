@@ -1,10 +1,12 @@
-import { conversationMetaColor } from './conversationLayout'
 import { useCallback, useState } from 'react'
 import { useFocusEffect } from '@react-navigation/native'
-import { AppState, Pressable, StyleSheet } from 'react-native'
+import { AppState, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceChanges } from '@/types/workspaceGit'
 import { WorkspaceNotGitRepositoryError } from '@/services/mobileWorkspaceGit'
+import { conversationMetaColor } from './conversationLayout'
+import { LiquidGlassButton } from './LiquidGlass'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
 
 type ChangesState = {
@@ -18,6 +20,7 @@ type ChangesState = {
 export function ConversationChangesPill({ revision }: { revision: string }) {
   const preview = useMobileFilePreview()
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const [state, setState] = useState<ChangesState | null>(null)
   const target = preview?.target
   const loadChanges = preview?.loadChanges
@@ -75,49 +78,58 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
   )
     return null
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={
-        current?.status === 'ready'
-          ? `分支变更，${current.changes.fileCount} 个文件，新增 ${current.changes.additions} 行，删除 ${current.changes.deletions} 行`
-          : current?.status === 'error'
-            ? '更改加载失败，打开重试'
-            : '查看文件更改'
-      }
-      onPress={() => preview.openChangesBrowser()}
-      style={({ pressed }) => [styles.content, pressed && styles.pressed]}
-      testID="conversation-changes"
-    >
-      <Text variant="bodySmall" style={{ color: conversationMetaColor(theme) }}>
-        {current?.status === 'ready'
-          ? `分支 ${current.changes.fileCount} 个文件`
-          : current?.status === 'error'
-            ? '更改 · 加载失败'
-            : '更改'}
-      </Text>
-      {current?.status === 'ready' ? (
-        <>
-          <Text variant="bodySmall" style={{ color: theme.dark ? '#72c879' : '#3b8c3c' }}>
-            +{current.changes.additions}
-          </Text>
-          <Text variant="bodySmall" style={{ color: theme.dark ? '#ff858b' : '#cf4658' }}>
-            −{current.changes.deletions}
-          </Text>
-        </>
-      ) : null}
-    </Pressable>
+    <View style={styles.touchArea}>
+      <LiquidGlassButton
+        accessibilityLabel={
+          current?.status === 'ready'
+            ? `分支变更，${current.changes.fileCount} 个文件，新增 ${current.changes.additions} 行，删除 ${current.changes.deletions} 行`
+            : current?.status === 'error'
+              ? '更改加载失败，打开重试'
+              : '查看文件更改'
+        }
+        colorScheme={theme.dark ? 'dark' : 'light'}
+        contentStyle={styles.content}
+        fallbackStyle={{
+          backgroundColor: tokens.cardSurface,
+          borderColor: tokens.cardBorder,
+        }}
+        hitSlop={{ top: 7, bottom: 7 }}
+        onPress={() => preview.openChangesBrowser()}
+        style={styles.pill}
+        testID="conversation-changes"
+      >
+        <Text variant="bodySmall" style={{ color: conversationMetaColor(theme) }}>
+          {current?.status === 'ready'
+            ? `分支 ${current.changes.fileCount} 个文件`
+            : current?.status === 'error'
+              ? '更改 · 加载失败'
+              : '更改'}
+        </Text>
+        {current?.status === 'ready' ? (
+          <>
+            <Text variant="bodySmall" style={{ color: tokens.additions }}>
+              +{current.changes.additions}
+            </Text>
+            <Text variant="bodySmall" style={{ color: tokens.deletions }}>
+              −{current.changes.deletions}
+            </Text>
+          </>
+        ) : null}
+      </LiquidGlassButton>
+    </View>
   )
 }
 
 const styles = StyleSheet.create({
-  pressed: { opacity: 0.55 },
+  touchArea: { maxWidth: '100%', minHeight: 44, justifyContent: 'center' },
+  pill: { borderRadius: 15, overflow: 'hidden' },
   content: {
-    maxWidth: '100%',
     flexWrap: 'wrap',
     alignContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    minHeight: 44,
+    paddingHorizontal: 12,
+    minHeight: 30,
   },
 })

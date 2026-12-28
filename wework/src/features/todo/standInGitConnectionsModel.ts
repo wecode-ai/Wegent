@@ -2,7 +2,7 @@ import type { ConnectionScopeBinding } from './standInConnectionSettingsModel'
 import type { StandInSourceConnection } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { GITHUB_CLI_TARGET, isGithubCliTarget } from '@/api/local/githubCli'
-import { isGitlabCliTarget } from '@/api/local/gitlabCli'
+import { isGitlabCliTarget } from '@wegent/chat-core/git-access'
 import type { LocalConnectorAuthTarget } from '@/api/local/localConnectorAuth'
 
 export const GIT_CONNECTION_PREFIX = '@wegent/dsh-connection-git/'

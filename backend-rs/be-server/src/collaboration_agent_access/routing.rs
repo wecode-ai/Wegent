@@ -12,9 +12,8 @@ use super::{
 use crate::loop_item_executions::agent_offer::{
     AgentOffer, DeviceOffer, ModelOffer, resource_scope_sql,
 };
-use crate::{
-    auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError, state::AppState,
-};
+use crate::{auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -256,12 +255,11 @@ async fn routing(
 
 #[brz_http_server::get("/api/v1/collaboration-agents/:team_id/routing", api_log = false)]
 async fn read_routing(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
 ) -> Result<Routing, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| routing(tx, team_id, user.id).await)
         .await
         .map_err(internal_error)?

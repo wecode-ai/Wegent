@@ -589,7 +589,7 @@ async fn ordinary_broadcasts_reach_only_their_room_and_argument_shape() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_emits_reach_the_room_without_their_own_echo() {
     let server = WireServer::start().await;
-    crate::socketio::runtime::set_local_emitters(Arc::clone(&server.emitters));
+    crate::socketio::runtime::set_local_emitters(&server.emitters);
     let a = server.poller("room1").await;
     let a_task = tokio::spawn(Arc::clone(&a).run());
 

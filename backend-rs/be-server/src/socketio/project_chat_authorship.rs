@@ -1,11 +1,11 @@
 //! Batch public authorship from the original message, trigger and project robot.
 
+use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use super::{MessageRow, ack_error, message_view};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
 
 #[derive(brz_mysql::FromMysqlRow)]
 struct AuthorshipRow {
@@ -99,11 +99,11 @@ pub(super) async fn message_views_on(
 }
 
 pub(crate) async fn message_view_with_actor(
-    state: &AppState,
+    mysql: &MysqlService,
     viewer_user_id: i64,
     row: &MessageRow,
 ) -> Result<Value, Value> {
-    let views = message_views(&state.mysql, viewer_user_id, std::slice::from_ref(row)).await?;
+    let views = message_views(mysql, viewer_user_id, std::slice::from_ref(row)).await?;
     views
         .into_iter()
         .next()

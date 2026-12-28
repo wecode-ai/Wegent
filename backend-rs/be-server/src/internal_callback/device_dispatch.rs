@@ -4,11 +4,13 @@
 
 //! Settle device submission failures against the committed assistant turn.
 
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::RedisService;
 use serde_json::Value;
+use std::sync::Arc;
 
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 
 use super::{
     completion::{self, StoredTerminal},
@@ -18,35 +20,45 @@ use super::{
 
 /// Replay the committed winner, or settle the turn if device dispatch failed.
 pub(super) async fn settle_locked(
-    app: &AppState,
+    app: &Arc<DispatchResources>,
     redis: &RedisService,
     failure: &ExecutionEvent,
 ) -> anyhow::Result<()> {
     let (task_id, subtask_id) = (failure.task_id, failure.subtask_id);
-    let (task_table, subtask_table) =
-        completion::resolve_tables(Some(app), crate::internal_callback::tables(app), task_id)
-            .await?;
+    let (task_table, subtask_table) = completion::resolve_tables(
+        Some(app.requests.task_store.as_ref()),
+        crate::internal_callback::tables(&app.requests.task_store),
+        task_id,
+    )
+    .await?;
     let terminal =
-        completion::read_terminal_result(&app.mysql, &subtask_table, task_id, subtask_id).await?;
+        completion::read_terminal_result(&app.requests.mysql, &subtask_table, task_id, subtask_id)
+            .await?;
     let event = match terminal {
         Some(terminal) => replay_event(task_id, subtask_id, terminal),
         None => {
-            let cancelling = cancellation_requested(app, &task_table, task_id).await?;
+            let cancelling =
+                cancellation_requested(&app.requests.mysql, &task_table, task_id).await?;
             if submit_terminal(app, redis, failure, cancelling).await? {
                 return Ok(());
             }
             // A failure cannot replace a cancellation intent that committed
             // between the writer read and the terminal transaction.
             if !cancelling
-                && cancellation_requested(app, &task_table, task_id).await?
+                && cancellation_requested(&app.requests.mysql, &task_table, task_id).await?
                 && submit_terminal(app, redis, failure, true).await?
             {
                 return Ok(());
             }
             // The write may have lost to a competing producer, or regular
             // delivery may have suppressed an already published callback.
-            match completion::read_terminal_result(&app.mysql, &subtask_table, task_id, subtask_id)
-                .await?
+            match completion::read_terminal_result(
+                &app.requests.mysql,
+                &subtask_table,
+                task_id,
+                subtask_id,
+            )
+            .await?
             {
                 Some(terminal) => replay_event(task_id, subtask_id, terminal),
                 // A deleted or superseded turn cannot be settled in MySQL.
@@ -60,7 +72,7 @@ pub(super) async fn settle_locked(
 }
 
 async fn submit_terminal(
-    app: &AppState,
+    app: &Arc<DispatchResources>,
     redis: &RedisService,
     failure: &ExecutionEvent,
     cancelling: bool,
@@ -75,26 +87,25 @@ async fn submit_terminal(
         (failure.clone(), "FAILED")
     };
     // Recovery already records this work and will re-read the winner on retry.
-    Box::pin(super::deliver_terminal_callback(
+    super::deliver_terminal_callback(
         app,
         redis,
         &mut event,
         status,
         (None, None),
         super::CallbackMode::Immediate,
-    ))
+    )
     .await
     .map_err(|error| anyhow::anyhow!("device terminal delivery is pending recovery: {error:?}"))
 }
 
 async fn cancellation_requested(
-    app: &AppState,
+    mysql: &MysqlService,
     task_table: &str,
     task_id: i64,
 ) -> MysqlResult<bool> {
     // The task-store read can still see an earlier state on its replica.
-    let task: Option<MysqlRow> = app
-        .mysql
+    let task: Option<MysqlRow> = mysql
         .route(crate::task_routing::ByTaskId(task_id as u64))
         .with_transaction(async |tx| {
             tx.fetch_optional(

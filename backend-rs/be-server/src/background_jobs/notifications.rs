@@ -9,9 +9,9 @@ mod group;
 #[path = "notify_unread.rs"]
 mod unread;
 
-use crate::AppState;
 use anyhow::Result;
 use async_trait::async_trait;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow};
 use serde::Serialize;
 use serde_json::Value;
@@ -54,9 +54,8 @@ struct User {
     user_name: String,
     email: Option<String>,
 }
-async fn user(state: &AppState, id: i64) -> Result<Option<User>> {
-    Ok(state
-        .mysql
+async fn user(mysql: &MysqlService, id: i64) -> Result<Option<User>> {
+    Ok(mysql
         .fetch_optional(
             "SELECT user_name,email FROM users WHERE id=? LIMIT 1",
             (id,),

@@ -42,7 +42,7 @@ use wegent_execution_knowledge::task_default_knowledge_bases::{
 /// the API knowledge-base contexts, then return the Task snapshot carrying the
 /// in-memory scope refs the later selected-knowledge construction reads.
 pub(super) async fn persist_request_kb_contexts(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     refs: &[KbToolRef],
 ) -> Result<Value, FastApiError> {
@@ -55,7 +55,7 @@ pub(super) async fn persist_request_kb_contexts(
     } else {
         input.assistant_subtask_id
     };
-    let acl = AclContextSource::new(state.mysql, state.entity_resolvers, state.redis.as_ref());
+    let acl = AclContextSource::new(&state.mysql, &state.entity_resolvers, state.redis.as_ref());
     let resolved =
         kb_context_creation::create_api_kb_contexts(&acl, subtask_id, input.user_id, refs).await?;
     if !resolved.is_empty() {
@@ -108,7 +108,7 @@ impl ResolvedKnowledge {
 /// once through the contexts fallback (`chat/preprocessing/contexts.py:1799`)
 /// that applies when the subtask carries no knowledge-base contexts.
 pub(super) async fn resolve_knowledge(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     // The Task snapshot carrying the in-memory `knowledgeBaseScopes` written
     // by the API knowledge-base context creation.
@@ -122,7 +122,7 @@ pub(super) async fn resolve_knowledge(
     // `get_acl_accessible_knowledge_base_ids` once the team's default knowledge
     // base candidates are known to be non-empty, so a task without defaults
     // never reads the organization names or the caller's group roles.
-    let acl = AclContextSource::new(state.mysql, state.entity_resolvers, state.redis.as_ref());
+    let acl = AclContextSource::new(&state.mysql, &state.entity_resolvers, state.redis.as_ref());
 
     let external_refs = task_external_knowledge_refs(task_json);
     // Source unit 1: a provider-native shell builds the inherited refs, which
@@ -144,7 +144,7 @@ pub(super) async fn resolve_knowledge(
     // `build_selected_knowledge_context`'s explicit refs
     // (`chat/selected_knowledge.py:456-470`): the current subtask's ready
     // knowledge-base / selected-document contexts overlay the inherited refs.
-    let mut explicit = contexts::ready_wegent_refs(state.mysql, current_contexts)
+    let mut explicit = contexts::ready_wegent_refs(&state.mysql, current_contexts)
         .await
         .map_err(dependency)?;
     let explicit_external: Vec<Value> = current_contexts
@@ -164,8 +164,8 @@ pub(super) async fn resolve_knowledge(
     // This is the first of the source's two `get_knowledge_base_tool_access_mode_
     // by_ids` calls; the contexts-level lookup below issues the second one.
     let access_mode = resolve_effective_wegent_access_mode(
-        state.mysql,
-        state.entity_resolvers,
+        &state.mysql,
+        &state.entity_resolvers,
         state.redis.as_ref(),
         &context,
         input.user_id,
@@ -173,7 +173,7 @@ pub(super) async fn resolve_knowledge(
     .await
     .map_err(dependency)?;
     let context = filter_native_refs(context, &access_mode);
-    let context = enrich_wegent_routing_metadata(state.mysql, &context)
+    let context = enrich_wegent_routing_metadata(&state.mysql, &context)
         .await
         .map_err(dependency)?;
 
@@ -201,7 +201,7 @@ pub(super) async fn resolve_knowledge(
     let (knowledge_base_ids, knowledge_base_scopes, is_user_selected_kb) =
         if subtask_kb_ids.is_empty() {
             let bound = resolve_bound_knowledge_bases(
-                state.mysql,
+                &state.mysql,
                 &acl,
                 state.task_store.as_ref(),
                 input.task_id,
@@ -225,9 +225,9 @@ pub(super) async fn resolve_knowledge(
             (
                 deduplicate(&subtask_kb_ids),
                 subtask_knowledge_scopes(
-                    state.mysql,
+                    &state.mysql,
                     state.redis.as_ref(),
-                    state.entity_resolvers,
+                    &state.entity_resolvers,
                     input.user_id,
                     &subtask_kb_contexts,
                 )
@@ -250,8 +250,8 @@ pub(super) async fn resolve_knowledge(
     // analyst of one of them; the empty list returns before the lookup.
     let kb_tool_access_mode =
         wegent_execution_knowledge::kb_tool_access_mode::get_knowledge_base_tool_access_mode_by_ids(
-            state.mysql,
-            state.entity_resolvers,
+            &state.mysql,
+            &state.entity_resolvers,
             state.redis.as_ref(),
             input.user_id,
             &knowledge_base_ids,
@@ -265,7 +265,7 @@ pub(super) async fn resolve_knowledge(
     // `get_knowledge_bases_by_ids` and `get_document_prompt_stats` reads always
     // run. A build failure degrades to the source's empty string.
     let kb_meta_prompt = match wegent_execution_knowledge::kb_meta_prompt::build_kb_meta_prompt(
-        state.mysql,
+        &state.mysql,
         &knowledge_base_ids,
         kb_tool_access_mode
             == wegent_execution_knowledge::kb_tool_access_mode::RESTRICTED_SEARCH_ONLY,

@@ -609,14 +609,8 @@ pub(super) fn push_reasoning_block(
     }
 }
 
-pub(super) fn plan_block(
-    item: &Value,
-    fallback_timestamp: i64,
-    turn_status: &str,
-    options: TranscriptBuildOptions,
-) -> Value {
-    // Native Plan items omit status; their owning turn supplies the streaming boundary.
-    let status = string_field(item, "status")
+fn text_item_status(item: &Value) -> Option<&'static str> {
+    string_field(item, "status")
         .map(normalized_phase_or_status)
         .map(|status| {
             if matches!(
@@ -628,7 +622,16 @@ pub(super) fn plan_block(
                 "done"
             }
         })
-        .unwrap_or(turn_status);
+}
+
+pub(super) fn plan_block(
+    item: &Value,
+    fallback_timestamp: i64,
+    turn_status: &str,
+    options: TranscriptBuildOptions,
+) -> Value {
+    // Native Plan items omit status; their owning turn supplies the streaming boundary.
+    let status = text_item_status(item).unwrap_or(turn_status);
     let mut block = json!({
         "id": format!("plan-{}", item_id(item, "plan")),
         "type": "plan",
@@ -646,6 +649,7 @@ pub(super) fn plan_block(
 pub(super) fn collect_assistant_message(
     item: &Value,
     fallback_timestamp: i64,
+    turn_status: &str,
     fold_commentary: bool,
     unphased_process: bool,
     assistant: &mut AssistantTurnAccumulation,
@@ -658,6 +662,7 @@ pub(super) fn collect_assistant_message(
                     item,
                     content,
                     fallback_timestamp,
+                    turn_status,
                     options,
                 ));
             }
@@ -748,13 +753,22 @@ fn process_text_block(
     item: &Value,
     content: String,
     fallback_timestamp: i64,
+    turn_status: &str,
     options: TranscriptBuildOptions,
 ) -> Value {
+    // A running turn can contain both persisted commentary and a live text prefix.
+    let streaming = turn_status == "streaming"
+        && item["lifecycleCompleted"] != true
+        && item_completed_at(item).is_none()
+        && match text_item_status(item) {
+            Some(status) => status == "streaming",
+            None => item["lifecycleCompleted"] == false,
+        };
     let mut block = json!({
         "id": item_id(item, "text"),
         "type": "text",
         "content": content,
-        "status": "done",
+        "status": if streaming { "streaming" } else { "done" },
         "timestamp": item_timestamp(item).unwrap_or(fallback_timestamp),
     });
     if options.truncate_content {

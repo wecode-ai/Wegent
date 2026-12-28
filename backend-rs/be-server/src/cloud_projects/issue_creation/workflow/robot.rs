@@ -3,15 +3,16 @@
 
 //! Snapshot a robot's compiled configuration at initial assignment.
 use super::{FastApiError, Profile, StatusCode, Value, json, normalize_config};
-use crate::{
-    background_jobs::project::{agents, authority, profile},
-    state::AppState,
-};
+use crate::background_jobs::project::{agents, authority, profile};
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use brz_mysql::{MysqlError, MysqlResult, MysqlTransaction, MysqlTransactionService};
+use std::sync::Arc;
 
 pub(crate) async fn robot_config(
     tx: &mut MysqlTransactionService,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     project: &str,
     agent_id: &str,
     actor: i32,
@@ -22,7 +23,8 @@ pub(crate) async fn robot_config(
         Ok(agent) => agent,
         Err(error) => return dependency(error),
     };
-    let config = match agents::compile(state, &agent, agent.created_by_user_id).await {
+    let config = match agents::compile(lookup, erp.as_ref(), &agent, agent.created_by_user_id).await
+    {
         Ok(config) => config,
         Err(error) => return dependency(error),
     };
@@ -34,7 +36,7 @@ pub(crate) async fn robot_config(
     } else {
         None
     };
-    let binding = match profile::agent_workspace_binding(&state.mysql, &agent).await {
+    let binding = match profile::agent_workspace_binding(lookup.mysql, &agent).await {
         Ok(binding) => binding,
         Err(err) => match err.downcast::<MysqlError>() {
             Ok(err) => return Err(err),

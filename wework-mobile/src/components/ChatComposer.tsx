@@ -1,38 +1,45 @@
 import { conversationBody } from './conversationLayout'
 import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
+import { uploadAttachmentBatch } from '@/services/attachmentUploadBatch'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Image,
-  Keyboard,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native'
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
+import { Image, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
-import { composerAttachment } from '@/domain/composerAttachment'
+import { appendComposerAttachments } from '@/domain/composerAttachment'
 import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
 import { predictionEdit } from '@/domain/replyPrediction'
 import { useReplyPrediction } from '@/hooks/useReplyPrediction'
 import type { ReplyPredictionTarget } from '@/services/replyPredictions'
+import { useComposerDraft, type ComposerDraft } from '@/hooks/useComposerDraft'
 import { useComposerVoiceInput } from '@/hooks/useComposerVoiceInput'
+import { mobileTokens } from '@/mobileTokens'
 import type {
   Attachment,
   RuntimeAttachment,
   RuntimeComposerApp,
   RuntimeUploadAsset,
 } from '@/types/runtime'
+import {
+  imageUploadAsset,
+  mimeTypeFromName,
+  submittedAttachment,
+} from '@/domain/mobileUploadPreview'
+import { ComposerAttachmentStrip } from './ComposerAttachmentStrip'
 import { ComposerContextMenu, type ComposerMenuAnchor } from './ComposerContextMenu'
-import { ModelDialIcon } from './ModelDialIcon'
 import { VoiceGlyph, VoiceInputBar } from './VoiceInputBar'
 import { useMobileFilePreview } from './files/FilePreviewContext'
 
@@ -50,8 +57,6 @@ interface ChatComposerProps {
   disabled: boolean
   emptyContextPlaceholder?: string
   modelLabel: string
-  reasoningEffort?: string
-  reasoningEfforts?: string[]
   onLoadApps: () => Promise<RuntimeComposerApp[]>
   onClearPlanMode: () => void
   onSelectModel: () => void
@@ -61,6 +66,9 @@ interface ChatComposerProps {
   onUploadAttachment: (asset: RuntimeUploadAsset) => Promise<RuntimeAttachment>
   planModeActive: boolean
   conversationKey?: string
+  draftEntry?: number
+  composerDraft?: ComposerDraft
+  attachmentScopeKey?: string
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   running: boolean
   secondaryLeadingAction?: ReactNode
@@ -90,6 +98,30 @@ const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height:
 const COMPACT_COMPOSER_HEIGHT = 48
 const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - conversationBody.lineHeight) / 2
 const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
+let photoReorderHintDismissed = false
+const photoHintListeners = new Set<() => void>()
+
+function subscribePhotoHintDismissed(listener: () => void) {
+  photoHintListeners.add(listener)
+  return () => {
+    photoHintListeners.delete(listener)
+  }
+}
+
+function getPhotoHintDismissed() {
+  return photoReorderHintDismissed
+}
+
+function dismissPhotoReorderHint() {
+  if (photoReorderHintDismissed) return
+  photoReorderHintDismissed = true
+  for (const listener of [...photoHintListeners]) listener()
+}
+
+export function resetComposerPhotoHintForTest() {
+  photoReorderHintDismissed = false
+  for (const listener of [...photoHintListeners]) listener()
+}
 
 export function ChatComposer({
   active,
@@ -98,11 +130,12 @@ export function ChatComposer({
   onFocusRequestHandled,
   disabled: sending,
   conversationKey,
+  draftEntry,
+  composerDraft,
+  attachmentScopeKey = conversationKey,
   followUp,
   emptyContextPlaceholder = '跟进',
   modelLabel,
-  reasoningEffort,
-  reasoningEfforts = [],
   onLoadApps,
   onClearPlanMode,
   onSelectModel,
@@ -132,12 +165,52 @@ export function ChatComposer({
   useEffect(() => {
     setModeAnchor(null)
   }, [conversationKey, running, active])
-  const [message, setMessage] = useState('')
+  const {
+    message,
+    setMessage,
+    attachments,
+    setAttachments,
+    selectedApps,
+    setSelectedApps,
+    goalDraftActive,
+    setGoalDraftActive,
+    captureSubmission,
+  } = useComposerDraft(composerDraft, attachmentScopeKey)
   const [focused, setFocused] = useState(false)
-  const [goalDraftActive, setGoalDraftActive] = useState(false)
-  const [attachments, setAttachments] = useState<Attachment[]>([])
-  const [selectedApps, setSelectedApps] = useState<RuntimeComposerApp[]>([])
+  const [reorderingAttachmentId, setReorderingAttachmentId] = useState<number | null>(null)
+  const photoHintDismissed = useSyncExternalStore(
+    subscribePhotoHintDismissed,
+    getPhotoHintDismissed,
+    getPhotoHintDismissed
+  )
   const [uploading, setUploading] = useState(false)
+  // A picker can finish after leaving and reopening the same conversation.
+  const entry = useRef({ draftEntry, conversationKey })
+  useLayoutEffect(() => {
+    if (
+      entry.current.draftEntry !== draftEntry &&
+      (entry.current.conversationKey !== conversationKey || conversationKey?.startsWith('new:'))
+    ) {
+      setMessage('')
+      setSelectedApps([])
+      setGoalDraftActive(false)
+    }
+    entry.current = { draftEntry, conversationKey }
+  }, [draftEntry, conversationKey])
+  const draft = useMemo(
+    () => ({ controller: null as AbortController | null }),
+    [attachmentScopeKey, composerDraft?.selections]
+  )
+  useLayoutEffect(() => {
+    draft.controller = new AbortController()
+    setMenuVisible(false)
+    setReorderingAttachmentId(null)
+    setUploading(false)
+    return () => {
+      draft.controller?.abort()
+      draft.controller = null
+    }
+  }, [draft])
   const [menuVisible, setMenuVisible] = useState(false)
   const [menuAnchor, setMenuAnchor] = useState(emptyMenuAnchor)
   const wrapperRef = useRef<View>(null)
@@ -160,24 +233,19 @@ export function ChatComposer({
     if (active && !disabled) inputRef.current?.focus()
   }, [active, disabled, focusRequest, onFocusRequestHandled])
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const filePreview = useMobileFilePreview()
   const outgoingMessage = composerMessage(message, selectedApps)
-  const modelDialProgress =
-    reasoningEfforts.length > 1
-      ? Math.max(0, reasoningEfforts.indexOf(reasoningEffort ?? '')) / (reasoningEfforts.length - 1)
-      : 0
   const behavior = followUp?.canGuide ? (followUp.behavior ?? 'queue') : 'queue'
   const primaryMode = primaryComposerSubmitOptions(running, behavior)?.guideWhenBusy
     ? 'guide'
     : 'queue'
   const canFollowUp = running && followUp && !goalDraftActive && !stopping
   const chooseMode = canFollowUp && followUp.canGuide && behavior !== 'send-only'
+  const hasFiles = attachments.length > 0 && !goalDraftActive
+  const hasSendContent = Boolean(outgoingMessage) || hasFiles
   const canSend =
-    Boolean(outgoingMessage) &&
-    !disabled &&
-    (!running || canFollowUp) &&
-    !sendDisabled &&
-    !uploading
+    hasSendContent && !disabled && (!running || canFollowUp) && !sendDisabled && !uploading
   const hasStructuredSelection =
     planModeActive || goalDraftActive || attachments.length > 0 || selectedApps.length > 0
   const hasExpandedContext = hasStructuredSelection || uploading
@@ -213,15 +281,21 @@ export function ChatComposer({
     mode: 'queue' | 'guide' | 'interrupt' | undefined = running ? primaryMode : undefined
   ) => {
     const value = composerMessage(override ?? message, selectedApps)
-    if (!value || disabled || sendDisabled || uploading || submitting.current) return
+    if (!value && !hasFiles) return
+    if (!draft.controller || disabled || sendDisabled || uploading || submitting.current) return
+    const clearSubmittedDraft = captureSubmission()
+    const files = attachments.map(submittedAttachment)
     if (mode && canFollowUp) {
       const request = Symbol()
       submitting.current = request
       setPending(true)
       try {
-        const status = await followUp.submit(mode, value, attachments)
-        if (submitting.current !== request) return
-        setReceipt(mode === 'queue' ? '' : status + ' · ' + value)
+        const status = await followUp.submit(mode, value, files)
+        if (submitting.current !== request) {
+          if (composerDraft) clearSubmittedDraft()
+          return
+        }
+        setReceipt(mode === 'queue' ? '' : value ? status + ' · ' + value : status)
       } catch (cause) {
         if (submitting.current !== request) return
         showErrorAlert(cause, {
@@ -244,17 +318,66 @@ export function ChatComposer({
       mode ||
       running ||
       !(await onSend(value, {
-        attachmentIds: attachments.map(file => file.id),
-        attachments,
+        attachmentIds: files.map(file => file.id),
+        attachments: files,
         pursueGoal: goalDraftActive,
       }))
     )
       return
-    setMessage('')
-    setAttachments([])
-    setSelectedApps([])
-    setGoalDraftActive(false)
+    if (draft.controller || composerDraft) clearSubmittedDraft()
+    if (!draft.controller) return
+    setReorderingAttachmentId(null)
   }
+
+  const attachmentStrip = useMemo(() => {
+    const moveImageAttachment = (attachmentId: number, direction: -1 | 1) => {
+      dismissPhotoReorderHint()
+      setAttachments(current => {
+        const imageIndices = current
+          .map((item, idx) => (item.previewUri ? idx : -1))
+          .filter(idx => idx >= 0)
+        const pos = imageIndices.findIndex(idx => current[idx]?.id === attachmentId)
+        const targetPos = pos + direction
+        if (pos < 0 || targetPos < 0 || targetPos >= imageIndices.length) return current
+        const next = [...current]
+        const fromIndex = imageIndices[pos]!
+        const toIndex = imageIndices[targetPos]!
+        const temp = next[fromIndex]!
+        next[fromIndex] = next[toIndex]!
+        next[toIndex] = temp
+        return next
+      })
+    }
+
+    return attachments.length || uploading ? (
+      <ComposerAttachmentStrip
+        attachments={attachments}
+        canPreview={Boolean(filePreview)}
+        reorderingAttachmentId={reorderingAttachmentId}
+        showPhotoReorderHint={!photoHintDismissed}
+        uploading={uploading}
+        onDismissPhotoHint={dismissPhotoReorderHint}
+        onLongPressPhoto={attachmentId => {
+          dismissPhotoReorderHint()
+          setReorderingAttachmentId(current => (current === attachmentId ? null : attachmentId))
+        }}
+        onMoveImage={moveImageAttachment}
+        onOpenAttachment={attachment => filePreview?.openAttachment(attachment)}
+        onRemoveAttachment={attachmentId => {
+          setReorderingAttachmentId(null)
+          setAttachments(current => current.filter(item => item.id !== attachmentId))
+        }}
+        onStopReorder={() => setReorderingAttachmentId(null)}
+      />
+    ) : null
+  }, [
+    attachments,
+    setAttachments,
+    uploading,
+    filePreview,
+    reorderingAttachmentId,
+    photoHintDismissed,
+  ])
 
   const voice = useComposerVoiceInput({
     onTranscript: (text, send) => {
@@ -264,6 +387,12 @@ export function ChatComposer({
     },
   })
   const voiceActive = voice.state !== 'idle'
+  const voiceDraft = useRef(draft)
+  useLayoutEffect(() => {
+    if (voiceDraft.current === draft) return
+    voiceDraft.current = draft
+    if (voiceActive) voice.cancel()
+  }, [draft, voiceActive, voice.cancel])
   const prediction = useReplyPrediction(
     !disabled && !running && !stopping && !sendDisabled ? replyPrediction : null,
     active && !message && !voiceActive && !hasExpandedContext && !menuVisible
@@ -296,22 +425,24 @@ export function ChatComposer({
   }
 
   const uploadAssets = async (assets: RuntimeUploadAsset[]) => {
-    if (!assets.length) return
+    if (!draft.controller || !assets.length) return
+    const batch = draft.controller
+    const { signal } = batch
     setUploading(true)
     try {
-      const uploaded = await Promise.all(assets.map(onUploadAttachment))
-      const composerAttachments = uploaded.map((upload, index) =>
-        composerAttachment(upload, assets[index])
-      )
-      setAttachments(current => {
-        if (!current.length) return composerAttachments
-        const existingIds = new Set(current.map(item => item.id))
-        return [...current, ...composerAttachments.filter(item => !existingIds.has(item.id))]
+      await uploadAttachmentBatch(assets, signal, onUploadAttachment, uploaded => {
+        setAttachments(current => appendComposerAttachments(current, uploaded, assets))
       })
     } catch (cause) {
-      showErrorAlert(cause, { title: '无法添加附件' })
+      if (!signal.aborted) {
+        batch.abort()
+        showErrorAlert(cause, { title: '无法添加附件' })
+      }
     } finally {
-      setUploading(false)
+      if (draft.controller === batch) {
+        draft.controller = new AbortController()
+        setUploading(false)
+      }
     }
   }
 
@@ -364,7 +495,7 @@ export function ChatComposer({
 
   const selectApp = (app: RuntimeComposerApp) => {
     setSelectedApps(current =>
-      current.some(item => item.reference === app.reference) ? current : [...current, app]
+      current.some(item => item.reference === app.reference) ? current : [...current, { ...app }]
     )
   }
 
@@ -427,13 +558,13 @@ export function ChatComposer({
       <View
         style={[
           styles.sendButton,
-          { backgroundColor: canSend ? '#0a84ff' : theme.colors.surfaceVariant },
+          { backgroundColor: canSend ? tokens.primaryFill : theme.colors.surfaceVariant },
         ]}
       >
         <Ionicons
-          color={canSend ? '#ffffff' : theme.colors.onSurfaceVariant}
+          color={canSend ? tokens.primaryInk : theme.colors.onSurfaceVariant}
           name="arrow-up"
-          size={22}
+          size={20}
         />
       </View>
     </Pressable>
@@ -459,8 +590,8 @@ export function ChatComposer({
       style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
       testID="composer-voice-start"
     >
-      <View style={[styles.voicePrimaryButton, { backgroundColor: '#0a84ff' }]}>
-        <VoiceGlyph />
+      <View style={[styles.voicePrimaryButton, { backgroundColor: tokens.primaryFill }]}>
+        <VoiceGlyph color={tokens.primaryInk} />
       </View>
     </Pressable>
   )
@@ -478,9 +609,9 @@ export function ChatComposer({
     </Pressable>
   )
   const primaryAction =
-    running && (!outgoingMessage || !canFollowUp || pending)
+    running && (!hasSendContent || !canFollowUp || pending)
       ? stopButton
-      : outgoingMessage
+      : hasSendContent
         ? sendButton
         : voiceStartButton
 
@@ -530,61 +661,7 @@ export function ChatComposer({
               </View>
             </View>
           ) : null}
-          {attachments.length || uploading ? (
-            <ScrollView
-              contentContainerStyle={styles.attachmentStrip}
-              horizontal
-              keyboardShouldPersistTaps="handled"
-              showsHorizontalScrollIndicator={false}
-            >
-              {attachments.map(attachment => (
-                <View key={attachment.id} style={styles.attachmentChip}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`预览 ${attachment.filename}`}
-                    disabled={!filePreview}
-                    onPress={() => filePreview?.openAttachment(attachment)}
-                    style={styles.attachmentOpen}
-                    testID={`composer-attachment-preview-${attachment.id}`}
-                  >
-                    {attachment.local_preview_url ? (
-                      <Image
-                        source={{ uri: attachment.local_preview_url }}
-                        style={styles.attachmentPreview}
-                      />
-                    ) : (
-                      <View style={styles.fileIcon}>
-                        <Ionicons
-                          color={theme.colors.onSurfaceVariant}
-                          name="document-outline"
-                          size={17}
-                        />
-                      </View>
-                    )}
-                    <Text numberOfLines={1} style={styles.attachmentName} variant="labelMedium">
-                      {attachment.filename}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityLabel={`移除 ${attachment.filename}`}
-                    hitSlop={6}
-                    onPress={() =>
-                      setAttachments(current => current.filter(item => item.id !== attachment.id))
-                    }
-                    testID={`composer-attachment-remove-${attachment.id}`}
-                  >
-                    <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={16} />
-                  </Pressable>
-                </View>
-              ))}
-              {uploading ? (
-                <View style={styles.attachmentChip}>
-                  <ActivityIndicator color={theme.colors.onSurfaceVariant} size={14} />
-                  <Text variant="labelMedium">正在上传</Text>
-                </View>
-              ) : null}
-            </ScrollView>
-          ) : null}
+          {attachmentStrip}
           {selectedApps.length ? (
             <View style={styles.selectedApps}>
               {selectedApps.map(app => {
@@ -676,9 +753,19 @@ export function ChatComposer({
                 style={({ pressed }) => [styles.acceptPrediction, pressed && styles.pressed]}
                 testID="composer-accept-prediction"
               >
-                <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
-                  {expanded ? '空格采纳' : '采纳'}
-                </Text>
+                <View
+                  style={[
+                    styles.spaceKeycap,
+                    {
+                      backgroundColor: theme.colors.surfaceVariant,
+                      borderColor: theme.colors.outline,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[styles.spaceKeyGlyph, { borderColor: theme.colors.onSurfaceVariant }]}
+                  />
+                </View>
               </Pressable>
             ) : expanded ? null : (
               micButton
@@ -687,18 +774,26 @@ export function ChatComposer({
           </View>
           {expanded ? (
             <View style={styles.actions}>
-              {attachmentButton}
-              {secondaryLeadingAction}
-              <View style={styles.actionSpacer} />
-              <Pressable
-                accessibilityLabel={`选择模型，当前 ${modelLabel}`}
-                accessibilityRole="button"
-                onPress={onSelectModel}
-                style={({ pressed }) => [styles.modelButton, pressed && styles.modelPressed]}
-                testID={resolvedTestIDs.model}
-              >
-                <ModelDialIcon progress={modelDialProgress} />
-              </Pressable>
+              <View style={styles.leadingActions}>
+                {attachmentButton}
+                {secondaryLeadingAction}
+                <Pressable
+                  accessibilityLabel={`选择模型，当前 ${modelLabel}`}
+                  accessibilityRole="button"
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={onSelectModel}
+                  style={({ pressed }) => [styles.modelButton, pressed && styles.pressed]}
+                  testID={resolvedTestIDs.model}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.modelButtonLabel, { color: theme.colors.onSurfaceVariant }]}
+                  >
+                    {modelLabel}
+                  </Text>
+                  <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={13} />
+                </Pressable>
+              </View>
               {micButton}
               {primaryAction}
             </View>
@@ -742,6 +837,7 @@ export function ChatComposer({
         </Menu>
       )}
       <ComposerContextMenu
+        key={attachmentScopeKey}
         anchor={menuAnchor}
         goalDraftActive={goalDraftActive}
         onDismiss={() => setMenuVisible(false)}
@@ -769,50 +865,6 @@ export function ChatComposer({
 function appendTranscript(base: string, addition: string): string {
   const existing = base.trimEnd()
   return existing ? `${existing} ${addition}` : addition
-}
-
-function imageUploadAsset(asset: ImagePicker.ImagePickerAsset): RuntimeUploadAsset {
-  const mimeType = asset.mimeType || mimeTypeFromName(asset.fileName || '')
-  const name = compatibleImageName(asset.fileName || `photo-${Date.now()}.jpg`, mimeType)
-  return {
-    uri: asset.uri,
-    name,
-    mimeType,
-    size: asset.fileSize,
-  }
-}
-
-function compatibleImageName(name: string, mimeType: string): string {
-  const extension = { 'image/jpeg': 'jpg', 'image/png': 'png' }[mimeType.toLowerCase()]
-  if (!extension) return name
-  const currentExtension = name.split('.').pop()?.toLowerCase()
-  if (currentExtension === extension || (extension === 'jpg' && currentExtension === 'jpeg')) {
-    return name
-  }
-  const base = name.replace(/\.[^./\\]+$/, '') || 'photo'
-  return `${base}.${extension}`
-}
-
-function mimeTypeFromName(name: string): string {
-  const extension = name.split('.').pop()?.toLowerCase()
-  const types: Record<string, string> = {
-    csv: 'text/csv',
-    doc: 'application/msword',
-    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    gif: 'image/gif',
-    jpeg: 'image/jpeg',
-    jpg: 'image/jpeg',
-    md: 'text/markdown',
-    pdf: 'application/pdf',
-    png: 'image/png',
-    ppt: 'application/vnd.ms-powerpoint',
-    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    txt: 'text/plain',
-    webp: 'image/webp',
-    xls: 'application/vnd.ms-excel',
-    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  }
-  return (extension && types[extension]) || 'application/octet-stream'
 }
 
 const styles = StyleSheet.create({
@@ -853,25 +905,62 @@ const styles = StyleSheet.create({
   },
   expandedInput: { minHeight: 44, maxHeight: 132, paddingHorizontal: 9, paddingVertical: 6 },
   acceptPrediction: {
-    minWidth: 48,
-    minHeight: 48,
-    paddingHorizontal: 8,
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  actionButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  actions: { height: 44, flexDirection: 'row', alignItems: 'center' },
-  actionSpacer: { flex: 1 },
-  modelButton: {
+  spaceKeycap: {
+    width: 32,
+    height: 24,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spaceKeyGlyph: {
+    width: 14,
+    height: 5,
+    borderLeftWidth: 1.6,
+    borderRightWidth: 1.6,
+    borderBottomWidth: 1.6,
+    borderBottomLeftRadius: 1.5,
+    borderBottomRightRadius: 1.5,
+    marginTop: 2,
+  },
+  actionButton: {
     width: 44,
     height: 44,
-    borderRadius: 22,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modelPressed: {
-    backgroundColor: 'rgba(10,132,255,0.12)',
-    transform: [{ scale: 0.92 }],
+  actions: { height: 44, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  leadingActions: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  modelButton: {
+    minHeight: 36,
+    flexShrink: 1,
+    minWidth: 0,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  modelButtonLabel: { fontSize: 13.5, fontWeight: '500', flexShrink: 1 },
+  voiceMicButton: {
+    width: 34,
+    height: 34,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   voicePrimaryButton: {
     width: 34,
@@ -889,28 +978,6 @@ const styles = StyleSheet.create({
   },
   stopGlyph: { width: 11, height: 11, borderRadius: 2 },
   stopping: { opacity: 0.55 },
-  attachmentStrip: { gap: 8, paddingHorizontal: 8, paddingTop: 8 },
-  attachmentChip: {
-    maxWidth: 220,
-    height: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 19,
-    paddingLeft: 4,
-    paddingRight: 9,
-    backgroundColor: 'rgba(128,128,128,0.16)',
-  },
-  attachmentPreview: { width: 30, height: 30, borderRadius: 9 },
-  attachmentOpen: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  fileIcon: { width: 30, alignItems: 'center', justifyContent: 'center' },
-  attachmentName: { minWidth: 0, flexShrink: 1 },
   selectedApps: { paddingHorizontal: 12, paddingTop: 8 },
   selectedAppRow: {
     alignSelf: 'flex-start',

@@ -7,6 +7,7 @@ use std::{
     fs,
     sync::{Mutex, MutexGuard, OnceLock},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::Value;
 #[cfg(unix)]
@@ -158,29 +159,6 @@ async fn forwarded_git_branch_queries_use_portable_commands() {
 fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[test]
