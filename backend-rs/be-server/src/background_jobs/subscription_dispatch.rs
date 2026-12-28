@@ -10,6 +10,7 @@ use crate::{
     responses::dispatch::DispatchResources,
 };
 use anyhow::Result;
+use brz_mysql::MysqlTransaction;
 use std::sync::Arc;
 
 #[path = "subscription_dispatch/objects.rs"]
@@ -22,40 +23,10 @@ pub(super) async fn submit(
     bots: TeamBots,
     bot: KindRow,
 ) -> Result<()> {
-    let app = Arc::clone(app);
-    let id = data.execution.id;
-    tokio::spawn(async move {
-        if let Err(error) = dispatch(&app, data, setup, bots, bot).await {
-            let message = format!("Execution failed: {error}");
-            if let Err(error) = state::transition(
-                &app.requests.mysql,
-                app.requests.redis.as_ref(),
-                id,
-                "FAILED",
-                None,
-                Some(&message),
-            )
-            .await
-            {
-                tracing::error!(execution_id=id,%error,"failed to persist subscription dispatch failure");
-            }
-        }
-    });
-    Ok(())
-}
-
-async fn dispatch(
-    app: &Arc<DispatchResources>,
-    data: ContextData,
-    setup: ChatSessionSetup,
-    bots: TeamBots,
-    bot: KindRow,
-) -> Result<()> {
-    let Some(objects) =
-        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?
-    else {
-        return Ok(());
-    };
+    // Hold the delivery lease through preparation and the durable handoff.
+    // Only the long-running managed stream continues after acknowledgement.
+    let objects =
+        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?;
     let member = &objects.team.json.0["spec"]["members"][0];
     let request_id = format!("sub-celery-{}-{}", data.subscription.id, data.execution.id);
     use wegent_execution_preparation::subscription::HistoryLimit;
@@ -141,6 +112,31 @@ async fn dispatch(
         false,
     )
     .await?;
+    let execution = &data.execution;
+    let valid = app
+        .requests
+        .mysql
+        .with_transaction(async |tx| {
+            let current: Option<(i64,)> = tx
+                .fetch_optional(
+                    "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
+             AND user_id=? AND task_id=? AND version=? \
+             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
+                    (
+                        execution.id,
+                        data.subscription.id,
+                        data.subscription.user_id,
+                        setup.task_id,
+                        execution.version,
+                    ),
+                )
+                .await?;
+            Ok(current.is_some())
+        })
+        .await?;
+    if !valid {
+        return Ok(());
+    }
     if let Some(device) = device {
         let (task_id, subtask_id) = (request.task_id, request.subtask_id);
         if let Err(error) = create::seam::dispatch_chat_turn(
@@ -171,7 +167,25 @@ async fn dispatch(
             data.subscription.user_id,
         )
         .await?;
-        super::super::project::managed::dispatch(app, &request).await?
+        let app = Arc::clone(app);
+        let id = data.execution.id;
+        tokio::spawn(async move {
+            if let Err(error) = super::super::project::managed::dispatch(&app, &request).await {
+                let message = format!("Execution failed: {error}");
+                if let Err(error) = state::transition(
+                    &app.requests.mysql,
+                    app.requests.redis.as_ref(),
+                    id,
+                    "FAILED",
+                    None,
+                    Some(&message),
+                )
+                .await
+                {
+                    tracing::error!(execution_id=id,%error,"failed to persist subscription dispatch failure");
+                }
+            }
+        });
     }
     Ok(())
 }
