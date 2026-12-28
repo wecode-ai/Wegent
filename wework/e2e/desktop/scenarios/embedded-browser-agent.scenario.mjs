@@ -939,6 +939,53 @@ async function verifyPendingApprovalTakeover(bridgeCall, control, label, timeout
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { timeoutMs })
 }
 
+async function verifyBrowserScrollOrigins(bridgeCall, control, timeoutMs) {
+  const focus = await bridgeCall({ action: 'focus', selector: '#agent-scroll-box' })
+  assert.equal(focus.ok, true)
+  const down = await bridgeCall({
+    action: 'scroll',
+    selector: '#agent-scroll-box',
+    options: { direction: 'down', amount: 500 },
+  })
+  assert.equal(down.ok, true)
+  const readOffset = async expression =>
+    (await bridgeCall({ action: 'evaluate', expression, timeoutMs: 5_000 })).value
+  const boxOffset = 'document.querySelector("#agent-scroll-box").scrollTop'
+  assert.ok((await readOffset(boxOffset)) > 0)
+  const scrollUp = () =>
+    bridgeCall({
+      action: 'scroll',
+      options: { direction: 'up', amount: 7000 },
+      timeoutMs: 5_000,
+    })
+  const upward = await scrollUp()
+  await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  assert.equal(
+    Number(await control.command('getElementCount', BROWSER_AGENT_STATUS_SELECTOR)),
+    0,
+    'Unexpected browser warning: ' + JSON.stringify(upward.error)
+  )
+  assert.equal(upward.ok, true)
+  const boundary = await scrollUp()
+  assert.equal(boundary.ok, true)
+  assert.ok(boundary.warnings.some(warning => warning.code === 'scroll_delta_clamped'))
+  assert.equal(await readOffset(boxOffset), 0)
+  const page = await bridgeCall({
+    action: 'scroll',
+    x: 0,
+    y: 0,
+    options: { direction: 'up', amount: 7000 },
+    timeoutMs: 5_000,
+  })
+  assert.equal(page.ok, true, JSON.stringify(page.error))
+  assert.equal(await readOffset('window.scrollY'), 0)
+  await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  await control.command('waitFor', BROWSER_AGENT_STATUS_SELECTOR, {
+    visible: false,
+    timeoutMs: 2_000,
+  })
+}
+
 async function verifyPendingApprovalWaitTimeout(bridgeCall, control, timeoutMs) {
   const result = await bridgeCall({
     action: 'waitFor',
@@ -2524,6 +2571,7 @@ export function createDesktopScenario({
         timeoutMs: 5_000,
       })
       assert.equal(readyWait.ok, true, `Bridge fixture wait failed: ${JSON.stringify(readyWait)}`)
+      await verifyBrowserScrollOrigins(bridgeCall, control, uiTimeoutMs)
       await verifyRetainedBrowserPanelToggle(control, fixtureUrl)
       const browserTaskTabTestId = await control.command(
         'getAttribute',

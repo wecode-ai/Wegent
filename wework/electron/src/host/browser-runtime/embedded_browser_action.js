@@ -59,7 +59,7 @@
     if (!approvedTargetIsCurrent()) {
       return approvalTargetChangedFailure()
     }
-    if (!target.summary?.coordinateTarget) {
+    if (!target.scrollOrigin && !target.summary?.coordinateTarget) {
       const scrollTarget = target.element.isContentEditable ? target.element : surface
       const blocker = elementVisibilityBlocker(scrollTarget, domRect(scrollTarget))
       if (blocker) {
@@ -73,7 +73,7 @@
       scrollTarget.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
     }
 
-    const preflight = inspectPreflight(target.element, action, surface)
+    const preflight = inspectPreflight(target, action, surface)
     warnings.push(...preflight.warnings)
     if (!preflight.ok) {
       return failure(action, preflight, startedAt, warnings, target, observePage(target.element))
@@ -443,18 +443,29 @@
       return resolveSemanticTarget(semanticRole, semanticName, exactMatch, hasWantedName)
     }
 
-    if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
-      const x = Number(request.x)
-      const y = Number(request.y)
-      if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) {
-        return errorResult(
-          'coordinate_out_of_viewport',
-          `Coordinates (${x}, ${y}) are outside the viewport.`,
-          'inspect'
-        )
+    const { x, y } = request
+    const hasPoint = Number.isFinite(x) && Number.isFinite(y)
+    if (hasPoint && (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight)) {
+      return errorResult(
+        'coordinate_out_of_viewport',
+        `Coordinates (${x}, ${y}) are outside the viewport.`,
+        'inspect'
+      )
+    }
+
+    // Scrolling uses a position or focus as its origin, without activating the element.
+    if (action === 'scroll') {
+      const origin = hasPoint ? deepestElementFromPoint(document, x, y) : document.activeElement
+      return {
+        ok: true,
+        scrollOrigin: true,
+        element: origin || document.body || document.documentElement,
+        summary: { source: 'smartScroll', ...(hasPoint ? { x, y, coordinateTarget: true } : {}) },
       }
-      const hit = deepestElementFromPoint(document, x, y)
-      const element = closestActionable(hit)
+    }
+
+    if (hasPoint) {
+      const element = closestActionable(deepestElementFromPoint(document, x, y))
       if (!element) {
         return errorResult(
           'element_not_actionable',
@@ -477,14 +488,6 @@
         ok: true,
         element: document.activeElement || document.body || document.documentElement,
         summary: { source: 'activeElement' },
-      }
-    }
-
-    if (action === 'scroll') {
-      return {
-        ok: true,
-        element: scrollOriginElement(request),
-        summary: { source: 'smartScroll' },
       }
     }
 
@@ -557,9 +560,17 @@
     }
   }
 
-  function inspectPreflight(element, actionName, surface) {
+  function inspectPreflight({ element, scrollOrigin }, actionName, surface) {
     if (!element || !element.isConnected) {
       return errorResult('stale_ref', 'Target element is detached.', 'inspect')
+    }
+    if (scrollOrigin) {
+      const { viewportRect } = geometryFor(element)
+      return {
+        ok: true,
+        summary: { tagName: domTagName(element), role: inferRole(element), viewportRect },
+        warnings: [],
+      }
     }
     const summary = summarizeElement(element)
     const hitElement = element.isContentEditable ? element : surface
@@ -994,11 +1005,13 @@
       }
     }
     const before = scrollStateFor(container)
-    if (axis === 'x') container.scrollLeft += sign * amount
-    else container.scrollTop += sign * amount
+    const horizontal = axis === 'x'
+    const position = horizontal ? 'left' : 'top'
+    container.scrollBy({ [position]: sign * amount, behavior: 'instant' })
     const after = scrollStateFor(container)
-    const scrolled = before.left !== after.left || before.top !== after.top
-    if (!scrolled) {
+    const limit = horizontal ? after.scrollWidth - after.width : after.scrollHeight - after.height
+    const atBoundary = sign < 0 ? after[position] <= 0 : after[position] >= limit
+    if (!atBoundary && before[position] === after[position]) {
       return {
         ok: false,
         error: errorObject('scroll_not_possible', 'Scroll position did not change.', 'inspect'),
@@ -1317,6 +1330,9 @@
     }
     if (input.options?.requireApproval)
       return { risk: 'high', reason: 'This website requires confirmation before interacting.' }
+    if (!['click', 'fill', 'type', 'select', 'setChecked'].includes(actionName)) {
+      return { risk: 'low' }
+    }
     const role = inferRole(element)
     const name = accessibleName(element, role)
     const combined = [
@@ -1565,15 +1581,6 @@
       current = visibilityParent(current)
     }
     return null
-  }
-
-  function scrollOriginElement(request) {
-    if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
-      return (
-        deepestElementFromPoint(document, Number(request.x), Number(request.y)) || document.body
-      )
-    }
-    return document.activeElement || document.body || document.documentElement
   }
 
   function nearestScrollContainer(element, axis = 'y') {
