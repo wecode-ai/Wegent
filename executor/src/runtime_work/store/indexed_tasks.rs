@@ -218,10 +218,22 @@ impl IndexedTasks {
         &mut self,
         id: &str,
     ) -> Option<&mut RuntimeTaskLink> {
-        self.encoded.remove(id);
-        let task = self.links.get_mut(id)?;
+        let task = self.transcript_mut(id)?;
         task.task_list_connection_events = Default::default();
         Some(task)
+    }
+
+    // Removing a wait changes the projection, never the bound URLs.
+    pub(super) fn ci_removal_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+        let task = self.transcript_mut(id)?;
+        task.task_list_connection_events.invalidate_projection();
+        Some(task)
+    }
+
+    // Transcript edits leave the live subscription layout untouched.
+    pub(super) fn transcript_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+        self.encoded.remove(id);
+        self.links.get_mut(id)
     }
 
     /// Update identity metadata without touching messages or presentations.

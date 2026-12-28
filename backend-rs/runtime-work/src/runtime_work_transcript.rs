@@ -685,7 +685,19 @@ async fn call_transcript_rpc(
         RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
     )
     .await
-    .map_err(|error| transcript_rpc_error(error, &identity.logical_device_id))?;
+    .map_err(|error| {
+        if matches!(error, RuntimeCallError::Timeout) {
+            tracing::warn!(
+                user_id,
+                device_id = identity.logical_device_id,
+                socket_fingerprint = &hex_sha256(socket_id.as_bytes())[..16],
+                timeout_seconds = RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS
+                    + crate::runtime_work::SOCKET_ACK_GRACE_SECONDS,
+                "runtime transcript RPC acknowledgement timed out"
+            );
+        }
+        transcript_rpc_error(error, &identity.logical_device_id)
+    })?;
     let Some(mut result) = result.as_object().cloned() else {
         return Err(rpc_failure("Runtime RPC returned an invalid response"));
     };

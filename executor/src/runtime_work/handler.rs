@@ -721,6 +721,8 @@ pub struct RuntimeWorkRpcHandler {
     cloud_connection_observations: Arc<AtomicBool>,
     connection_dispatcher_started: Arc<AtomicBool>,
     connection_event_store_preparation_pending: Arc<AtomicBool>,
+    connection_event_recovery_deferred: Arc<AtomicBool>,
+    ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
@@ -1224,7 +1226,7 @@ impl RuntimeWorkRpcHandler {
         let legacy_owner_replays =
             command_journal::restore_interrupted_turns(&store, &mut persisted_turns, &device_id);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
-        let command_journal = persisted_turns.commands;
+        let mut command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
@@ -1275,8 +1277,11 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        let removed_worktree_turn_count =
-            turns::remove_worktree_turns_after_restart(&worktrees, &mut queued_turns);
+        let removed_worktree_turn_count = turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut queued_turns,
+            &mut command_journal,
+        );
         if removed_worktree_turn_count > 0 {
             log_executor_event(
                 "persisted worktree turns removed after executor restart",
@@ -1413,6 +1418,8 @@ impl RuntimeWorkRpcHandler {
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),
             connection_dispatcher_started: Arc::new(AtomicBool::new(false)),
             connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
+            connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
@@ -1423,7 +1430,7 @@ impl RuntimeWorkRpcHandler {
             .queued_turns
             .clone();
         handler.project_quota_waits(&queued);
-        handler.prepare_connection_event_store();
+        handler.schedule_connection_event_indexes();
         handler.reconcile_command_recovery();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));

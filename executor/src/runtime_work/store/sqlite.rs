@@ -12,6 +12,7 @@ use std::{
 
 use super::*;
 mod changes;
+mod ci_removals;
 mod collaboration_rounds;
 mod native_restore;
 mod presentation_eligibility;
@@ -281,6 +282,7 @@ enum TaskAdmission<'a> {
 
 pub(super) struct TaskDatabase {
     connection: Connection,
+    checkpointing: bool,
 }
 
 pub(super) struct TurnRevision<'a> {
@@ -344,6 +346,8 @@ impl TaskDatabase {
                 }
             })?;
         tx.execute_batch(SCHEMA).map_err(io::Error::other)?;
+        tx.execute_batch(ci_removals::SCHEMA)
+            .map_err(io::Error::other)?;
         tx.execute_batch(WORKSPACE_UNLINKS)
             .map_err(io::Error::other)?;
         tx.execute_batch(native_restore::SCHEMA)
@@ -400,7 +404,10 @@ impl TaskDatabase {
             let _ = connection.pragma_update(None, "locking_mode", "NORMAL");
             let _ = connection.query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |_| Ok(()));
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            checkpointing: false,
+        })
     }
 
     pub(super) fn replace_staged_snapshot(&mut self, legacy: &Path) -> io::Result<()> {
@@ -435,7 +442,10 @@ impl TaskDatabase {
         if !table_exists(&connection, "runtime_work_import")? {
             return Ok(None);
         }
-        let mut database = Self { connection };
+        let mut database = Self {
+            connection,
+            checkpointing: false,
+        };
         if database.generation().is_err() {
             return Err(io::Error::other(
                 "Runtime work SQLite migration is incomplete or incompatible",
@@ -463,6 +473,7 @@ impl TaskDatabase {
                 .execute_batch(TURN_CHANGES_SCHEMA)
                 .map_err(io::Error::other)?;
         }
+        ci_removals::repair_partial_schema(&mut database.connection)?;
         if !table_exists(&database.connection, PORTABLE_TURNS_TABLE)? {
             database
                 .connection
@@ -528,25 +539,34 @@ impl TaskDatabase {
         owner: i64,
         after: &str,
         limit: usize,
-    ) -> io::Result<Vec<(String, PersistedRuntimeTask)>> {
-        let mut statement = self
+    ) -> io::Result<Vec<(String, Option<PersistedRuntimeTask>)>> {
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let mut statement = tx
             .prepare_cached(&format!(
-            "SELECT task_id,metadata FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_STATE_INDEX}
-             WHERE {ASSIGNMENT_STATE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
-               AND {ASSIGNMENT_OWNER}=?2 AND task_id>?3 ORDER BY task_id LIMIT ?4"
-        ))
+                "SELECT task_id, metadata, {} FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_STATE_INDEX}
+                 WHERE {ASSIGNMENT_STATE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
+                   AND {ASSIGNMENT_OWNER}=?2 AND task_id>?3 ORDER BY task_id LIMIT ?4",
+                ci_removals::for_task(&tx)?
+            ))
             .map_err(io::Error::other)?;
-        let rows = statement
-            .query_map(params![backend, owner, after, limit], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
+        let mut rows = statement
+            .query(params![backend, owner, after, limit])
             .map_err(io::Error::other)?;
-        rows.map(|row| {
-            let (id, metadata) = row.map_err(io::Error::other)?;
-            Ok((id, serde_json::from_slice(&metadata)?))
-        })
-        .collect()
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next().map_err(io::Error::other)? {
+            // Preserve the cursor even if a whole page has invalid removals.
+            tasks.push((
+                row.get(0).map_err(io::Error::other)?,
+                ci_removals::decode_task(row)?,
+            ));
+        }
+        drop(rows);
+        drop(statement);
+        tx.commit().map_err(io::Error::other)?;
+        Ok(tasks)
     }
 
     pub(super) fn pending_issue_publications(
@@ -650,6 +670,7 @@ impl TaskDatabase {
         ).map_err(io::Error::other)?;
         let mut index = serde_json::from_slice(&bytes)?;
         read_export_rows(&tx, &mut index)?;
+        ci_removals::restore(&tx, &mut index, true)?;
         if include_native_catalog {
             index.private_catalog_tasks = native_restore::catalog_threads(&tx)?;
         }
@@ -886,9 +907,6 @@ impl TaskDatabase {
         current: Option<&RuntimeTaskLink>,
         admission: Option<TaskAdmission<'_>>,
     ) -> io::Result<()> {
-        let generation = expected_generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -901,19 +919,7 @@ impl TaskDatabase {
                 }
             })
             .map_err(io::Error::other)?;
-        if tx
-            .execute(
-                "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
-                params![generation, *expected_generation],
-            )
-            .map_err(io::Error::other)?
-            != 1
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Runtime work data changed on another writer",
-            ));
-        }
+        let generation = advance_generation(&tx, *expected_generation)?;
         let created_task = current.filter(|_| admission.is_some() && previous.is_none());
         if let Some(task) = created_task {
             let exists: bool = tx
@@ -1041,7 +1047,13 @@ impl TaskDatabase {
     }
 
     pub(super) fn binding_task(&self, id: &str) -> io::Result<Option<PersistedRuntimeTask>> {
-        Ok(read_task_metadata(&self.connection, id)?.map(|(task, _)| task))
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let task = read_task_metadata(&tx, id)?.map(|(task, _)| task);
+        tx.commit().map_err(io::Error::other)?;
+        Ok(task)
     }
 
     #[cfg(test)]
@@ -1094,26 +1106,11 @@ impl TaskDatabase {
             ));
         }
         let id = &metadata.local_task_id;
-        let generation = expected_generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
-        if tx
-            .execute(
-                "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
-                params![generation, *expected_generation],
-            )
-            .map_err(io::Error::other)?
-            != 1
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Runtime work data changed on another writer",
-            ));
-        }
+        let generation = advance_generation(&tx, *expected_generation)?;
         let tail = turn.map(|_| last_message(&tx, id)).transpose()?.flatten();
         if let Some(revision) = &revision {
             let Some((ordinal, Some(last_turn))) = &tail else {
@@ -1353,6 +1350,7 @@ impl TaskDatabase {
         let mut index: PersistedRuntimeWorkIndex = serde_json::from_slice(&bytes)?;
         index.version = INDEX_VERSION;
         read_export_rows(&tx, &mut index)?;
+        ci_removals::restore(&tx, &mut index, false)?;
         export_role_receipts(&tx, &mut index)?;
         for (key, time) in read_workspace_unlinks(&tx)? {
             let known = index.workspace_last_unlinked.entry(key).or_default();
@@ -1459,16 +1457,38 @@ fn read_task_metadata(
     db: &Connection,
     id: &str,
 ) -> io::Result<Option<(PersistedRuntimeTask, bool)>> {
-    let row = db
-        .query_row(
-            "SELECT metadata, has_messages FROM runtime_work_tasks WHERE task_id = ?1",
-            [id],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .optional()
+    let mut statement = db
+        .prepare_cached(&format!(
+            "SELECT has_messages, metadata, {} FROM runtime_work_tasks WHERE task_id = ?1",
+            ci_removals::for_task(db)?
+        ))
         .map_err(io::Error::other)?;
-    row.map(|(bytes, has_messages)| Ok((serde_json::from_slice(&bytes)?, has_messages)))
-        .transpose()
+    let mut rows = statement.query([id]).map_err(io::Error::other)?;
+    let Some(row) = rows.next().map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    let has_messages = row.get(0).map_err(io::Error::other)?;
+    Ok(ci_removals::decode_task(row)?.map(|task| (task, has_messages)))
+}
+
+fn advance_generation(tx: &rusqlite::Transaction<'_>, expected: u64) -> io::Result<u64> {
+    let generation = expected
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
+    if tx
+        .execute(
+            "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
+            params![generation, expected],
+        )
+        .map_err(io::Error::other)?
+        != 1
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work data changed on another writer",
+        ));
+    }
+    Ok(generation)
 }
 
 fn record_change(

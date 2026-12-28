@@ -770,13 +770,58 @@ async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
         .read_stand_in_conversations(&identity, "read_task", &json!({"taskId":"issue-chat"}))
         .await
         .is_err());
+    // Directory access alone does not attest to an assignment wake or an owner turn.
+    let ci_request = json!({"roleId":"specialist","requestId":"wait","title":"Check CI","message":"Watch",
+        "ciChangeRequest":"https://git.example/group/project/-/merge_requests/1"});
+    assert_eq!(
+        handler
+            .role_delegation_operation(&identity, "delegate_role_task", &ci_request, Some("turn"))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    // A real assignment wake carries coordination authority even when another
+    // person assigned the Issue. That must not grant a new Git target.
+    let wake = super::stand_in_execution::assignment_wake_command(
+        "issue-chat",
+        &origin["humanAssignmentId"],
+    );
+    let mut automatic: ExecutionRequest = serde_json::from_value(json!({
+        "task_id":"issue-chat", "user_id":7, "origin":origin,
+        "standInAutomatic":true, "runtime_command_id":wake,
+    }))
+    .unwrap();
+    handler
+        .stamp_stand_in_owner_request("issue-chat", &mut automatic, false, true)
+        .unwrap();
+    assert_eq!(
+        automatic.extra[super::stand_in_proposal_continuations::ISSUE_COORDINATION_COMMAND],
+        wake
+    );
+    handler.store.update_task("issue-chat", |link| {
+        super::store_runtime_execution_request(&mut link.runtime_handle, &automatic);
+    });
+    let listed = handler
+        .role_delegation_operation(&identity, "list_delegate_roles", &json!({}), Some(&wake))
+        .await
+        .unwrap();
+    assert_eq!(listed["roles"][0]["id"], "specialist");
+    assert_eq!(
+        handler
+            .role_delegation_operation(&identity, "delegate_role_task", &ci_request, Some(&wake))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
     // Disabled roles cannot be delegated.
     assert!(handler
         .role_delegation_operation(
             &identity,
             "delegate_role_task",
             &json!({"roleId":"paused-specialist","requestId":"bad","title":"Fix","message":"Work"}),
-            Some("turn"),
+            Some(&wake),
         )
         .await
         .is_err());
@@ -836,6 +881,19 @@ async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
         .await
         .unwrap();
     assert_eq!(find_role(&enabled, "remote"), true);
+    assert_eq!(
+        handler
+            .role_delegation_operation(
+                &child,
+                "delegate_role_task",
+                &ci_request,
+                Some("child-turn")
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
     let mut settings = settings;
     settings["roles"][0]["channelTaskPolicy"] = json!({"issue":{"crossDevice":false}});
     let mut disabled_source = store.save_personal_stand_in(7, "mac", settings).unwrap();
