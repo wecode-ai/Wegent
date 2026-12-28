@@ -16,8 +16,55 @@ export interface RuntimeConversationHandlers extends RuntimeTaskStreamHandlers {
   onHistoryInvalidated?: () => void
 }
 
+export type BoardTask = {
+  taskId: string
+  running: boolean
+  runtimeHandle?: Record<string, unknown> | null
+}
+
+export function createBoardTaskClient(ipc: CloudRuntimeIpcClient) {
+  return {
+    async read(deviceId: string, taskIds: string[], signal: AbortSignal) {
+      const response = await ipc.request<{
+        success: boolean
+        workspaces: { tasks: BoardTask[] }[]
+        error?: string
+      }>('runtime.tasks.list', { boardTaskIds: taskIds }, deviceId, undefined, signal)
+      if (!response.success) throw new Error(response.error || 'Runtime task lookup failed')
+      const requested = new Set(taskIds)
+      return response.workspaces.flatMap(workspace =>
+        workspace.tasks.filter(task => requested.has(task.taskId))
+      )
+    },
+    subscribe(invalidate: (address?: RuntimeTaskAddress) => void) {
+      return ipc.subscribe(({ event, payload }) => {
+        if (event === 'executor.event_lagged' || event === 'executor.runtime_replaced') {
+          invalidate()
+          return
+        }
+        if (
+          ![
+            'response.created',
+            'response.in_progress',
+            'response.completed',
+            'response.incomplete',
+            'response.failed',
+            'response.cancelled',
+            'response.canceled',
+            'error',
+          ].includes(event)
+        )
+          return
+        const { deviceId, taskId } = eventBase(payload)
+        if (deviceId && taskId) invalidate({ deviceId, taskId })
+      })
+    },
+  }
+}
+
 /** Runtime session access uses its device/task address, never a collaboration execution ID. */
 export interface RuntimeConversationClient {
+  boardTasks?: ReturnType<typeof createBoardTaskClient>
   getTranscript(request: RuntimeTranscriptRequest): Promise<RuntimeTranscriptResponse>
   subscribe(address: RuntimeTaskAddress, handlers: RuntimeConversationHandlers): Promise<() => void>
   cancel(address: RuntimeTaskAddress): Promise<void>
@@ -51,6 +98,7 @@ export function createRuntimeConversationClient(
     })
   }
   return {
+    boardTasks: createBoardTaskClient(ipc),
     subscribeChatStream,
     async getTranscript(request) {
       assertRuntimeAddress(request)

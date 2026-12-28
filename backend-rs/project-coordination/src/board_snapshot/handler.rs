@@ -46,8 +46,44 @@ async fn get_project_board_snapshot(
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     #[auth] current_user: SessionUser,
-) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
-    board_snapshot(state, &http, project_id, &current_user).await
+    #[header("x-board-revision")] revision: Option<&str>,
+) -> Result<BoardRead, FastApiError> {
+    let board = board_snapshot(state, &http, project_id, &current_user).await?;
+    board_read(board, revision)
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum BoardRead {
+    Full(ProjectBoardSnapshotResponse),
+    Versioned {
+        revision: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        snapshot: Option<Box<serde_json::value::RawValue>>,
+    },
+}
+
+// Validate the complete authorized projection, including membership and visibility changes.
+// RawValue lets the response reuse the exact bytes used for the revision.
+fn board_read(
+    board: ProjectBoardSnapshotResponse,
+    known: Option<&str>,
+) -> Result<BoardRead, FastApiError> {
+    use sha2::{Digest, Sha256};
+    let Some(known) = known else {
+        return Ok(BoardRead::Full(board));
+    };
+    let raw = serde_json::value::to_raw_value(&board).map_err(|_| {
+        FastApiError::detail(
+            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid board snapshot",
+        )
+    })?;
+    let revision = format!("{:x}", Sha256::digest(raw.get().as_bytes()));
+    Ok(BoardRead::Versioned {
+        snapshot: (revision != known).then_some(raw),
+        revision,
+    })
 }
 
 #[brz_http_server::get("/api/v1/projects/:project_id/board-snapshot", group = project_coordination)]
@@ -57,7 +93,7 @@ async fn get_project_board_snapshot_alias(
     project_id: &str,
     #[auth] current_user: SessionUser,
 ) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
-    get_project_board_snapshot(state, http, project_id, current_user).await
+    board_snapshot(state, &http, project_id, &current_user).await
 }
 
 /// The `ProjectBoardSnapshotResponse` payload returned by the source.
@@ -119,31 +155,27 @@ async fn board_snapshot(
     if !has_permission(&access.role, "Reporter") {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
-    let bindings = repository
-        .list_project_task_bindings(&project_id, current_user.id, &item_ids)
-        .await
-        .map_err(internal_error)?;
-
-    // `cloud_project_service.list_members_for_access`: the effective
-    // participant roster and each member's permission provenance.
-    let members = members::list_project_members(
-        &state.mysql,
-        &access.project,
-        project_number,
-        access.workspace_id,
-        current_user.id,
+    let (bindings, members, agents) = futures_util::future::join3(
+        repository.list_project_task_bindings(&project_id, current_user.id, &item_ids),
+        members::list_project_members(
+            &state.mysql,
+            &access.project,
+            project_number,
+            access.workspace_id,
+            current_user.id,
+        ),
+        visible_agents(
+            state,
+            &access,
+            current_user.id,
+            &current_user.user_name,
+            false,
+        ),
     )
-    .await
-    .map_err(internal_error)?;
-
-    let agents = visible_agents(
-        state,
-        &access,
-        current_user.id,
-        &current_user.user_name,
-        false,
-    )
-    .await?;
+    .await;
+    let bindings = bindings.map_err(internal_error)?;
+    let members = members.map_err(internal_error)?;
+    let agents = agents?;
 
     Ok(ProjectBoardSnapshotResponse {
         items,
@@ -257,6 +289,23 @@ pub(crate) fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn board_revision_only_omits_an_identical_authorized_snapshot() {
+        let empty = || ProjectBoardSnapshotResponse {
+            items: vec![],
+            task_bindings: vec![],
+            members: vec![],
+            agents: vec![],
+        };
+        let read = |known| serde_json::to_value(board_read(empty(), known).unwrap()).unwrap();
+        let full = read(None);
+        let first = read(Some("initial"));
+        assert_eq!(first["snapshot"], full);
+        let same = read(first["revision"].as_str());
+        assert_eq!(same, json!({"revision":first["revision"]}));
+        assert_eq!(read(Some("stale")), first);
+    }
 
     #[test]
     fn member_serializes_the_unified_permission_shape() {

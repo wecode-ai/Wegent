@@ -214,6 +214,16 @@ function reduceWorkspaceState(
         errorSource: null,
       }
     case 'project-loaded': {
+      if (
+        !action.externalBoard &&
+        !state.error &&
+        state.project === action.project &&
+        state.issues === action.snapshot.items &&
+        state.taskBindings === action.snapshot.taskBindings &&
+        state.members === action.snapshot.members &&
+        state.agents === action.snapshot.agents
+      )
+        return state
       const current = state.selectedIssue
       const listed = current
         ? action.snapshot.items.find(item => item.id === current.id)
@@ -427,7 +437,10 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue:
           state.selectedIssue?.id === action.issue.id
-            ? mergeIssueRelations(state.selectedIssue, newestIssue(state.selectedIssue, action.issue))
+            ? mergeIssueRelations(
+                state.selectedIssue,
+                newestIssue(state.selectedIssue, action.issue)
+              )
             : state.selectedIssue,
         issues: replace(state.issues),
         projectItems: {

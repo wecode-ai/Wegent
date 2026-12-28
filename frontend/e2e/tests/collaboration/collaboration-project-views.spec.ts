@@ -20,6 +20,38 @@ async function dragIssueToLane(page: Page, issueId: string, source: string, targ
 }
 
 projectTest(
+  'revalidates the authorized board without downloading unchanged cards',
+  async ({ page, scheduledProject: { path, issueId } }) => {
+    const endpoint = `/api/v1/cloud-projects/${path.split('/').at(-1)}/board-snapshot`
+    const first = page.waitForResponse(
+      response =>
+        new URL(response.url()).pathname === endpoint &&
+        response.request().headers()['x-board-revision'] === 'initial',
+      { timeout: 10000 }
+    )
+    await page.goto(path)
+    const response = await first
+    expect(response.ok()).toBeTruthy()
+    const { revision, snapshot } = await response.json()
+    expect(snapshot.items).toContainEqual(expect.objectContaining({ id: issueId }))
+    await expect(page.getByTestId(`collaboration-issue-${issueId}`)).toBeVisible()
+    const unchanged = await page.evaluate(
+      async ({ endpoint, revision }) => {
+        const next = await fetch(endpoint, {
+          cache: 'no-store',
+          headers: { 'X-Board-Revision': revision },
+          signal: AbortSignal.timeout(5000),
+        })
+        if (!next.ok) throw new Error(`Board validation returned ${next.status}`)
+        return next.json()
+      },
+      { endpoint, revision }
+    )
+    expect(unchanged).toEqual({ revision })
+  }
+)
+
+projectTest(
   'keeps the legacy milestone deep link through creation and refresh',
   async ({ page, scheduledProject: { path } }) => {
     const projectId = path.split('/').at(-1)!

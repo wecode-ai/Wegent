@@ -1,3 +1,4 @@
+import { useIntersectionEvent } from '../dom-events'
 import { ActionMenu } from '../controls/ActionMenu'
 import { Popover, PopoverClose, PopoverContent } from '../controls/Popover'
 import { Archive, ArrowUpRight, Ellipsis, X } from 'lucide-react'
@@ -19,6 +20,8 @@ import { createIssueBoardCardPreview } from './issueBoardCardPreview'
 import { IssueExecutionHint } from './IssueBoardCardContent'
 import { IssueCardGoalSummary } from './IssueCardTaskSummary'
 import { useIssueBoardCardDrag } from './useIssueBoardCardDrag'
+
+const ignoreVisibility = () => {}
 
 export interface IssueBoardCardTask {
   id: string | number
@@ -46,6 +49,7 @@ export interface IssueBoardCardProps<T extends IssueBoardCardTask> extends Omit<
   dragEnabled?: boolean
   unread?: boolean
   onMarkRead?: () => void
+  onApproach?: IntersectionObserverCallback
   progressTaskBindings?: T[]
   goal?: { bindingId: string | number; objective: string } | null
   /** Bind task data to IssueCardTaskSummary; card and popup markup stay shared. */
@@ -67,6 +71,7 @@ export function IssueBoardCard<T extends IssueBoardCardTask>({
   showOpenTaskAction = true,
   onMarkRead,
   unread,
+  onApproach,
   progressTaskBindings = [],
   goal,
   renderTaskSummary,
@@ -91,6 +96,10 @@ export function IssueBoardCard<T extends IssueBoardCardTask>({
   const setPreviewOpen = preview.setOpen
   const popupRef = useRef<HTMLDivElement>(null)
   const cardContainerRef = useRef<HTMLDivElement>(null)
+  useIntersectionEvent(cardContainerRef, onApproach ?? ignoreVisibility, {
+    enabled: Boolean(onApproach),
+    rootMargin: '400px',
+  })
   const [previewAnchor, setPreviewAnchor] = useState<HTMLDivElement | null>(null)
   const setCardContainer = useCallback((element: HTMLDivElement | null) => {
     cardContainerRef.current = element
