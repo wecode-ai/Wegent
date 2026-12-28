@@ -800,12 +800,12 @@ mod tests {
     }
 
     #[test]
-    fn failed_execution_preserves_specific_reasons() {
+    fn only_public_stop_notes_override_the_runtime_reason() {
         use super::super::notification_detail;
         use wegent_project_coordination::project_execution::stop_reason;
         assert_eq!(
             notification_detail("cancelled", stop_reason::REASSIGNED, ""),
-            stop_reason::REASSIGNED
+            "任务负责人已变更，系统停止了原负责人的 AI 执行。"
         );
         assert_eq!(notification_detail("cancelled", "private", ""), "");
         assert_eq!(

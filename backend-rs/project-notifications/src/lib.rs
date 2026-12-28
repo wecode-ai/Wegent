@@ -486,11 +486,21 @@ pub async fn execution_on(
 }
 
 pub fn notification_detail<'a>(status: &str, note: &str, detail: &'a str) -> &'a str {
-    if status == "cancelled" {
-        return wegent_project_coordination::project_execution::stop_reason::public(note)
-            .unwrap_or(detail);
+    use wegent_project_coordination::project_execution::{STALL_NOTE, stop_reason};
+    if status != "cancelled" {
+        return detail;
     }
-    detail
+    // Execution notes can contain private diagnostics. Only publish known reasons.
+    match note {
+        STALL_NOTE => "AI 已超过 20 分钟没有输出，系统自动停止了本次执行。",
+        stop_reason::ARCHIVED => "任务已归档，系统停止了本次执行。",
+        stop_reason::REASSIGNED => "任务负责人已变更，系统停止了原负责人的 AI 执行。",
+        stop_reason::RECONFIGURED => "任务的执行配置已变更，系统停止了按原配置运行的 AI。",
+        stop_reason::STOPPED => "有人在自动化队列中手动停止了本次执行。",
+        stop_reason::RUN_CANCELLED => "用户取消了本次自动化运行。",
+        stop_reason::PROJECT_ARCHIVED => "项目已归档，系统停止了本次执行。",
+        _ => detail,
+    }
 }
 
 fn execution_body(status: &str, item: &str, detail: &str) -> String {

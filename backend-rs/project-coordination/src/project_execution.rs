@@ -10,29 +10,15 @@ pub mod progress;
 
 pub const STALL_NOTE: &str = "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）";
 
-/// The execution note also holds private diagnostics. Only public stop reasons
-/// may cross from a stored note to a notification.
+/// Stable execution notes shared by cancellation writers and readers.
+/// User-facing copy can change independently of persisted values.
 pub mod stop_reason {
-    pub const ARCHIVED: &str = "任务已归档，系统停止了本次执行。";
-    pub const REASSIGNED: &str = "任务负责人已变更，系统停止了原负责人的 AI 执行。";
-    pub const RECONFIGURED: &str = "任务的执行配置已变更，系统停止了按原配置运行的 AI。";
-    pub const STOPPED: &str = "有人在自动化队列中手动停止了本次执行。";
-    pub const RUN_CANCELLED: &str = "用户取消了本次自动化运行。";
-    pub const PROJECT_ARCHIVED: &str = "项目已归档，系统停止了本次执行。";
-
-    pub fn public(note: &str) -> Option<&'static str> {
-        [
-            super::STALL_NOTE,
-            ARCHIVED,
-            REASSIGNED,
-            RECONFIGURED,
-            STOPPED,
-            RUN_CANCELLED,
-            PROJECT_ARCHIVED,
-        ]
-        .into_iter()
-        .find(|reason| *reason == note)
-    }
+    pub const ARCHIVED: &str = "Issue was archived while the Run was active";
+    pub const REASSIGNED: &str = "Assignee changed before the run finished";
+    pub const RECONFIGURED: &str = "Execution configuration changed before the Run finished";
+    pub const STOPPED: &str = "Stopped from the automation queue";
+    pub const RUN_CANCELLED: &str = "Automation run cancelled by user";
+    pub const PROJECT_ARCHIVED: &str = "Project archived";
 }
 
 pub const COLUMNS: &str = "id,COALESCE(loop_item_id,'') AS loop_item_id,COALESCE(cloud_project_id,'') AS cloud_project_id,COALESCE(executor_owner_user_id,0) AS executor_owner_user_id,COALESCE(assigner_user_id,0) AS assigner_user_id,COALESCE(agent_id,'') AS agent_id,COALESCE(team_id,0) AS team_id,COALESCE(automation_run_id,'') AS automation_run_id,COALESCE(execution_environment,'') AS execution_environment,COALESCE(execution_device_id,'') AS execution_device_id,COALESCE(runtime_device_id,'') AS runtime_device_id,COALESCE(runtime_task_id,'') AS runtime_task_id,COALESCE(status,'') AS status,observed_state,COALESCE(approval_status,'') AS approval_status,COALESCE(execution_payload,'') AS execution_payload,COALESCE(error_message,'') AS error_message,COALESCE(execution_note,'') AS execution_note,COALESCE(version,0) AS version,lease_expires_at,start_requested_at,started_at,completed_at";
