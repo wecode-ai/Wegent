@@ -357,10 +357,11 @@ pub(crate) fn register(
                     0 => scheduler::check(&automation.scheduler()).await?,
                     1 => {
                         let queue = &automation.queue;
-                        if let Some(redis) = queue.redis.as_ref() {
-                            crate::project_coordination::candidates::recover(&queue.mysql, redis)
-                                .await;
-                        }
+                        crate::project_coordination::candidates::recover(
+                            &queue.mysql,
+                            queue.redis.as_ref(),
+                        )
+                        .await;
                         automation.process_pending().await?
                     }
                     3 => incoming::recover(&automation, &shutdown).await?,

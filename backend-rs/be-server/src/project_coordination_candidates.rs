@@ -49,6 +49,7 @@ pub(super) fn key(user: i64) -> String {
 pub(super) struct Pending {
     id: String,
     metadata: Json<[Option<i64>; 2]>,
+    created_at: chrono::NaiveDateTime,
 }
 
 pub(super) async fn enqueue(
@@ -57,10 +58,12 @@ pub(super) async fn enqueue(
     binding: &Value,
 ) -> brz_mysql::MysqlResult<Pending> {
     let users = [previous["userId"].as_i64(), binding["userId"].as_i64()];
+    let created_at = store::database_timestamp(Utc::now().naive_utc());
     let id = store::insert(tx, "coord_cache_invalidation", json!({"metadata": users})).await?;
     Ok(Pending {
         id,
         metadata: Json(users),
+        created_at,
     })
 }
 
@@ -80,6 +83,13 @@ pub(super) async fn invalidate(mysql: &MysqlService, redis: &RedisService, pendi
         tracing::warn!("Coordinator cache invalidation pending recovery");
         return;
     }
+    cleanup(mysql, pending).await;
+}
+
+async fn cleanup(mysql: &MysqlService, pending: Vec<Pending>) {
+    if pending.is_empty() {
+        return;
+    }
     let sql = format!(
         "DELETE FROM loop_items WHERE resource_type='coord_cache_invalidation' AND id IN ({})",
         vec!["?"; pending.len()].join(",")
@@ -93,10 +103,31 @@ pub(super) async fn invalidate(mysql: &MysqlService, redis: &RedisService, pendi
     }
 }
 
-pub(crate) async fn recover(mysql: &MysqlService, redis: &RedisService) {
-    match mysql.fetch_all("SELECT id,metadata FROM loop_items WHERE resource_type='coord_cache_invalidation' LIMIT 64",()).await {
-        Ok(rows) => invalidate(mysql,redis,rows).await,
-        Err(error) => tracing::warn!(%error,"Coordinator cache invalidation recovery failed"),
+pub(crate) async fn recover(mysql: &MysqlService, redis: Option<&RedisService>) {
+    // Use the parent/type/created index for both nullable and sentinel schemas.
+    // Read oldest first so recent receipts cannot starve expired ones.
+    const OLDEST: &str = "(SELECT id,metadata,created_at FROM loop_items
+        WHERE parent_id IS NULL AND resource_type='coord_cache_invalidation'
+        ORDER BY created_at LIMIT 64)
+        UNION ALL
+        (SELECT id,metadata,created_at FROM loop_items
+        WHERE parent_id='' AND resource_type='coord_cache_invalidation'
+        ORDER BY created_at LIMIT 64)
+        ORDER BY created_at LIMIT 64";
+    let result = mysql.fetch_all::<_, _, Pending>(OLDEST, ()).await;
+    let rows = match result {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "Coordinator cache invalidation recovery failed");
+            return;
+        }
+    };
+    // Allow a full hour beyond the 24h TTL for commit and the 30s refill lease.
+    let cutoff = store::database_timestamp(Utc::now().naive_utc()) - chrono::Duration::hours(25);
+    let (expired, live) = rows.into_iter().partition(|row| row.created_at < cutoff);
+    cleanup(mysql, expired).await;
+    if let Some(redis) = redis {
+        invalidate(mysql, redis, live).await;
     }
 }
 

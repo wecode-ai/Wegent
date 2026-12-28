@@ -928,16 +928,49 @@ async fn verify_invalidation_recovery(mysql: &MysqlService, redis: &RedisService
         .await
         .unwrap();
     assert!(redis.exists(candidates::key(8)).await.unwrap());
-    candidates::recover(mysql, redis).await;
+    verify_receipt_retention(mysql).await;
+    candidates::recover(mysql, Some(redis)).await;
     assert_eq!(
         poll(mysql, redis, 8, 2).await[0]["binding"]["deviceId"],
         "d"
     );
-    candidates::recover(mysql, redis).await;
+    candidates::recover(mysql, Some(redis)).await;
     assert_eq!(poll(mysql, redis, 8, 1).await.len(), 1);
     redis.del(candidates::key(8)).await.unwrap();
     let before = selects(mysql).await;
     let (a, b) = tokio::join!(own_bindings(mysql, None, 7), own_bindings(mysql, None, 7));
     assert_eq!(a.unwrap(), b.unwrap());
     assert_eq!(selects(mysql).await - before, 3);
+}
+
+async fn verify_receipt_retention(mysql: &MysqlService) {
+    // A stale fill may still have been published during the lease after commit.
+    let recent = store::database_timestamp(Utc::now().naive_utc()) - chrono::Duration::hours(24);
+    mysql
+        .execute(
+            "UPDATE loop_items SET created_at=? WHERE resource_type='coord_cache_invalidation'",
+            (recent,),
+        )
+        .await
+        .unwrap();
+    let seeded = mysql
+        .execute(
+            "INSERT INTO loop_items(id,resource_type,metadata,created_at)
+        SELECT 'expired',resource_type,metadata,created_at - INTERVAL 2 HOUR
+        FROM loop_items WHERE resource_type='coord_cache_invalidation' LIMIT 1",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(seeded.rows_affected, 1);
+    candidates::recover(mysql, None).await;
+    let remaining: Vec<(String,)> = mysql
+        .fetch_all(
+            "SELECT id FROM loop_items WHERE resource_type='coord_cache_invalidation'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_ne!(remaining[0].0, "expired");
 }
