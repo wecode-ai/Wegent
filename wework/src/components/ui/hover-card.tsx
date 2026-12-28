@@ -125,9 +125,13 @@ export function HoverCard({
         onKeyDownCapture={event => {
           if (!openOnFocus || event.key !== 'Tab' || !trigger.current) return
           if (event.target !== edgeTabStop(event.currentTarget, event.shiftKey)) return
-          const last = edgeTabStop(trigger.current)
-          // Resume native traversal at the row, even when all its actions are disabled.
           event.stopPropagation()
+          // Inline popovers already follow the row in native Tab order. Refocusing the
+          // row before the browser advances would send Tab back to the first copy button.
+          if (trigger.current.nextElementSibling === event.currentTarget) return
+
+          // Only a portalled card needs to resume traversal at its trigger.
+          const last = edgeTabStop(trigger.current)
           if (event.shiftKey && last) event.preventDefault()
           const resumeAt = last ?? trigger.current
           resumeAt.focus({ preventScroll: true })
