@@ -10,6 +10,17 @@ pub mod progress;
 
 pub const STALL_NOTE: &str = "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）";
 
+/// Stable execution notes shared by cancellation writers and readers.
+/// User-facing copy can change independently of persisted values.
+pub mod stop_reason {
+    pub const ARCHIVED: &str = "Issue was archived while the Run was active";
+    pub const REASSIGNED: &str = "Assignee changed before the run finished";
+    pub const RECONFIGURED: &str = "Execution configuration changed before the Run finished";
+    pub const STOPPED: &str = "Stopped from the automation queue";
+    pub const RUN_CANCELLED: &str = "Automation run cancelled by user";
+    pub const PROJECT_ARCHIVED: &str = "Project archived";
+}
+
 pub const COLUMNS: &str = "id,COALESCE(loop_item_id,'') AS loop_item_id,COALESCE(cloud_project_id,'') AS cloud_project_id,COALESCE(executor_owner_user_id,0) AS executor_owner_user_id,COALESCE(assigner_user_id,0) AS assigner_user_id,COALESCE(agent_id,'') AS agent_id,COALESCE(team_id,0) AS team_id,COALESCE(automation_run_id,'') AS automation_run_id,COALESCE(execution_environment,'') AS execution_environment,COALESCE(execution_device_id,'') AS execution_device_id,COALESCE(runtime_device_id,'') AS runtime_device_id,COALESCE(runtime_task_id,'') AS runtime_task_id,COALESCE(status,'') AS status,observed_state,COALESCE(approval_status,'') AS approval_status,COALESCE(execution_payload,'') AS execution_payload,COALESCE(error_message,'') AS error_message,COALESCE(execution_note,'') AS execution_note,COALESCE(version,0) AS version,lease_expires_at,start_requested_at,started_at,completed_at";
 
 #[derive(Clone, Debug, FromMysqlRow)]
