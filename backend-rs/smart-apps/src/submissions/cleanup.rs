@@ -124,7 +124,54 @@ pub(super) async fn discard_failed_publication(
             return Vec::new();
         }
     }
+    // Keep retrying after the request returns so a database outage cannot drop
+    // the keys once complete finishes.
+    let mysql = state.mysql.clone();
+    let pending = keys.to_vec();
+    tokio::spawn(async move {
+        if !record_failed_cleanup(
+            mysql,
+            submission_id,
+            pending.clone(),
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        {
+            tracing::warn!(
+                submission_id,
+                keys = ?pending,
+                "failed publication cleanup could not record created objects"
+            );
+        }
+    });
     keys.to_vec()
+}
+
+async fn record_failed_cleanup(
+    mysql: brz_mysql::MysqlService,
+    submission_id: i64,
+    keys: Vec<String>,
+    first_delay: std::time::Duration,
+) -> bool {
+    let mut delay = first_delay;
+    for _ in 0..10 {
+        tokio::time::sleep(delay).await;
+        let saved = transaction_outcome::run(
+            &mysql,
+            async |tx| {
+                store_cleanup_keys(tx, submission_id, &keys).await?;
+                Ok(Completion::Commit(()))
+            },
+            FastApiError::unhandled,
+        )
+        .await
+        .is_ok();
+        if saved {
+            return true;
+        }
+        delay = (delay * 2).min(std::time::Duration::from_secs(60));
+    }
+    false
 }
 
 async fn discard_failed_publication_with(
@@ -523,5 +570,35 @@ async fn failed_publication_cleanup_reports_keys_when_the_database_is_down() {
     assert!(
         !recorded,
         "a failed cleanup transaction must report the unrecorded keys to the caller"
+    );
+}
+
+#[tokio::test]
+async fn deferred_cleanup_keeps_retrying_recording_after_the_request_returns() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Sql};
+    let db = MysqlRows::start_results_with_text_updates(|sql| {
+        if sql.contains("SELECT smart_app_submissions.cleanup_keys_json") {
+            let row = vec![(
+                "smart_app_submissions_cleanup_keys_json",
+                Sql::Text("[]".into()),
+            )];
+            return (row.clone(), vec![row]);
+        }
+        (vec![], vec![])
+    })
+    .await;
+    let keys = vec!["smart-apps/releases/1/1.0.0/abc.zip".to_owned()];
+    let saved = record_failed_cleanup(
+        db.mysql.clone(),
+        9,
+        keys,
+        std::time::Duration::from_millis(5),
+    )
+    .await;
+    assert!(saved, "background retry must record the deferred keys");
+    assert!(
+        db.requests()
+            .iter()
+            .any(|query| query.sql.contains("SET cleanup_keys_json = ?"))
     );
 }
