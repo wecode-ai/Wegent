@@ -564,6 +564,8 @@ function DesktopWorkbenchConversationSurface({
                       <TemporaryConnectionApprovals
                         api={services.temporaryConnectionApprovalApi}
                         address={currentRuntimeTask}
+                        creating={paneSession.status.isCreatingTask}
+                        task={runtimeTaskSummary}
                         waiting={paneSession.status.isWaitingForAssistantIndicator}
                         latestMessage={paneMessages.at(-1)}
                       />
