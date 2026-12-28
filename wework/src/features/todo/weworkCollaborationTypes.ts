@@ -32,6 +32,8 @@ import type {
 
 import { type LocatedProjectSpace } from './projectSpaceSelection'
 
+import type { WorkingMethodsReview } from './workingMethodsReview'
+
 export interface WeworkCollaborationPlatformProps {
   projectContentRoute?: string
   user: User
@@ -86,8 +88,8 @@ export interface WeworkSharedProjectProps {
   onCancelRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void>
   sendRuntimePaneMessage?: WorkbenchContextValue['sendRuntimePaneMessage']
   project: CollaborationProject
-  conversationRequestKey?: string
-  onOpenProjectConversation?(): void
+  conversationRequest?: { key: string; review?: WorkingMethodsReview }
+  onOpenProjectConversation?(review?: WorkingMethodsReview): void
   runtimeTaskLifecycle?: RuntimeTaskLifecycleStoreSnapshot
   runtimeWork?: RuntimeWorkListResponse | null
   runtimePort?: IssueRuntimeBindingPort

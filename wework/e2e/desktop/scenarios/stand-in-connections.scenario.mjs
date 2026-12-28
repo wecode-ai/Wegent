@@ -404,7 +404,7 @@ export function createDesktopScenario(options) {
         await openStandInSettings(control)
         await verifyProjectFieldFocus(control, 'stand-in-preferences', {
           includeParent: true,
-          nextButtonPattern: /^stand-in-primary-connections-open$/,
+          nextButtonPattern: [/^stand-in-group-visibility$/, /^stand-in-primary-connections-open$/],
         })
         await control.command(
           'clickWhenEnabled',

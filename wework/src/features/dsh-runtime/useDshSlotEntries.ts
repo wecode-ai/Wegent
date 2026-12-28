@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 
 import {
   getDshSlotEntries,
@@ -10,9 +10,10 @@ import {
 export function useDshSlotEntries<T extends WeworkDshSlotEntry>(
   slotName: WeworkDshSlotName
 ): readonly T[] {
-  return useSyncExternalStore(
-    listener => subscribeDshSlot(slotName, listener),
-    () => getDshSlotEntries<T>(slotName),
-    () => getDshSlotEntries<T>(slotName)
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeDshSlot(slotName, listener),
+    [slotName]
   )
+  const getSnapshot = useCallback(() => getDshSlotEntries<T>(slotName), [slotName])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

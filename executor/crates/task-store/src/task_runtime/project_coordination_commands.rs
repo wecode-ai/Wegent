@@ -61,16 +61,52 @@ fn input(
     )
 }
 
+// Coordinator command IDs are unique within the project and group, across lease changes.
+// Their namespace is disjoint from the Router's project:<context hash> snapshot receipts.
+fn command_context(project: &str, group: &str) -> String {
+    format!("command:{project}:{group}")
+}
+
 fn receipt_on(
     connection: &Connection,
     project: &str,
     group: &str,
     command: &str,
 ) -> Result<Option<LocalExecution>, TaskRuntimeError> {
-    let id: Option<i64> = connection.query_row(
-        "SELECT id FROM loop_item_executions WHERE cloud_project_id=?1 AND json_extract(execution_payload,'$.project_coordination.groupId')=?2 AND json_extract(execution_payload,'$.project_coordination.commandId')=?3 ORDER BY id LIMIT 1",
-        params![project, group, command], |row| row.get(0)).optional()?;
-    id.map(|id| execution_row(connection, id)).transpose()
+    let saved: Option<String> = connection
+        .query_row(
+            "SELECT receipt FROM project_router_receipts WHERE context_id=?1 AND snapshot_id=?2",
+            params![command_context(project, group), command],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let id = match saved {
+        Some(value) => value
+            .parse::<i64>()
+            .map_err(|_| invalid("Invalid project command receipt"))?,
+        // New router commands always commit the primary-key receipt with their execution.
+        None if command.starts_with("plan-") => return Ok(None),
+        None => {
+            // Earlier versions kept the only copy of the receipt in the execution payload.
+            let legacy: Option<i64> = connection.query_row(
+                "SELECT id FROM loop_item_executions WHERE cloud_project_id=?1 AND json_extract(execution_payload,'$.project_coordination.groupId')=?2 AND json_extract(execution_payload,'$.project_coordination.commandId')=?3 ORDER BY id LIMIT 1",
+                params![project, group, command], |row| row.get(0)).optional()?;
+            let Some(id) = legacy else { return Ok(None) };
+            id
+        }
+    };
+    let execution = execution_row(connection, id)?;
+    let scope = &execution
+        .execution_payload
+        .as_ref()
+        .ok_or_else(|| invalid("Missing execution payload"))?["project_coordination"];
+    if execution.cloud_project_id != project
+        || scope["groupId"] != group
+        || scope["commandId"] != command
+    {
+        return Err(invalid("Project command receipt identity changed"));
+    }
+    Ok(Some(execution))
 }
 
 fn result(
@@ -95,7 +131,7 @@ fn result(
     )
 }
 
-fn require_binding_on(
+pub(super) fn require_binding_on(
     connection: &Connection,
     project_id: &str,
     scope: &Value,
@@ -113,7 +149,8 @@ fn require_binding_on(
         return Err(invalid("Project is unavailable"));
     }
     let binding = &project.metadata["projectCoordination"][group_id];
-    if binding["enabled"] != true
+    if binding["initiative"]["mode"] == "suggest"
+        || binding["enabled"] != true
         || binding["userId"] != scope["userId"]
         || ["generation", "deviceId"]
             .iter()
@@ -346,6 +383,14 @@ impl LocalTaskStore {
             &issue.id,
             issue.status.as_deref(),
             None,
+        )?;
+        transaction.execute(
+            "INSERT INTO project_router_receipts(context_id,snapshot_id,receipt) VALUES (?1,?2,?3)",
+            params![
+                command_context(&project.id, text(&scope, "groupId")?),
+                command,
+                id.to_string()
+            ],
         )?;
         let response = result(&execution_row(&transaction, id)?, actor, Some(&digest))?;
         transaction.commit()?;

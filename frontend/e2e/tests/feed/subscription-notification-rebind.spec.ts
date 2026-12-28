@@ -45,7 +45,7 @@ async function fixture(
     ],
     {
       cwd: resolve(__dirname, '../../../../backend'),
-      env: { ...process.env, PYTHONPATH: '.:..' },
+      env: { ...process.env, PYTHONPATH: '../backend-rs/tests/.legacy:.:..' },
       timeout: 45_000,
     }
   )

@@ -18,12 +18,15 @@ export type ComposerCatalogCommand = SlashCommand<LocalDeviceApp, LocalDeviceSki
 export interface ComposerExternalMentionCandidate {
   reference?: string
   id: string
-  type: 'agent' | 'user' | 'group' | 'issue'
+  type: 'agent' | 'user' | 'group' | 'issue' | 'browser'
   title: string
   metaLabel: string
   searchAliases?: string[]
   testId?: string
 }
+export type ComposerExternalMentionSource =
+  | ComposerExternalMentionCandidate[]
+  | ((query: string) => ComposerExternalMentionCandidate[])
 export interface ComposerHostBindingProps {
   value: string
   valueRef: RefObject<string>
@@ -72,7 +75,7 @@ export interface ComposerAutocompleteInputProps<
     { kind: 'cloud' }
   >[]
   cloudSpaceEnabled?: boolean
-  externalMentionCandidates?: ComposerExternalMentionCandidate[]
+  externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   onSelectExternalMention?: (candidate: ComposerExternalMentionCandidate) => void
   onActivateMention?: (reference: string) => boolean

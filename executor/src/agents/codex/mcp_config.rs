@@ -80,14 +80,17 @@ fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunc
     {
         return;
     }
-    let Some((address, _)) = diagnostics_mcp_endpoint() else {
+    let Some(endpoint) = diagnostics_mcp_endpoint() else {
         return;
     };
+    launch.feedback_includes_diagnostics = endpoint
+        .feedback_includes_diagnostics
+        .filter(|_| crate::workbench_control::direct_configuration_request(request));
     let key = toml_key_path(&["mcp_servers", "wework_diagnostics"]);
     launch.config_overrides.extend([
         format!("{key}.enabled=true"),
         format!("{key}.required=false"),
-        format!("{key}.url={}", toml_value(&address)),
+        format!("{key}.url={}", toml_value(&endpoint.address)),
         format!("{key}.tool_timeout_sec=120"),
         format!(
             "{key}.env_http_headers.Authorization={}",
@@ -99,7 +102,13 @@ fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunc
 
 pub(super) const DIAGNOSTICS_MCP_AUTH_ENV: &str = "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION";
 
-pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
+pub(in crate::agents) struct DiagnosticsEndpoint {
+    pub(in crate::agents) address: String,
+    pub(in crate::agents) token: String,
+    feedback_includes_diagnostics: Option<bool>,
+}
+
+pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<DiagnosticsEndpoint> {
     let path = env::var_os("WEWORK_DIAGNOSTICS_MCP_FILE")?;
     let bytes = std::fs::read(path).ok()?;
     let record: Value = serde_json::from_slice(&bytes).ok()?;
@@ -113,7 +122,11 @@ pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<(String, String)> 
     {
         return None;
     }
-    Some((address.to_owned(), token.to_owned()))
+    Some(DiagnosticsEndpoint {
+        address: address.to_owned(),
+        token: token.to_owned(),
+        feedback_includes_diagnostics: record["feedbackIncludesDiagnostics"].as_bool(),
+    })
 }
 
 impl CodexAppServerClient {

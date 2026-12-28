@@ -3,11 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// An immutable catalog remains available until its native process has exited.
 pub struct ProcessCatalog {
     path: PathBuf,
     catalog_inputs_revision: [u8; 32],
+    hosted_tool_models: BTreeSet<String>,
 }
 
 impl ProcessCatalog {
@@ -19,15 +21,29 @@ impl ProcessCatalog {
         self.catalog_inputs_revision == revision
     }
 
+    pub fn supports_hosted_tools(&self, model: &str) -> bool {
+        self.hosted_tool_models.contains(model)
+    }
+
     fn write(
         path: PathBuf,
         catalog: &Value,
         catalog_inputs_revision: [u8; 32],
     ) -> Result<Self, String> {
         write_json(&path, catalog)?;
+        // Responses Lite carries client tools only. Index the final profiles,
+        // including user overrides, once for the lifetime of this process.
+        let hosted_tool_models = catalog["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|model| model["use_responses_lite"].as_bool() == Some(false))
+            .filter_map(|model| model["slug"].as_str().map(str::to_owned))
+            .collect();
         Ok(Self {
             path,
             catalog_inputs_revision,
+            hosted_tool_models,
         })
     }
 }
@@ -143,10 +159,16 @@ mod tests {
     #[test]
     fn process_catalog_revision_includes_applied_overrides() {
         let path = tempfile::tempdir().unwrap();
-        let models = [json!({"slug": "wework-custom-test", "context_window": 1000})];
+        let models = [
+            json!({"slug": "wework-custom-test", "context_window": 1000, "use_responses_lite": true}),
+            json!({"slug": "lite", "use_responses_lite": true}),
+        ];
         let overrides = [CatalogOverride {
             slug: "wework-custom-test".to_owned(),
-            fields: BTreeMap::from([("context_window".to_owned(), json!(2000))]),
+            fields: BTreeMap::from([
+                ("context_window".to_owned(), json!(2000)),
+                ("use_responses_lite".to_owned(), json!(false)),
+            ]),
         }];
         let baseline_revision = catalog_inputs_revision_with_overrides(&models, &[]).unwrap();
         let revision = catalog_inputs_revision_with_overrides(&models, &overrides).unwrap();
@@ -156,6 +178,9 @@ mod tests {
             ProcessCatalog::write(path.path().join("catalog.json"), &catalog, revision).unwrap();
 
         assert_eq!(catalog["models"][0]["context_window"], 2000);
+        assert!(snapshot.supports_hosted_tools("wework-custom-test"));
+        assert!(!snapshot.supports_hosted_tools("lite"));
+        assert!(!snapshot.supports_hosted_tools("unknown"));
         assert!(snapshot.has_catalog_inputs_revision(revision));
         assert!(!snapshot.has_catalog_inputs_revision(baseline_revision));
     }

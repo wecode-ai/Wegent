@@ -139,7 +139,7 @@ describe('bundled plugin resources', () => {
     ).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  test('projects a nested official Codex plugin from its outer Wework package', async () => {
+  test('checks the icon size limit when staging a nested official Codex plugin', async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-bundled-plugin-resources-'))
     const weworkRoot = join(fixtureRoot, 'wework')
     const destination = join(fixtureRoot, 'resources')
@@ -162,11 +162,16 @@ describe('bundled plugin resources', () => {
       name: '@wework/developer',
       wework: { codexPlugin: './codex-plugin' },
     })
-    await json(join(weworkRoot, 'dsh/developer/codex-plugin/.codex-plugin/plugin.json'), {
+    const pluginRoot = join(weworkRoot, 'dsh/developer/codex-plugin')
+    await json(join(pluginRoot, '.codex-plugin/plugin.json'), {
       name: 'developer',
       version: '0.1.1',
       skills: './skills/',
+      interface: { logo: './assets/icon.png', logoDark: './assets/dark.png' },
     })
+    const iconLimit = 256 * 1024
+    await file(join(pluginRoot, 'assets/icon.png'), Buffer.alloc(iconLimit))
+    await file(join(pluginRoot, 'assets/dark.png'), Buffer.alloc(iconLimit + 1))
     await file(
       join(weworkRoot, 'dsh/developer/codex-plugin/skills/develop/SKILL.md'),
       [
@@ -191,6 +196,10 @@ describe('bundled plugin resources', () => {
       "export const demo = 'usable'\n"
     )
 
+    await expect(materializeBundledPluginResources(weworkRoot, destination)).rejects.toThrow(
+      /developer.*dark\.png.*262145.*262144/
+    )
+    await file(join(pluginRoot, 'assets/dark.png'), Buffer.alloc(iconLimit))
     await materializeBundledPluginResources(weworkRoot, destination)
 
     await expect(

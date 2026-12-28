@@ -1400,7 +1400,7 @@ mod tests {
                 .unwrap();
             assert_eq!(archived["accepted"], true);
             assert!(handler
-                .prepare_authorized_launch(dequeued.clone(), None, None)
+                .prepare_authorized_launch(dequeued.clone(), None, None, None)
                 .is_none());
             assert_eq!(job.starts.load(Ordering::Relaxed), 0);
 
@@ -1413,7 +1413,7 @@ mod tests {
                 .unwrap();
             assert_eq!(unarchived["accepted"], true);
             assert!(handler
-                .prepare_authorized_launch(dequeued, None, None)
+                .prepare_authorized_launch(dequeued, None, None, None)
                 .is_none());
             assert_eq!(job.starts.load(Ordering::Relaxed), 0);
         });

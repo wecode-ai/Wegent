@@ -1,3 +1,4 @@
+import { useMobileFollowUp } from './mobileFollowUp'
 import { useProjectActions } from './useProjectActions'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
@@ -22,7 +23,6 @@ import {
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
 import {
   allWorkspaces,
-  flattenConversations,
   indexConversations,
   mergeRuntimeWorkForDevices,
   projectConversationStatus,
@@ -70,7 +70,8 @@ const readFailureRecorded = () => {}
 export function useMobileRuntime(
   config: RuntimeSessionConfig | null,
   userId: number,
-  localOptions?: MobileLocalRuntimeOptions
+  localOptions?: MobileLocalRuntimeOptions,
+  followUpPreference: 'queue' | 'guide' = 'queue'
 ): MobileRuntimeState {
   const deviceInventoryRef = useRef<DeviceInfo[]>([])
   const { api, stream, cache, local, cloudConnection, predictions } = useMobileRuntimeSession(
@@ -139,6 +140,8 @@ export function useMobileRuntime(
   const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
   const stopRequestsRef = useRef(new Set<string>())
 
+  const tasksRef = useRef(tasks)
+  tasksRef.current = tasks
   const transcriptRetry = useRef<(address: RuntimeTaskAddress) => Promise<unknown>>(async () => {})
   const reportTranscriptFailure = useCallback(
     (
@@ -148,10 +151,7 @@ export function useMobileRuntime(
       retry?: () => Promise<unknown>
     ) => {
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
-      const title =
-        flattenConversations(workRef.current).find(
-          item => runtimeTaskKey(item.address) === runtimeTaskKey(address)
-        )?.title ?? '历史消息'
+      const title = tasksRef.current.get(runtimeTaskKey(address))?.title ?? '历史消息'
       reportFailure({
         id: `transcript${page ? '-older' : ''}:${runtimeTaskKey(address)}`,
         label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${page ? ' · 更早消息' : ''}`,
@@ -162,7 +162,6 @@ export function useMobileRuntime(
     },
     [local, reportFailure]
   )
-
   const currentTaskRunning = currentAddress
     ? projectedRuntimeTaskRunning(currentTask, taskRunningByKey.get(runtimeTaskKey(currentAddress)))
     : false
@@ -217,6 +216,8 @@ export function useMobileRuntime(
     dispatchToAddress,
     readMessages,
     reloadTranscript,
+    refreshConversation,
+    refreshingConversation,
     loadMoreMessagesBefore,
     retainDevices: retainTranscriptDevices,
   } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript)
@@ -321,9 +322,9 @@ export function useMobileRuntime(
           })
         },
         () =>
-          void reloadTranscript(address, stream.isAppDevice(address.deviceId)).catch(
-            readFailureRecorded
-          ),
+          void reloadTranscript(address, {
+            afterPending: stream.isAppDevice(address.deviceId),
+          }).catch(readFailureRecorded),
         { waitForConnection }
       )
       if (!sameRuntimeAddress(currentAddressRef.current, address)) {
@@ -456,7 +457,25 @@ export function useMobileRuntime(
     setTaskRunningByKey(lifecycle.snapshot())
   }, [lifecycle])
 
+  const { followUp, onIdle } = useMobileFollowUp({
+    api,
+    lifecycle,
+    publish: publishTaskLifecycle,
+    dispatch: dispatchToAddress,
+    address: currentAddress,
+    current: currentAddressRef,
+    task: currentTask,
+    selection: modelSelection,
+    preference: followUpPreference,
+    running: currentTaskRunning,
+    backendIdentity,
+    ownsLocal: device => Boolean(local?.ownsDevice(device)),
+    localScope: local?.accountScope,
+    readMessages,
+  })
+
   useRuntimeLifecycleEvents({
+    onIdle,
     stream,
     lifecycle,
     currentAddressRef,
@@ -827,10 +846,7 @@ export function useMobileRuntime(
     devicesRef,
     selectedWorkspace,
     selectedDeviceId,
-    setError,
-    currentTaskRunning ? currentAddress : null,
-    currentTask?.runtime,
-    modelSelection
+    setError
   )
 
   const projectActions = useProjectActions({
@@ -922,6 +938,7 @@ export function useMobileRuntime(
     work,
     taskRunningByKey,
     devices: visibleDevices,
+    cloudModels,
     listSnapshotReady,
     cloudConnected: cloudConnection.connected,
     failures,
@@ -950,6 +967,8 @@ export function useMobileRuntime(
     error,
     connectionError,
     refresh,
+    refreshConversation,
+    refreshingConversation,
     loadMoreMessagesBefore,
     openConversation,
     startNewConversation,
@@ -972,6 +991,7 @@ export function useMobileRuntime(
     respondToUserInput: userInput.respondToUserInput,
     skipUserInput: userInput.skipUserInput,
     ...resources,
+    followUp,
     replyPrediction,
     createProject,
     ...projectActions,

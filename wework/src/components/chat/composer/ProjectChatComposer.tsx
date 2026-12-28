@@ -32,6 +32,7 @@ import type {
 } from './composerMentionCandidates'
 import {
   type ComposerExternalMentionCandidate,
+  type ComposerExternalMentionSource,
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
 import type {
@@ -76,6 +77,7 @@ interface ProjectChatComposerProps {
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   parallelSelection?: ParallelModelSelection
@@ -99,7 +101,7 @@ interface ProjectChatComposerProps {
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
-  externalMentionCandidates?: ComposerExternalMentionCandidate[]
+  externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
@@ -178,6 +180,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       models,
       selectedModel,
       activeModel,
+      hasConversationContext,
       selectedModelOptions,
       permissionControls,
       parallelSelection,
@@ -476,11 +479,12 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               pluginPickerIconOnly={pluginPickerIconOnly}
               showExecutionTools={showExecutionTools}
               permissionControls={permissionControls}
-              showPermissionSummary={!projectWork?.currentRuntimeTask}
+              showPermissionSummary={!hasConversationContext && !projectWork?.currentRuntimeTask}
               showModelSelector={showModelSelector}
               models={models}
               selectedModel={selectedModel}
               activeModel={activeModel}
+              hasConversationContext={hasConversationContext}
               selectedModelOptions={selectedModelOptions}
               parallelSelection={parallelSelection}
               modelSelectorOpenSignal={modelSelector.openSignal}

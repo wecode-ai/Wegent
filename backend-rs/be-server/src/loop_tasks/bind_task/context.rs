@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use crate::{
+    auth::RuntimeAccount,
+    board_snapshot::repository::{BoardSnapshotRepository, has_permission},
+};
+use wegent_backend_persistence::transaction_view::TransactionView;
+use wegent_project_coordination::loop_tasks::task_binding::{bind_project_on, unlink_on};
+
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/tasks")]
+async fn bind_project_task(
+    #[inject(state)] state: &AppState,
+    project_id: i64,
+    #[auth] account: RuntimeAccount,
+    body: LoopItemTaskBind,
+) -> Result<Response, FastApiError> {
+    body.validate()?;
+    let user = account.id;
+    let mut metadata = binding_metadata(&body);
+    if let Some(fields) = metadata.as_object_mut() {
+        fields.remove("workflow_node_id");
+    }
+    let input = TaskBindingInput {
+        device_id: &body.device_id,
+        task_id: &body.task_id,
+        task_title: body.task_title.as_deref(),
+        backend_task_id: body.backend_task_id,
+        stand_in_conversation_id: None,
+        metadata,
+    };
+    if let Some(id) = input.backend_task_id
+        && state
+            .task_store
+            .get_active_states_task_owned(id, user)
+            .await
+            .map_err(internal)?
+            .is_none()
+    {
+        return Err(FastApiError::not_found("Task not found"));
+    }
+    let row = run(
+        &state.mysql,
+        async |tx| {
+            let access = BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
+                .require_cloud_project_role(project_id, user)
+                .await
+                .map_err(internal)?
+                .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
+            if !has_permission(&access.role, "Viewer") {
+                return Err(FastApiError::forbidden("Insufficient permission"));
+            }
+            let id = bind_project_on(tx, &project_id.to_string(), user, &input)
+                .await
+                .map_err(internal)?;
+            Ok(Completion::Commit(
+                refresh(tx, &id).await.map_err(internal)?,
+            ))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    let bytes =
+        serde_json::to_vec(&binding_response(&row)).map_err(|_| FastApiError::internal())?;
+    Ok(Response::owned_bytes(StatusCode::CREATED, bytes).content_type("application/json"))
+}
+
+#[brz_http_server::delete("/api/v1/runtime-tasks/cloud-context")]
+async fn unbind_cloud_context(
+    #[inject(state)] state: &AppState,
+    #[auth] account: RuntimeAccount,
+    body: LoopItemTaskBind,
+) -> Result<Response, FastApiError> {
+    unlink(state, None, account.id, &body).await
+}
+
+#[brz_http_server::delete("/api/v1/loop-items/:item_id/tasks")]
+async fn unbind_item_task(
+    #[inject(state)] state: &AppState,
+    item_id: &str,
+    #[auth] account: RuntimeAccount,
+    body: LoopItemTaskBind,
+) -> Result<Response, FastApiError> {
+    unlink(state, Some(item_id), account.id, &body).await
+}
+
+async fn unlink(
+    state: &AppState,
+    item: Option<&str>,
+    user: i32,
+    body: &LoopItemTaskBind,
+) -> Result<Response, FastApiError> {
+    body.validate()?;
+    if let Some(id) = item {
+        ensure_binding_shadow(state, id, user).await?
+    }
+    run(
+        &state.mysql,
+        async |tx| {
+            if let Some(id) = item {
+                let issue = item_on(&mut &mut *tx, id, true)
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(todo_not_found)?;
+                if issue.entity.cloud_project_id.is_empty() {
+                    let participant: Option<brz_mysql::MysqlRow> = tx
+                        .fetch_optional(participation_sql(id, user), ())
+                        .await
+                        .map_err(internal)?;
+                    participant.ok_or_else(todo_not_found)?;
+                } else {
+                    require_access(&mut &mut *tx, &issue, user, None)
+                        .await
+                        .map_err(HttpError::into_fastapi)?;
+                }
+            }
+            unlink_on(tx, user, &body.device_id, &body.task_id, item)
+                .await
+                .map_err(internal)?;
+            Ok(Completion::Commit(()))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    Ok(Response::empty(StatusCode::NO_CONTENT))
+}
+
+#[test]
+fn binding_context_routes_registered() {
+    for (path, method) in [
+        ("/api/v1/cloud-projects/:project_id/tasks", 32),
+        ("/api/v1/runtime-tasks/cloud-context", 1),
+        ("/api/v1/loop-items/:item_id/tasks", 1),
+    ] {
+        assert!(
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>(
+            )
+            .flat_map(|entry| (entry.0.routes)())
+            .any(|r| r.path == path && r.methods & method != 0),
+            "{path}"
+        );
+    }
+}

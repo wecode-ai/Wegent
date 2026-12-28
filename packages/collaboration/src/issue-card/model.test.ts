@@ -163,3 +163,26 @@ it('displays the collaboration group that owns an automatically assigned issue',
     })
   ).toEqual({ assigneeKind: 'group', assigneeName: '产品全流程小组' })
 })
+
+it('keeps the group visible alongside the round assignee', () => {
+  const item = {
+    id: 'issue',
+    title: 'Requirement',
+    priority: 'none',
+    assignee_group_id: 'group',
+    assignee_group_name: '产品全流程小组',
+  } as const
+  expect(
+    resolveIssueCardAssignee({ ...item, assignee_agent_id: 'dev' }, { dev: '研发工程师' }),
+  ).toEqual({
+    assigneeKind: 'group',
+    assigneeName: '产品全流程小组 · 研发工程师',
+  })
+  expect(
+    resolveIssueCardAssignee({
+      ...item,
+      assignee_user_id: 7,
+      assignee_name: 'Ada',
+    }),
+  ).toEqual({ assigneeKind: 'group', assigneeName: '产品全流程小组 · Ada' })
+})

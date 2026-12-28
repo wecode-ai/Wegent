@@ -17,6 +17,7 @@
 //!    first;
 //! 4. the response returns the project id, user id, and the binding's
 //!    `parent_id` (the Runtime profile id) or `null` when no binding exists.
+mod write;
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Serialize;

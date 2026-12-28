@@ -86,11 +86,13 @@ impl RuntimeWorkRpcHandler {
         let user = current.task_request["standInOwner"]["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("permission_denied", "Missing memory review owner"))?;
-        let local_work = self.memory_review_has_pending_sources(
-            user,
-            run.scheduled_for.timestamp_millis(),
-            store,
-        )?;
+        let local_work = || {
+            self.memory_review_has_pending_sources(
+                user,
+                run.scheduled_for.timestamp_millis(),
+                store,
+            )
+        };
         self.connection_training_due(store, user, run, local_work)
     }
 
@@ -144,7 +146,7 @@ impl RuntimeWorkRpcHandler {
                         .any(|role| {
                             role["enabled"] == true
                                 && role["selfLearningEnabled"] == true
-                                && role["executionDeviceId"] == self.device_id
+                                && self.stand_in_role_runs_here(role)
                         }))
             {
                 continue;

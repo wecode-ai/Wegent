@@ -8,12 +8,10 @@ import {
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { COLLABORATION_EXP_PATH } from '../../../dsh/ui-collaboration-exp/routing'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { dshWorkspaceTabRoute, dshWorkspaceTabs } from '@/features/dsh-runtime/dshWorkspaceTabs'
 import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
-import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import {
@@ -51,6 +49,8 @@ import {
   fixedWorkspaceWindowLabel,
   saveFixedWorkspaceTabs,
 } from './fixedWorkspaceTabs'
+import { telemetryFeatureForLocation } from '@/telemetry/routes'
+import { WorkspaceTabText } from './CollaborationTabExposure'
 import { WORKSPACE_TAB_LIST_ID, type WorkspaceTab, type WorkspaceTabKind } from './workspaceTabs'
 import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
 import {
@@ -136,7 +136,15 @@ function WorkspaceTabButton({
 }: WorkspaceTabButtonProps & { interactions?: ReturnType<typeof useRuntimeInteractions> }) {
   const { t } = useTranslation('common')
   const { selectTab, closeTab } = useWorkspaceTabs()
-  const pendingTab = tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
+  const [path, search = ''] = tab.contentRoute.split('?', 2)
+  const pendingTab = path === INTERACTIONS_PATH
+  const collaboration = useMemo(
+    () =>
+      tab.kind === 'board' &&
+      path === '/todo' &&
+      telemetryFeatureForLocation(path, search) === 'collaboration',
+    [path, search, tab.kind]
+  )
   const pendingCount =
     interactions &&
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
@@ -249,9 +257,22 @@ function WorkspaceTabButton({
         >
           {tabKindIcon(tab, unavailable)}
           <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
-            <span className="truncate">{label}</span>
+            <WorkspaceTabText
+              className="truncate"
+              exposure={collaboration ? 'entry_visible' : undefined}
+            >
+              {label}
+            </WorkspaceTabText>
             {(pendingCount ?? issueAssignmentCount) !== null && (
-              <span
+              <WorkspaceTabText
+                exposure={
+                  collaboration &&
+                  pendingCount === null &&
+                  issueAssignmentCount != null &&
+                  Number.parseInt(String(issueAssignmentCount), 10) > 0
+                    ? 'assignment_visible'
+                    : undefined
+                }
                 data-testid={
                   pendingCount !== null
                     ? `workspace-tab-pending-count-${tab.id}`
@@ -260,7 +281,7 @@ function WorkspaceTabButton({
                 className="ml-1.5 shrink-0 rounded-full bg-text-primary/[0.07] px-1.5 text-xs font-normal tabular-nums text-text-secondary"
               >
                 {pendingCount ?? issueAssignmentCount}
-              </span>
+              </WorkspaceTabText>
             )}
           </span>
           {tab.fixed ? (
@@ -305,9 +326,6 @@ export function WorkspaceTabStrip({
   const issueAssignmentCount = useIssueAssignmentCount(cloud, availableKinds.includes('board'))
   const appPreferences = useAppPreferencesState()
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
-  const experienceAvailable = useAvailableDshRoutes().some(
-    route => route.path === COLLABORATION_EXP_PATH
-  )
   const {
     tabs,
     activeTab,
@@ -693,22 +711,6 @@ export function WorkspaceTabStrip({
                         { tabs, selectTab, openTab },
                         t('interactions.title', '待你处理')
                       )
-                      setAddMenuOpen(false)
-                    },
-                  },
-                ]
-              : []),
-            ...(availableKindSet.has('auxiliary') && experienceAvailable
-              ? [
-                  {
-                    testId: 'workspace-tab-add-collaboration-exp',
-                    label: t('workbench.workspace_tab_collaboration_exp', '协作 exp'),
-                    icon: Columns3,
-                    onSelect: () => {
-                      openTab('auxiliary', {
-                        contentRoute: COLLABORATION_EXP_PATH,
-                        title: t('workbench.workspace_tab_collaboration_exp', '协作 exp'),
-                      })
                       setAddMenuOpen(false)
                     },
                   },

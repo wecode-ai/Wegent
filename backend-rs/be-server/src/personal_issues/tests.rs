@@ -147,3 +147,17 @@ fn issue_serialization_does_not_disclose_resource_configuration() {
     assert!(descriptor.get("instructions").is_none());
     assert!(descriptor.get("group_snapshot").is_none());
 }
+
+#[test]
+fn independent_intents_are_scoped_to_the_creator_and_recipient() {
+    let mut body = input();
+    body.request_id = Some("9db41086-69e9-4c5a-b7cc-49113667a5c0".into());
+    let receipt = creation_id(7, &body).unwrap();
+    assert_ne!(receipt, creation_id(8, &body).unwrap());
+    assert!(same_request(&issue(), 7, &body));
+    assert!(!same_request(&issue(), 8, &body));
+    body.participants.push(9);
+    assert!(!same_request(&issue(), 7, &body));
+    body.parent_id = Some("parent".into());
+    assert_ne!(receipt, creation_id(7, &body).unwrap());
+}

@@ -16,6 +16,21 @@ You can also ask “Where are proxy settings?”, “How do I open a terminal?�
 
 ## Use plugins
 
+<a id="device-management"></a>
+
+### Manage plugins and sign-in by device
+
+Open **Left sidebar → Plugins → Manage plugins → Manage by device**. You can also select a device in **Cloud work** and click **Plugins & sign-in** in its details. Check the name, type, status and device ID at the top. Switching devices here leaves the execution devices for tasks and assistants unchanged.
+
+- **Plugins** shows installations reported by the device, their sources and versions when available. On this computer and supported cloud or remote devices, click **Enable plugin** or **Disable plugin** to apply the change and reload the list. Manage account-wide settings in the main plugin manager. Another computer’s live list is read-only. Use **Plugins → Manage plugins** on that computer to change individual plugins.
+- When connected to the cloud, expand **Account plugin sync** to compare target versions with reports from the selected device. For missing reports, version mismatches or failures, click **Sync to device** and confirm the target. Sync applies versions, enabled states and removals for all account-managed plugins. Refresh the reports to check the result. Sign in to apps separately.
+- **App sign-in** lists apps registered with the device runtime. For connections offered only by a plugin, manage authorization in its details. Expand an app to check its account, sign in, check dependencies or verify again. Native Git device-code sign-in applies to the target device. Managed authorization may need plugins on this computer. Account authorization and dependency changes can affect other devices using that account. For local-only actions, open **Plugins → plugin details → App authorization** on the computer named in the prompt. The mailbox list only confirms configuration.
+- **Skills** shows available skills, sources and paths. Refresh reloads only the current list.
+
+App sign-in requires a connection service on the selected device, even when that device is online and can list plugins. If the service stays unavailable, check that it is running. For self-hosted remote devices, install the complete Executor distribution with the connection runtime.
+
+Another computer must allow [remote access to local tasks](./devices.md). If a device goes offline or loses access, reconnect it and refresh, or select another device. Edit local MCP servers and plugin configuration on the computer that owns them.
+
 ### Local installation and synchronization to other devices
 
 On versions that support local execution, when the capability is enabled for your account, keep your account signed in, the network available and the local runtime running. You can install, remove, update and refresh/repair plugins even while this device is not connected to the cloud. Other cloud devices synchronize independently in the background; their offline state or sync failures do not delay local completion. Older versions retain their original connection requirements.
@@ -30,7 +45,7 @@ An installed plugin can still require account authorization. Open its details an
 | -------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | Find and install           | Left sidebar → Plugins → search/filter source → details → Install              | Review trust confirmation for unofficial plugins; cancel leaves them uninstalled                                 |
 | Try a task                 | Details → example task / start conversation → review composer → send           | Filling the composer is not sending or authorizing                                                               |
-| Authorize an app           | Details → App authorizations → matching app → native login → return and verify | Authorization is app-, account- and execution-device-specific                                                    |
+| Authorize an app           | Details → App authorization → matching app → native login → return and verify | Authorization is app-, account- and execution-device-specific                                                    |
 | Configure a plugin         | Details → Plugin configuration → Default configuration                         | Available for installed plugins that declare this entry; each click opens the plugin's own settings              |
 | Enable, disable, uninstall | Plugin management list → plugin action                                         | Disable retains installation; uninstall is not deletion of created content                                       |
 | Import ZIP                 | Plugins → Create → Import plugin → choose ZIP → review → confirm               | Standard format and trust rules apply                                                                            |
@@ -51,9 +66,9 @@ When installing an unofficial plugin from Enterprise, Personal, or an external m
 
 ### Plugin configuration and image generation
 
-Open **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration** to use a plugin's own settings. Only plugins declaring this entry show the section, and installation is required before opening it. The section appears after App authorizations and before Included capabilities, with the plugin's title and description. A regular configuration command disables the button while running. An interactive page releases the button after startup, so another click reopens the same managed session. Errors appear in that plugin's details while other plugins remain usable.
+Open **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration** to use a plugin's own settings. Only plugins declaring this entry show the section, and installation is required before opening it. The section appears after App authorization and before Included capabilities, with the plugin's title and description. A regular configuration command disables the button while running. An interactive page releases the button after startup, so another click reopens the same managed session. Errors appear in that plugin's details while other plugins remain usable.
 
-Plugin configuration and app authorization are independent: configuration manages providers and defaults, while authorization connects external accounts. A configuration-only plugin may have no App authorizations section.
+Plugin configuration and app authorization are independent: configuration manages providers and defaults, while authorization connects external accounts. A configuration-only plugin may have no App authorization section.
 
 The bundled **Image generation** plugin (`wework-image-generation-builtin`) is installed by default. The agent defaults to the native image tool actually exposed in the current task and uses the plugin only when that tool is absent. An explicit user choice of the plugin or a configured plugin provider takes precedence. Installation, enablement, or automatic Skill activation is not an explicit choice; model names and configuration switches do not establish tool availability. The native path does not check plugin configuration. This is an agent tool-selection rule, not host-enforced routing. Failures, timeouts, quota limits, partial results, and unknown outcomes do not trigger automatic resubmission through another channel or provider; another generation requires explicit user authorization.
 
@@ -89,17 +104,34 @@ Switching services retains each service's unsaved draft. **Discard current chang
 
 When a JSON service's request or response mapping contains private fields, its saved values are not displayed and changing other settings retains them. To rebuild a group, select **Replace request mapping** or **Replace response mapping**, then complete every setting in that group. Selecting replacement reveals a default template; saving replaces the original group. The two groups can be replaced independently. Switching services retains replacement choices and drafts, while discarding current changes restores the saved configuration. Each **Test search** uses the current query and clears the previous results; failed or timed-out tests leave no links from an earlier query.
 
-The agent prefers a native web search tool actually available in the current task, using the plugin when none is available. An explicit choice of the plugin or a configured provider takes precedence. Installation, enablement and automatic Skill activation are not explicit choices. Model brands do not establish tool availability, and the native path does not inspect plugin configuration. This is an agent tool-selection rule, not host-enforced routing.
+When native search is available in a Wework Codex task, the runtime hides the bundled search plugin and its configuration tool for that turn. Native search needs no plugin setup. To use a specific service, select **Web search** in the composer and name the service. An explicit plugin skill reference or a project binding also keeps the plugin available. Each turn uses the current model capabilities and selection. If native search is disabled or its availability is unknown, enabled plugins remain available.
 
-`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Select the plugin in the conversation picker or explicitly ask to use the Web search plugin. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
+`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
+
+<a id="app-connections"></a>
+
+## Connect to an app published by your administrator
+
+Once your administrator publishes an app in Wegent Web, you can connect your account directly in Wework without opening Wegent Web.
+
+1. Make sure Wework is connected to the server that hosts the app. Open **Bottom-left account menu → Settings → Integrations → External systems → App connections**.
+2. Find the app. If you see **OAuth Authorization**, follow the next section to sign in, then skip to step 4.
+3. If you see **Add credentials**, select it, fill in the requested fields, and select **Save**. Keep passwords and tokens out of chat. **Credentials saved** means the server has encrypted and stored your credentials. The provider checks them when the tool runs.
+4. After synchronization, select **New chat** and name the app and task. For example, if your administrator enabled WordPress post lookup, ask “Use WordPress to find the title of the private post with ID 4.” Replace 4 with a post ID you can access.
+
+If your credentials expire, select **Replace credentials** on the same row, fill in all fields again, and save. To remove only your own connection, select **Disconnect** and confirm.
 
 ## Conversation picker and app authorization
 
-Choose **OAuth Authorization** for a managed connector in **Cloud connection → App connections**, on a conversation authorization card, or in plugin details. Wework opens the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. After a desktop authorization succeeds, the result page tries to close after 3 seconds. If the tab stays open, follow the on-screen instructions to close it manually. Closing the browser tab before authorizing leaves Wework waiting until the authorization ends or its session expires. For an attempt started in **App connections**, choose **Cancel** on that connector's row. For an attempt started from a conversation card, choose **Cancel** on that card.
+- **In a conversation**, select **Connect app** on the authorization card for an app published by your administrator. Follow the prompt to save credentials or authorize in the browser. The task resumes after synchronization.
+- In **[App connections](#app-connections)**, select **OAuth Authorization** for an OAuth app.
+- Under **Plugin details → App authorization**, select **Log in** for a disconnected app. For grouped apps, select **Manage connection** and choose the app first.
+
+OAuth opens in the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. After a desktop authorization succeeds, the result page tries to close after 3 seconds. If the tab stays open, follow the on-screen instructions to close it manually. Closing the browser tab before authorizing leaves Wework waiting until the authorization ends or its session expires. For an attempt started in **App connections**, choose **Cancel** on that connector's row. For an attempt started from a conversation card, choose **Cancel** on that card.
 
 The marketplace, plugin manager, and conversation picker share the installed inventory for the current account and device. The picker retains all installed, enabled plugins; scroll or search when the visible list has a fixed height. Plugins awaiting authorization remain selectable. Disabled plugins stay in the management list but are excluded from new conversation pickers.
 
-Manage the matching app under **App authorizations** on the plugin detail page; authorization for one app cannot authorize another. GitHub uses GitHub CLI (`gh`) on the execution device: Wework checks existing authentication first, offers logout when connected, and starts GitHub login only when needed. That device's `gh` manages the credentials, without authorizing ChatGPT. Environment-provided credentials cannot be removed by logout; remove them from the execution device's configuration instead.
+Authorize each app separately. GitHub uses GitHub CLI (`gh`) on the execution device: Wework checks existing authentication first, offers logout when connected, and starts GitHub login only when needed. That device's `gh` manages the credentials, without authorizing ChatGPT. Environment-provided credentials cannot be removed by logout; remove them from the execution device's configuration instead.
 
 The GitHub plugin, the GitHub.com check under **Settings → Git hosting**, and task execution use the same credential environment. Network, permission, and CLI execution errors are reported as detection failures rather than missing authentication. Open settings and plugin details refresh after login, logout, or returning to Wework. To change device-synchronized credentials, update the Git account and synchronize it again; interactive login and logout do not write to the synchronized store.
 
@@ -141,12 +173,15 @@ Cloud installation records define the expected state. Reconciliation restores mi
 
 This feature requires matching backend, desktop, and local executor support. When offline, using an unsupported runtime, or unable to read complete plugin data, Wework reports that the check could not complete. A failed read is never treated as an empty installation list for cleanup.
 
+<a id="plugin-management"></a>
+
 ## Manage Codex plugins and Wework plugins
 
-In the Wework desktop app, open **Plugins → Manage plugins** to switch between management tabs.
+Open **Left sidebar → Plugins → Manage plugins** and select a category. Only categories available for your account and device appear. If a category lists a source address, check the address, plugin ID, and version before enabling a plugin. Its code runs locally and your choice applies only to this account and device. If a tab shows a sync error, open it and click **Retry**.
 
 - **Codex plugins** provide Skills, MCP servers, applications, and commands to AI. They are installed through Codex or Wegent plugin marketplaces and are used in tasks and conversations.
 - **Wework plugins** are DSH bundles that directly extend the local Wework desktop runtime. A Wework plugin is the outer delivery unit and may carry an official-format Codex plugin; only those nested Codex capabilities appear in conversations and the task plugin picker.
+- **MCP** lets you add and manage [custom MCP servers](#custom-mcp) for Codex on this device.
 - **Marketplace sources** lists Git and local-folder marketplaces added by the user and counts their installations on this device.
 
 In **Codex plugins**, select a plugin name to open the same detail page used by the marketplace, including capabilities, app authorizations, and available actions. Plugins you created also show sharing and new-version submission prompts on that page, depending on ownership and version state. An installed plugin with a newer published release shows the current and target versions. Choose **Update** in its row and confirm to sync the release to this device.
@@ -156,6 +191,26 @@ From **Wework plugins**, choose **Install plugin** and enter an npm package, Git
 Wework validates the resulting DSH profile after each install, update, enable, disable, or uninstall operation. If validation fails, it restores the previous dependencies and configuration so the runtime is not left unbootable. Installation and updates keep the current runtime active without applying incomplete changes. After successful changes, continue managing plugins and choose **Restart plugin runtime** once when ready. Enabled and disabled states persist across Wework restarts.
 
 Starting a plugin development instance also requires confirmation of the linked absolute source directory. Cancellation preserves the current development instance and starts no process. Once allowed, the development session executes that source and its subsequent HMR changes.
+
+<a id="custom-mcp"></a>
+
+## Add and manage custom MCP servers
+
+In Wework desktop, open **Left sidebar → Plugins → Create → Add MCP server** to go directly to the MCP form in plugin management. You can also choose **Add MCP server** under **Plugins → Manage plugins → MCP**.
+
+1. Enter a unique name such as `docs-search`. Avoid reserved system names.
+2. Choose a transport.
+   - **STDIO** starts a local program. Enter the executable name or path in **Command** and add each argument on its own row, in order. Optionally specify a working directory, set environment variables or pass through existing variables by name.
+   - **Streamable HTTP** connects to an HTTP or HTTPS URL. For Bearer authentication, enter the name of the environment variable holding the token, such as `MCP_TOKEN`. Set header values directly or read them from environment variables. Header names are case-insensitive. Bearer authentication already sets `Authorization`.
+3. Use only trusted programs and endpoints. **Save** stores the settings on this device and enables a new server by default. Values entered directly go into the local configuration file. Use environment variables for secrets. A successful save confirms the configuration was written. Connecting still depends on the local environment and server availability.
+
+Saving returns you to the MCP list. Start a new Codex chat to use enabled servers. If **Save** is unavailable, check for missing required fields and duplicate variable or header names, or confirm that you have changed a setting.
+
+Under **Plugins → Manage plugins → MCP**, use the switch to enable or disable a server. Edit the connection and save to keep the original name and enabled state. Choose remove and confirm to delete its local configuration. Servers bundled with plugins remain managed through their plugins.
+
+The editor hides saved environment variable and header values. When keeping the same transport, leave a value untouched to retain it, enter a new value to replace it, or delete the row to remove it. Before changing the program or server URL, check which values you want to share with the new destination.
+
+**Switching transports and saving removes the previous transport's settings.** Switching from STDIO to Streamable HTTP removes the command, arguments, working directory, and environment settings. Switching to STDIO removes the URL, headers, and bearer token environment variable name.
 
 ## Check a Git marketplace for updates
 
@@ -181,7 +236,7 @@ Synchronization and marketplace refresh preserve the author's personal source, u
 
 ## Sync a personal plugin to the current account
 
-Open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action appears when an account is connected, the current account owns the personal cloud listing, and the corresponding original source is available locally.
+Wework syncs personal plugins automatically after installation or import. If your installed personal plugin is missing its account association, connect your account and open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Resync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action is hidden when the association is healthy or the plugin is uninstalled.
 
 Use this action when an older local association cannot finish syncing after an upgrade. It confirms the association with the current account, retains an existing account installation, preserves the local original and unpublished edits, and keeps sharing permissions. The app then checks local installation state and reports success only after verification. On failure, the source remains available; check your connection and retry.
 

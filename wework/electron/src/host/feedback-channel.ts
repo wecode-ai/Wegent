@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { openAsBlob } from 'node:fs'
+import { feedbackProjectId } from './diagnostics-mcp.js'
 import type {
   FeedbackTarget,
   FeedbackFailure,
@@ -54,6 +55,7 @@ function attachmentError(value: unknown) {
 }
 
 export class FeedbackChannel {
+  private availabilityListener?: (includesDiagnostics: boolean | null) => void
   private checking?: Promise<FeedbackDestination>
   private readonly receiptKey = randomBytes(32)
 
@@ -108,10 +110,25 @@ export class FeedbackChannel {
     return result as Record<string, unknown>
   }
 
+  watchAvailability(notify: (includesDiagnostics: boolean | null) => void) {
+    this.availabilityListener = notify
+    // Prime the optional capability without delaying startup or a task.
+    void this.destination()
+    return () => {
+      if (this.availabilityListener === notify) this.availabilityListener = undefined
+    }
+  }
+
   async destination(): Promise<FeedbackDestination> {
     if (!this.feedbackUrl?.trim()) return { state: 'unconfigured' }
-    this.checking ??= this.checkDestination().finally(() => {
+    this.checking ??= this.checkDestination().then(result => {
       this.checking = undefined
+      this.availabilityListener?.(
+        result.state === 'configured' && feedbackProjectId.test(result.project_id)
+          ? result.accepts_bundle
+          : null
+      )
+      return result
     })
     return this.checking
   }

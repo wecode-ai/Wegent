@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import { RuntimeApi, RuntimeApiError } from './runtimeApi'
+import { readMobileVisualization } from './mobileVisualization'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
 
 const native = vi.hoisted(() => ({
@@ -312,6 +313,122 @@ describe('RuntimeApi file protocols', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('reads a task-owned visualization outside the worktree through scoped IPC on both APP devices', async () => {
+    const path = '/home/me/.wegent/workspace/runtime-123/outputs/visualizations/demo.html'
+    const target = {
+      deviceId: 'app-record-11',
+      path: '/vol/worktrees/runtime-123/repo',
+      taskId: 'runtime-123',
+    }
+    const signal = new AbortController().signal
+    const request = vi.fn().mockResolvedValue({
+      success: true,
+      stdout: {
+        ...chunk(),
+        name: 'demo.html',
+        path,
+        content_base64: 'SGk=',
+        size: 2,
+        eof: true,
+        offset: 0,
+      },
+    })
+    const rpc = {
+      root: target.path,
+      path: '/home/me/.wegent/workspace/runtime-123/outputs/visualizations',
+      taskId: target.taskId,
+      commandKey: 'workspace_read_file_chunk',
+      args: ['demo.html', '0'],
+    }
+    const api = new RuntimeApi(config, undefined, undefined, {
+      request,
+      isAppDevice: () => true,
+    } as never)
+    await expect(readMobileVisualization(api, target, path, signal)).resolves.toBe('Hi')
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.workspace.read',
+      rpc,
+      target.deviceId,
+      expect.any(Number),
+      expect.objectContaining({ signal })
+    )
+    const phone = { ...target, deviceId: 'mobile-local:phone' }
+    const local = { runtime: { ownsDevice: (id: string) => id === phone.deviceId, request } }
+    const localApi = new RuntimeApi(null, undefined, undefined, undefined, local as never)
+    await expect(readMobileVisualization(localApi, phone, path, signal)).resolves.toBe('Hi')
+    expect(request).toHaveBeenLastCalledWith(
+      'runtime.workspace.read',
+      rpc,
+      expect.any(Number),
+      signal
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(
+      readMobileVisualization(
+        new RuntimeApi(config),
+        { ...target, deviceId: 'terminal' },
+        path,
+        signal
+      )
+    ).rejects.toThrow('工作区')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('stops oversized or cancelled remote visualization reads after the first chunk', async () => {
+    const target = { deviceId: 'app-record-11', path: '/worktree', taskId: 'task-1' }
+    const path = '/worktree/outputs/demo.html'
+    const stdout = { ...chunk(), name: 'demo.html', path, size: 1024 * 1024 + 1, eof: false }
+    const request = vi.fn().mockResolvedValue({ success: true, stdout })
+    const api = new RuntimeApi(config, undefined, undefined, {
+      request,
+      isAppDevice: () => true,
+    } as never)
+    const controller = new AbortController()
+    await expect(readMobileVisualization(api, target, path, controller.signal)).rejects.toThrow(
+      '1 MiB'
+    )
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.workspace.read',
+      {
+        root: target.path,
+        path: '/worktree/outputs',
+        taskId: target.taskId,
+        commandKey: 'workspace_read_file_chunk',
+        args: ['demo.html', '0'],
+      },
+      target.deviceId,
+      expect.any(Number),
+      expect.objectContaining({ signal: controller.signal })
+    )
+    request.mockResolvedValueOnce({ success: true, stdout: { ...stdout, size: 9 } })
+    const pending = readMobileVisualization(api, target, path, controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops a phone-local preview when a non-final chunk decodes to zero bytes', async () => {
+    const target = { deviceId: 'mobile-local:phone', path: '/work' }
+    const path = '/work/demo.html'
+    const signal = new AbortController().signal
+    const request = vi.fn().mockResolvedValueOnce({
+      success: true,
+      stdout: { ...chunk(), name: 'demo.html', path, content_base64: ' ', eof: false },
+    })
+    const local = { runtime: { ownsDevice: (id: string) => id === target.deviceId, request } }
+    const api = new RuntimeApi(null, undefined, undefined, undefined, local as never)
+    await expect(readMobileVisualization(api, target, path, signal)).rejects.toThrow(
+      'empty workspace html chunk'
+    )
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'device.execute_command',
+      expect.objectContaining({ command_key: 'workspace_read_file_chunk' }),
+      expect.any(Number),
+      signal
+    )
+  })
+
   it('passes the current task when reviewing a worktree artifact', async () => {
     const request = vi.fn().mockResolvedValue({
       success: true,
@@ -447,6 +564,10 @@ describe('RuntimeApi file protocols', () => {
     await api.downloadAttachment(42, 'file:///cache/first.pdf')
     token = 'refreshed'
     await api.downloadAttachment(43, 'file:///cache/second.pdf')
+    await api.downloadAttachment({ issueAttachmentId: 'gitlab-abc_1' }, 'file:///cache/photo.png')
+    await expect(
+      api.downloadAttachment({ issueAttachmentId: '../other' }, 'file:///cache/unsafe')
+    ).rejects.toThrow('附件标识无效')
     expect(native.download.mock.calls.map(call => [call[0], call[1], call[2].headers])).toEqual([
       [
         `${config.apiBaseUrl}/attachments/42/download`,
@@ -456,6 +577,11 @@ describe('RuntimeApi file protocols', () => {
       [
         `${config.apiBaseUrl}/attachments/43/download`,
         'file:///cache/second.pdf',
+        { Authorization: 'Bearer refreshed' },
+      ],
+      [
+        `${config.apiBaseUrl}/v1/loop-item-attachments/gitlab-abc_1/content`,
+        'file:///cache/photo.png',
         { Authorization: 'Bearer refreshed' },
       ],
     ])

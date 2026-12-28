@@ -133,7 +133,7 @@ pub async fn execution_apps(
     user_id: i64,
     user_name: &str,
 ) -> MysqlResult<ExecutionApps> {
-    let rows = db::list_connector_app_kinds(mysql).await?;
+    let rows = db::projected_catalog(mysql, user_id, db::SUMMARY_COLUMNS).await?;
     if rows.is_empty() {
         return Ok(ExecutionApps::EmptyCatalog);
     }
@@ -152,7 +152,7 @@ pub async fn subscription_apps(
     user_id: i64,
     role: &str,
 ) -> MysqlResult<ExecutionApps> {
-    let rows = db::list_connector_app_kinds(mysql).await?;
+    let rows = db::projected_catalog(mysql, user_id, db::SUMMARY_COLUMNS).await?;
     visible_catalog(mysql, user_id, role, rows).await
 }
 

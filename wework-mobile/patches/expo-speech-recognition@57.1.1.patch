@@ -1,0 +1,66 @@
+diff --git a/ios/ExpoSpeechRecognitionModule.swift b/ios/ExpoSpeechRecognitionModule.swift
+index 9dc90826634fe3424c0c143eb7cfd72efe90498a..7aed9356fede53a162957c4f26314093f6c8ef76 100644
+--- a/ios/ExpoSpeechRecognitionModule.swift
++++ b/ios/ExpoSpeechRecognitionModule.swift
+@@ -531,7 +531,7 @@ public class ExpoSpeechRecognitionModule: Module {
+   func handleRecognitionError(_ error: Error) {
+     if let recognitionError = error as? RecognizerError {
+       switch recognitionError {
+-      case .nilRecognizer:
++      case .nilRecognizer, .offlineLocaleUnavailable:
+         sendEvent(
+           "error", ["error": "language-not-supported", "message": recognitionError.message])
+       case .notAuthorizedToRecognize:
+diff --git a/ios/ExpoSpeechRecognizer.swift b/ios/ExpoSpeechRecognizer.swift
+index b27842501f72e1a5a9382636397cbef30d5a2b30..782ce4203a07d9f8257fef032b03cd1c3ee0bf09 100644
+--- a/ios/ExpoSpeechRecognizer.swift
++++ b/ios/ExpoSpeechRecognizer.swift
+@@ -6,6 +6,7 @@ import UIKit
+ 
+ enum RecognizerError: Error {
+   case nilRecognizer
++  case offlineLocaleUnavailable
+   case notAuthorizedToRecognize
+   case notPermittedToRecord
+   case recognizerIsUnavailable
+@@ -18,6 +19,7 @@ enum RecognizerError: Error {
+     switch self {
+     case .nilRecognizer:
+       return "Can't initialize speech recognizer. Ensure the locale is supported by the device."
++    case .offlineLocaleUnavailable: return "On-device recognition is unavailable for this locale."
+     case .notAuthorizedToRecognize: return "Not authorized to recognize speech"
+     case .notPermittedToRecord: return "Not permitted to record audio"
+     case .recognizerIsUnavailable: return "Recognizer is unavailable"
+@@ -222,7 +224,7 @@ actor ExpoSpeechRecognizer: ObservableObject {
+     }
+ 
+     do {
+-      let request = Self.prepareRequest(
++      let request = try Self.prepareRequest(
+         options: options,
+         recognizer: recognizer
+       )
+@@ -577,7 +579,7 @@ actor ExpoSpeechRecognizer: ObservableObject {
+   private static func prepareRequest(
+     options: SpeechRecognitionOptions,
+     recognizer: SFSpeechRecognizer
+-  ) -> SFSpeechRecognitionRequest {
++  ) throws -> SFSpeechRecognitionRequest {
+     let request = SFSpeechAudioBufferRecognitionRequest()
+ 
+     // We also force-enable partial results on non-continuous mode,
+@@ -585,8 +587,12 @@ actor ExpoSpeechRecognizer: ObservableObject {
+     // These won't get emitted to the user, however
+     request.shouldReportPartialResults = options.interimResults || !options.continuous
+ 
+-    if recognizer.supportsOnDeviceRecognition {
+-      request.requiresOnDeviceRecognition = options.requiresOnDeviceRecognition
++    // Check the recognizer for this request's locale before opening any audio source.
++    if options.requiresOnDeviceRecognition {
++      guard recognizer.supportsOnDeviceRecognition else {
++        throw RecognizerError.offlineLocaleUnavailable
++      }
++      request.requiresOnDeviceRecognition = true
+     }
+ 
+     if let taskHint = options.iosTaskHint {

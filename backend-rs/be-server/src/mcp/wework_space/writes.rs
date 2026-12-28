@@ -68,11 +68,23 @@ pub(super) async fn execute(
         ));
     }
     let project = context.project_id(args["space_id"].as_str().unwrap_or_default())?;
+    if let Some(project) = context.project.as_deref()
+        && matches!(name, "create_board_item" | "update_board_item")
+    {
+        crate::issue_assignment::hierarchy::require_scope(
+            &mut &state.mysql,
+            project,
+            args["item"]["parent_id"].as_str(),
+        )
+        .await
+        .map_err(|_| "Target is unavailable")?;
+    }
     match name {
         "create_board_item" => {
-            if !args["item"].is_object() {
-                return Err("item is required");
-            }
+            wegent_protocol::issue_creation::check_creation_envelope(args)?;
+            wegent_protocol::issue_creation::creation_assignee(
+                args["item"].as_object().ok_or("item is required")?,
+            )?;
             let ctx = brz_http_server::Context::current();
             let http = state.attachment_http.with_context(&ctx);
             match Box::pin(create_board_item(

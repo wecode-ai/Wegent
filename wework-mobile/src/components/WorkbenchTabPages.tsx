@@ -7,7 +7,7 @@ import {
   drawerTopPadding,
 } from '@/domain/drawerLayout'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useState, type ComponentProps } from 'react'
+import { useContext, type ComponentProps } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { useTheme } from 'react-native-paper'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -16,28 +16,30 @@ import {
   WorkbenchGlassDock,
   WorkbenchMenuGlyph,
 } from './WorkbenchGlassControls'
-import { WorkbenchSidebar } from './WorkbenchSidebar'
+import { useDrawer } from './workspaceContext'
+import { WorkbenchTabActiveContext } from './workbenchTabItems'
 
 type IconName = ComponentProps<typeof Ionicons>['name']
-type SidebarProps = Pick<
-  ComponentProps<typeof WorkbenchSidebar>,
-  'failures' | 'onRetryFailure' | 'onSettings' | 'userLabel'
->
 
 export function WorkbenchAppsScreen({
   bottomDockOffset,
-  ...props
-}: SidebarProps & { bottomDockOffset?: number }) {
+  onSettings,
+}: {
+  bottomDockOffset?: number
+  onSettings: () => void
+}) {
   const aligned = bottomDockOffset !== undefined
   const insets = useSafeAreaInsets()
   const floatingTop = aligned
     ? drawerTopPadding(insets.top) + (DRAWER_HEADER_HEIGHT - DRAWER_HEADER_BUTTON_SIZE) / 2
     : undefined
   const { colors } = useTheme()
-  const [sidebarVisible, setSidebarVisible] = useState(false)
+  const drawer = useDrawer()
+  const active = useContext(WorkbenchTabActiveContext) ?? true
 
   return (
     <SafeAreaView
+      {...(active && drawer?.panHandlers)}
       edges={aligned ? ['left', 'right'] : ['top', 'left', 'right']}
       style={[styles.page, { backgroundColor: colors.background }]}
       testID="workbench-apps"
@@ -46,7 +48,7 @@ export function WorkbenchAppsScreen({
         <RoundControl
           icon={aligned ? undefined : 'menu-outline'}
           label="打开侧边栏"
-          onPress={() => setSidebarVisible(true)}
+          onPress={drawer?.open}
           testID="workbench-apps-menu"
         >
           <WorkbenchMenuGlyph />
@@ -54,19 +56,10 @@ export function WorkbenchAppsScreen({
         <RoundControl
           icon="settings-outline"
           label="设置"
-          onPress={props.onSettings}
+          onPress={onSettings}
           testID="workbench-apps-settings"
         />
       </WorkbenchPageControls>
-      <WorkbenchSidebar
-        {...props}
-        visible={sidebarVisible}
-        onDismiss={() => setSidebarVisible(false)}
-        onSettings={() => {
-          setSidebarVisible(false)
-          props.onSettings()
-        }}
-      />
       <View style={aligned ? [styles.alignedDock, { bottom: bottomDockOffset }] : styles.appDock}>
         <SearchPreview accessory="mic-outline" centered />
       </View>

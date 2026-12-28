@@ -123,7 +123,7 @@ export function normalizeAbsoluteWorkspacePath(path: string, errorMessage: strin
   return buildWorkspacePath(root, normalizedSegments)
 }
 
-function isWorkspacePathWithin(path: string, rootPath: string): boolean {
+export function isWorkspacePathWithin(path: string, rootPath: string): boolean {
   const comparablePath = comparableWorkspacePath(path)
   const comparableRoot = comparableWorkspacePath(rootPath)
   return (

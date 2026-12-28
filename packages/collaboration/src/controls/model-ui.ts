@@ -740,6 +740,7 @@ export function getSelectedModelDisplayLabel(
   model: UnifiedModel | null,
   options: ModelOptions = {},
   resolveLabel?: LabelResolver,
+  includeProvider = true,
 ): string {
   if (!model) return "";
 
@@ -766,7 +767,9 @@ export function getSelectedModelDisplayLabel(
     })
     .filter(Boolean);
 
-  const providerLabel = modelConfigString(model, "harnessProviderLabel");
+  const providerLabel = includeProvider
+    ? modelConfigString(model, "harnessProviderLabel")
+    : "";
   const modelLabel = formatModelName(metadata)
   return [
     providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
@@ -889,7 +892,7 @@ function compareCodexPickerModels(
   );
 }
 
-export function groupModelsByFamily(models: UnifiedModel[]) {
+export function groupModelsByFamily(models: UnifiedModel[], includeHidden = false) {
   const groups = new Map<
     string,
     { models: UnifiedModel[]; familyLabel?: string }
@@ -897,7 +900,7 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
   for (const model of models) {
     const metadata = getModelUiMetadata(model);
     const family = metadata.family;
-    if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
+    if (!includeHidden && HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
     if (group) {
       group.models.push(model);

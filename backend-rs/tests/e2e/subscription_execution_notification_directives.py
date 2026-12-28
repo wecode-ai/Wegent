@@ -228,7 +228,12 @@ class SubscriptionExecutionFixture(unittest.TestCase):
                         "bind_model": model_name,
                         "bind_model_type": "user",
                     },
-                    "capability_mode": "follow_device",
+                    "capability_mode": "manual",
+                    "mcp_servers": {
+                        "invalid/member": {
+                            "url": "https://fixture.invalid/mcp",
+                        }
+                    },
                     "is_active": True,
                 },
                 expected=(201,),
@@ -975,7 +980,10 @@ class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
         self.assertEqual(assistant["result"]["final_report"], report)
         transcript = assistant["result"]["value"]
         self.assertIn("ClaudeCode team capability warning", transcript)
-        self.assertIn("field: capability_mode", transcript)
+        self.assertIn(
+            "MCP servers omitted because their configuration could not be enforced",
+            transcript,
+        )
         self.assertEqual(transcript.count(report), 1)
         self.assertLess(
             transcript.index(report),

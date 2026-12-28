@@ -9,6 +9,11 @@ import type {
   WorkbenchMessage,
 } from '@/types/workbench'
 import { useConversationFind } from '@/components/chat/useConversationFind'
+import {
+  approvalQueueView,
+  attachExternalApproval,
+  readApprovalAttachment,
+} from '@/features/todo/standInExternalApproval'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { useTemporaryChatSearch } from './useTemporaryChatSearch'
 
@@ -76,6 +81,37 @@ function openSearch(
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+it('keeps an approved recipient visible but excludes the grant from guidance, draft edits and copied text', () => {
+  const project = { id: '9223372036854775807', name: 'Release' }
+  const service = { id: 'window', name: 'Release Window' }
+  const text = 'Review build A-17\n{"kind":"external"}'
+  const draft = 'Check availability'
+  const content = attachExternalApproval(
+    draft,
+    { project, service, text },
+    'External authorization'
+  )
+  const plain = { id: 'plain', content: draft, status: 'queued' as const, createdAt: '' }
+  const approved = { ...plain, id: 'approved', content }
+  const queue = approvalQueueView([approved, plain])
+  expect(queue.canExpedite('approved')).toBe(false)
+  expect(queue.guidance('approved')).toBeUndefined()
+  expect(queue.guidance('plain')).toBe(plain)
+  expect(queue.messages[0].content).toContain(text)
+  expect(readApprovalAttachment(approved.content)?.draft).toBe(draft)
+  const raw = { ...approved, role: 'user' as const, status: 'done' as const }
+  const turn = makeTurn('turn', [{ id: 'approved', type: 'user_message', message: raw }])
+  const view = conversationOutcomePresentation([], [turn]).messages[0].content
+  expect(view).toContain(service.name)
+  expect(view).not.toContain(project.id)
+  expect(
+    raw.content
+      .split('\n')
+      .filter(line => line.startsWith('{'))
+      .map(line => JSON.parse(line))
+  ).toEqual([{ kind: 'external', projectId: project.id, agentId: service.id, approvedText: text }])
 })
 
 describe('useTemporaryChatSearch', () => {

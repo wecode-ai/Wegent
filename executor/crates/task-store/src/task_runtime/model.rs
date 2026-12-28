@@ -138,6 +138,11 @@ pub struct TaskUpdate {
     pub description: Option<String>,
     pub status: Option<String>,
     pub priority: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parent_id: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
     #[serde(

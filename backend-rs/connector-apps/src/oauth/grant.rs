@@ -17,7 +17,10 @@ use super::{
 };
 use crate::apps_installed::{
     connection::{ConnectorConnection, is_usable},
-    db::{KIND_COLUMNS, KindRow, USER_COLUMNS, UserRow, user_by_name_query},
+    db::{
+        GRANT_BINDING_COLUMNS, GRANT_STATUS_COLUMNS, KIND_COLUMNS, KindRow, SUMMARY_COLUMNS,
+        USER_COLUMNS, UserRow, user_by_name_query,
+    },
     handler::{require_active_user, unauthorized_error},
     service,
 };
@@ -30,7 +33,7 @@ pub(super) async fn application<M: Mysql>(mysql: &M, id: i64) -> Result<KindRow,
         .fetch_optional(
             format!(
                 "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {id} \
-                 AND kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+                 AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') AND kinds.namespace = 'system' \
                  AND kinds.user_id = 0 AND kinds.is_active = 1 LIMIT 1"
             ),
             (),
@@ -40,7 +43,7 @@ pub(super) async fn application<M: Mysql>(mysql: &M, id: i64) -> Result<KindRow,
         .ok_or_else(app_not_found)
 }
 
-fn connection_predicate(slug: &str, user_id: i64) -> String {
+pub(crate) fn connection_predicate(slug: &str, user_id: i64) -> String {
     format!(
         "kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = {user_id}",
         quote_sql_literal(slug),
@@ -55,9 +58,14 @@ pub(super) async fn previous_grant<M: Mysql>(
 ) -> Result<(String, Option<i64>), FastApiError> {
     let slug = &app_row.kinds_name;
     let predicate = connection_predicate(slug, user_id);
+    let columns = if external {
+        GRANT_STATUS_COLUMNS
+    } else {
+        GRANT_BINDING_COLUMNS
+    };
     let row: Option<KindRow> = mysql
         .fetch_optional(
-            format!("SELECT {KIND_COLUMNS} FROM kinds WHERE {predicate} LIMIT 1"),
+            format!("SELECT {columns} FROM kinds WHERE {predicate} LIMIT 1"),
             (),
         )
         .await
@@ -89,8 +97,12 @@ pub(super) async fn previous_grant<M: Mysql>(
     ))
 }
 
-fn disconnect_id(document: &Value) -> &str {
+pub(crate) fn disconnect_id(document: &Value) -> &str {
     document["spec"][DISCONNECT_ID].as_str().unwrap_or_default()
+}
+
+pub(crate) fn new_generation() -> Result<String, FastApiError> {
+    Ok(super::session::session_id()?.replace('-', ""))
 }
 
 pub(super) async fn disconnect<M: Mysql>(
@@ -128,10 +140,17 @@ pub(super) async fn disconnect<M: Mysql>(
             else {
                 return Ok(Completion::Commit(None));
             };
-            let disconnect_id = super::session::session_id()?.replace('-', "");
-
             let mut document = row.kinds_json.0.to_value();
-            clear_grant(&mut document, disconnect_id);
+            // A credential replacement can commit between the initial read
+            // and this lock. Do not disconnect a newer assistant binding.
+            if crate::personal_credentials::assistant_slug(&row.kinds_name)
+                && (row.kinds_name != slug
+                    || row.kinds_id != active.kinds_id
+                    || disconnect_id(&document) != disconnect_id(&active.kinds_json.0.to_value()))
+            {
+                return Err(detail(StatusCode::CONFLICT, "Connector authorization changed"));
+            }
+            clear_grant(&mut document, new_generation()?);
             update_document(tx, &row, &document, false)
                 .await
                 .map_err(internal)?;
@@ -158,7 +177,7 @@ pub(super) async fn disconnect<M: Mysql>(
     Ok(())
 }
 
-fn clear_grant(document: &mut Value, disconnect_id: String) {
+pub(crate) fn clear_grant(document: &mut Value, disconnect_id: String) {
     let spec = &mut document["spec"];
     spec["status"] = json!("disconnected");
     spec[DISCONNECT_ID] = json!(disconnect_id);
@@ -191,37 +210,26 @@ fn superseded(expected: Option<&str>, current: &str) -> bool {
     expected.is_some_and(|marker| marker != current)
 }
 
-async fn write_locked(
+// Both the pre-exchange read and the locked write verify the same application
+// and registration. Never keep a transaction open across the provider request.
+async fn callback_binding(
     tx: &mut impl MysqlTransaction,
     session: &Session,
-    mut spec: Value,
-) -> MysqlResult<WriteResult> {
+    lock: bool,
+) -> MysqlResult<Result<(service::ConnectorApp, Profile), FastApiError>> {
     let predicate = format!(
-        "kinds.id = {} AND kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = 0 AND kinds.is_active = 1",
+        "kinds.id = {} AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = 0 AND kinds.is_active = 1",
         session.app_id,
         quote_sql_literal(&session.slug),
     );
-    let row = locked_kind(tx, &predicate).await?;
-    let user: Option<UserRow> = tx
-        .fetch_optional(
-            format!(
-                "SELECT {USER_COLUMNS} FROM users WHERE users.id = {}",
-                session.user_id
-            ),
-            (),
-        )
-        .await?;
-    let Some((row, user)) = row.zip(user).filter(|(_, user)| user.users_is_active) else {
-        return Ok(WriteResult::AppUnavailable(app_not_found()));
+    let suffix = if lock { " FOR UPDATE" } else { "" };
+    let sql = format!("SELECT {SUMMARY_COLUMNS} FROM kinds WHERE {predicate}{suffix}");
+    let Some(row) = tx.fetch_optional::<_, _, KindRow>(sql, ()).await? else {
+        return Ok(Err(app_not_found()));
     };
     let app = service::row_to_app(&row);
-    if !service::is_visible(&app, &user) {
-        return Ok(WriteResult::AppUnavailable(app_not_found()));
-    }
-    if app.auth_type != "oauth2"
-        || session.is_dynamic() && Some(app.mcp_url.as_str()) != session.resource.as_deref()
-    {
-        return Ok(WriteResult::AppUnavailable(detail(
+    if !session.matches_app(&app) {
+        return Ok(Err(detail(
             StatusCode::CONFLICT,
             "Connector app changed during authorization",
         )));
@@ -233,23 +241,52 @@ async fn write_locked(
             None => None,
         };
         if !registration.is_some_and(|reg| profile.matches_callback(&reg.client, session)) {
-            return Ok(WriteResult::AppUnavailable(detail(
+            return Ok(Err(detail(
                 StatusCode::CONFLICT,
                 "Connector OAuth registration changed",
             )));
         }
     }
+    Ok(Ok((app, profile)))
+}
+
+pub(super) async fn callback_application(
+    mysql: &impl Mysql,
+    session: &Session,
+) -> Result<service::ConnectorApp, FastApiError> {
+    mysql
+        .with_transaction(async |tx| callback_binding(tx, session, false).await)
+        .await
+        .map_err(internal)?
+        .map(|(app, _)| app)
+}
+
+async fn write_locked(
+    tx: &mut impl MysqlTransaction,
+    session: &Session,
+    mut spec: Value,
+) -> MysqlResult<WriteResult> {
+    let (app, profile) = match callback_binding(tx, session, true).await? {
+        Ok(binding) => binding,
+        Err(error) => return Ok(WriteResult::AppUnavailable(error)),
+    };
+    let user: Option<UserRow> = tx
+        .fetch_optional(
+            format!(
+                "SELECT {USER_COLUMNS} FROM users WHERE users.id = {}",
+                session.user_id
+            ),
+            (),
+        )
+        .await?;
+    let Some(user) = user.filter(|user| user.users_is_active) else {
+        return Ok(WriteResult::AppUnavailable(app_not_found()));
+    };
+    if !service::is_visible(&app, &user) {
+        return Ok(WriteResult::AppUnavailable(app_not_found()));
+    }
     let row = locked_kind(tx, &connection_predicate(&session.slug, session.user_id)).await?;
-    let mut document = row
-        .as_ref()
-        .map(|row| row.kinds_json.0.to_value())
-        .unwrap_or_else(|| {
-            json!({
-                "apiVersion": "agent.wecode.io/v1",
-                "kind": "ConnectorConnection",
-                "metadata": { "name": session.slug, "namespace": "system" },
-            })
-        });
+    let mut document = grant_document(row.as_ref(), &session.slug);
     let current_disconnect_id = disconnect_id(&document);
     if superseded(
         session.oauth_disconnect_id.as_deref(),
@@ -278,20 +315,40 @@ async fn write_locked(
         spec["oauthRegistrationId"] = json!(id);
     }
     document["spec"] = spec;
-    let id = if let Some(row) = row {
-        update_document(tx, &row, &document, true).await?;
-        row.kinds_id
-    } else {
-        let payload = crate::json_compat::python_json_value(&document);
-        let inserted = tx.execute(format!(
-                "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES ({}, 'ConnectorConnection', {}, 'system', {}, 1, NOW(), NOW())",
-                session.user_id, quote_sql_literal(&session.slug), quote_sql_literal(&payload),
-            ), ()).await?;
-        i64::try_from(inserted.last_insert_id).map_err(|_| MysqlError::InvalidQuery {
-            reason: "connector grant id exceeds the kinds primary key range".into(),
-        })?
-    };
+    let id = store_grant(tx, row.as_ref(), &session.slug, session.user_id, &document).await?;
     Ok(WriteResult::Saved(id))
+}
+
+pub(crate) fn grant_document(row: Option<&KindRow>, slug: &str) -> Value {
+    row.map(|row| row.kinds_json.0.to_value())
+        .unwrap_or_else(|| {
+            json!({
+                "apiVersion": "agent.wecode.io/v1",
+                "kind": "ConnectorConnection",
+                "metadata": { "name": slug, "namespace": "system" },
+            })
+        })
+}
+
+pub(crate) async fn store_grant(
+    tx: &mut impl MysqlTransaction,
+    row: Option<&KindRow>,
+    slug: &str,
+    user_id: i64,
+    document: &Value,
+) -> MysqlResult<i64> {
+    if let Some(row) = row {
+        update_document(tx, row, document, true).await?;
+        return Ok(row.kinds_id);
+    }
+    let payload = crate::json_compat::python_json_value(document);
+    let inserted = tx.execute(format!(
+        "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES ({user_id}, 'ConnectorConnection', {}, 'system', {}, 1, NOW(), NOW())",
+        quote_sql_literal(slug), quote_sql_literal(&payload),
+    ), ()).await?;
+    i64::try_from(inserted.last_insert_id).map_err(|_| MysqlError::InvalidQuery {
+        reason: "connector grant id exceeds the kinds primary key range".into(),
+    })
 }
 
 pub(super) async fn reload_saved_grant(mysql: &impl Mysql, id: i64) -> Result<(), FastApiError> {
@@ -411,7 +468,7 @@ fn connection_spec(
     }))
 }
 
-pub(super) async fn locked_kind(
+pub(crate) async fn locked_kind(
     tx: &mut impl MysqlTransaction,
     predicate: &str,
 ) -> MysqlResult<Option<KindRow>> {
@@ -422,7 +479,7 @@ pub(super) async fn locked_kind(
     .await
 }
 
-pub(super) async fn update_document(
+pub(crate) async fn update_document(
     tx: &mut impl MysqlTransaction,
     row: &KindRow,
     document: &Value,
@@ -448,8 +505,80 @@ fn update_statement(id: i64, document: &Value, was_active: bool, active: bool) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    async fn disconnect_fixture(mysql: &brz_mysql::MysqlService, id: i64, user_id: i64) {
+        let row = application(mysql, id).await.unwrap();
+        assert!(
+            matches!(previous_grant(mysql, &row, user_id, true).await, Err(e) if e.status() == StatusCode::CONFLICT)
+        );
+        mysql.execute(
+            "UPDATE kinds SET is_active = 0, json = JSON_SET(json, '$.spec.oauthDisconnectId', 'revoked') \
+             WHERE kind = 'ConnectorConnection' AND namespace = 'system' AND name = 'github' AND user_id = ?",
+            (user_id,),
+        ).await.unwrap();
+        assert_eq!(
+            previous_grant(mysql, &row, user_id, false).await.unwrap(),
+            ("revoked".into(), None)
+        );
+    }
+
+    pub(crate) async fn check_pending_authorization(mysql: &brz_mysql::MysqlService, user_id: i64) {
+        use crate::admin_connector_apps::{create, delete, patch};
+        use crate::oauth::configured::for_callback;
+        const BODY: &[u8] = br#"{"slug":"github","name":"GitHub","mcp_url":"https://old.example","auth_type":"oauth2","enabled":true}"#;
+        let app = create(mysql, user_id, BODY).await.unwrap();
+        let mut pending: Session = serde_json::from_value(json!({
+            "app_id":app.id, "slug":"github", "user_id":user_id, "poll_token":"poll",
+            "nonce":"test", "expires_at":1, "oauth":"github",
+            "resource":"https://old.example", "oauth_disconnect_id":""
+        }))
+        .unwrap();
+        assert!(
+            matches!(for_callback(mysql, &pending).await, Err(e) if e.status() == StatusCode::CONFLICT)
+        );
+        pending.app_epoch = Some(String::new());
+        let persist = || async {
+            mysql
+                .with_transaction(async |tx| {
+                    write_locked(tx, &pending, json!({"status":"connected"})).await
+                })
+                .await
+                .unwrap()
+        };
+        assert!(for_callback(mysql, &pending).await.unwrap().is_none());
+        assert!(matches!(persist().await, WriteResult::Saved(_)));
+
+        disconnect_fixture(mysql, app.id, user_id).await;
+        assert!(matches!(persist().await, WriteResult::Disconnected));
+
+        // An in-flight exchange must also fail if the administrator changes
+        // the upstream and then restores its original URL before the write.
+        for body in [
+            br#"{"mcp_url":"https://new.example"}"#,
+            br#"{"mcp_url":"https://old.example"}"#,
+        ] {
+            patch(mysql, app.id, body).await.unwrap();
+            assert!(
+                matches!(for_callback(mysql, &pending).await, Err(e) if e.status() == StatusCode::CONFLICT)
+            );
+            assert!(
+                matches!(persist().await, WriteResult::AppUnavailable(e) if e.status() == StatusCode::CONFLICT)
+            );
+            assert!(
+                crate::apps_installed::db::find_connector_connection(mysql, "github", user_id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        delete(mysql, app.id).await.unwrap();
+        assert_ne!(create(mysql, user_id, BODY).await.unwrap().id, app.id);
+        assert!(
+            matches!(for_callback(mysql, &pending).await, Err(e) if e.status() == StatusCode::NOT_FOUND)
+        );
+    }
 
     #[test]
     fn disconnect_marker_protects_the_first_dynamic_grant_and_reauthorization() {

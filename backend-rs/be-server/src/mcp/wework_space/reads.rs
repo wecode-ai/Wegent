@@ -92,7 +92,9 @@ pub(super) async fn execute(
         "get_board_item" | "list_board_item_comments" => {
             let id = context.project_id(text_field(args, "space_id"))?;
             let target = reader.resolve_item(text_field(args, "item_id"))?;
-            let item = reader.authorized_item(id, target).await?;
+            let item = reader
+                .authorized_item(id, target, name == "get_board_item")
+                .await?;
             if name == "get_board_item" {
                 return Ok(item);
             }
@@ -142,17 +144,25 @@ impl Reader<'_> {
             .filter(|id| !id.is_empty())
             .ok_or("item_id is required")
     }
-    async fn authorized_item(&self, id: i64, target: &str) -> ToolResult<Value> {
+    async fn authorized_item(&self, id: i64, target: &str, detail: bool) -> ToolResult<Value> {
         let permission = access(self.state, id, self.user.id).await?;
         if self.context.executor {
             let bound = self.resolve_item("")?;
-            if bound != target && self.item(&permission, id, bound).await?["parent_id"] != target {
+            if bound != target
+                && self.item(&permission, id, bound, false).await?["parent_id"] != target
+            {
                 return Err(NOT_FOUND);
             }
         }
-        self.item(&permission, id, target).await
+        self.item(&permission, id, target, detail).await
     }
-    async fn item(&self, permission: &ProjectAccess, id: i64, target: &str) -> ToolResult<Value> {
+    async fn item(
+        &self,
+        permission: &ProjectAccess,
+        id: i64,
+        target: &str,
+        detail: bool,
+    ) -> ToolResult<Value> {
         let project = &permission.project;
         let user = self.user;
         let state = self.state;
@@ -165,7 +175,7 @@ impl Reader<'_> {
                 jwt_key: &state.auth.jwt_key,
             };
             return Ok(json!(
-                loop_tasks::external_item(&reads, project, target, user, true)
+                loop_tasks::external_item(&reads, project, target, user, detail)
                     .await
                     .map_err(|_| NOT_FOUND)?
             ));
@@ -362,10 +372,10 @@ impl Reader<'_> {
             ) {
                 return Err("This source does not provide complete Issue activity history");
             }
-            self.authorized_item(id, key).await?;
+            self.authorized_item(id, key, false).await?;
             return self.comments(id, key, entry).await;
         }
-        let item = self.authorized_item(id, key).await?;
+        let item = self.authorized_item(id, key, true).await?;
         let mut sections = json!({});
         let file_args = json!({"space_id":id.to_string(),"item_id":key});
         for section in array(&args["include"]).iter().filter_map(Value::as_str) {
@@ -476,6 +486,6 @@ pub(super) async fn get_item(
         user,
         context,
     }
-    .authorized_item(id, key)
+    .authorized_item(id, key, true)
     .await
 }

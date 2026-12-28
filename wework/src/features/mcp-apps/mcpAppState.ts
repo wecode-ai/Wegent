@@ -20,7 +20,7 @@ import {
   type AppDocument,
   type SessionAppDescriptor,
 } from './mcpAppDocument'
-import { createMcpAppFramePort } from './mcpAppFramePort'
+import { createMcpAppFramePort, type FrameDocument } from './mcpAppFramePort'
 
 export interface McpAppHostInput {
   block: ToolBlock
@@ -38,7 +38,7 @@ interface AppSnapshot {
   closing: boolean
   mode: McpUiDisplayMode
   height: number
-  document: AppDocument | undefined
+  document: FrameDocument | undefined
   initializedDocument: string | undefined
 }
 interface Observer {
@@ -199,7 +199,11 @@ export function createMcpAppState(
           console.info('[Wework] MCP App document release failed', { name: error.name })
         )
   }
-  async function loadDocument(descriptor: SessionAppDescriptor, valid: () => boolean) {
+  async function loadDocument(
+    descriptor: SessionAppDescriptor,
+    AppBridge: FrameDocument['AppBridge'],
+    valid: () => boolean
+  ) {
     const content = descriptor.resource.contents.find(item =>
       ['text/html;profile=mcp-app', 'text/html+skybridge', 'text/html'].includes(
         item.mimeType ?? ''
@@ -224,7 +228,7 @@ export function createMcpAppState(
       await created.release()
       return
     }
-    publish({ document: created, mode: initialMode })
+    publish({ document: { ...created, AppBridge }, mode: initialMode })
   }
   function initialize() {
     if (!live() || !state.app || state.closed || session) return
@@ -237,19 +241,26 @@ export function createMcpAppState(
     }
     session = lease
     const valid = () => current(owner) && lease.active && session === lease && !state.closed
-    void request<McpAppDescriptor>({ method: 'initialize', sessionId: lease.id }, valid)
-      .then(async value => {
-        if (!valid()) return
-        const descriptor = { ...value, sessionId: lease.id }
-        publish({ descriptor })
-        if (valid()) await loadDocument(descriptor, valid)
+    // Load the protocol schemas only for discovered apps, before retaining a native session.
+    void import('@modelcontextprotocol/ext-apps/app-bridge')
+      .then(async ({ AppBridge }) => {
+        if (!valid() || state.closing) return
+        try {
+          const value = await request<McpAppDescriptor>(
+            { method: 'initialize', sessionId: lease.id },
+            valid
+          )
+          if (!valid()) return
+          const descriptor = { ...value, sessionId: lease.id }
+          publish({ descriptor })
+          if (valid()) await loadDocument(descriptor, AppBridge, valid)
+        } finally {
+          lease.settled = true
+          if (!lease.active) releaseSession(lease)
+        }
       })
       .catch(reason => {
         if (valid()) failure(reason)
-      })
-      .finally(() => {
-        lease.settled = true
-        if (!lease.active) releaseSession(lease)
       })
   }
   const discoveryInput = () => ({

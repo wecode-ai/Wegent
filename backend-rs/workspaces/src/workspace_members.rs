@@ -204,6 +204,31 @@ pub(super) async fn require_workspace_role<M: Mysql>(
     })
 }
 
+/// Caller has locked the workspace Kind. Lock the role before mutating grants.
+pub(super) async fn check_locked_role(
+    tx: &mut impl brz_mysql::MysqlTransaction,
+    workspace: i64,
+    owner: i32,
+    caller: i32,
+    required: &str,
+) -> Result<(), FastApiError> {
+    if owner == caller {
+        return Ok(());
+    }
+    let membership: Option<MembershipRow> = tx
+        .fetch_optional(
+            format!("{} FOR UPDATE", membership_sql(workspace, caller)),
+            (),
+        )
+        .await
+        .map_err(internal_error)?;
+    let membership = membership.ok_or_else(workspace_not_found)?;
+    if !has_role_permission(collaboration_role(&membership.role), required) {
+        return Err(FastApiError::forbidden("Insufficient permission"));
+    }
+    Ok(())
+}
+
 pub(super) fn workspace_not_found() -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, "Workspace not found")
 }
@@ -291,6 +316,18 @@ async fn members_list<M: Mysql>(
         }
     }
     Ok(WorkspaceMemberListResponse { items: members })
+}
+
+pub(super) fn insert_grant_sql(
+    resource_type: &'static str,
+    workspace_id: i64,
+    resource_id: i64,
+    user_id: i64,
+    role: &'static str,
+) -> String {
+    format!(
+        "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) VALUES ('{resource_type}', {resource_id}, 'workspace', '{workspace_id}', '', 0, '{role}', 'approved', {user_id}, 0, 0, '1970-01-01 00:00:00', 0, now(), now(), now()) AS new ON DUPLICATE KEY UPDATE `role` = '{role}', status = 'approved', invited_by_user_id = {user_id}, updated_at = now()"
+    )
 }
 
 #[cfg(test)]

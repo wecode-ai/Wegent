@@ -10,7 +10,7 @@ use serde_json::Value;
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::flexible_auth::FlexibleUser;
 
-use crate::board_snapshot::repository::{BoardSnapshotRepository, has_permission};
+use crate::board_snapshot::repository::has_permission;
 use crate::cloud_projects::{cloud_project_not_found, parse_project_id};
 
 use super::{
@@ -28,16 +28,8 @@ async fn add_execution_environment(
 ) -> Result<Response, FastApiError> {
     let project_id = parse_project_id(project_id)?;
     let device_id = positive_id(&body, "device_id")?;
-    let repository = BoardSnapshotRepository::new(&mysql);
-    let access = repository
-        .require_cloud_project_role(project_id, user.0.id)
-        .await
-        .map_err(internal_execution_error)?
-        .ok_or_else(cloud_project_not_found)?;
-    if !has_permission(&access.role, "Maintainer") {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
-    let workspace_id = access.workspace_id.filter(|id| *id != 0).ok_or_else(|| {
+    let workspace = maintainer_workspace(&mysql, project_id, user.id).await?;
+    let workspace_id = workspace.filter(|id| *id != 0).ok_or_else(|| {
         FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Project is not attached to a Workspace",
@@ -101,6 +93,83 @@ async fn add_execution_environment_alias(
     body: Value,
 ) -> Result<Response, FastApiError> {
     add_execution_environment(state, mysql, project_id, user, body).await
+}
+
+async fn maintainer_workspace(
+    mysql: &impl Mysql,
+    project_id: i64,
+    user: i32,
+) -> Result<Option<i64>, FastApiError> {
+    let access: Option<(Option<i64>, Option<i64>)> = mysql
+        .fetch_optional(
+            crate::cloud_projects::project_permission_statement(user, project_id),
+            (),
+        )
+        .await
+        .map_err(internal_execution_error)?;
+    let Some((workspace, Some(priority))) = access else {
+        return Err(cloud_project_not_found());
+    };
+    let role =
+        crate::cloud_projects::role_for_priority(priority).ok_or_else(cloud_project_not_found)?;
+    if !has_permission(role, "Maintainer") {
+        return Err(FastApiError::forbidden("Insufficient permission"));
+    }
+    Ok(workspace)
+}
+
+#[brz_http_server::delete("/api/v1/projects/:project_id/execution-environments/:device_id",group=project_coordination)]
+async fn remove_execution_environment_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    device_id: &str,
+    #[auth] user: FlexibleUser,
+) -> Result<Response, FastApiError> {
+    remove_execution_environment(state, project_id, device_id, user).await
+}
+
+#[brz_http_server::delete("/api/v1/cloud-projects/:project_id/execution-environments/:device_id",group=project_coordination)]
+async fn remove_execution_environment(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    device_id: &str,
+    #[auth] user: FlexibleUser,
+) -> Result<Response, FastApiError> {
+    let project = parse_project_id(project_id)?;
+    let device = crate::cloud_projects::read::parse_path_id("device_id", device_id)?;
+    maintainer_workspace(&state.mysql, project, user.id).await?;
+    let pending = state
+        .mysql
+        .with_transaction(async |tx| {
+            let removed = tx
+                .execute(
+                    "DELETE FROM resource_members WHERE resource_type='Device' AND resource_id=?
+            AND entity_type='project' AND entity_id=? AND status='approved'",
+                    (device, project.to_string()),
+                )
+                .await?;
+            if removed.rows_affected == 0 {
+                return Ok(None);
+            }
+            crate::loop_item_executions::revoke_unauthorized_project_work(
+                tx, state, project, user.id, None, None,
+            )
+            .await
+            .map(Some)
+        })
+        .await
+        .map_err(internal_execution_error)?
+        .ok_or_else(|| {
+            FastApiError::detail(
+                StatusCode::NOT_FOUND,
+                "Project execution environment not found",
+            )
+        })?;
+    pending
+        .publish(state)
+        .await
+        .map_err(internal_execution_error)?;
+    Ok(Response::empty(StatusCode::NO_CONTENT))
 }
 
 async fn has_device_grant<M: Mysql>(
@@ -272,4 +341,15 @@ mod tests {
         assert!(parse_device_id(&json!({})).is_err());
         assert!(parse_device_id(&json!({"device_id": 1.5})).is_err());
     }
+}
+
+#[test]
+fn project_device_removal_is_registered() {
+    assert!(
+        crate::registered_routes()
+            .iter()
+            .any(|(path, methods)| *path
+                == "/api/v1/cloud-projects/:project_id/execution-environments/:device_id"
+                && methods & 1 != 0)
+    );
 }

@@ -1,4 +1,6 @@
 import { fork } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
 
@@ -22,27 +24,65 @@ const NETWORK_ENV = [
   'https_proxy',
   'all_proxy',
   'no_proxy',
+  'WEWORK_CONNECTION_RUNTIME_ROOT',
 ]
+
+function serializeError(error) {
+  return {
+    code: typeof error?.code === 'string' ? error.code : 'connection_failed',
+    message: error instanceof Error ? error.message : 'Connection provider failed',
+    ...(typeof error?.providerCode === 'string' ? { providerCode: error.providerCode } : {}),
+    ...(Number.isSafeInteger(error?.retryAfterMs) ? { retryAfterMs: error.retryAfterMs } : {}),
+  }
+}
+
+function deserializeError(error) {
+  const instance = new ConnectionError(error.code, error.message, {
+    retryAfterMs: error.retryAfterMs,
+  })
+  if (typeof error.providerCode === 'string') instance.providerCode = error.providerCode
+  return instance
+}
 
 /**
  * Launch approved provider code without inheriting account or Executor credentials.
  */
-export async function startConnectionPackage(root, { home, signal }) {
+export async function startConnectionPackage(
+  root,
+  { home, signal, bridge, ownerId, allowSecureStorage = false, allowGitBridge = false }
+) {
   signal?.throwIfAborted()
   const env = Object.fromEntries(
     NETWORK_ENV.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])
   )
+  const runtimeRoot =
+    process.env.WEWORK_CONNECTION_RUNTIME_ROOT ||
+    (existsSync(join(process.cwd(), 'runtime.json')) ? process.cwd() : undefined)
+  const childEnv = {
+    ...env,
+    ...(runtimeRoot ? { WEWORK_CONNECTION_RUNTIME_ROOT: runtimeRoot } : {}),
+    HOME: home,
+    USERPROFILE: home,
+    ELECTRON_RUN_AS_NODE: '1',
+    ...(ownerId !== undefined && ownerId !== null
+      ? { WEWORK_CONNECTION_OWNER_ID: String(ownerId) }
+      : {}),
+    ...(bridge ? { WEWORK_PACKAGE_BRIDGE: '1' } : {}),
+    ...(bridge && allowSecureStorage ? { WEWORK_PACKAGE_SECURE_STORAGE: '1' } : {}),
+    ...(bridge && allowGitBridge ? { WEWORK_PACKAGE_GIT_BRIDGE: '1' } : {}),
+  }
   const child = fork(
     fileURLToPath(new URL('./package-worker-process.js', import.meta.url)),
     [root],
     {
       cwd: home,
-      env: { ...env, HOME: home, USERPROFILE: home, ELECTRON_RUN_AS_NODE: '1' },
+      env: childEnv,
       execArgv: [],
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     }
   )
   const calls = new Map()
+  const bridgeControllers = new Map()
   let sequence = 0
   const unavailable = () =>
     new ConnectionError('connection_unavailable', 'Connection process stopped')
@@ -77,7 +117,12 @@ export async function startConnectionPackage(root, { home, signal }) {
         'other'
     }
   })
+  const abortBridgeCalls = () => {
+    for (const controller of bridgeControllers.values()) controller.abort(unavailable())
+    bridgeControllers.clear()
+  }
   const die = () => {
+    abortBridgeCalls()
     ready.reject(unavailable())
     for (const call of calls.values()) call.reject(unavailable())
   }
@@ -103,6 +148,47 @@ export async function startConnectionPackage(root, { home, signal }) {
         if (error) die()
       })
   }
+  async function handleBridgeCall(message) {
+    const { id, kind, method, params, scope, key, value, requestId } = message
+    const controller = new AbortController()
+    bridgeControllers.set(id, controller)
+    try {
+      if (!bridge) {
+        throw new ConnectionError(
+          'connection_dependency_denied',
+          'This package has no bound dependency'
+        )
+      }
+      let result
+      if (kind === 'inventory') {
+        result = await bridge.inventory(params, controller.signal)
+      } else if (kind === 'request') {
+        result = await bridge.request(method, params, {
+          signal: controller.signal,
+          ...(typeof requestId === 'string' ? { requestId } : {}),
+        })
+      } else if (kind === 'secureStorage') {
+        if (!allowSecureStorage || typeof bridge.secureStorage !== 'function') {
+          throw new ConnectionError(
+            'connection_tool_denied',
+            'Secure storage bridge is not allowed'
+          )
+        }
+        result = await bridge.secureStorage(method, scope, key, value)
+      } else {
+        throw new ConnectionError('connection_tool_denied', 'Unsupported bridge request')
+      }
+      if (!controller.signal.aborted && child.connected) {
+        send({ type: 'bridgeResult', id, result })
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && child.connected) {
+        send({ type: 'bridgeResult', id, error: serializeError(error) })
+      }
+    } finally {
+      bridgeControllers.delete(id)
+    }
+  }
   child.on('message', message => {
     if (message?.type === 'ready') {
       started = true
@@ -114,14 +200,20 @@ export async function startConnectionPackage(root, { home, signal }) {
       )
     if (message?.type === 'result') {
       const call = calls.get(message.id)
-      if (message.error)
-        call?.reject(new ConnectionError(message.error.code, message.error.message))
+      if (message.error) call?.reject(deserializeError(message.error))
       else call?.resolve(message.result)
+    }
+    if (message?.type === 'bridgeCancel') {
+      bridgeControllers.get(message.id)?.abort()
+    }
+    if (message?.type === 'bridgeCall') {
+      void handleBridgeCall(message)
     }
   })
   let stopping
   const dispose = () => {
     stopping ??= (async () => {
+      abortBridgeCalls()
       const force = setTimeout(() => child.kill('SIGKILL'), 2000)
       try {
         if (child.connected) child.disconnect()

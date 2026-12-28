@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
 import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
+import { browserDiagnosticOrigin } from '@/lib/browser-url'
+import { registerBrowserStates } from '@/features/browser-tabs/browserMentions'
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import { isWorkspaceFileTab, type WorkspaceFileTabs } from './workspace-panels/workspaceFileTabs'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
@@ -25,6 +27,10 @@ import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import { type DesktopReviewState } from './desktopWorkbenchPaneTypes'
 import type { RuntimeTaskAddress, RuntimeTaskForkRequest } from '@/types/api'
 import { nestWorkbenchProcessingBlocks, projectWorkbenchSubagentActivity } from '@wegent/chat-core'
+import {
+  getProcessingAnchor,
+  getSubagentConversationId,
+} from '@/components/chat/blocks/subagentPresentation'
 import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
 import type {
   LocalHarnessSessionRegistrationOptions,
@@ -65,7 +71,6 @@ export function runtimeTaskForkModelOptions(
     },
   }
 }
-export const MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS = 'pl-2'
 export const CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR = [
   'a',
   'button',
@@ -181,37 +186,15 @@ function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): Con
   return result
 }
 
-export function findSelectedSubagentConversation(
-  messages: WorkbenchMessage[],
-  conversationId: string | null
-): SubagentBlock | null {
-  if (!conversationId) return null
-
-  const getConversationId = (block: SubagentBlock) =>
-    block.agentThreadId ?? block.agentId ?? block.id
-  const findInBlocks = (blocks: SubagentBlock['children']): SubagentBlock | null => {
-    for (const block of blocks ?? []) {
-      if (block.type !== 'subagent') continue
-      if (getConversationId(block) === conversationId) return block
-      const nested = findInBlocks(block.children)
-      if (nested) return nested
-    }
-    return null
-  }
-
-  for (const message of messages) {
-    const found = findInBlocks(readSubagentConversationBlocks(message.blocks))
-    if (found) return found
-  }
-  return null
-}
-export function collectSubagentConversations(messages: WorkbenchMessage[]): SubagentBlock[] {
+export function collectSubagentConversations(messages: WorkbenchMessage[]) {
+  // The selected assignment survives thread allocation. The list still shows each thread once.
+  const byActivity = new Map<string, SubagentBlock>()
   const conversations = new Map<string, SubagentBlock>()
   const collect = (blocks: SubagentBlock['children']) => {
     for (const block of blocks ?? []) {
       if (block.type !== 'subagent') continue
-      const conversationId = block.agentThreadId ?? block.agentId ?? block.id
-      conversations.set(conversationId, block)
+      byActivity.set(getProcessingAnchor(block), block)
+      conversations.set(getSubagentConversationId(block), block)
       collect(block.children)
     }
   }
@@ -219,7 +202,7 @@ export function collectSubagentConversations(messages: WorkbenchMessage[]): Suba
   for (const message of messages) {
     collect(readSubagentConversationBlocks(message.blocks))
   }
-  return Array.from(conversations.values())
+  return { byActivity, conversations: Array.from(conversations.values()) }
 }
 export function createBottomPanelWorkspaceKey({
   currentRuntimeTask,
@@ -293,7 +276,10 @@ export function getRightWorkspaceHarnessSessionId(tab: RightWorkspaceHarnessTab)
   return tab.slice('harness:'.length)
 }
 export function logBrowserOpenDiagnostic(stage: string, detail: Record<string, unknown> = {}) {
-  console.info(`[Wework][browser-open] ${stage}`, detail)
+  console.info(`[Wework][browser-open] ${stage}`, {
+    ...detail,
+    url: typeof detail.url === 'string' ? browserDiagnosticOrigin(detail.url) : null,
+  })
 }
 export function normalizeRightWorkspaceBrowserState(
   tab: RightWorkspaceBrowserTab,
@@ -303,6 +289,8 @@ export function normalizeRightWorkspaceBrowserState(
   return {
     label: state?.label ?? label,
     nativeLabel: state?.nativeLabel ?? null,
+    ...(state?.customTitle ? { customTitle: state.customTitle } : {}),
+    ...(state?.pinned ? { pinned: true } : {}),
     browserSessionId: state?.browserSessionId ?? getRightWorkspaceBrowserLabelSuffix(tab),
     url: state?.url ?? null,
     title: state?.title ?? null,
@@ -342,6 +330,7 @@ export function createInitialBrowserWorkspaceState({
     RightWorkspacePanelTab | 'browser'
   >
   const states: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>> = {}
+  const browserKeys = new Set<string>()
   let maxSequence = 0
 
   restoredTabs.forEach((restoredTab, index) => {
@@ -357,11 +346,16 @@ export function createInitialBrowserWorkspaceState({
       restoredStates[tab] ?? (restoredTab === 'browser' ? restoredStates['browser:1'] : undefined),
       legacyLabel
     )
+    states[tab].ownerLabel = defaultEmbeddedBrowserLabel
+    browserKeys.add(tab)
     maxSequence = Math.max(maxSequence, getRightWorkspaceBrowserNumericSuffix(tab), index + 1)
   })
 
+  registerBrowserStates(states, browserKeys)
   return { states, maxSequence }
 }
+type WorkbenchPresentation = 'workbench' | 'focused' | 'popout'
+
 export interface DesktopWorkbenchMainProps {
   activePane: WorkbenchPaneIdentity
   assistantSurface?: { active: boolean; render(rightWorkspaceAction: ReactNode): ReactNode }
@@ -372,7 +366,7 @@ export interface DesktopWorkbenchMainProps {
   retainTaskPanes?: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  presentation?: 'workbench' | 'popout'
+  presentation?: WorkbenchPresentation
   onSidebarCollapsedChange: (collapsed: boolean) => void
   onLocalHarnessSessionStarted?: (
     session: LocalHarnessWorkbenchSession,
@@ -381,12 +375,8 @@ export interface DesktopWorkbenchMainProps {
   onLocalHarnessSessionClose?: (sessionId: string) => void | Promise<void>
   onLocalHarnessSessionExit?: (sessionId: string) => void
 }
-function sanitizeEmbeddedBrowserLabelSegment(value: string) {
-  return value
-    .trim()
-    .split('')
-    .map(character => (/^[a-zA-Z0-9_-]$/.test(character) ? character : '-'))
-    .join('')
+export function browserLabelForTask(value: string) {
+  return `workspace-browser-${value.trim().replace(/[^a-zA-Z0-9_-]/g, '-')}`
 }
 
 export function getWorkbenchPaneBrowserLabel(
@@ -394,7 +384,7 @@ export function getWorkbenchPaneBrowserLabel(
   paneKey = getWorkbenchPaneKey(pane)
 ): string {
   const segment = pane.currentRuntimeTask?.taskId ?? paneKey
-  return `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(segment)}`
+  return browserLabelForTask(segment)
 }
 
 export interface DesktopWorkbenchPaneProps {
@@ -404,7 +394,7 @@ export interface DesktopWorkbenchPaneProps {
   workbenchVisible: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  presentation: 'workbench' | 'popout'
+  presentation: WorkbenchPresentation
   workspaceSessionApi?: WorkspaceSessionApi
   environmentInfoVisibilityByPane: Record<string, EnvironmentInfoVisibilityState>
   onSidebarCollapsedChange: (collapsed: boolean) => void

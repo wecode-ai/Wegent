@@ -5,6 +5,7 @@ import {
   createCollaborationTranslator,
   executionDisplayStatus,
   formatIssueTimestamp,
+  issueActivitySender,
   issueActivityTimestamp,
   managerActivityPresentation,
 } from '@wegent/collaboration'
@@ -50,7 +51,10 @@ export function IssueManagerEvent({
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
           <div className="min-w-0 flex-1">
-            <span className="font-medium">{message.sender.name}</span> {presentation.label}
+            <span className="font-medium">
+              {issueActivitySender(message, t('activity.delegated_by_assistant')).label}
+            </span>{' '}
+            {presentation.label}
           </div>
           <time dateTime={timestamp} className="shrink-0 whitespace-nowrap text-xs text-text-muted">
             {formatIssueTimestamp(timestamp)}

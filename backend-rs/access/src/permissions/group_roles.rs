@@ -528,7 +528,14 @@ where
             }
         }
         let matched: std::collections::HashSet<String> = resolvers
-            .match_bindings(redis, user_id, entity_type, &entity_ids, purpose)
+            .match_bindings_on(
+                &mut &*mysql,
+                redis,
+                user_id,
+                entity_type,
+                &entity_ids,
+                purpose,
+            )
             .await?
             .into_iter()
             .collect();
@@ -621,7 +628,7 @@ where
 /// `get_user_groups`: the sorted names of every active group the user holds a
 /// role in.
 pub async fn user_groups<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -632,7 +639,7 @@ pub async fn user_groups<R: Redis>(
 
 /// Apply one user's membership policy to a shared active-namespace snapshot.
 pub async fn user_groups_for_names<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -700,7 +707,7 @@ struct NamespaceIdRow {
 }
 
 /// `get_user_group_roles`'s group-name list: every active namespace name.
-pub async fn active_namespace_names(mysql: &MysqlService) -> MysqlResult<Vec<String>> {
+pub async fn active_namespace_names(mysql: &impl Mysql) -> MysqlResult<Vec<String>> {
     let rows: Vec<NameRow> = mysql
         .fetch_all(
             "SELECT namespace.name AS namespace_name \nFROM namespace \n\

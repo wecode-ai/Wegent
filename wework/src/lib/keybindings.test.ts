@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { createElement } from 'react'
+import * as desktopHost from '@/api/dsh/desktopHost'
 import { useConversationFind } from '@/components/chat/useConversationFind'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { WorkspaceBrowserTabPanel } from '@/components/layout/workspace-panels/WorkspaceBrowserPanel'
@@ -139,8 +140,10 @@ test('browser find releases shortcuts on internal pages and discards late replie
   vi.spyOn(deviceSurfaceExtension, 'isInternalPageUrl').mockImplementation(
     value => value === internal
   )
+  // Profile and extension listeners outlive the panel. Keep their host socket out of jsdom.
+  vi.spyOn(desktopHost, 'subscribeDesktopHostEvents').mockReturnValue(() => {})
   vi.spyOn(browser, 'canUseEmbeddedBrowser').mockReturnValue(true)
-  vi.spyOn(browser, 'setEmbeddedBrowserViewportObserver').mockResolvedValue()
+  vi.spyOn(browser, 'setEmbeddedBrowserViewportObservers').mockResolvedValue()
   vi.spyOn(browser, 'setEmbeddedBrowserBounds').mockResolvedValue()
   vi.spyOn(browser, 'navigateEmbeddedBrowser').mockImplementation(async next => {
     url = next
@@ -153,16 +156,16 @@ test('browser find releases shortcuts on internal pages and discards late replie
   }))
   const syncFind = vi.spyOn(browser, 'setEmbeddedBrowserFindOpen').mockResolvedValue()
   const evaluate = vi.spyOn(browser, 'evalEmbeddedBrowserJson').mockResolvedValue(null)
-  const view = render(
+  const panel = (expanded: boolean) =>
     createElement(WorkspaceBrowserTabPanel, {
       active: true,
-      expanded: true,
+      expanded,
       label,
       transferFromLabel: 'previous-tab',
       transferredUrl: page,
       transferredNativeLabel: label,
     })
-  )
+  const view = render(panel(true))
   const conversation = renderHook(() =>
     useConversationFind({ conversationKey: 'chat', messages: [], loading: false }, true)
   )
@@ -186,8 +189,9 @@ test('browser find releases shortcuts on internal pages and discards late replie
     evaluate.mockReturnValueOnce(selection.promise)
     await act(async () => {
       expect(find()).toBe(false)
+      // The debounced search can use the same evaluator while act flushes updates.
+      expect(evaluate.mock.results.at(-1)?.value).toBe(selection.promise)
     })
-    expect(evaluate.mock.results.at(-1)?.value).toBe(selection.promise)
     for (let cycle = 0; cycle < 2; cycle++) {
       expect(syncFind).toHaveBeenLastCalledWith(true, label, true)
       const input = view.getByTestId('workspace-browser-find-input')
@@ -233,13 +237,23 @@ test('browser find releases shortcuts on internal pages and discards late replie
     expect(current).toHaveValue('')
     fireEvent.change(current, { target: { value: 'new' } })
     expect(view.getByTestId('workspace-browser-find-next-button')).toBeDisabled()
+
+    // A guest pointer event can precede the host's focus notification.
+    view.rerender(panel(false))
+    outside.focus()
+    fireEvent.pointerDown(current)
+    expect(document.activeElement).toBe(outside)
+    expect(find(outside)).toBe(false)
+    expect(conversation.result.current.open).toBe(true)
+    expect(view.queryByTestId('workspace-browser-find-bar')).toBeNull()
   } finally {
     conversation.unmount()
     outside.remove()
     selection.resolve('')
     step.resolve(null)
-    view.unmount()
-    await Promise.resolve()
+    await act(async () => {
+      view.unmount()
+    })
     vi.restoreAllMocks()
   }
 })

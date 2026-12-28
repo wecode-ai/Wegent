@@ -727,6 +727,8 @@ export interface ChatSendAck {
   task_id?: number
   subtask_id?: number
   message_id?: number // Message ID for the user's subtask
+  /** Whether this send scheduled an assistant turn. Older servers omit this field. */
+  assistant_scheduled?: boolean
   error?: string
   // Pipeline confirmation response fields
   /** Current stage number (1-indexed) */

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { collectIssueSubtreeIds } from '../board'
 import { collectIssueChildrenProgress } from '../project-board/IssueChildrenProgress'
 import type { CollaborationIssue } from '../types'
@@ -39,8 +39,10 @@ export function useMilestoneFilter(
         : 'all'
   const temporary = view === 'board' && drilldown?.projectId === projectId
   const value = temporary ? 'all' : baseValue
-  const filteredIssues = issues.filter(
-    issue => value === 'all' || (issue.milestone_id ?? null) === value
+  const filteredIssues = useMemo(
+    () =>
+      value === 'all' ? issues : issues.filter(issue => (issue.milestone_id ?? null) === value),
+    [issues, value]
   )
 
   return {

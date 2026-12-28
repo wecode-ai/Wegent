@@ -54,6 +54,11 @@ export interface DeviceListResponse {
 export type RuntimeTaskAddress =
   import('../../../packages/chat-core/src/runtime').RuntimeTaskAddress
 
+export type TranscriptPageOptions = Pick<
+  import('../../../packages/chat-core/src/runtime').RuntimeTranscriptRequest,
+  'beforeCursor' | 'refresh'
+>
+
 export interface RuntimeTaskPinRequest {
   deviceId: string
   threadId: string
@@ -82,7 +87,7 @@ export interface RuntimeTaskArchiveResponse {
 
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
-  'executionState' | 'interactionStatus'
+  'executionState' | 'interactionStatus' | 'goalStatus'
 > {
   taskId: string
   runtimeHandle?: Record<string, unknown> | null
@@ -140,6 +145,7 @@ export interface RuntimeWorkListResponse {
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,
   | 'questionReplies'
+  | 'runtimeClientUserMessageId'
   | 'runtimeStatus'
   | 'stoppedNotice'
   | 'runtimeGuidanceSplitBefore'
@@ -208,6 +214,8 @@ export interface RuntimeCreateRequest {
 
 export interface RuntimeSendOptions {
   attachmentIds?: number[]
+  interrupt?: boolean
+  guidanceCorrection?: import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeGuidanceCorrection
   queueIfBusy?: boolean
   initialGoal?: RuntimeGoalCreateInput
 }
@@ -319,6 +327,7 @@ export interface ConversationItem {
   projectStateDeviceId?: string
   updatedAt: number
   running: boolean
+  queued?: boolean
   pinned?: boolean
   pinnedOrder?: number | null
 }

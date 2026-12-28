@@ -1,26 +1,35 @@
 import { localModelIdFromModelName } from '@/features/model-settings/localModelSettings'
 import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
 import { useCallback, useMemo } from 'react'
+import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
 import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
 import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import type { StandInExecutorApi } from '@/api/standIn'
+import { currentAntigravityBilling, deviceAntigravityBilling } from './useConversationToolSelection'
+import { billingModel, followsAntigravityBilling } from './antigravityBillingPicker'
 import {
   modelFromTaskSnapshot,
+  providerExecutionToolId,
   restoreNativeModelOptions,
 } from '@wegent/chat-core/runtime-model-selection'
 import type {
+  DeviceInfo,
   ModelOptions,
   ModelSelectionConfig,
   RuntimeTaskAddress,
   RuntimeTaskSummary,
   UnifiedModel,
+  UnifiedModelListResponse,
 } from '@/types/api'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
 import { createModelSelectionIndex, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 
 interface RuntimeTaskModelStore {
+  catalogDeviceId: string | null
+  providerInstances?: UnifiedModelListResponse['providerInstances']
   models: UnifiedModel[]
   hasSelectionForScope: (scopeKey: string) => boolean
   /** Resolve the scoped selection against the current catalog when available. */
@@ -43,6 +52,8 @@ interface RuntimeTaskModelStore {
 }
 
 interface UseRuntimeTaskModelSelectionOptions {
+  devices: DeviceInfo[]
+  readCatalog?: StandInExecutorApi['catalog']
   userId: number
   resolveTask: (address: RuntimeTaskAddress) => RuntimeTaskSummary | null
   modelStore: RuntimeTaskModelStore
@@ -59,6 +70,8 @@ function runtimeTaskModelScopeKey(userId: number, address: RuntimeTaskAddress): 
 }
 
 export function useRuntimeTaskModelSelection({
+  devices,
+  readCatalog,
   userId,
   resolveTask,
   modelStore,
@@ -66,6 +79,8 @@ export function useRuntimeTaskModelSelection({
 }: UseRuntimeTaskModelSelectionOptions) {
   const persistentModeEnabled = usePersistentModeEnabled()
   const {
+    catalogDeviceId,
+    providerInstances,
     getSelectedModelForScope,
     getSelectedModelOptionsForScope,
     hasSelectionForScope,
@@ -75,6 +90,10 @@ export function useRuntimeTaskModelSelection({
     setSelectedModelOptionForScope,
     setSelectionForScope,
   } = modelStore
+  const deviceBilling = useMemo(
+    () => deviceAntigravityBilling(providerInstances),
+    [providerInstances]
+  )
   const modelIndex = useMemo(
     () => ({
       selection: createModelSelectionIndex(models),
@@ -158,34 +177,70 @@ export function useRuntimeTaskModelSelection({
       // validation instead of treating the absent catalog entry as unavailable.
       const activeTaskSelectionReady = resolveActiveTaskSelectionReady?.(address) === true
       const savedOptions = restoreNativeModelOptions(taskModel, taskOptions)
+      const selectedModelOptions =
+        scopedModelOptions === null
+          ? savedOptions
+          : hasScopedModel
+            ? scopedModelOptions
+            : { ...savedOptions, ...scopedModelOptions }
+      const handle = task?.runtimeHandle ?? address.runtimeHandle
+      const owner = handle?.providerInstanceId
+      // A global send guard can also inspect another pane's explicit selection.
+      // Only the catalog of the addressed device can decide its availability.
+      const billingEligible =
+        typeof owner === 'string' &&
+        catalogDeviceId === resolveRemoteModelDeviceId(devices, address.deviceId) &&
+        followsAntigravityBilling(
+          providerExecutionToolId(owner),
+          address,
+          handle,
+          effectiveModel,
+          taskOptions
+        )
+      const billing = billingEligible
+        ? catalogDeviceId
+          ? deviceBilling
+          : currentAntigravityBilling(readCatalog, address.deviceId)
+        : undefined
+      const billingKnown = billing?.known === true
+      const selectedModel =
+        billingKnown && typeof owner === 'string'
+          ? billingModel(models, billing.useAppKey, owner, effectiveModel, selectedModelOptions)
+          : effectiveModel
       return {
         // A model chosen in this pane is authoritative even before the task
         // summary arrives. An empty scoped entry is not.
         selectionResolved: hasUsableSelection || activeTaskSelectionReady,
         // A resolved conversation whose saved model was deleted is not ready
         // to send, but it must stay recoverable: the selector remains usable
-        // so the user can choose a replacement.
-        selectionReady: activeTaskSelectionReady || (hasUsableSelection && selectedModelAvailable),
+        // so the user can choose a replacement. An eligible Antigravity task
+        // also stays unready until the applicable billing choice is known.
+        selectionReady: billingEligible
+          ? billingKnown && hasUsableSelection && Boolean(selectedModel)
+          : activeTaskSelectionReady || (hasUsableSelection && selectedModelAvailable),
+        ...(billingEligible &&
+          (!billingKnown || !selectedModel) && { billingModelUnavailable: true }),
         taskSelection,
         activeModel: taskModel,
         ...((task?.runtimeHandle ?? address.runtimeHandle)?.modelProviderRouting === 'thread'
           ? { supportsModelProviderSwitch: true }
           : {}),
-        selectedModel: effectiveModel,
-        // An options-only scoped entry must not drop saved routing options.
-        selectedModelOptions:
-          scopedModelOptions === null
-            ? savedOptions
-            : hasScopedModel
-              ? scopedModelOptions
-              : { ...savedOptions, ...scopedModelOptions },
+        // A pane can retain these controls while billing changes. Keep the
+        // original choice available for re-resolution without enabling send.
+        selectedModel: selectedModel ?? effectiveModel,
+        selectedModelOptions,
       }
     },
     [
+      catalogDeviceId,
+      deviceBilling,
+      devices,
       getSelectedModelForScope,
       getSelectedModelOptionsForScope,
       hasSelectionForScope,
       modelIndex,
+      models,
+      readCatalog,
       persistentModeEnabled,
       resolveActiveTaskSelectionReady,
       resolveTask,

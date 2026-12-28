@@ -127,7 +127,16 @@ export type BackendCollaborationProject = CollaborationProject & {
   access_role: CollaborationRole;
 };
 
+export interface IssuePendingReply {
+  threadId: string
+  questionId: string
+  recipients: { id: number; name: string }[]
+  waitingSince: string
+}
+
 export interface IssueCoordination {
+  pendingReply?: IssuePendingReply
+  pendingMemberReplies?: IssuePendingReply[]
   waitingForMembers?: boolean;
   assignments?: { assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
   dispatchId: string;
@@ -139,6 +148,8 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  related_issues?: CollaborationIssue[];
+  project_name?: string;
   detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{
@@ -227,6 +238,7 @@ export interface DirectHumanAssignmentReceipt {
     | "failed"
     | "cancelled";
   reasonCode: string | null;
+  failureCode?: string | null;
   runtimeTaskId: string | null;
   deliveryId: string | null;
   publicMessageId?: string | null;
@@ -350,6 +362,7 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
   example?: string;
   capabilityDescription?: string;
   category?: string;
+  connectorSlugs?: string[];
   completedTasks30d?: number;
   hasFixedDevice?: boolean;
   hasFixedModel?: boolean;
@@ -392,6 +405,7 @@ export interface CollaborationGroupStage {
 }
 
 export interface CollaborationGroup {
+  template_source?: { name: string; version: string; responsibilities: Record<string, string> }
   binding_required?: boolean;
   personal_team_managed?: boolean;
   id: string;

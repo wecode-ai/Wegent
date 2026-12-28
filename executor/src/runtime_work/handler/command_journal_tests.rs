@@ -197,6 +197,31 @@ fn dequeue_keeps_the_complete_request_in_the_dispatch_journal() {
 }
 
 #[test]
+fn internal_recovery_only_journals_dispatch_and_preserves_interrupted_ownership() {
+    let mut input = turn("task", json!("command"), "keep this input");
+    input.request.extra.remove("runtime_command_id");
+    input.request.extra.remove("runtime_command_input");
+    bind_recovery_command(&mut input);
+    let mut journal = CommandJournal::default();
+    project_queue(&mut journal, &VecDeque::from([input.clone()]), &[]).unwrap();
+    assert!(journal.is_empty());
+    project_queue(&mut journal, &VecDeque::new(), &[input.clone()]).unwrap();
+    assert_eq!(journal.len(), 1);
+    input.prepare_native_continuation("thread".into());
+    input
+        .request
+        .extra
+        .insert(INTERRUPTED_TURN.into(), json!("native"));
+    let mut reopened = CommandJournal::default();
+    project_queue(&mut reopened, &VecDeque::from([input.clone()]), &[]).unwrap();
+    assert!(reopened.is_empty());
+    project_queue(&mut reopened, &VecDeque::new(), &[input]).unwrap();
+    let restored = reopened.values().next().unwrap();
+    assert_eq!(restored.state, CommandState::Dispatching);
+    assert_eq!(restored.native.as_ref().unwrap().2, "native");
+}
+
+#[test]
 fn cancellation_is_retained_after_queue_removal() {
     let input = turn("task", json!("command"), "cancel me");
     let mut journal = CommandJournal::default();

@@ -1,13 +1,15 @@
 import type { MobileFileLease } from '@/services/mobileFileStore'
 import { createContext, useContext } from 'react'
 import type { Attachment, TurnFileChangesSummary } from '../../../../packages/chat-core/src/runtime'
+import type { MobileVisualizationLocation } from '@/services/mobileVisualization'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
 import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/workspaceGit'
 
 export interface MobileFilePreviewActions {
   target: MobileWorkspaceFileTarget | null
-  acquireImage: (href: string, signal: AbortSignal) => Promise<MobileFileLease>
+  isCurrentFileDevice: (deviceId: string) => boolean
+  acquireImage: (source: string | Attachment, signal: AbortSignal) => Promise<MobileFileLease>
   openBrowser: () => void
   openChangesBrowser: (selection?: WorkspaceGitSelection) => void
   loadChanges: (
@@ -15,6 +17,8 @@ export interface MobileFilePreviewActions {
     signal?: AbortSignal
   ) => Promise<MobileWorkspaceChanges>
   openFile: (request: MobileFileRequest) => void
+  visualizationResource: (path: string) => MobileVisualizationLocation['resource']
+  openVisualization: (location: MobileVisualizationLocation) => void
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
   openAttachment: (attachment: Attachment) => void

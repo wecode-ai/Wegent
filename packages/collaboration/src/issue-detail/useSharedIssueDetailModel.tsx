@@ -1,3 +1,4 @@
+import { useIssueHierarchy } from './useIssueHierarchy'
 import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
@@ -43,7 +44,6 @@ import {
   memberNameById,
   todoDraftKey,
   readTodoDraft,
-  descendantIds,
   todoDueDateFromSource,
   type CloudLoopItem,
   type CloudLoopItemCollaborator,
@@ -115,7 +115,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   } = useIssueDetailDraft({
     source: item,
     storage: draftKey ? { key: draftKey, milestoneId: createMilestoneId } : undefined,
-    allowedParentIds: allItems.map(candidate => candidate.id),
     pendingFields: pendingDraftFields,
     initial: draftForm?.initial ?? {
       title: createProps?.initialTitle ?? draft?.title ?? '',
@@ -332,7 +331,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       (extensions?.normalizeDescription ?? ((value: string) => value))(item.description ?? '')
   )
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
-  const descriptionBodyMissing = descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
+  const descriptionBodyMissing =
+    descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
   const savingDescription = fieldSaves.pendingFields.has('description')
   const titleScope = `${isCreate ? 'create' : 'edit'}:${project?.id ?? ''}:${item?.id ?? ''}`
   const [invalidTitleScope, setInvalidTitleScope] = useState<string | null>(null)
@@ -469,35 +469,17 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     ]
   }, [props.initialTaskBindings, tasks])
 
-  const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
-  if (item) excludedParentIds.add(item.id)
-  const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
-  const childIssueId = item?.id
-  const childIssueProjectId = item?.cloud_project_id
-  const { childItems, childProgress } = useMemo(() => {
-    const childItems: CloudLoopItem[] = []
-    const childProgress = { approval: 0, active: 0, idle: 0, done: 0 }
-    if (!childIssueId) return { childItems, childProgress }
-
-    const byId = new Map<string, CloudLoopItem>()
-    for (const child of commentChildren) byId.set(child.id, child)
-    for (const child of allItems) byId.set(child.id, child)
-    for (const child of byId.values()) {
-      if (
-        child.parent_id !== childIssueId ||
-        child.cloud_project_id !== childIssueProjectId ||
-        (workspacePanel && child.can_view_detail === false)
-      ) {
-        continue
-      }
-      childItems.push(child)
-      if (child.status === 'completed') childProgress.done++
-      else if (child.status === 'in_progress' || child.status === 'in_review')
-        childProgress.active++
-      else childProgress.idle++
-    }
-    return { childItems, childProgress }
-  }, [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel])
+  const hierarchy = useIssueHierarchy(
+    props,
+    item,
+    project,
+    parentId,
+    value => changeProperty('parentId', value),
+    commentChildren,
+    fieldSaves,
+    t
+  )
+  const { childItems, childProgress } = hierarchy
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -562,7 +544,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const statusLabel =
     statusOptions.find(option => option.id === status)?.name ?? t('todo.not_set', '未设置')
-  const parentItem = allItems.find(candidate => candidate.id === parentId)
   const { canAssign } = assigneeController
   const boardCommentActions =
     item && editProps && (editable || canAssign)
@@ -720,7 +701,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
 
   async function saveDetails() {
-    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
+    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription)
+      return
     const base = getDescriptionBase()
     const updated = await fieldSaves.save('description', source => {
       const original =
@@ -951,9 +933,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     allAttachments,
     visibleAttachments,
     effectiveTasks,
-    parentOptions,
-    childItems,
-    childProgress,
+    ...hierarchy,
     completedChildCount: childProgress.done,
     displayedTasks,
     executionChildItems,
@@ -972,7 +952,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     visibleRailDeliveries,
     toggleRailSection,
     statusLabel,
-    parentItem,
     commentActions,
     canManageIssueSecurity,
     creator,

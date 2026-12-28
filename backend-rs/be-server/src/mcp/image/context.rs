@@ -152,6 +152,7 @@ impl Context {
         let git = self.user.git_info.0.to_value();
         let input = request::BuildExecutionRequestInput {
             user_id: auth.user_id,
+            task_owner_user_id: auth.user_id,
             user_name: &self.user.user_name,
             user_git_info: &git,
             user_preferences: Some(&self.user.preferences),

@@ -86,27 +86,9 @@ struct DesiredInstalledKind {
     json: Value,
 }
 
-/// POST /api/plugins/installed/sync-device: push the account's desired plugins
-/// to one device (source `sync_installed_plugins_to_device`).
-#[brz_http_server::post("/api/plugins/installed/sync-device")]
-async fn sync_installed_plugins_to_device(
-    #[inject(state)] state: &PluginState,
-    #[auth] actor: auth::SyncDeviceUser,
-    #[header("x-request-id")] request_id: Option<&str>,
-    device_id: Option<String>,
-    reconcile: Option<String>,
-) -> Result<Value, FastApiError> {
-    let flag = auth::reconcile_flag(reconcile.as_deref());
-    let device_id = sync_query(device_id.as_deref(), flag);
-    match flag {
-        Ok(true) => reconcile_device_plugins(state, &actor, device_id, request_id).await,
-        Ok(false) => {
-            let user_id = request_session_user(state, &actor.user_name).await?;
-            sync_device(state, user_id, device_id?).await
-        }
-        Err(_) => Err(device_id.expect_err("invalid reconcile flag")),
-    }
-}
+#[path = "sync_device_http.rs"]
+mod http;
+pub(super) use http::source;
 
 pub(super) fn sync_query<'a>(
     device_id: Option<&'a str>,
@@ -579,6 +561,7 @@ pub(super) async fn sync_routed_payload(
         socket_id,
         Some((socket_id, call.id())),
     );
+    tracing::info!(source = source(), retry = false, "plugin_sync_rpc_publish");
     if let Err(error) = redis
         .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
         .await
@@ -594,8 +577,15 @@ pub(super) async fn sync_routed_payload(
     // `call_capability_sync`: the acknowledgement is awaited while a 1-second
     // route check watches for a reconnect, and a confirmed reconnect
     // re-dispatches the same payload under the total deadline.
+    let ack_started = Instant::now();
     let outcome =
         await_acknowledgement(state, user_id, &route, call, timeout, &dispatch, versioned).await;
+    tracing::info!(
+        source = source(),
+        ack_elapsed_ms = ack_started.elapsed().as_millis() as u64,
+        received = outcome.is_ok(),
+        "plugin_sync_rpc_ack"
+    );
     match outcome {
         Ok(args) => {
             let ack = ack_argument(&args);
@@ -740,7 +730,7 @@ use sync_device_ack::{MAX_ROUTE_CHANGES, ROUTE_CHECK_INTERVAL, route_changed};
 use sync_device_ack::{await_acknowledgement, error_text, snapshot_failure};
 #[cfg(test)]
 pub(super) use sync_device_reconcile::load_plugins_payload;
-use sync_device_reconcile::reconcile_device_plugins;
+pub(super) use sync_device_reconcile::reconcile_device_plugins;
 #[cfg(test)]
 use sync_device_reconcile::reconciliation_failure_detail;
 

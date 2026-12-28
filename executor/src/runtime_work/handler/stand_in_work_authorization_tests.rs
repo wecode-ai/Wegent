@@ -8,14 +8,14 @@ fn personal_delegation_is_not_rebound_to_an_unrelated_project_confirmation_polic
         "origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,"standInId":"@primary","askBeforeAct":false}
     })).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(!crate::runtime_work::stand_in_requires_confirmation(
         &request
     ));
     request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(crate::runtime_work::stand_in_requires_confirmation(
         &request
@@ -90,11 +90,73 @@ fn one_time_confirmation_keeps_the_original_task_and_does_not_replay_sent_messag
         .extra
         .insert("standInAutomatic".into(), json!(true));
     handler
-        .refresh_stand_in_confirmation(&prepared.task_id.clone(), &mut prepared)
+        .refresh_stand_in_confirmation(&prepared.task_id.clone(), "codex", &mut prepared)
         .unwrap();
     assert_eq!(prepared.extra["origin"]["manual"], false);
     assert_eq!(prepared.extra["origin"]["askBeforeAct"], false);
     assert_eq!(prepared.extra["standInDelegation"]["askBeforeAct"], false);
+}
+
+#[test]
+fn manual_custom_dispatch_uses_live_confirmation_even_when_automation_is_off() {
+    let (_root, handler, store, mut settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    let role = &mut settings["roles"][0];
+    role["connections"][0]["policy"] = json!({"automatic":false,"askBeforeAct":false});
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    let id = request.task_id.clone();
+
+    assert!(handler
+        .refresh_source_policy(&id, "codex", &mut request)
+        .is_err());
+
+    crate::runtime_work::util::apply_runtime_payload_metadata(
+        &mut request,
+        &json!({"manualStandInDispatch":true}),
+    );
+    assert!(handler
+        .refresh_source_policy(&id, "codex", &mut request)
+        .unwrap());
+    assert_eq!(request.extra["origin"]["manual"], true);
+    assert_eq!(request.extra["origin"]["askBeforeAct"], false);
+
+    crate::runtime_work::util::apply_runtime_payload_metadata(
+        &mut request,
+        &json!({"manualStandInConfirmation":true}),
+    );
+    assert!(request.extra.get("standInManualDispatch").is_none());
+    assert!(handler
+        .refresh_source_policy(&id, "codex", &mut request)
+        .unwrap());
+    assert_eq!(request.extra["origin"]["manual"], true);
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
+}
+
+#[test]
+fn custom_scope_cannot_disable_other_runtimes_tool_confirmation() {
+    let (_root, handler, _store, _settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    let id = request.task_id.clone();
+    for manual in [false, true] {
+        if manual {
+            crate::runtime_work::util::apply_runtime_payload_metadata(
+                &mut request,
+                &json!({"manualStandInConfirmation":true}),
+            );
+        }
+        for runtime in ["claude_code", "acp"] {
+            assert!(!handler
+                .refresh_source_policy(&id, runtime, &mut request)
+                .unwrap());
+            assert_eq!(request.extra["origin"]["manual"], manual);
+            assert!(crate::runtime_work::stand_in_requires_confirmation(
+                &request
+            ));
+            assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], true);
+        }
+    }
 }
 
 #[test]
@@ -151,12 +213,28 @@ fn source_confirmation_fixture_for(
     Value,
     ExecutionRequest,
 ) {
+    source_fixture_for_provider(
+        role_id,
+        crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+    )
+}
+
+fn source_fixture_for_provider(
+    role_id: &str,
+    provider: &str,
+) -> (
+    tempfile::TempDir,
+    RuntimeWorkRpcHandler,
+    LocalTaskStore,
+    Value,
+    ExecutionRequest,
+) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-    let source = |id, ask| json!({"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
+    let source = |id, ask| json!({"providerId":provider,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
     let role = if role_id == "@primary" {
         settings["primary"] = json!({
@@ -198,20 +276,319 @@ fn source_confirmation_fixture_for(
     (root, handler, store, settings, request)
 }
 
+#[tokio::test]
+async fn custom_automatic_source_reads_the_role_after_owner_validation() {
+    use crate::protocol::StandInPermissionMode;
+    use axum::{routing::get, Json, Router};
+    let (_root, handler, store, mut settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    request.extra.insert(
+        "standInAutomaticVersion".into(),
+        json!(LocalTaskStore::coordination_configuration_version(
+            &settings
+        )),
+    );
+    handler.upsert_local_task(original_source_task(&mut request));
+    let mut turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "wg-test-device".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    // Grant verification can reuse a cached owner. Launch-time device validation cannot.
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let mode = Arc::new(std::sync::Mutex::new("full-access"));
+    let role = mode.clone();
+    let owner = Arc::new(std::sync::atomic::AtomicI64::new(7));
+    let identity = owner.clone();
+    let app = Router::new()
+        .route(
+            "/api/devices/runtime-owner",
+            get(move || {
+                // Downgrade while the owner response is outstanding.
+                *mode.lock().unwrap() = "read-only";
+                let id = identity.load(std::sync::atomic::Ordering::SeqCst);
+                async move { Json(json!({"id":id})) }
+            }),
+        )
+        .route(
+            "/api/v1/personal-assistant",
+            get(move || {
+                let permission = *role.lock().unwrap();
+                async move {
+                    Json(
+                        json!({"roleId":"default","taskPermissions":{"permissionMode":permission}}),
+                    )
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gate = tokio::sync::Mutex::new(());
+    let (guard, grant) = handler
+        .automatic_source_admission(&turn, &gate)
+        .await
+        .unwrap();
+    handler.apply_connection_grant(&mut turn, grant.as_ref());
+    assert_eq!(
+        turn.request
+            .stand_in_task_permissions
+            .unwrap()
+            .permission_mode,
+        StandInPermissionMode::ReadOnly
+    );
+    drop(guard);
+    owner.store(8, std::sync::atomic::Ordering::SeqCst);
+    assert!(handler
+        .automatic_source_admission(&turn, &gate)
+        .await
+        .is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn custom_connection_uses_current_environment_independently_of_reply_confirmation() {
+    use crate::protocol::StandInPermissionMode;
+    let (_root, handler, store, mut settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    request.extra.insert("user_id".into(), json!(7));
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    request.extra.get_mut("standInSourceBindings").unwrap()[0]["source"]["taskPermissions"] =
+        json!({"permissionMode":"full-access"});
+    let mut turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
+    settings["roles"][0]["taskPermissions"] = json!({"permissionMode":"full-access"});
+    let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    assert_eq!(
+        handler.custom_connection_role(&turn),
+        Some((7, "default".into()))
+    );
+    assert!(
+        handler.connection_grant(&turn).await.unwrap().is_none(),
+        "offline device cannot grant cloud access"
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let mode = Arc::new(std::sync::Mutex::new("workspace-write"));
+    let response_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let lookup_status = response_status.clone();
+    let saved_mode = mode.clone();
+    let app = axum::Router::new().route(
+        "/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7,"user_name":"verified-owner"})) }),
+    ).route(
+        "/api/v1/personal-assistant",
+        axum::routing::get(move || {
+            let permission = *saved_mode.lock().unwrap();
+            let status = axum::http::StatusCode::from_u16(
+                lookup_status.load(std::sync::atomic::Ordering::SeqCst)
+            ).unwrap();
+            async move { (status, axum::Json(json!({
+                "roleId":"default", "taskPermissions":{"permissionMode":permission,"commandApproval":"ai"}
+            }))) }
+
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let connection = ConnectionConfig {
+        backend_url,
+        auth_token: "test-token".into(),
+
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+    let grant = handler.connection_grant(&turn).await.unwrap().unwrap();
+    let connection = handler.backend_connection_snapshot().unwrap().unwrap();
+    assert_eq!(connection.authenticated_user_id, Some(7));
+    assert_eq!(
+        connection.authenticated_user_name.as_deref(),
+        Some("verified-owner")
+    );
+    for runtime in ["claude_code", "acp"] {
+        let mut other = SpawnTurnRequest::new(
+            turn.local_task_id.clone(),
+            runtime.into(),
+            turn.request.clone(),
+        );
+        assert!(handler.connection_grant(&other).await.unwrap().is_none());
+        handler.apply_connection_grant(&mut other, Some(&grant));
+        assert!(other.request.stand_in_task_permissions.is_none());
+    }
+    for ask in [true, false] {
+        settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(ask);
+        settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        assert!(handler
+            .refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request)
+            .unwrap());
+        handler.apply_connection_grant(&mut turn, Some(&grant));
+        assert_eq!(
+            turn.request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        assert_eq!(turn.request.extra["origin"]["askBeforeAct"], ask);
+    }
+    *handler.backend_connection.lock().unwrap() = None;
+    handler.apply_connection_grant(&mut turn, Some(&grant));
+    assert!(turn.request.stand_in_task_permissions.is_none());
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    for (mode_name, expected) in [
+        ("full-access", StandInPermissionMode::FullAccess),
+        ("read-only", StandInPermissionMode::ReadOnly),
+    ] {
+        *mode.lock().unwrap() = mode_name;
+        let current = handler.connection_grant(&turn).await.unwrap().unwrap();
+        handler.apply_connection_grant(&mut turn, Some(&current));
+        assert_eq!(
+            turn.request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            expected
+        );
+    }
+    *mode.lock().unwrap() = "full-access";
+    let before_wait = handler.connection_grant(&turn).await.unwrap().unwrap();
+    handler.apply_connection_grant(&mut turn, Some(&before_wait));
+    assert_eq!(
+        turn.request
+            .stand_in_task_permissions
+            .unwrap()
+            .permission_mode,
+        StandInPermissionMode::FullAccess
+    );
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let after_wait = {
+        let pending = handler.lock_automatic_source(&turn, 7, &gate, Some(before_wait));
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("launch must wait for the gate"),
+            _ = tokio::task::yield_now() => {}
+        }
+        *mode.lock().unwrap() = "read-only";
+        drop(held);
+        let (_guard, refreshed) = pending.await.unwrap();
+        refreshed.unwrap()
+    };
+    handler.apply_connection_grant(&mut turn, Some(&after_wait));
+    assert_eq!(
+        turn.request
+            .stand_in_task_permissions
+            .unwrap()
+            .permission_mode,
+        StandInPermissionMode::ReadOnly
+    );
+    // Permission service downtime keeps the read-only fallback. An explicit
+    // credential denial after queueing must stop admission instead.
+    for status in [401, 403, 503] {
+        response_status.store(200, std::sync::atomic::Ordering::SeqCst);
+        let initial = handler.connection_grant(&turn).await.unwrap().unwrap();
+        let held = gate.lock().await;
+        let pending = handler.lock_automatic_source(&turn, 7, &gate, Some(initial));
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("launch must wait for the gate"),
+            _ = tokio::task::yield_now() => {}
+        }
+        response_status.store(status, std::sync::atomic::Ordering::SeqCst);
+        drop(held);
+        if status == 503 {
+            let (_guard, grant) = pending.await.unwrap();
+            assert!(grant.is_none());
+        } else {
+            assert_eq!(pending.await.err().unwrap().code, "permission_denied");
+        }
+    }
+    settings["roles"][0]["connections"] = json!([]);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    assert!(handler
+        .refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request)
+        .is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn queued_read_only_work_rechecks_device_owner_after_waiting() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_root, handler, _store, _, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    request.extra.insert("user_id".into(), json!(7));
+    let turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let valid = Arc::new(AtomicBool::new(true));
+    let owner_is_valid = valid.clone();
+    let app = axum::Router::new().route(
+        "/api/devices/runtime-owner",
+        axum::routing::get(move || {
+            let valid = owner_is_valid.load(Ordering::SeqCst);
+            async move {
+                if valid {
+                    (axum::http::StatusCode::OK, axum::Json(json!({"id":7})))
+                } else {
+                    (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({})))
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url,
+        auth_token: "wg-fixture-device-credential".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    handler
+        .verify_runtime_user(&json!({"userId":7}))
+        .await
+        .unwrap();
+
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let pending = handler.lock_automatic_source(&turn, 7, &gate, None);
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("launch must wait for the gate"),
+        _ = tokio::task::yield_now() => {}
+    }
+    valid.store(false, Ordering::SeqCst);
+    drop(held);
+
+    assert!(
+        pending.await.is_err(),
+        "a revoked device credential cannot start read-only work"
+    );
+    server.abort();
+}
+
 #[test]
 fn primary_source_confirmation_tracks_the_live_scope_policy() {
     let (_root, handler, store, mut settings, mut request) =
         source_confirmation_fixture_for("@primary");
     let task_id = request.task_id.clone();
     handler
-        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .refresh_stand_in_confirmation(&task_id, "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
 
     settings["primary"]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .refresh_stand_in_confirmation(&task_id, "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], true);
 }
@@ -223,7 +600,7 @@ fn source_confirmation_uses_the_host_task_address_for_local_execution() {
     request.task_id.clear();
     request.subtask_id.clear();
     handler
-        .refresh_stand_in_confirmation(&local_task_id, &mut request)
+        .refresh_stand_in_confirmation(&local_task_id, "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
@@ -238,7 +615,7 @@ fn source_confirmation_rejects_a_different_host_task_address() {
         .insert("runtimeLocalTaskId".into(), json!(claimed_task_id));
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation("different-host-task", &mut request)
+            .refresh_stand_in_confirmation("different-host-task", "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -253,7 +630,7 @@ async fn manual_source_followup_restores_host_bindings_before_queueing() {
     handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
     handler.turn_scheduler.lock().unwrap().queued_turns.clear();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     let original = original_source_task(&mut request);
     let id = original.local_task_id.clone();
@@ -362,7 +739,7 @@ async fn manual_source_followup_rechecks_live_authorization_after_restoring_bind
 fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
     let (_root, handler, store, mut settings, mut request) = source_confirmation_fixture();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
@@ -390,7 +767,7 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         json!([{"recordId":messages_b[0]["recordId"],"source":messages_b[0]["source"]}]),
     );
     handler
-        .refresh_stand_in_confirmation(&request_b.task_id.clone(), &mut request_b)
+        .refresh_stand_in_confirmation(&request_b.task_id.clone(), "codex", &mut request_b)
         .unwrap();
     assert_eq!(request_b.extra["origin"]["askBeforeAct"], true);
 
@@ -399,7 +776,7 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         request.extra["origin"]["workId"].clone();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut foreign_binding)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut foreign_binding)
             .unwrap_err()
             .code,
         "source_removed"
@@ -408,14 +785,14 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], true);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], true);
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(false);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
@@ -428,7 +805,7 @@ fn source_confirmation_rejects_removed_or_paused_sources_before_resuming() {
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -440,7 +817,7 @@ fn source_confirmation_rejects_removed_or_paused_sources_before_resuming() {
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -458,7 +835,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
     );
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&id, &mut request)
+            .refresh_stand_in_confirmation(&id, "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -471,7 +848,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
         settings["roles"][0]["connections"][1].clone();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -483,7 +860,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
         json!("invented-message");
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -491,7 +868,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
     request.extra.remove("standInSourceBindings");
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -505,7 +882,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(crate::runtime_work::stand_in_requires_confirmation(
         &request
@@ -514,7 +891,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(false);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(!crate::runtime_work::stand_in_requires_confirmation(
         &request
@@ -523,7 +900,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"

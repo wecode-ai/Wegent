@@ -3,7 +3,11 @@
 
 //! A shared agent permits one Issue turn, never general control of another account.
 pub(super) mod binding;
+mod inbox;
+mod receipts;
 use super::*;
+use receipts::{ReceiptQuery, receipt};
+
 use crate::{
     background_jobs::project::{agents, runtime_rpc},
     collaboration_agent_access::routing::personal_offer,
@@ -11,6 +15,7 @@ use crate::{
     loop_item_executions::agent_offer::AgentOffer,
     responses::create::{ghost, shell, wework},
 };
+use inbox::{Admission, Context};
 use std::{sync::Arc, time::Duration};
 use wegent_execution_preparation::mcp_servers;
 use wegent_identity::runtime_model_auth::IssueModelRun;
@@ -28,6 +33,8 @@ struct CloudModel {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Run {
+    instance_id: Option<String>,
+    request_id: Option<String>,
     message: String,
     device_grant_id: Option<String>,
     model_grant_id: Option<String>,
@@ -92,6 +99,7 @@ impl Run {
 }
 
 struct Scope {
+    instance: Option<String>,
     actor: i32,
     team: i64,
     issue: String,
@@ -114,7 +122,7 @@ impl Scope {
         if !binding::participates(tx, self.actor, &self.issue, &[self.team], true).await? {
             return Ok(None);
         }
-        personal_offer(tx, self.team, self.actor).await
+        personal_offer(tx, self.team, self.actor, self.instance.as_deref()).await
     }
 }
 
@@ -127,16 +135,18 @@ pub(crate) fn check_issue_grant<'a>(
     model: i64,
 ) -> crate::llm_proxy::IssueGrantCheck<'a> {
     Box::pin(async move {
-        let active:Option<(i32,)>=tx.fetch_optional(
-            format!("SELECT 1 FROM loop_items r JOIN users u ON u.id=r.created_by_user_id AND u.is_active=TRUE
+        let active:Option<(Option<String>,)>=tx.fetch_optional(
+            format!("SELECT CAST(r.metadata->>'$.instance_id' AS CHAR CHARACTER SET utf8mb4) AS instance_id
+             FROM loop_items r JOIN users u ON u.id=r.created_by_user_id AND u.is_active=TRUE
              WHERE r.id=? AND r.resource_type='agent_run' AND r.status='running'
              AND r.updated_at>={DATABASE_NOW_SQL} - INTERVAL 6 MINUTE AND r.created_by_user_id=?
              AND r.assignee_team_id=? AND r.loop_item_id=? FOR SHARE"),
              (run.run.as_str(),run.actor,run.team,run.issue.as_str())).await?;
-        if active.is_none() {
+        let Some((instance,)) = active else {
             return Ok(false);
-        }
+        };
         let scope = Scope {
+            instance,
             actor: run.actor,
             issue: run.issue.clone(),
             team: run.team,
@@ -191,6 +201,14 @@ async fn device(
         .and_then(device_identity::identity_from_device)
         .ok_or_else(|| invalid("Device unavailable"))?;
     Ok((owner, route))
+}
+
+pub(crate) async fn a2a_instructions(
+    state: &AppState,
+    team: i64,
+    owner: i64,
+) -> Result<String, FastApiError> {
+    Ok(definition(state, team, owner).await?.prompt)
 }
 
 struct Definition {
@@ -311,6 +329,7 @@ fn compile_leader(
 }
 
 struct Turn {
+    context: Option<Context>,
     scope: Scope,
     id: String,
     message_id: String,
@@ -327,7 +346,11 @@ impl Turn {
         let Some(offer) = self.body.selected_offer(offer) else {
             return false;
         };
-        device(state, self.scope.actor, &self.body, &offer)
+        self.same_device(state, &offer).await
+    }
+
+    async fn same_device(&self, state: &AppState, offer: &AgentOffer) -> bool {
+        device(state, self.scope.actor, &self.body, offer)
             .await
             .is_ok_and(|(owner, route)| owner == self.owner && route == self.route)
     }
@@ -391,12 +414,11 @@ impl Turn {
     }
 
     async fn save(&self, state: &AppState, status: &str, output: &str) -> Result<(), FastApiError> {
-        state.mysql.execute(
-            format!("UPDATE loop_items SET status=?, description=?,updated_at={DATABASE_NOW_SQL}
-             WHERE resource_type='agent_run' AND id=? AND created_by_user_id=? AND status='running'"),
-            (status,output,self.id.as_str(),self.scope.actor)
-        ).await.map_err(internal)?;
-        Ok(())
+        state
+            .mysql
+            .with_transaction(async |tx| inbox::save(tx, self, status, output).await)
+            .await
+            .map_err(internal)
     }
 
     async fn cancel(&self, state: &AppState) {
@@ -469,42 +491,6 @@ fn receipt_index(actor: i32, team: i64, issue: &str) -> String {
     )
 }
 
-// The index row serializes submissions across windows and points at the most
-// recent receipt. Keep historical run IDs valid without scanning issue history.
-async fn admit(
-    tx: &mut impl MysqlTransaction,
-    actor: i32,
-    team: i64,
-    issue: &str,
-    run: &str,
-) -> brz_mysql::MysqlResult<bool> {
-    use wegent_project_coordination::project_store;
-    let key = receipt_index(actor, team, issue);
-    let mut row = json!({"id":key,"created_by_user_id":actor,"loop_item_id":issue,
-        "assignee_team_id":team,"cloud_project_id":""});
-    let columns = project_store::InsertColumns::load(tx).await?;
-    columns
-        .insert_once(tx, "agent_run_index", row.clone())
-        .await?;
-    let active:Option<(i32,)> = tx.fetch_optional(
-        format!("SELECT 1 FROM loop_items i JOIN loop_items r ON r.id=i.task_id
-            WHERE i.id=? AND i.resource_type='agent_run_index' AND r.resource_type='agent_run'
-            AND r.status='running' AND r.updated_at>={DATABASE_NOW_SQL} - INTERVAL 6 MINUTE FOR UPDATE"),
-        (key.as_str(),)).await?;
-    if active.is_some() {
-        return Ok(false);
-    }
-    row["id"] = json!(run);
-    row["status"] = json!("running");
-    columns.insert(tx, "agent_run", row).await?;
-    tx.execute(
-        "UPDATE loop_items SET task_id=? WHERE id=? AND resource_type='agent_run_index'",
-        (run, key.as_str()),
-    )
-    .await?;
-    Ok(true)
-}
-
 #[brz_http_server::post(
     "/api/v1/personal-issues/:issue_id/agents/:team_id/runs",
     api_log = false
@@ -521,10 +507,12 @@ async fn start(
         return Err(invalid("Empty message"));
     }
     let scope = Scope {
+        instance: body.instance_id.clone(),
         actor: user.id,
         team: team_id,
         issue: issue_id.to_owned(),
     };
+    let run_id = scope.run_id(body.request_id.as_deref())?;
     let offer = body
         .selected_offer(scope.authority(state).await?)
         .ok_or_else(|| {
@@ -534,15 +522,17 @@ async fn start(
             )
         })?;
     let (owner, route) = device(state, user.id, &body, &offer).await?;
-    let turn = Turn {
+    let mut turn = Turn {
+        context: None,
         scope,
-        id: wework::uuid_v4(),
+        id: run_id,
         message_id: wework::uuid_v4(),
         owner,
         route,
         body,
     };
-    let payload = turn.payload(state, &offer).await?;
+    turn.context = Context::new(&turn, &offer)?;
+    let mut payload = turn.payload(state, &offer).await?;
     let channel = wework::live_channel(owner, &turn.route.runtime_device_id, &turn.id);
     let subscription = state
         .redis
@@ -551,19 +541,43 @@ async fn start(
         .subscribe(channel.as_str())
         .await
         .map_err(|_| FastApiError::internal())?;
-    if !turn.valid(state).await {
+    if !turn.same_device(state, &offer).await {
         return Err(missing());
     }
-    let admitted = state
+    match state
         .mysql
-        .with_transaction(async |tx| admit(tx, user.id, team_id, issue_id, &turn.id).await)
+        .with_transaction(async |tx| inbox::reserve(tx, &mut turn).await)
         .await
-        .map_err(internal)?;
-    if !admitted {
-        return Err(FastApiError::json_body(
-            StatusCode::CONFLICT,
-            json!({"error_code":"agent_run_active","detail":"An execution is already in progress"}),
-        ));
+        .map_err(internal)?
+    {
+        Admission::Accepted => {}
+        Admission::Replay => {
+            return receipt(
+                state,
+                user.id,
+                issue_id,
+                team_id,
+                &turn.id,
+                ReceiptQuery { history: true },
+            )
+            .await;
+        }
+        Admission::Conflict => {
+            return Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Request id already used",
+            ));
+        }
+        Admission::Retired => return Err(missing()),
+        Admission::Active => {
+            return Err(FastApiError::json_body(
+                StatusCode::CONFLICT,
+                json!({"error_code":"agent_run_active","detail":"An execution is already in progress"}),
+            ));
+        }
+    }
+    if let Some(context) = &turn.context {
+        context.apply(&mut payload);
     }
     let response = runtime_rpc::call_on_route(
         state,
@@ -598,7 +612,10 @@ async fn start(
             return Err(invalid("Device unavailable"));
         }
     }
-    let reply = json!({"run_id":turn.id,"status":"running"});
+    let mut reply = json!({"run_id":turn.id,"status":"running"});
+    if let Some(address) = &turn.scope.instance {
+        reply["instance_id"] = json!(address);
+    }
     tokio::spawn(turn.observe(state.clone(), subscription));
     Ok(reply)
 }
@@ -612,6 +629,7 @@ async fn latest(
     #[auth] user: SessionUser,
     issue_id: &str,
     team_id: i64,
+    query: Query<ReceiptQuery>,
 ) -> Result<Value, FastApiError> {
     let key = receipt_index(user.id, team_id, issue_id);
     let row:Option<(String,)> = state.mysql.fetch_optional(
@@ -619,7 +637,7 @@ async fn latest(
         (key.as_str(),user.id,team_id,issue_id)
     ).await.map_err(internal)?;
     match row {
-        Some((id,)) => receipt(state, user.id, issue_id, team_id, &id).await,
+        Some((id,)) => receipt(state, user.id, issue_id, team_id, &id, query.0).await,
         None => Ok(Value::Null),
     }
 }
@@ -634,33 +652,9 @@ async fn read(
     issue_id: &str,
     team_id: i64,
     run_id: &str,
+    query: Query<ReceiptQuery>,
 ) -> Result<Value, FastApiError> {
-    receipt(state, user.id, issue_id, team_id, run_id).await
-}
-
-async fn receipt(
-    state: &AppState,
-    actor: i32,
-    issue_id: &str,
-    team_id: i64,
-    run_id: &str,
-) -> Result<Value, FastApiError> {
-    let invited = collaborator_exists("loop_items.id", "?");
-    let row: Option<(String, String)> = state
-        .mysql
-        .fetch_optional(
-            format!(
-        "SELECT IF(r.status='running' AND r.updated_at<{DATABASE_NOW_SQL} - INTERVAL 6 MINUTE,'failed',r.status),r.description FROM loop_items r WHERE r.id=? AND r.resource_type='agent_run'
-         AND r.created_by_user_id=? AND r.assignee_team_id=? AND r.loop_item_id=?
-         AND EXISTS (SELECT 1 FROM loop_items WHERE loop_items.id=r.loop_item_id AND {LIVE}
-         AND (created_by_user_id=? OR {invited}))"
-    ),
-            (run_id, actor, team_id, issue_id, actor, actor),
-        )
-        .await
-        .map_err(internal)?;
-    let (status, output) = row.ok_or_else(missing)?;
-    Ok(json!({"run_id":run_id,"status":status,"output":output}))
+    receipt(state, user.id, issue_id, team_id, run_id, query.0).await
 }
 
 #[cfg(test)]
@@ -670,32 +664,35 @@ pub(super) async fn verify_receipt_recovery(
     user: fn(i32) -> SessionUser,
 ) {
     binding::tests::verify(state, issue, user).await;
-    let issue_user = || user(7);
-    let submit = async |id: &str| {
-        state
-            .mysql
-            .with_transaction(async |tx| admit(tx, 7, 3101, issue, id).await)
+    let current_run = async |actor, team| {
+        latest(state, user(actor), issue, team, Query(Default::default()))
             .await
             .unwrap()
     };
-    assert!(
-        latest(state, issue_user(), issue, 3101)
-            .await
-            .unwrap()
-            .is_null()
-    );
+    let submit = async |id: &str| {
+        let scope = Scope {
+            actor: 7,
+            team: 3101,
+            issue: issue.into(),
+            instance: None,
+        };
+        matches!(
+            state
+                .mysql
+                .with_transaction(async |tx| inbox::admit(tx, &scope, id, None).await)
+                .await
+                .unwrap(),
+            Admission::Accepted
+        )
+    };
+    assert!(current_run(7, 3101).await.is_null());
     assert!(submit("first-turn").await);
     assert!(!submit("blocked-turn").await);
-    let current = latest(state, issue_user(), issue, 3101).await.unwrap();
+    let current = current_run(7, 3101).await;
     assert_eq!(current["run_id"], "first-turn");
     assert_eq!(current["status"], "running");
-    assert!(latest(state, user(8), issue, 3101).await.unwrap().is_null());
-    assert!(
-        latest(state, issue_user(), issue, 3102)
-            .await
-            .unwrap()
-            .is_null()
-    );
+    assert!(current_run(8, 3101).await.is_null());
+    assert!(current_run(7, 3102).await.is_null());
     state
         .mysql
         .execute(
@@ -705,14 +702,14 @@ pub(super) async fn verify_receipt_recovery(
         .await
         .unwrap();
     assert!(submit("second-turn").await);
+    assert_eq!(current_run(7, 3101).await["run_id"], "second-turn");
     assert_eq!(
-        latest(state, issue_user(), issue, 3101).await.unwrap()["run_id"],
-        "second-turn"
+        receipt(state, 7, issue, 3101, "first-turn", ReceiptQuery::default())
+            .await
+            .unwrap(),
+        json!({"run_id":"first-turn","status":"completed","output":"done"})
     );
-    assert_eq!(
-        receipt(state, 7, issue, 3101, "first-turn").await.unwrap()["output"],
-        "done"
-    );
+    inbox::verify(state, issue, user).await;
 }
 
 #[cfg(test)]

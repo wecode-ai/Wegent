@@ -1,6 +1,4 @@
-import * as Crypto from 'expo-crypto'
-import { mobileFollowUp } from './mobileFollowUp'
-import { useCallback, useMemo, type RefObject } from 'react'
+import { useCallback, type RefObject } from 'react'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
 import { composerApps } from '@/domain/composerApps'
 import { selectedOnlineDeviceId } from '@/domain/deviceOrdering'
@@ -8,7 +6,6 @@ import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type {
   DeviceInfo,
-  ModelSelectionConfig,
   RuntimeTaskAddress,
   RuntimeDeviceWorkspace,
   RuntimeUploadAsset,
@@ -22,10 +19,7 @@ export function useComposerResources(
   devicesRef: RefObject<DeviceInfo[]>,
   selectedWorkspace: RuntimeDeviceWorkspace | null,
   selectedDeviceId: string | null,
-  setError: (error: string | null) => void,
-  runningAddress: RuntimeTaskAddress | null,
-  runtime: string | undefined,
-  modelSelection: ModelSelectionConfig | null
+  setError: (error: string | null) => void
 ) {
   const uploadAttachment = useCallback(
     async (asset: RuntimeUploadAsset) => {
@@ -65,19 +59,5 @@ export function useComposerResources(
     return composerApps(installedPlugins)
   }, [api, local, selectedDeviceId, selectedWorkspace])
 
-  const followUp = useMemo(
-    () =>
-      runningAddress
-        ? mobileFollowUp(
-            api,
-            runningAddress,
-            currentAddressRef,
-            runtime,
-            modelSelection,
-            Crypto.randomUUID
-          )
-        : undefined,
-    [api, runningAddress, currentAddressRef, runtime, modelSelection]
-  )
-  return { uploadAttachment, loadComposerApps, followUp }
+  return { uploadAttachment, loadComposerApps }
 }

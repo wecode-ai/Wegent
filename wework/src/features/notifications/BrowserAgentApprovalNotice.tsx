@@ -166,7 +166,10 @@ function BrowserAgentApprovalNoticeCard({
               </Tooltip>
             </div>
           ) : null}
-          <p id="browser-agent-approval-desc" className="mt-2 text-sm text-text-primary">
+          <p
+            id="browser-agent-approval-desc"
+            className="mt-2 max-h-48 overflow-y-auto whitespace-pre-line break-words text-sm text-text-primary"
+          >
             {reason}
           </p>
           {targetName && !reason?.includes(targetName) ? (

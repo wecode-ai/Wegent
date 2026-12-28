@@ -100,6 +100,8 @@ impl CodexAppServerClient {
             _ = &mut cancellation => return Ok(json!({"suggestion": null})),
             launch = prepare_codex_fork_launch_config(self, request, source_thread_id) => launch?,
         };
+        // Prediction inherits the parent's instructions and tools. A cold resume
+        // restores only the transport and MCP bindings, never a new turn policy.
         self.ensure_process_for_launch_config(&launch_config)
             .await?;
         self.predict_reply_with_launch_config(

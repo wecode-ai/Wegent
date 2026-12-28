@@ -5,7 +5,7 @@ const issueChildrenBySnapshot = new WeakMap<
   Map<string, CollaborationIssue[]>
 >()
 
-function indexIssueChildren(issues: CollaborationIssue[]) {
+export function indexIssueChildren(issues: CollaborationIssue[]) {
   const cached = issueChildrenBySnapshot.get(issues)
   if (cached) return cached
 
@@ -32,6 +32,14 @@ function* walkIssueSubtrees(
     yield issue
     for (const child of byParent.get(issue.id) ?? []) pending.push(child)
   }
+}
+
+/** A board snapshot owns its own subtree, even when the root has an external parent. */
+export function collectIssueSubtreeIds(issues: CollaborationIssue[], rootId: string) {
+  const byParent = indexIssueChildren(issues)
+  const ids = new Set([rootId])
+  for (const issue of walkIssueSubtrees(byParent, byParent.get(rootId) ?? [])) ids.add(issue.id)
+  return ids
 }
 
 /** Archiving an ancestor already archives its entire subtree. */

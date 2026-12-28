@@ -209,6 +209,9 @@ where
     // Assigning the state document dirties the row even when every value is
     // unchanged, so the source's `before_flush` lease check runs before the
     // (possibly empty) flush.
+    if snapshot_fence.is_some() && complete {
+        plugin_sync_protocol::periodic::acknowledge(&mut document, result, payload);
+    }
     let changed = document != sync_state.json;
     if let Some(fence) = snapshot_fence {
         // Source `require_snapshot_revision` pins the revision read before the

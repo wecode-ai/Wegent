@@ -14,6 +14,7 @@ export interface MessageMenuAnchor {
 interface MessageContextMenuProps {
   anchor: MessageMenuAnchor | null
   onCopy: () => void
+  correction?: { label: string; open: () => void }
   onDismiss: () => void
 }
 
@@ -22,7 +23,12 @@ const MENU_HEIGHT = 52
 const EDGE_INSET = 12
 const ANCHOR_GAP = 10
 
-export function MessageContextMenu({ anchor, onCopy, onDismiss }: MessageContextMenuProps) {
+export function MessageContextMenu({
+  anchor,
+  onCopy,
+  onDismiss,
+  correction,
+}: MessageContextMenuProps) {
   const theme = useTheme()
   const { height, width } = useWindowDimensions()
   const insets = useSafeAreaInsets()
@@ -34,10 +40,12 @@ export function MessageContextMenu({ anchor, onCopy, onDismiss }: MessageContext
   const rightEdge = width - insets.right - EDGE_INSET
   const topEdge = insets.top + EDGE_INSET
   const bottomEdge = height - Math.max(insets.bottom, keyboardHeight) - EDGE_INSET
-  const left = Math.max(leftEdge, Math.min(anchor.x - MENU_WIDTH / 2, rightEdge - MENU_WIDTH))
-  const fitsBelow = anchor.y + ANCHOR_GAP + MENU_HEIGHT <= bottomEdge
-  const preferredTop = fitsBelow ? anchor.y + ANCHOR_GAP : anchor.y - MENU_HEIGHT - ANCHOR_GAP
-  const top = Math.max(topEdge, Math.min(preferredTop, bottomEdge - MENU_HEIGHT))
+  const widthNeeded = correction ? 186 : MENU_WIDTH
+  const heightNeeded = correction ? MENU_HEIGHT + 48 : MENU_HEIGHT
+  const left = Math.max(leftEdge, Math.min(anchor.x - widthNeeded / 2, rightEdge - widthNeeded))
+  const fitsBelow = anchor.y + ANCHOR_GAP + heightNeeded <= bottomEdge
+  const preferredTop = fitsBelow ? anchor.y + ANCHOR_GAP : anchor.y - heightNeeded - ANCHOR_GAP
+  const top = Math.max(topEdge, Math.min(preferredTop, bottomEdge - heightNeeded))
 
   return (
     <Portal>
@@ -51,7 +59,7 @@ export function MessageContextMenu({ anchor, onCopy, onDismiss }: MessageContext
         <Pressable
           accessibilityViewIsModal
           onPress={event => event.stopPropagation()}
-          style={[styles.positioner, { left, top }]}
+          style={[styles.positioner, { left, top, width: widthNeeded }]}
           testID="message-context-menu"
         >
           <LiquidGlassSurface
@@ -78,6 +86,21 @@ export function MessageContextMenu({ anchor, onCopy, onDismiss }: MessageContext
                 复制
               </Text>
             </Pressable>
+            {correction && (
+              <Pressable
+                accessibilityRole="button"
+                style={[styles.action, { height: 48 }]}
+                testID="message-correct-guidance"
+                onPress={correction.open}
+              >
+                <View style={styles.iconCircle}>
+                  <Ionicons color={theme.colors.onSurface} name="create-outline" size={17} />
+                </View>
+                <Text style={styles.label} variant="titleMedium">
+                  {correction.label}
+                </Text>
+              </Pressable>
+            )}
           </LiquidGlassSurface>
         </Pressable>
       </Pressable>

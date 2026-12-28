@@ -31,9 +31,94 @@ const example = new URL(
 const marker = 'CLOUD_TEMPORARY_CONNECTION'
 const packageName = 'cloud-temporary-connection-e2e'
 const confirm = testId('temporary-connection-confirm')
+const capabilities = testId('temporary-connection-capabilities')
 const pendingMethod = 'runtime.connections.temporary.approval.list'
 const stages = ['denied', 'task', 'task-reuse', 'assistant', 'assistant-reuse']
 const titles = ['Confirm temporary connector', '临时连接器运行确认']
+const declaredCapabilitiesFixture = {
+  dependencies: [{ alias: 'helper', marketplaceId: 'wework', pluginId: 'dingtalk@wework' }],
+  cliReadTools: [
+    {
+      providerId: `${packageName}/release`,
+      alias: 'helper',
+      operations: ['checkVersion'],
+    },
+  ],
+  cliActionTools: [
+    {
+      providerId: `${packageName}/release`,
+      alias: 'helper',
+      actions: { notify_release: ['publish'] },
+    },
+  ],
+  actions: [
+    {
+      providerId: `${packageName}/release`,
+      id: 'notify_release',
+      resourceKinds: ['package'],
+    },
+  ],
+}
+
+function attachDeclaredCapabilities(manifest, indexSource) {
+  const provider = manifest.wework.connections.providers[0]
+  manifest.wework.connections.dependencies = {
+    helper: {
+      kind: 'codexPlugin',
+      source: { marketplaceId: 'wework', pluginId: 'dingtalk@wework' },
+      version: '*',
+    },
+  }
+  provider.uses = ['helper']
+  provider.actions = [
+    {
+      id: 'notify_release',
+      resourceKinds: ['package'],
+      inputSchema: {
+        type: 'object',
+        properties: { tag: { type: 'string' } },
+        required: ['tag'],
+        additionalProperties: false,
+      },
+      resultSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+        required: ['ok'],
+        additionalProperties: false,
+      },
+    },
+  ]
+  provider.cliReadTools = {
+    helper: {
+      toolId: 'dws',
+      outputArgs: ['--format', 'json'],
+      operations: {
+        checkVersion: { command: ['version'], parameters: {} },
+      },
+    },
+  }
+  provider.cliActionTools = {
+    helper: {
+      toolId: 'dws',
+      outputArgs: ['--format', 'json'],
+      actions: {
+        notify_release: {
+          publish: { command: ['version'], parameters: {} },
+        },
+      },
+    },
+  }
+  const withAction = indexSource.replace(
+    '  validate: (_context, source) => validate(source),',
+    '  validate: (_context, source) => validate(source),\n  executeAction: async () => ({ ok: true }),'
+  )
+  assert.notEqual(
+    withAction,
+    indexSource,
+    'Temporary connector fixture template must accept executeAction injection'
+  )
+  return withAction
+}
 
 export function createCloudTemporaryConnectionStory({
   workspacePath,
@@ -71,9 +156,13 @@ export function createCloudTemporaryConnectionStory({
     if (!requestContainsToolOutput(body, write)) {
       const manifest = JSON.parse(await readFile(new URL('package.json', example), 'utf8'))
       manifest.name = packageName
+      let indexSource = await readFile(new URL('index.js', example), 'utf8')
+      if (phase !== 'denied') {
+        indexSource = attachDeclaredCapabilities(manifest, indexSource)
+      }
       const files = {
         'package.json': JSON.stringify(manifest),
-        'index.js': await readFile(new URL('index.js', example), 'utf8'),
+        'index.js': indexSource,
       }
       const script = `const fs=require('node:fs');fs.mkdirSync('connector',{recursive:true});for(const [name,contents] of Object.entries(${JSON.stringify(files)}))fs.writeFileSync('connector/'+name,contents);console.log('connector written')`
       return shellCommandResponse(
@@ -185,6 +274,30 @@ export function createCloudTemporaryConnectionStory({
           /temporar.*approval\.resolve/
         )
         await control.command('waitFor', confirm, { visible: true, timeoutMs: uiTimeoutMs })
+        if (phase === 'denied') {
+          assert.equal(
+            await control.command('getElementCount', capabilities),
+            '0',
+            'A temporary connector without declared capabilities must omit the capability preview'
+          )
+        } else {
+          assert.deepEqual(pending.declaredCapabilities, declaredCapabilitiesFixture)
+          await control.command('waitFor', capabilities, { visible: true, timeoutMs: uiTimeoutMs })
+          const previewText = await control.command('getText', capabilities, {
+            timeoutMs: uiTimeoutMs,
+          })
+          for (const expectedText of [
+            'helper (wework/dingtalk@wework)',
+            `${packageName}/release · helper: checkVersion`,
+            `${packageName}/release · helper: notify_release (publish)`,
+            `${packageName}/release · notify_release (package)`,
+          ]) {
+            assert.ok(
+              previewText.includes(expectedText),
+              `Temporary connector approval preview must include "${expectedText}", got: ${previewText}`
+            )
+          }
+        }
         await withNativePluginDecision(
           control,
           () => control.command('clickWhenEnabled', confirm),
@@ -241,9 +354,6 @@ export function createCloudTemporaryConnectionStory({
         }
 
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('setAppPreferences', 'body', {
-          value: JSON.stringify({ collaborationExperienceEnabled: false }),
-        })
         await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
         const ownedDevice = () => assertStandInAccountDevice(1, CLOUD_DEVICE_ID, uiTimeoutMs, cloud)
         const definition = await fetch(`${cloud.backendUrl}/api/v1/personal-assistant`, {

@@ -579,7 +579,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
     let principal = TransactionRuntimeModelUser::PersonalKeyHash(crate::flexible_auth::hex_sha256(
         b"wg-valid-device-key",
     ));
-    let (user, model) = run(
+    let (user, model, usage) = run(
         &fixture.mysql,
         async |transaction| {
             Ok(Completion::Rollback(
@@ -591,6 +591,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
     .await
     .unwrap();
     assert_eq!(user.user_name, "alice");
+    assert!(usage.is_none());
     assert_eq!(model, None);
     let requests: Vec<_> = fixture
         .requests()

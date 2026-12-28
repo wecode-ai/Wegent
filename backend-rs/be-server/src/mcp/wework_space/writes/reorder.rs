@@ -180,3 +180,26 @@ fn reorder_preserves_hidden_and_other_lane_slots() {
     request.item_ids = vec!["other".into()];
     assert!(plan(&rows, &request).is_err());
 }
+
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/reorder")]
+async fn reorder_loop_items(
+    #[inject(state)] state: &AppState,
+    project_id: i64,
+    #[auth] user: wegent_identity::flexible_auth::FlexibleUser,
+    body: Value,
+) -> Result<Value, FastApiError> {
+    use brz_http_server::StatusCode;
+    let items = execute(state, &user, project_id, &body)
+        .await
+        .map_err(|reason| match reason {
+            "Insufficient permission" => FastApiError::forbidden(reason),
+            "TODO not found" | NOT_FOUND => FastApiError::not_found(reason),
+            "Invalid reorder request"
+            | "TODO not found in lane"
+            | "Reorder requires a local Issue provider" => {
+                FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
+            }
+            _ => FastApiError::internal(),
+        })?;
+    Ok(json!({"items":items}))
+}

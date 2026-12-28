@@ -70,22 +70,6 @@ def test_dingtalk_sync_runs_daily_at_0200_beijing_time(monkeypatch) -> None:
     assert cron.minute == {0}
 
 
-def test_worker_retires_only_rust_periodic_scanners(monkeypatch):
-    from types import SimpleNamespace
-
-    from app.core import celery_app as module
-
-    tasks = dict.fromkeys(module._RUST_PERIODIC_TASKS, object())
-    tasks.update(
-        {
-            "app.tasks.subscription_tasks.check_due_subscriptions": object(),
-            "app.tasks.knowledge_tasks.scan_stale_index_tasks": object(),
-        }
-    )
-    app = SimpleNamespace(tasks=tasks)
-    monkeypatch.setattr(module, "celery_app", app)
-    module.retire_rust_periodic_tasks(SimpleNamespace(app=app))
-    assert set(tasks) == {
-        "app.tasks.subscription_tasks.check_due_subscriptions",
-        "app.tasks.knowledge_tasks.scan_stale_index_tasks",
-    }
+def test_worker_does_not_include_migrated_scanners():
+    assert "app.tasks.robot_queue_tasks" not in celery_app.conf.include
+    assert "app.tasks.project_automation_tasks" not in celery_app.conf.include

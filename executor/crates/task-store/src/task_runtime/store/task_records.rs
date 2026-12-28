@@ -156,6 +156,37 @@ impl LocalTaskStore {
             .collect())
     }
 
+    /// Native Issues (including archived rows for restore) have a primary key.
+    /// External Issues only have a provider reference and a unique project key.
+    pub fn task_project_id(&self, task_id: &str) -> Result<String, TaskRuntimeError> {
+        let table_key = task_id
+            .strip_prefix("aitable:")
+            .and_then(|id| id.rsplit_once(':'))
+            .filter(|(_, record)| !record.is_empty())
+            .map(|(key, _)| key);
+        let key = table_key.or_else(|| {
+            let (key, number) = task_id.rsplit_once('-')?;
+            number.parse::<i64>().ok().map(|_| key)
+        });
+        self.connection()?
+            .query_row(
+                "SELECT p.id FROM loop_items t JOIN loop_items p ON p.id=t.cloud_project_id
+                 WHERE t.id=?1 AND t.resource_type='task'
+                   AND p.resource_type='project' AND p.deleted_at IS NULL
+                   AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local'
+                 UNION ALL
+                 SELECT id FROM loop_items
+                 WHERE project_key=?2 AND resource_type='project' AND deleted_at IS NULL
+                   AND CASE WHEN ?3 THEN json_extract(metadata,'$.task_provider')='dingtalk_aitable'
+                            ELSE json_extract(metadata,'$.task_provider') IN ('github','gitlab') END
+                 LIMIT 1",
+                params![task_id, key, table_key.is_some()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(TaskRuntimeError::TaskNotFound)
+    }
+
     pub fn get_task(&self, project_id: &str, task_id: &str) -> Result<LoopItem, TaskRuntimeError> {
         let item = self.get_item(task_id, "task")?;
         if item.cloud_project_id.as_deref() != Some(project_id) {

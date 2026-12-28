@@ -50,3 +50,46 @@ pub(super) fn integer(input: &Value) -> Option<i64> {
         _ => input.as_i64(),
     }
 }
+
+pub(super) fn resource_id(body: &Value, field: &str) -> Result<i64, FastApiError> {
+    let object = require_object(body)?;
+    let Some(input) = object.get(field) else {
+        return Err(FastApiError::request_validation(json!([{
+            "type": "missing",
+            "loc": ["body", field],
+            "msg": "Field required",
+            "input": body,
+        }])));
+    };
+    match integer(input) {
+        Some(value) if value >= 1 => Ok(value),
+        Some(_) => Err(FastApiError::request_validation(json!([{
+            "type": "greater_than_equal",
+            "loc": ["body", field],
+            "msg": "Input should be greater than or equal to 1",
+            "input": input,
+            "ctx": {"ge": 1},
+        }]))),
+        None => {
+            let (kind, message) = if input.is_string() {
+                (
+                    "int_parsing",
+                    "Input should be a valid integer, unable to parse string as an integer",
+                )
+            } else if input.is_number() {
+                (
+                    "int_from_float",
+                    "Input should be a valid integer, got a number with a fractional part",
+                )
+            } else {
+                ("int_type", "Input should be a valid integer")
+            };
+            Err(FastApiError::request_validation(json!([{
+                "type": kind,
+                "loc": ["body", field],
+                "msg": message,
+                "input": input,
+            }])))
+        }
+    }
+}

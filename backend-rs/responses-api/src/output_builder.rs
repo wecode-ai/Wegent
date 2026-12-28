@@ -151,7 +151,8 @@ pub enum OutputItem {
 /// `ResponseObject` (`app.schemas.openapi_response.ResponseObject`) with the
 /// source field order: `id`, `object`, `created_at`, `status`, `error`,
 /// `model`, `output`, `pending_user_input`, `pending_user_input_payload`,
-/// `previous_response_id`.
+/// `previous_response_id`, then the echoed `project_id` (omitted when the
+/// Task carries none).
 #[derive(Debug, Serialize)]
 pub struct ResponseObject {
     pub id: String,
@@ -164,6 +165,10 @@ pub struct ResponseObject {
     pub pending_user_input: Option<bool>,
     pub pending_user_input_payload: Option<brz_json::RawJson>,
     pub previous_response_id: Option<String>,
+    /// The Task row's `project_id` (`task.project_id`), echoed in the
+    /// response object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<i64>,
 }
 
 /// `wegent_status_to_openai_status`
@@ -267,6 +272,9 @@ pub fn task_to_response_object(
         pending_user_input: None,
         pending_user_input_payload: None,
         previous_response_id,
+        // `task_dict.get("project_id") or None`: the row column, `0`/NULL
+        // omitted like the source's falsy drop.
+        project_id: task.project_id.filter(|project_id| *project_id > 0),
     })
 }
 

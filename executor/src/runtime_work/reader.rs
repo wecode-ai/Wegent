@@ -139,6 +139,15 @@ impl RuntimeReader {
         self.relay(device, method, params).await
     }
 
+    pub(super) async fn manager_profiles(
+        &self,
+        device: &str,
+        params: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.relay(device, "runtime.collaboration.manager_profiles", params)
+            .await
+    }
+
     pub(super) async fn record_assistant_placement(
         &self,
         device: &str,

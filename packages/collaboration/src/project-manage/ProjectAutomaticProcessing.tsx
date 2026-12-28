@@ -314,9 +314,13 @@ export function ProjectAutomaticProcessing({
     const names = value.statuses.map(id => statuses.find(status => status.id === id)?.name ?? id)
     return names.length ? `${label} · ${names.join(locale === 'zh-CN' ? '、' : ', ')}` : label
   }
+  function createdLabel(value: AutomaticProcessingDraft) {
+    const label = translate('todo.trigger_issue_created', '事项创建后')
+    return value.tag.trim() ? `${label} · ${value.tag.trim()}` : label
+  }
   const triggerPreview =
     draft.trigger === 'created'
-      ? translate('todo.trigger_issue_created', '事项创建后')
+      ? createdLabel(draft)
       : draft.trigger === 'tag_added'
         ? draft.tag.trim()
           ? `${translate('todo.trigger_tag_added', '添加标签后')} · ${draft.tag.trim()}`
@@ -387,7 +391,7 @@ export function ProjectAutomaticProcessing({
               ? value.eventType || null
               : null
     const eventConfig =
-      value.trigger === 'tag_added'
+      value.trigger === 'tag_added' || (value.trigger === 'created' && value.tag.trim())
         ? { executionTarget: 'existing_issue', tags: [value.tag.trim()] }
         : value.trigger === 'status_changed'
           ? {
@@ -405,7 +409,7 @@ export function ProjectAutomaticProcessing({
       translate('todo.unavailable_target', '目标不可用')
     const triggerName =
       value.trigger === 'created'
-        ? translate('todo.trigger_issue_created', '事项创建后')
+        ? createdLabel(value)
         : value.trigger === 'tag_added'
           ? `${translate('todo.trigger_tag_added', '添加 Tag 后')} · ${value.tag}`
           : value.trigger === 'status_changed'
@@ -581,7 +585,7 @@ export function ProjectAutomaticProcessing({
                   const ruleDraft = draftFromRule(rule)
                   const triggerLabel =
                     ruleDraft.trigger === 'created'
-                      ? translate('todo.trigger_issue_created', '事项创建后')
+                      ? createdLabel(ruleDraft)
                       : ruleDraft.trigger === 'tag_added'
                         ? `${translate('todo.trigger_tag_added', '添加 Tag 后')} · ${ruleDraft.tag}`
                         : ruleDraft.trigger === 'status_changed'

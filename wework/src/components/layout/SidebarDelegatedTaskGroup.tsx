@@ -9,12 +9,7 @@ import type {
 } from '@/features/workbench/workbenchContextTypes'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
-import type {
-  DeviceInfo,
-  RuntimeIMNotificationSettingsResponse,
-  RuntimeTaskAddress,
-  RuntimeTaskPinRequest,
-} from '@/types/api'
+import type { DeviceInfo, RuntimeTaskAddress, RuntimeTaskPinRequest } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight } from 'lucide-react'
 import { memo, useCallback, useId, useMemo, useRef, useSyncExternalStore } from 'react'
@@ -35,13 +30,11 @@ import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
 
 type ChildThreadStatus = 'waiting' | 'running' | 'idle'
 
-const CHILD_ROW_HEIGHT = 30
-const CHILD_ROW_GAP = 2
-const CHILD_ROW_STRIDE = CHILD_ROW_HEIGHT + CHILD_ROW_GAP
-const CHILD_LIST_TOP_PADDING = 2
-const SVG_WIDTH = 30
-const SVG_TRUNK_X = 14
-const SVG_BRANCH_END_X = 26
+// Match the sidebar row box and the center of its disclosure button.
+const CHILD_ROW_HEIGHT = 32
+const SVG_WIDTH = 32
+const SVG_TRUNK_X = 16
+const SVG_BRANCH_END_X = 28
 const MAX_RING_SEGMENTS = 6
 const FOCUS_COLOR = 'rgb(var(--color-focus))'
 const FOCUS_STROKE_SOFT = 'rgb(var(--color-focus) / 0.34)'
@@ -309,13 +302,12 @@ function LuminousThreadSvg({
   const count = statuses.length
   if (count === 0) return null
 
-  const svgHeight = CHILD_LIST_TOP_PADDING + count * CHILD_ROW_STRIDE - CHILD_ROW_GAP
-  const lastBendY =
-    CHILD_LIST_TOP_PADDING + (count - 1) * CHILD_ROW_STRIDE + CHILD_ROW_HEIGHT / 2 - 8
+  const svgHeight = count * CHILD_ROW_HEIGHT
+  const lastBendY = svgHeight - CHILD_ROW_HEIGHT / 2 - 8
   const runningBranches: Array<{ index: number; pathData: string; y: number }> = []
 
   const branches = statuses.map((status, index) => {
-    const y = CHILD_LIST_TOP_PADDING + index * CHILD_ROW_STRIDE + CHILD_ROW_HEIGHT / 2
+    const y = (index + 0.5) * CHILD_ROW_HEIGHT
     const yStart = index === 0 ? 0 : Math.max(0, y - 16)
     const pathData = `M ${SVG_TRUNK_X} ${yStart} L ${SVG_TRUNK_X} ${y - 8} C ${SVG_TRUNK_X} ${y - 1.5}, ${SVG_TRUNK_X + 2.5} ${y}, ${SVG_BRANCH_END_X} ${y}`
     const isSelected = selectedMask[index] === true
@@ -414,12 +406,9 @@ export interface SidebarDelegatedTaskGroupProps {
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   showDeviceMarker: boolean
   stateDeviceId?: string | null
-  parentIndentClassName: string
-  parentFallbackIndentClassName?: string
-  childrenIndentOffsetClassName?: string
+  plainRowIndentClassName: string
   statusInIndent?: boolean
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
   onMarkRuntimeTaskRead?: (address: RuntimeTaskAddress) => void
@@ -429,10 +418,6 @@ export interface SidebarDelegatedTaskGroupProps {
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
   ) => Promise<ArchiveRuntimeTaskResult | void> | ArchiveRuntimeTaskResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
 }
 
 export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup({
@@ -447,19 +432,15 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
   currentRuntimeTask,
   splitGroupMemberships,
   unreadTaskKeys,
-  imNotificationSettings,
   showDeviceMarker,
   stateDeviceId,
-  parentIndentClassName,
-  parentFallbackIndentClassName,
-  childrenIndentOffsetClassName,
+  plainRowIndentClassName,
   statusInIndent = false,
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
   onSetRuntimeTaskPinned,
   onRenameRuntimeTask,
   onArchiveRuntimeTask,
-  onToggleRuntimeTaskNotification,
 }: SidebarDelegatedTaskGroupProps) {
   const { t } = useTranslation('common')
   const { parent, children } = group
@@ -532,7 +513,7 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
         onDoubleClick={event => {
           event.stopPropagation()
         }}
-        className="mr-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus"
+        className="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus"
       >
         <ChevronRight
           className={cn(
@@ -550,9 +531,7 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
       <SegmentedDelegationRing statuses={visibleStatuses} parentTaskId={parent.task.taskId} />
     ) : undefined
 
-  const effectiveParentIndent = hasVisibleChildren
-    ? parentIndentClassName
-    : (parentFallbackIndentClassName ?? parentIndentClassName)
+  const effectiveParentIndent = hasVisibleChildren ? 'pl-1' : plainRowIndentClassName
 
   const shouldMountOrphans =
     parentHiddenByArchive && (hasVisibleChildren || hasActiveChildArchiveHost)
@@ -579,7 +558,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
         marked={parent.task.pinned}
         indentClassName={effectiveParentIndent}
         statusInIndent={statusInIndent}
-        imNotificationSettings={imNotificationSettings}
         showDeviceMarker={showDeviceMarker}
         stateDeviceId={stateDeviceId ?? parent.workspace.deviceId}
         leadingAccessory={leadingChevron}
@@ -592,13 +570,12 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
         onRenameRuntimeTask={onRenameRuntimeTask}
         onArchiveRuntimeTask={onArchiveRuntimeTask}
-        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
       />
       {shouldMountOrphans ? (
         <div
           data-testid={`runtime-task-delegation-orphans-${parent.task.taskId}`}
           data-delegated-drag-disabled="true"
-          className="flex flex-col gap-0.5"
+          className="flex flex-col"
         >
           {children.map((child, index) => {
             const childSplitGroup = getRuntimeTaskSplitGroup(
@@ -625,9 +602,8 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                     getRuntimeTaskReminderItemKey(child.workspace, child.task)
                   )}
                   marked={child.task.pinned}
-                  indentClassName={parentFallbackIndentClassName ?? parentIndentClassName}
+                  indentClassName={plainRowIndentClassName}
                   statusInIndent={statusInIndent}
-                  imNotificationSettings={imNotificationSettings}
                   showDeviceMarker={showDeviceMarker}
                   stateDeviceId={stateDeviceId ?? child.workspace.deviceId}
                   onOpenRuntimeTask={onOpenRuntimeTask}
@@ -635,7 +611,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                   onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                   onRenameRuntimeTask={onRenameRuntimeTask}
                   onArchiveRuntimeTask={onArchiveRuntimeTask}
-                  onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                 />
               </div>
             )
@@ -648,11 +623,11 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
           data-expanded="true"
           className={cn(hasVisibleChildren && 'sidebar-delegation-children-enter')}
         >
-          <div className={cn('relative', hasVisibleChildren && childrenIndentOffsetClassName)}>
+          <div className="relative">
             {hasVisibleChildren ? (
               <LuminousThreadSvg statuses={visibleStatuses} selectedMask={visibleSelectedMask} />
             ) : null}
-            <div className={cn('flex flex-col gap-0.5', hasVisibleChildren && 'pl-8 pt-0.5')}>
+            <div className={cn('flex flex-col', hasVisibleChildren && 'pl-8')}>
               {children.map((child, index) => {
                 const childSplitGroup = getRuntimeTaskSplitGroup(
                   splitGroupMemberships,
@@ -682,7 +657,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                       indentClassName="pl-2"
                       delegatedChild
                       delegatedParentTaskId={parent.task.taskId}
-                      imNotificationSettings={imNotificationSettings}
                       showDeviceMarker={showDeviceMarker}
                       stateDeviceId={stateDeviceId ?? child.workspace.deviceId}
                       onAfterOpen={() => onActivateChild(group.key)}
@@ -691,7 +665,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                       onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                       onRenameRuntimeTask={onRenameRuntimeTask}
                       onArchiveRuntimeTask={onArchiveRuntimeTask}
-                      onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                     />
                   </div>
                 )
@@ -729,7 +702,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                 indentClassName="pl-2"
                 delegatedChild
                 delegatedParentTaskId={parent.task.taskId}
-                imNotificationSettings={imNotificationSettings}
                 showDeviceMarker={showDeviceMarker}
                 stateDeviceId={stateDeviceId ?? child.workspace.deviceId}
                 onOpenRuntimeTask={onOpenRuntimeTask}
@@ -737,7 +709,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                 onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                 onRenameRuntimeTask={onRenameRuntimeTask}
                 onArchiveRuntimeTask={onArchiveRuntimeTask}
-                onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
               />
             )
           })}

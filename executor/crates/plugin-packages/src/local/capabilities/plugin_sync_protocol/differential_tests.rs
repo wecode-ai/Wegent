@@ -615,3 +615,34 @@ async fn native_metadata_probe_waits_for_publication_before_comparing() {
     assert!(prepared.unchanged);
     assert_eq!(handler.package_provider.0.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn periodic_receipt_requires_matching_account_and_live_runtime() {
+    let (_root, handler) = shared_fixture(true);
+    handler
+        .bind_account_scope("https://example.org", 7)
+        .unwrap();
+    let target = desired("alpha", 1);
+    let spec = PluginSyncSpec::from_value(&target).unwrap();
+    let mut snapshot = complete(1, vec![target]);
+    snapshot["device_id"] = json!("device");
+    snapshot["desired_revision"] = json!(17);
+    assert_eq!(
+        handler.apply_sync(snapshot.clone()).await.unwrap()["success"],
+        true
+    );
+    assert_eq!(handler.healthy_plugin_revision("device"), Some(17));
+    fs::remove_dir_all(handler.store.plugin_codex_link(&spec)).unwrap();
+    assert_eq!(handler.healthy_plugin_revision("device"), None);
+    snapshot["plugin_sync"]["generation"] = json!(2);
+    assert_eq!(handler.apply_sync(snapshot).await.unwrap()["success"], true);
+    assert_eq!(handler.healthy_plugin_revision("device"), Some(17));
+    assert_eq!(handler.package_provider.0.load(Ordering::SeqCst), 1);
+    for (url, account) in [("https://other.example.org", 7), ("https://example.org", 8)] {
+        let mut store = handler.store.clone();
+        store.account_scope = Default::default();
+        let other = CapabilitySyncHandler::new("test", store, Arc::new(crate::NoRunningSessions));
+        other.bind_account_scope(url, account).unwrap();
+        assert_eq!(other.healthy_plugin_revision("device"), None);
+    }
+}

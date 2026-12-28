@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   lifecycleSubscribe: vi.fn(),
   conversationSubscribe: vi.fn(),
   subscribeReady: vi.fn(),
+  randomUUID: vi.fn(() => 'user-message-id'),
   guideTask: vi.fn(),
   sendMessage: vi.fn(),
   cachedDevices: [] as DeviceInfo[],
@@ -31,7 +32,7 @@ const mocks = vi.hoisted(() => ({
 }))
 export { mocks }
 export const emptyWork = { projects: [], chats: [], totalTasks: 0 }
-vi.mock('expo-crypto', () => ({ randomUUID: () => 'user-message-id' }))
+vi.mock('expo-crypto', () => ({ randomUUID: mocks.randomUUID }))
 vi.mock('@/services/phoneLocalProfile', () => ({
   PHONE_LOCAL_USER: { id: 0, user_name: 'local', email: 'local@wework.local' },
 }))

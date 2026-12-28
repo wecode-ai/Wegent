@@ -18,7 +18,7 @@ arc and remaining track automatically adapt their contrast for light and dark th
 reaches the compaction threshold, the indicator switches to a warning color and, when compaction
 is available, offers the compact action.
 
-To compare output speed and input-cache reuse for the current task, the main task composer shows weighted `tok/s` and the cache-hit rate for completed model calls in that task. Speed uses provider-reported output tokens and trusted decode time, excluding time to first token, tool execution and idle time. Calls with missing first-token timing, hidden reasoning or an implausible burst use full request time. The last valid summary remains visible during tool execution and new model calls, with no measuring state, dash or one-second `0 tok/s` reset. Cache hit and token totals aggregate over completed calls that report provider usage, including calls without a measurable speed. Near-100% hits add decimal places, and `100%` appears only for a true full hit. Performance and usage details describe completed model calls only. Context occupancy and compaction remain on the context ring. The indicator hides in a narrow composer. This preference is on by default, applies only to the main task composer, and can be turned off under **Settings → Personal → General → Show speed and cache hits in the task composer**.
+To compare output speed and input-cache reuse for the current task, the main task composer shows the latest available call speed and task cache-hit rate. Click the indicator for the last 20 available speeds, weighted average, measured peak, total output and cache hits. Hover or use arrow keys on the chart to inspect calls. Open **Details** for first-token wait and input usage. Estimates count toward the average. Only measured calls count toward the peak. History is held in memory and resets on restart. Measured speed uses provider-reported output tokens and trusted decode time, excluding time to first token, tool execution and idle time. Calls with missing first-token timing, hidden reasoning or an implausible burst use full request time. The last valid summary remains visible during tool execution and new model calls, with no measuring state, dash or one-second `0 tok/s` reset. Cache hit and token totals aggregate over completed calls that report provider usage, including calls without a measurable speed. Near-100% hits add decimal places, and `100%` appears only for a true full hit. Performance and usage details describe completed model calls only. Context occupancy and compaction remain on the context ring. The indicator hides in a narrow composer. This preference is on by default, applies only to the main task composer, and can be turned off under **Settings → Personal → General → Show speed and cache hits in the task composer**.
 
 The permission-mode control appears as the current mode's icon in the left composer toolbar,
 immediately after quick phrases. Hover to see the active mode, or click to choose **Read only**, **Workspace**, or
@@ -50,6 +50,36 @@ The preference stays on the current device. Switching modes automatically restar
 Core DSH runtime so the plugin state takes effect immediately. Mode controls the Git plugin, so it
 cannot be enabled or disabled separately from the plugin management page.
 
+## Change settings from a personal task
+
+In a personal task on this device, ask “Set my personal task limit to three and leave the other limits unchanged” or “Make the workbench follow the system appearance.” The task can read the current value, save the requested fields and check the result without opening Settings.
+
+Available scopes include desktop preferences, the three task concurrency limits, Git worktree policy, local code project instructions and default models, Smart app residency and model selection, and installed DSH plugin enablement. Name the project, app or plugin you want to change. Changing automatic cleanup or retention can trigger pruning of archived worktrees.
+
+Personal tasks can set or clear a project color, reorder projects within the same pin group and change the manual order of Codex tasks within a project. An explicit move places a Codex task in another available project on the same device and keeps its working directory. Sorting preserves project membership.
+
+Try “Pin this task”, “Unpin this code project” or “Set the Open Settings shortcut to Control+Alt+K”. You can also list installed hooks and toggle those that allow it. An enabled hook can run its configured commands when the corresponding event occurs.
+
+You can also add, edit or remove global quick phrases and groups, reorder group steps, change a notification channel, inspect a linked Smart app’s verification status or export a package to Downloads. Disabling in-app delivery for collaboration or general notifications also marks that inbox as read. Task IM is independent. Check Downloads before repeating an export that timed out.
+
+Personal tasks can list tabs, pin or unpin them, change their order and set the startup tab. Review and confirm directories locally when creating a local project. Rename or remove a local project by ID. Removing it keeps its files on disk. Confirm the full directory list locally when changing project roots. With experimental features enabled, you can select an accessible default project space or clear the default.
+
+Personal tasks can create a permanent Git worktree from the first directory of a local project or archive all conversations in that project. Confirm the source directory and worktree name or review the project and conversation count before archiving. Each conversation still requires authorization. After a partial failure, check the archive before taking further action. Successfully archived conversations remain there.
+
+With experimental features enabled, personal tasks can browse the Smart App marketplace, install a selected release or local ZIP, bind a model, launch an app in its tab and stop it. Check the app ID and confirm removal on this device. Removal preserves instance data and linked sources. Check installation state after a timeout.
+
+The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
+
+### Set a conversation goal
+
+In a personal task you started directly, use `get_conversation_goal` to inspect a writable local Codex or Claude Code conversation. To explicitly set or replace its goal, pass `conversation_id` and `objective` to `set_conversation_goal`. An optional `token_budget` must be a positive integer. The default `active` status may continue work automatically. Set `status` to `paused` to save without activation. Check `accepted` and the returned `goal`. Use `clear_conversation_goal` to remove it.
+
+### Configure a conversation supervisor
+
+In a personal task you started directly, inspect the target with `get_conversation_supervisor`. For a writable local conversation that supports supervision, call `set_conversation_supervisor` with `conversation_id`, `model`, `mode` and `interval_seconds` (10, 30, 60 or 300). Optionally include `instructions`. Select a model by its unique available name or full desktop model key. Use `suggest` for suggestions only. In `auto` mode the supervisor may send corrections automatically.
+
+Saving starts a check when the session is ready. To check again, wait for the current check to finish and call `run_conversation_supervisor_now`. An `accepted` response confirms scheduling. Read `lastEvaluatedAt` and `lastError` to verify the result. Use `clear_conversation_supervisor` to disable supervision.
+
 ## General controls
 
 <a id="settings-controls"></a>
@@ -75,7 +105,6 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Fixed tabs                                 | Add Tasks, Collaboration or Wegent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
-| Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
 | Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
 | Downloads → Location                       | Choose Change and a directory; restore the default beside a custom path                                      | Controls downloads across the built-in browser, collaboration attachments, chat attachments, and the workbench without moving existing files |
 | Ask where to save before downloading       | Enable before downloading                                                                                    | Shows the system save dialog for each download; otherwise saves to the configured folder, and main-window downloads show a top notice to reveal the file |
@@ -83,7 +112,7 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Keep running after closing the main window | Enable to retain background work when closing the window                                                     | Quitting the application stops managed local execution processes                                                                                    |
 | Prevent sleep while tasks are running      | Enable the running-task sleep prevention preference                                                          | Does not allow execution through shutdown or loss of connectivity                                                                                   |
 | Record performance data                    | Enable, reproduce the slowdown, then export diagnostics through Feedback                                     | See sampling and retention rules below                                                                                                              |
-| Show speed and cache hits in the task composer | Show completed-call output speed and cache hits in the main task composer                                  | On by default; hides in a narrow composer. Open the metric for first-token wait, cache-read, uncached-input and output tokens. Context occupancy remains on the ring |
+| Show speed and cache hits in the task composer | Show completed-call output speed and cache hits in the main task composer                                  | On by default; hides in a narrow composer. Open the metric for speed history and Details for first-token wait and input usage. Context occupancy remains on the ring |
 | Tray display content                       | Select Unread tasks, running tasks, Codex quota and cloud quota separately                                   | Codex quota requires the local subscription; cloud quota labels can be server-defined                                                               |
 | Persistent mode | Turn it on under **AI assistance**. It is off by default. On a supported model, click **∞** beside the reasoning slider to activate it for this chat. | This device remembers the setting. Persistent mode can use more quota. Turning the setting off restores the goal editor for `/goal` and ordinary reasoning for subsequent turns. The active turn continues. |
 | Use friendly titles                        | Enable and select the task model or a specific model                                                         | Generates titles asynchronously; manual renames are preserved                                                                                       |
@@ -282,6 +311,12 @@ code in Settings and select **Finish sign-in**. Once the tool is available, sele
 conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
 saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
 
+On macOS, save a Gemini API key in the Antigravity App under **Settings → Models**. In Wework, choose **Subscription** or **App Key** under **Conversation tools → Antigravity**. App Key reads the key from Keychain and uses separate Gemini API billing. Check the requester if Keychain prompts for access.
+
+Once both methods are configured, switch either way and send your next message in the same local Antigravity personal chat. The conversation keeps its context. Replies already in progress keep their original billing method. If the selected method is unavailable, Wework reports an error without charging the other method. Chats using Wework model interfaces are unaffected.
+
+Wework reads the key from the local Keychain each turn. Replacing it takes effect on the next turn. Deleting it or denying access blocks this connection. **Edit → Remove** disconnects it from Wework and preserves the key in the App.
+
 If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
 
 For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one
@@ -398,7 +433,7 @@ base Catalog supplied by the current version.
 
 ## Friendly titles
 
-Under **Settings → General → Task runtime**, enable **Use friendly titles** and select an available model. Wework
+Under **Settings → General → AI assistance**, enable **Use friendly titles**. For **Title model**, select **Use the task model when supported** or choose a model that supports standalone text generation. Wework
 then generates a concise title asynchronously for each new task. Creation never waits for that
 model: the task starts with the original user-provided title, and its display name is replaced
 when generation finishes with a brief shimmer.

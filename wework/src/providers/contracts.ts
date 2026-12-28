@@ -1,3 +1,4 @@
+import type { RuntimeProviderAccounts } from './accountContracts'
 import type {
   ModelOptions,
   ModelSelectionConfig,
@@ -67,6 +68,7 @@ export interface ConversationToolInstance {
   runtime: RuntimeProviderId
   available?: boolean
   managed_model_available?: boolean
+  use_for_new_chats?: boolean
 }
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
@@ -277,19 +279,7 @@ export type LocalExecutorRequest = <T>(
   params?: Record<string, unknown>
 ) => Promise<T>
 
-export interface RuntimeProviderAccount {
-  id: string
-  accountType: string
-  email: string | null
-  planType: string | null
-  createdAt: number
-  lastUsedAt: number
-}
-
-export interface RuntimeProviderAccounts {
-  activeAccountId: string | null
-  accounts: RuntimeProviderAccount[]
-}
+export type { RuntimeProviderAccount, RuntimeProviderAccounts } from './accountContracts'
 
 export interface RuntimeProviderLoginStart {
   type: string
@@ -522,10 +512,9 @@ export interface RuntimeProviderLifecycleService {
 
 export type ManagedProviderKind = string
 
-export interface ManagedProviderInstance {
-  id: string
+export interface ManagedProviderInstance extends ConversationToolInstance {
+  connection_generation?: string
   kind: ManagedProviderKind
-  label: string
   executable?: string
   args?: string[]
   available: boolean
@@ -550,6 +539,7 @@ export interface ManagedProviderCapabilities {
   readonly custom?: true
   readonly connectInstalled?: true
   readonly account?: ManagedProviderAccountCapabilities
+  readonly connectedStatus?: string
   readonly disconnectedStatus?: string
   readonly missingExecutableKey?: string
   readonly connectLabel?: string
@@ -558,6 +548,8 @@ export interface ManagedProviderCapabilities {
 
 export interface ManagedProviderSaveInput {
   id?: string
+  expectedAppKey?: boolean
+  expectedGeneration?: string
   kind: ManagedProviderKind
   label?: string
   executable?: string
@@ -566,9 +558,12 @@ export interface ManagedProviderSaveInput {
 
 export interface RuntimeProviderInstanceManagementService {
   readonly customKind: ManagedProviderKind
-  listInstances(): Promise<{ provider_instances?: ManagedProviderInstance[] }>
+  listInstances(): Promise<{ device_id?: string; provider_instances?: ManagedProviderInstance[] }>
   saveInstance(input: ManagedProviderSaveInput): Promise<ManagedProviderInstance>
-  removeInstance(id: string): Promise<void>
+  setAntigravityBilling(
+    useAppKey: boolean
+  ): Promise<'app_key_pending' | 'app_key_unavailable' | undefined>
+  removeInstance(id: string, expectedGeneration?: string): Promise<void>
   capabilities(kind: ManagedProviderKind | undefined): ManagedProviderCapabilities
   connectedStatus(kind: ManagedProviderKind): string
   missingExecutableKey(kind: ManagedProviderKind | undefined): string

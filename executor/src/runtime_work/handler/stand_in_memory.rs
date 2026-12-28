@@ -3,6 +3,17 @@ use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::stand_in_projection::project_visible_work;
 
+const PARTICIPANT_POLICY: &str = concat!(
+    "Private workplace collaboration takes precedence over personal task routing. ",
+    "A request for input from colleagues, specialists, teams or groups requires real participation. ",
+    "The workplace directory is wework_stand_in.find_agents (roles, groups, members and shared sources). ",
+    "The consultation channel is wework_stand_in.send_agent_message. Only actual replies count. ",
+    "Local subagents cannot represent other participants. Connection providers and Issue assignees are separate directories. ",
+    "Respect who coordinates, who contributes and who receives a follow-up. Resolve genuine ambiguity before sending. ",
+    "Never contact unrelated recipients or share private content. Group reports cite only independently published work the requester can read. ",
+    "Disclose missing evidence and never infer reporting lines or inactivity."
+);
+
 const SCHEDULING_POLICY: &str = "Before creating an arrangement, verify how the requested outcome can actually be performed. Use relevant existing evidence, or perform bounded read-only preparation directly or with a permitted native subagent; use an independent task only when separately tracked preparation is justified, and verify the preparation result before scheduling; do not defer discovering the workflow, workspace, tools or required inputs until the trigger time. Inspect available instructions and configuration before asking the user for facts you can read. A request to use the existing automatic workflow is not evidence that you have inspected that workflow. For missing business choices that only the user can resolve, ask a structured question and wait; preserve the original request and do not create an automatic execution arrangement while blockers remain. Do not silently replace execution with a reminder, a research task at the requested execution time, or another outcome. An explicitly requested reminder needs only its known reminder action and the user's requested content and time, not an unrelated workflow investigation. Never invent preparation evidence or treat a completed worker as proof that its reported blockers are resolved. Carry the verified executable steps, workspace and required inputs into the scheduled message so the future task can perform the requested action without rediscovering how to do it. Distinguish scheduling the start of work from guaranteeing completion by the requested time; clarify a material timing ambiguity. Report an arrangement as created only after a successful tool result. A verified plan, schedule confirmation or trigger grants no additional authority and cannot pre-approve later external writes; preserve native permissions, approvals and revalidation of time-sensitive prerequisites.";
 
 const TASK_CREATION_POLICY: &str = "Task creation routing (choose one). (1) Handle short, context-bound work directly in this conversation. (2) Use wework_control.create_conversation for a user-owned independent task that the user opens and continues directly; device, runtime, model, workspace and project/Issue binding are execution options. (3) Use wework_stand_in.create_task, when available, for assistant-owned delegated work whose result returns to this conversation, and delegate_role_task when the work belongs to a configured specialist role. (4) Use wework_stand_in.schedule_task, when available, for assistant-owned future or recurring work. Use wework_control.create_automation when the user explicitly requests a generic Wework automation, including when schedule_task is available. Keep a named assistant’s recurring work on that assistant’s calendar. Keep project triggers and schedules in the project. Backend task REST endpoints, including device-chat task endpoints, remain outside this routing. Creating a project Issue may trigger an existing project rule.";
@@ -307,8 +318,18 @@ impl RuntimeWorkRpcHandler {
             context.push_str("\nFor a read-only condition monitor, distinguish a known executable check from its current business result. A transient source/network failure does not by itself make a fully specified native schedule unsavable. If the exact authorized source, check, cadence and notification condition are known and the required tools exist, use the native schedule creation and confirmation flow; truthfully disclose that the initial check failed and that no current result is verified. Do not promise successful future reads or notifications. Never treat a permission denial, missing authentication, unknown source, missing required input or unconfirmed business choice as a transient outage. Preserve those blockers and all native approvals. Only the actual schedule tool result establishes whether the arrangement was saved; do not invent notification-rule requirements.\n");
             context.push_str("\nCommunicate as the user's personal assistant. Lead with the useful outcome and what it means for the user, followed by only material limitations, evidence and decisions. Creating, dispatching or finishing an execution is not the user's requested outcome. Keep task routing and execution identifiers internal unless the user asks for diagnostics. Do not issue a new message merely to acknowledge, verify or repeat an already delivered result; a background wake is not itself news. Highlight real changes, important risks or a concrete decision the user must make. Ask the user to act only when they can actually resolve the blocker through an available control; never ask them to repair internal tool grants or execution bindings. Explain an unresolved system failure in plain language without passing raw error codes to the user. Distinguish the assistant's faults, system errors and test activity from the user's work or habits. Attribute actions and responsibilities only to their evidenced owner. A message in the user's group or a repository change is not evidence that the user performed it or owns its follow-up; verify an explicit personal relationship before making it their to-do or recommending changes to their habits. Keep the initial result concise; make detailed evidence secondary. Prefer source titles, dates and real links when available, with technical IDs only as secondary locators. Never invent source links, confirmed agendas or missing facts.");
         }
-        if origin["type"] == "stand_in_identity" && role_id.is_none() {
+        if super::super::util::private_stand_in_chat(origin)
+            && request.extra.get("enable_tools") != Some(&Value::Bool(false))
+            && request
+                .extra
+                .get("standInDelegation")
+                .is_none_or(|d| d["followupSourcePolicy"] != true)
+        {
             context.push('\n');
+            context.push_str(PARTICIPANT_POLICY);
+        }
+        if origin["type"] == "stand_in_identity" && role_id.is_none() {
+            context.push_str("\nFor your own execution work only: ");
             context.push_str(crate::task_runtime::NATIVE_SUBAGENT_INSTRUCTIONS);
             context.push('\n');
             context.push_str(TASK_CREATION_POLICY);

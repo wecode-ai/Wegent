@@ -1155,3 +1155,45 @@ wait
     assert!(!fixture._directory.path().join("overlap.log").exists());
     fixture.client.restart().await;
 }
+
+#[tokio::test]
+async fn cold_thread_policy_uses_skills_installed_during_startup() {
+    use crate::local::bundled_plugins::{
+        publish_runtime_skill_revision, runtime_skill_revision,
+        BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV,
+    };
+    let fixture = Fixture::new();
+    let marketplace = fixture._directory.path().join("marketplace");
+    let _restore = EnvRestore::capture(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV);
+    env::set_var(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV, &marketplace);
+    let source = marketplace.join("plugins/wework-runtime");
+    let current = wework_codex_home().join("plugins/cache/wework-personal/wework-runtime/local");
+    fs::create_dir_all(source.join(".codex-plugin")).unwrap();
+    fs::write(
+        source.join(".codex-plugin/plugin.json"),
+        r#"{"name":"wework-runtime","version":"local"}"#,
+    )
+    .unwrap();
+    publish_runtime_skill_revision(&source).unwrap();
+    crate::local::plugin_cache::replace_cache(&source, &current, || Ok(())).unwrap();
+    let references = source.join("skills/conversations/references");
+    fs::create_dir_all(&references).unwrap();
+    fs::write(references.join("feedback.md"), "New workflow").unwrap();
+    publish_runtime_skill_revision(&source).unwrap();
+    let revision = runtime_skill_revision(&source).unwrap();
+    assert_ne!(runtime_skill_revision(&current).unwrap(), revision);
+
+    let mut client = CodexAppServerClient::new(fixture.client.binary.clone());
+    client.detach_shutdown_state_for_test();
+    let request = ExecutionRequest::default();
+    let mut launch = build_codex_launch_config(&request).unwrap();
+    launch.feedback_includes_diagnostics = Some(false);
+    client
+        .prepare_thread_policy(&request, &mut launch)
+        .await
+        .unwrap();
+    client.simulate_executor_shutdown_for_test().await;
+    let policy = effective_instructions::text(&request, &launch);
+    assert!(policy.contains(&revision));
+    assert!(policy.contains("references/feedback.md"));
+}

@@ -15,6 +15,21 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
+  FlatList: ({
+    data,
+    renderItem,
+    initialNumToRender,
+  }: {
+    data: ChatProcessingBlock[]
+    renderItem: (args: { item: ChatProcessingBlock }) => React.ReactElement
+    initialNumToRender: number
+  }) => (
+    <>
+      {data.slice(0, initialNumToRender).map(item => (
+        <React.Fragment key={item.id}>{renderItem({ item })}</React.Fragment>
+      ))}
+    </>
+  ),
   View: 'View',
   StyleSheet: { create: (styles: unknown) => styles },
 }))
@@ -168,6 +183,13 @@ describe('ProcessingTimeline file preview entry points', () => {
 
   it('opens generated workspace images using their own device and workspace', async () => {
     const openAttachment = vi.fn()
+    const release = vi.fn()
+    const invalidate = vi.fn()
+    const acquireImage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Remote control is disabled for this app device'))
+      .mockResolvedValueOnce({ document: { uri: 'file:///old.webp' }, release, invalidate })
+      .mockResolvedValueOnce({ document: { uri: 'file:///image.webp' }, release, invalidate })
     await render(
       [
         tool({
@@ -186,9 +208,20 @@ describe('ProcessingTimeline file preview entry points', () => {
           },
         }),
       ],
-      { target: null, openAttachment }
+      { target: null, openAttachment, acquireImage }
     )
+    const retry = () => button('generated-image-error-read-retry').props.onPress()
+    expect(acquireImage).toHaveBeenCalledOnce()
+    await act(retry)
+    const image = () => renderer.root.findByProps({ testID: 'generated-image' })
+    expect(image().props.source.uri).toBe('file:///old.webp')
+    await act(() => image().props.onError({ nativeEvent: { error: 'decode failed' } }))
+    await act(retry)
+    expect(invalidate).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    expect(image().props.source.uri).toBe('file:///image.webp')
     await act(() => button('generated-image-preview-read').props.onPress())
+    expect(openAttachment).toHaveBeenCalledWith(acquireImage.mock.calls[0]![0])
     expect(openAttachment).toHaveBeenCalledWith(
       expect.objectContaining({
         mime_type: 'image/webp',
@@ -304,8 +337,25 @@ describe('ProcessingTimeline streaming ownership', () => {
       'processing-tool-segment',
       '完成。',
     ])
+    expect(rendered[0]!.props.muted).toBe(true)
+    expect(rendered[2]!.props.muted).toBe(false)
     expect(nodes('completed-processing-message')).toHaveLength(0)
     expect(renderer!.root.findAllByType('ActivityIndicator' as never)).toHaveLength(0)
+  })
+
+  it('summarizes failures and opens the complete command from a single settled group in one tap', async () => {
+    const cmd = 'echo first\n' + 'echo second '.repeat(20)
+    const failed = { ...tool('second', 'done'), status: 'error' as const, toolInput: { cmd } }
+    await update(message([tool('first', 'done'), failed], '检查完成。'))
+    const labels = () =>
+      renderer!.root.findAllByType('Text' as never).map(node => node.props.children)
+    expect(labels()).toEqual(['执行 2 条命令', '· 1 项失败'])
+    const toggle = nodes('processing-segment-toggle')[0]!
+    await act(() => toggle.props.onPress())
+    expect(labels()).toContain(cmd)
+    expect(labels()).toContain('pwd')
+    await act(() => toggle.props.onPress())
+    expect(labels()).not.toContain(cmd)
   })
 
   it('keeps the active preview mounted between consecutive tool calls', async () => {
@@ -324,6 +374,36 @@ describe('ProcessingTimeline streaming ownership', () => {
     await update(message([tool('first', 'done'), tool('second', 'done')]))
     expect(nodes('processing-tool-segment')[0] === segment).toBe(true)
     expect(nodes('processing-segment-details')[0] === details).toBe(true)
+  })
+
+  it('distinguishes background commands from reply progress until a late exit', async () => {
+    const command = {
+      ...tool('server', 'streaming'),
+      renderPayload: { kind: 'command_execution', status: 'inProgress' },
+    }
+    const indicators = () => renderer!.root.findAllByType('ActivityIndicator' as never)
+    const labels = () =>
+      renderer!.root.findAllByType('Text' as never).map(node => node.props.children)
+    await update(message([command]))
+    expect(indicators().length).toBeGreaterThan(0)
+    await update({ ...message([command]), status: 'completed' })
+    expect(labels()).toContain('1 条命令在后台运行')
+    expect(labels()).not.toContain('处理完成')
+    expect(indicators()).toHaveLength(0)
+    const toggle = nodes('processing-segment-toggle')[0]!
+    expect(toggle.props.accessibilityState).toEqual({ expanded: false, disabled: false })
+    await act(() => toggle.props.onPress())
+    expect(labels()).toContain('后台运行中 · pwd')
+    expect(indicators()).toHaveLength(0)
+
+    const longCommand = { ...command, toolInput: { cmd: 'x'.repeat(4096) } }
+    await update({ ...message([longCommand]), status: 'completed' })
+    expect(labels()).toContain(`后台运行中 · ${'x'.repeat(117)}...`)
+
+    await update({ ...message([tool('server', 'done')]), status: 'completed' })
+    expect(labels()).not.toContain('1 条命令在后台运行')
+    expect(labels()).toContain('处理完成')
+    expect(indicators()).toHaveLength(0)
   })
 
   it('preserves explicit expansion through added tools and the completed turn summary', async () => {

@@ -144,7 +144,7 @@ pub async fn unlinked_detail(
         .pop()
         .ok_or_else(HttpError::todo_not_found)?;
     let related = LoopItemRepository::new(state.mysql)
-        .related_task_items(item)
+        .related_task_items(item, false)
         .await
         .map_err(HttpError::internal)?;
     let related_issues = visible_views(state, &related, user).await?;
@@ -156,7 +156,7 @@ pub async fn unlinked_detail(
             item.created_by_user_id == Some(user.id),
             people,
         )),
-        related_issues,
+        related_issues: related_issues.into_iter().map(RelatedIssue::from).collect(),
     })
 }
 

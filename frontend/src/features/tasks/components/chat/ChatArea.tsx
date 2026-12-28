@@ -7,6 +7,7 @@
 import React, { useEffect, useCallback, useMemo, useState, useRef } from 'react'
 import { Command, MessageSquareText, ShieldX, X } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import { CopyWebLink, createCollaborationTranslator } from '@wegent/collaboration'
 import MessagesArea from '../message/MessagesArea'
 import { OlderTaskHistoryButton } from './OlderTaskHistoryButton'
 import { QuickAccessCards } from './QuickAccessCards'
@@ -36,7 +37,6 @@ import type { Attachment, SubtaskContextBrief, Task, TaskType, Team } from '@/ty
 import type { PipelineContextPassing } from '@/types/api'
 import type { Model } from '../../hooks/useModelSelection'
 import type { ContextItem, ExternalKnowledgeRef, QueueMessageContext } from '@/types/context'
-import { usePlatformTaskContinuation } from '@wegent/collaboration/platform-task-continuation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import { useOptionalTaskSession } from '@/features/tasks/session/TaskSession'
@@ -308,7 +308,7 @@ function ChatAreaContent({
   externalDraftRequest,
   onExternalDraftConsumed,
 }: ChatAreaProps) {
-  const { t } = useTranslation('chat')
+  const { t, getCurrentLanguage } = useTranslation('chat')
   const { user } = useUser()
   const { toast } = useToast()
   const router = useRouter()
@@ -352,11 +352,6 @@ function ChatAreaContent({
     taskState: sessionTaskState,
     loadOlderHistory,
   } = useTaskSession()
-  const continuationUrl = usePlatformTaskContinuation(
-    selectedTaskDetail?.id,
-    selectedTaskDetail?.is_group_owner ? selectedTaskDetail.user?.id : null,
-    selectedTaskDetail?.device_id
-  )
   const effectiveTaskId = selectedTask?.id ?? selectedTaskDetail?.id
 
   const taskState =
@@ -2769,15 +2764,23 @@ function ChatAreaContent({
         onPrefillMessage={chatState.setTaskInputMessage}
       />
 
-      {continuationUrl && selectedTaskDetail?.id === effectiveTaskId && (
-        <a
-          href={continuationUrl}
-          data-testid="continue-platform-task-in-wework"
-          className="inline-flex min-h-11 items-center self-end px-3 text-sm text-primary hover:underline"
-        >
-          {t('continue_in_wework')}
-        </a>
-      )}
+      {selectedTaskDetail?.is_group_owner &&
+        selectedTaskDetail.device_id?.trim() &&
+        user?.id &&
+        selectedTaskDetail.user?.id === user.id &&
+        selectedTaskDetail.id === effectiveTaskId &&
+        selectedTaskDetail.id > 0 &&
+        Number.isSafeInteger(selectedTaskDetail.id) && (
+          <div className="flex items-center self-end">
+            <CopyWebLink
+              testId="task-copy-web-link"
+              url={'/devices/chat?taskId=' + selectedTaskDetail.id}
+              translate={createCollaborationTranslator(
+                getCurrentLanguage().startsWith('zh') ? 'zh-CN' : 'en'
+              )}
+            />
+          </div>
+        )}
 
       {/* Pipeline Stage Indicator - shows current stage progress for pipeline mode */}
       {hasMessages && selectedTaskDetail?.id && (

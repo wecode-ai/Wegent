@@ -36,6 +36,7 @@ export async function updateIssueAssistantDefinitions(request, roles, removed = 
       prompt: role.prompt,
       executionDeviceId: role.executionDeviceId,
       taskPermissions: role.taskPermissions,
+      settings: role.settings,
     })
   }
   const desired = { definitions: [...definitions.values()] }

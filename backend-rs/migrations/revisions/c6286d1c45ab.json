@@ -1,0 +1,31 @@
+{
+  "revision": "c6286d1c45ab",
+  "parents": [
+    "b591ac08e2d4"
+  ],
+  "source": "20261225_c6286d1c45ab_oauth_model_sessions",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE oauth_model_grants_next (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  user_id INT NOT NULL,\n  review_version CHAR(43) NOT NULL,\n  cleanup_after DATETIME NOT NULL,\n  UNIQUE KEY(user_id,review_version),\n  KEY user_page(user_id,id),\n  KEY(cleanup_after)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+        "CREATE TABLE oauth_model_sessions (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  grant_id BIGINT NOT NULL,\n  access_hash CHAR(64) NOT NULL UNIQUE,\n  refresh_hash CHAR(64) NOT NULL UNIQUE,\n  expires_at DATETIME NOT NULL,\n  refresh_until DATETIME NOT NULL,\n  KEY(grant_id,refresh_until),\n  KEY(refresh_until)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+        "RENAME TABLE oauth_model_grants TO oauth_model_grants_old",
+        "INSERT INTO oauth_model_grants_next(id,user_id,review_version,cleanup_after) SELECT MAX(id),user_id,review_version,MAX(refresh_until) FROM oauth_model_grants_old GROUP BY user_id,review_version",
+        "INSERT INTO oauth_model_sessions(id,grant_id,access_hash,refresh_hash,expires_at,refresh_until) SELECT s.id,g.id,s.access_hash,s.refresh_hash,s.expires_at,s.refresh_until FROM oauth_model_grants_old s JOIN oauth_model_grants_next g ON g.user_id=s.user_id AND g.review_version=s.review_version",
+        "RENAME TABLE oauth_model_grants_next TO oauth_model_grants",
+        "DROP TABLE oauth_model_grants_old"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "CREATE TABLE oauth_model_grants_next (\n\tid BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, \n\tuser_id INT NOT NULL, \n\treview_version CHAR(43) NOT NULL, \n\taccess_hash CHAR(64) NOT NULL UNIQUE, \n\trefresh_hash CHAR(64) NOT NULL UNIQUE, \n\texpires_at DATETIME NOT NULL, \n\trefresh_until DATETIME NOT NULL, \n\tKEY(user_id,id), \n\tKEY(refresh_until)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+        "RENAME TABLE oauth_model_grants TO oauth_model_grants_old, oauth_model_sessions TO oauth_model_sessions_old",
+        "INSERT INTO oauth_model_grants_next(id,user_id,review_version,access_hash,refresh_hash,expires_at,refresh_until) SELECT s.id,g.user_id,g.review_version,s.access_hash,s.refresh_hash,s.expires_at,s.refresh_until FROM oauth_model_sessions_old s JOIN oauth_model_grants_old g ON g.id=s.grant_id",
+        "RENAME TABLE oauth_model_grants_next TO oauth_model_grants",
+        "DROP TABLE oauth_model_grants_old, oauth_model_sessions_old"
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Python no longer implements this API, but older wework clients still call it.
-//! Keep an explicit handler returning the same JSON 404 instead of a router-level 404.
+//! Preserve the legacy JSON body and return HTTP 200 so expected polls do not trigger 404 alerts.
 
 use brz_http_server::StatusCode;
 
@@ -11,7 +11,7 @@ use crate::http_compat::FastApiError;
 
 #[brz_http_server::post("/api/v1/loop-item-executions/claim-my-next", group = project_coordination, access = public)]
 async fn claim_my_next_execution() -> Result<(), FastApiError> {
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::detail(StatusCode::OK, "Not Found"))
 }
 
 #[cfg(test)]
@@ -32,7 +32,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_claim_returns_json_404_without_auth_or_body_validation() {
+    async fn retired_claim_returns_json_200_without_auth_or_body_validation() {
         let handler =
             brz_http_server::handlers!(; group = probe::retired_claim_probe).expect("claim router");
         let server = brz_http_server::Server::bind("127.0.0.1:0".parse().unwrap(), handler)
@@ -53,7 +53,7 @@ mod tests {
                 .send()
                 .await
                 .expect("response");
-            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()["content-type"], "application/json");
             assert_eq!(
                 response.json::<serde_json::Value>().await.unwrap(),

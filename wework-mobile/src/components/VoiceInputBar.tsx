@@ -1,3 +1,4 @@
+import { describeMobileError } from '@/domain/errorPresentation'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef } from 'react'
 import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native'
@@ -47,6 +48,7 @@ export function VoiceInputBar({
   const strong = theme.colors.onSurface
 
   if (state === 'error') {
+    const { message } = describeMobileError(errorMessage)
     return (
       <View style={styles.bar} testID="composer-voice-bar">
         <Pressable
@@ -62,16 +64,15 @@ export function VoiceInputBar({
         >
           <Ionicons color={voiceRed} name="close" size={19} />
         </Pressable>
-        <View style={styles.errorSpacer} />
         <View pointerEvents="none" style={styles.errorLabelContainer}>
           <Text
-            accessibilityHint={errorMessage}
-            accessibilityLabel={`转文字出错。${errorMessage}`}
-            numberOfLines={1}
+            accessibilityLabel={`转文字出错。${message}`}
+            numberOfLines={2}
+            adjustsFontSizeToFit
             style={styles.errorText}
             testID="composer-voice-error"
           >
-            转文字出错
+            {message}
           </Text>
         </View>
         <Ionicons color={muted} name="mic-outline" size={21} />
@@ -238,13 +239,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  errorSpacer: { flex: 1 },
   errorLabelContainer: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -25,6 +25,12 @@ All endpoints require authentication via one of the following methods:
 4. Click the **Create Personal Key** button
 5. Copy the generated API Key for API calls
 
+### Calling a marketplace agent directly
+
+A personal API key can call an active, publicly listed agent that allows personal installation. Use the publisher's namespace and agent name in the existing `model: "namespace#team_name"` or `"namespace#team_name#model_id"` format. The key owner's account owns the task. The request leaves subscriptions and installation counts untouched.
+
+Agents the caller can already use take precedence. If multiple eligible marketplace agents match the same name, a new request returns `409`. A follow-up using `previous_response_id` rechecks access to the agent bound to the original conversation. Requests that rely on marketplace access return `404` after the agent is delisted, disabled, made non-public, or closed to personal installation.
+
 ## Base URL
 
 ```
@@ -518,6 +524,7 @@ data: {"type":"response.completed","response":{"id":"resp_123","status":"complet
 | 400 | Bad request (invalid parameters) |
 | 401 | Unauthorized (missing or invalid authentication) |
 | 404 | Resource not found |
+| 409 | Multiple eligible marketplace agents match the model name |
 | 500 | Internal server error |
 
 ### Error Response Format

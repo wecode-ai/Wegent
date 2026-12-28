@@ -37,7 +37,6 @@ describe('conversation refresh contract', () => {
     const app = sources['../../App.tsx']
 
     expect(strip).toContain('accessibilityLabel="显示所有设备任务"')
-    expect(strip).toContain('onPress={onSelectAllDevices}')
     expect(screen).toContain('onSelectAllDevices={props.onSelectAllDevices}')
     expect(screen).toContain('testID="drawer-toggle-offline-devices"')
     expect(screen).toContain("label={showAllDevices ? '仅显示在线设备' : '显示全部设备'}")

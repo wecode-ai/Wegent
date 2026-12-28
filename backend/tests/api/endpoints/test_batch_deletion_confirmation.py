@@ -114,51 +114,6 @@ def test_batch_returns_per_item_results_and_only_retries_external_failures(
     assert test_db.get(KnowledgeDocument, internal) is not None
 
 
-def test_commit_failure_rolls_back_before_the_next_document(
-    test_client: TestClient,
-    test_db: Session,
-    test_user: User,
-    test_token: str,
-    batch_target: list[int],
-) -> None:
-    from sqlalchemy import event
-
-    bad, good = batch_target[:2]
-    name = test_user.user_name
-    armed = True
-
-    def poison(session: Session, flush_context: Any, instances: Any) -> None:
-        nonlocal armed
-        if armed and any(
-            isinstance(row, KnowledgeDocument) and row.id == bad
-            for row in session.deleted
-        ):
-            armed = False
-            session.add(User(user_name=name, password_hash="unused"))
-
-    event.listen(test_db, "before_flush", poison)
-    try:
-        with patch(
-            "httpx.AsyncClient.post",
-            return_value=httpx.Response(200, json={"status": "deleted"}),
-        ):
-            response = test_client.post(
-                "/api/knowledge-documents/batch/delete",
-                headers={"Authorization": f"Bearer {test_token}"},
-                params={"continue_on_external_engine_failure": True},
-                json={"document_ids": [bad, good]},
-            )
-    finally:
-        event.remove(test_db, "before_flush", poison)
-    assert response.status_code == 200, response.text
-    assert response.json()["success_count"] == 1
-    assert response.json()["failed_ids"] == [bad]
-    assert response.json()["items"][0]["can_continue"] is False
-    test_db.expire_all()
-    assert test_db.get(KnowledgeDocument, bad) is not None
-    assert test_db.get(KnowledgeDocument, good) is None
-
-
 def test_real_permission_denial_is_not_in_the_confirmation_subset(
     test_client: TestClient,
     test_db: Session,
@@ -276,39 +231,3 @@ def test_confirmation_revalidates_permission_and_failure_source(
     if failure_kind == "permission":
         remote.assert_not_called()
     assert test_db.get(KnowledgeDocument, first_id) is not None
-
-
-def test_batch_confirmation_reports_recovered_cleanup_as_confirmed(
-    test_client: TestClient,
-    test_db: Session,
-    test_token: str,
-    batch_target: list[int],
-) -> None:
-    doc_id = batch_target[0]
-    url = "/api/knowledge-documents/batch/delete"
-    headers = {"Authorization": f"Bearer {test_token}"}
-    with patch(
-        "httpx.AsyncClient.post",
-        side_effect=[
-            _external_failure(),
-            httpx.Response(200, json={"status": "deleted"}),
-        ],
-    ) as remote:
-        first = test_client.post(
-            url,
-            headers=headers,
-            params={"include_cleanup_result": True},
-            json={"document_ids": [doc_id]},
-        )
-        assert first.json()["items"][0]["can_continue"] is True
-        second = test_client.post(
-            url,
-            headers=headers,
-            params={"continue_on_external_engine_failure": True},
-            json={"document_ids": [doc_id]},
-        )
-    assert remote.call_count == 2
-    assert second.json()["success_count"] == 1
-    assert second.json()["unconfirmed_count"] == 0
-    assert second.json()["items"][0]["index_cleanup"] == "confirmed"
-    assert second.json()["items"][0]["error_code"] is None

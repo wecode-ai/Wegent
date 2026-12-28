@@ -159,7 +159,10 @@ impl RuntimeWorkRpcHandler {
                 ),
             ],
         );
-        let mut link = self.task_link_from_payload(&payload, false).await?;
+        let mut link = self.archive_link_from_payload(&payload).await?;
+        if let Some(expected) = payload.get("confirmedArchive") {
+            self.check_project_archive(&link, expected)?;
+        }
         // Cancel any in-flight project/worktree preparation before waiting for it to settle so
         // archival interrupts long-running setup commands instead of timing out.
         let stopped_preparation = self
@@ -190,6 +193,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             send_gate.lock().await
         };
+        if let Some(expected) = payload.get("confirmedArchive") {
+            self.check_project_archive(&link, expected)?;
+        }
         let _archive_fence = self.begin_archive_fence(&link.local_task_id);
         let stop_result = self
             .cancel_task_under_send_gate(
@@ -223,7 +229,10 @@ impl RuntimeWorkRpcHandler {
                 .expect("turn scheduler poisoned")
                 .release_session_and_bound(&link.local_task_id);
         }
-        link = self.task_link_from_payload(&payload, false).await?;
+        link = self.archive_link_from_payload(&payload).await?;
+        if let Some(expected) = payload.get("confirmedArchive") {
+            self.check_project_archive(&link, expected)?;
+        }
         let archive_thread_id = is_codex_runtime(&link.runtime)
             .then(|| runtime_session_id_from_link(&link))
             .flatten();
@@ -517,6 +526,11 @@ impl RuntimeWorkRpcHandler {
             response["goal"] = self.get_claude_goal(&link).unwrap_or(Value::Null);
             return Ok(response);
         }
+        if link.runtime == "acp" {
+            let mut response = task_action_success(&link);
+            response["goal"] = Value::Null;
+            return Ok(response);
+        }
         let Some(thread_id) = codex_thread_id_from_link(&link) else {
             return Ok(task_goal_missing_session(&link));
         };
@@ -552,16 +566,27 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn set_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.set_task_goal_checked(payload, None).await
+    }
+
+    pub(super) async fn set_task_goal_checked(
+        &self,
+        payload: Value,
+        control: Option<super::control::GoalControl<'_>>,
+    ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
         let sequence_gate = self.task_send_gate(&link.local_task_id);
         let _sequence_guard = sequence_gate.lock().await;
-        let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
+        let mutation = self.begin_goal_status_mutation(&link.local_task_id);
         let link = self
             .store
             .get_task(&link.local_task_id)
             .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
+        if let Some(check) = &control {
+            check.verify(self, &link.local_task_id, Some(&link))?;
+        }
         if let Some(expected) = payload.get("eventGoalExpected") {
             let current = self
                 .get_task_goal(json!({"taskId":link.local_task_id}))
@@ -578,7 +603,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if is_claude_runtime(&link.runtime) {
-            let goal = self.set_claude_goal(&link, &payload);
+            let goal = self.set_claude_goal(&link, &payload)?;
             self.sync_runtime_task_goal_status(
                 &link.local_task_id,
                 string_field(&goal, "status"),
@@ -612,15 +637,42 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .run_thread_action(&thread_id, async {
-                self.prepare_goal_model_route(&link, &thread_id, &payload)
+                let prepared = match self
+                    .prepare_goal_model_route(&link, &thread_id, &payload)
                     .await
-                    .map_err(|error| error.message)?;
-                self.invalidate_portable_codex_provenance(&link.local_task_id, None)
-                    .map_err(|error| error.message)?;
-                self.call_codex_thread_method("thread/goal/set", Value::Object(params))
-                    .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Ok(Err(error.message)),
+                };
+                if let Some(check) = &control {
+                    if let Err(error) = check.verify(self, &link.local_task_id, None) {
+                        self.rollback_goal_model_route(
+                            &thread_id,
+                            &link.local_task_id,
+                            prepared,
+                            Some(&mutation),
+                        );
+                        return Err(error);
+                    }
+                }
+                if let Err(error) =
+                    self.invalidate_portable_codex_provenance(&link.local_task_id, None)
+                {
+                    self.rollback_goal_model_route(
+                        &thread_id,
+                        &link.local_task_id,
+                        prepared,
+                        Some(&mutation),
+                    );
+                    return Ok(Err(error.message));
+                }
+                drop(prepared);
+                Ok::<_, AppIpcError>(
+                    self.call_codex_thread_method("thread/goal/set", Value::Object(params))
+                        .await,
+                )
             })
-            .await;
+            .await?;
         match result {
             Ok(result) => {
                 log_executor_event(

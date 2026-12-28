@@ -1,6 +1,9 @@
 import type { RuntimeWorkspaceFileReference } from './runtime'
 import type { WorkspaceFileChunkResponse } from './workspace-files'
 import { joinDevicePath } from './device-workspace-path'
+import { decodeBase64Chunk } from './runtime-transcript-transport'
+
+export { decodeBase64Chunk }
 
 export const MAX_WORKSPACE_FILE_BYTES = 50 * 1024 * 1024
 
@@ -10,15 +13,6 @@ export type ReadWorkspaceFileChunk = (
   offset: number,
   workspaceRoot: string
 ) => Promise<WorkspaceFileChunkResponse>
-
-function decodeBase64Chunk(value: string): Uint8Array<ArrayBuffer> {
-  const decoded = atob(value)
-  const bytes = new Uint8Array(decoded.length)
-  for (let index = 0; index < decoded.length; index += 1) {
-    bytes[index] = decoded.charCodeAt(index)
-  }
-  return bytes
-}
 
 export async function readWorkspaceFileBytes(
   reference: RuntimeWorkspaceFileReference,
@@ -46,14 +40,16 @@ export async function collectWorkspaceFileBytes(
       !Number.isSafeInteger(result.size) ||
       result.size < 0 ||
       result.size > MAX_WORKSPACE_FILE_BYTES ||
-      (bytes !== null && result.size !== bytes.byteLength) ||
-      (result.contentBase64.length === 0 && !result.eof)
+      (bytes !== null && result.size !== bytes.byteLength)
     ) {
       throw new Error(`Executor returned an invalid workspace ${kind} chunk`)
     }
 
-    bytes ??= new Uint8Array(result.size)
     const chunk = decodeBase64Chunk(result.contentBase64)
+    if (!result.eof && !chunk.byteLength) {
+      throw new Error(`Executor returned an empty workspace ${kind} chunk before EOF`)
+    }
+    bytes ??= new Uint8Array(result.size)
     if (offset + chunk.byteLength > bytes.byteLength) {
       throw new Error(`Executor returned an oversized workspace ${kind} chunk`)
     }

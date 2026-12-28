@@ -12,9 +12,8 @@ QA history including user questions, assistant answers, and retrieval results.
 import logging
 import math
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.ipc.client import socket_path
@@ -34,7 +33,7 @@ from app.schemas.knowledge_qa_history import (
 from shared.models.db.subtask_context import SubtaskContext
 
 if TYPE_CHECKING:
-    from app.models.subtask import Subtask
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -158,73 +157,6 @@ class KnowledgeBaseQAService:
         )
 
     @staticmethod
-    def _build_qa_history_item(
-        db: Session, context: SubtaskContext
-    ) -> Optional[QAHistoryItem]:
-        """
-        Build a QAHistoryItem from a SubtaskContext.
-
-        Args:
-            db: Database session
-            context: SubtaskContext record
-
-        Returns:
-            QAHistoryItem or None if data is incomplete
-        """
-        try:
-            from app.models.subtask import SubtaskRole
-            from app.stores.tasks import subtask_store
-
-            # Get the USER subtask that this context belongs to
-            user_subtask = subtask_store.get_by_id_and_role(
-                db,
-                subtask_id=context.subtask_id,
-                role=SubtaskRole.USER,
-            )
-
-            if not user_subtask:
-                # Try to find the USER subtask by context's subtask_id
-                # The context might be linked to an ASSISTANT subtask, so find the parent
-                subtask = subtask_store.get_by_id(
-                    db,
-                    subtask_id=context.subtask_id,
-                )
-                if subtask and subtask.role == SubtaskRole.ASSISTANT:
-                    # Find the USER subtask by parent_id
-                    user_subtask = subtask_store.get_by_task_message_id_and_role(
-                        db,
-                        task_id=subtask.task_id,
-                        message_id=subtask.parent_id,
-                        role=SubtaskRole.USER,
-                    )
-                if not user_subtask:
-                    logger.warning(
-                        f"Could not find USER subtask for context {context.id}"
-                    )
-                    return None
-
-            # Get the ASSISTANT subtask response
-            assistant_answer = KnowledgeBaseQAService._get_assistant_answer(
-                db, user_subtask
-            )
-
-            return KnowledgeBaseQAService._assemble_item(
-                db,
-                context,
-                ConversationPair(
-                    task_id=user_subtask.task_id,
-                    subtask_id=user_subtask.id,
-                    user_prompt=user_subtask.prompt,
-                    assistant_answer=assistant_answer,
-                ),
-            )
-        except Exception as e:
-            logger.error(
-                f"Error building QA history item for context {context.id}: {e}"
-            )
-            return None
-
-    @staticmethod
     def _assemble_item(
         db: Session, context: SubtaskContext, pair: ConversationPair
     ) -> Optional[QAHistoryItem]:
@@ -256,42 +188,6 @@ class KnowledgeBaseQAService:
         except Exception as e:
             logger.error(
                 f"Error building QA history item for context {context.id}: {e}"
-            )
-            return None
-
-    @staticmethod
-    def _get_assistant_answer(db: Session, user_subtask: "Subtask") -> Optional[str]:
-        """
-        Get the assistant's answer for a user subtask.
-
-        Args:
-            db: Database session
-            user_subtask: The USER subtask
-
-        Returns:
-            Assistant's answer text or None
-        """
-        try:
-            from app.models.subtask import SubtaskRole
-            from app.stores.tasks import subtask_store
-
-            # Find ASSISTANT subtask by task_id and parent_id matching USER's message_id
-            assistant_subtask = subtask_store.get_by_task_parent_id_and_role(
-                db,
-                task_id=user_subtask.task_id,
-                parent_id=user_subtask.message_id,
-                role=SubtaskRole.ASSISTANT,
-            )
-
-            if assistant_subtask and assistant_subtask.result:
-                # Extract value from result JSON
-                return assistant_subtask.result.get("value")
-
-            return None
-
-        except Exception as e:
-            logger.error(
-                f"Error getting assistant answer for subtask {user_subtask.id}: {e}"
             )
             return None
 

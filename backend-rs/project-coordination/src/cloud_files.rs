@@ -22,6 +22,7 @@
 //!
 //! The flexible JWT/API-key/task-token principal is the route's
 //! `get_current_user_jwt_apikey_tasktoken` dependency.
+mod operations;
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql};
 use chrono::NaiveDateTime;

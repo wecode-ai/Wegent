@@ -133,7 +133,8 @@ export function ProjectBoardTransfer({
       onDrop(
         projectBoardDrop({
           source: active(details.key),
-          target: before ? active(before) : { id: details.to },
+          // A drop before a card still belongs to its destination row.
+          target: { ...(before ? items.get(before)?.data : undefined), id: details.to },
         })
       )
       if (followsFocus && itemId) {

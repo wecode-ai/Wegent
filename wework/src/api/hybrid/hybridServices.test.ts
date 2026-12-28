@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import * as runtimeMode from '@/lib/runtime-mode'
+import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { createHybridWorkbenchServices } from './hybridServices'
@@ -201,6 +202,137 @@ test('keeps an unresolved task off the relay and rediscovers the local device wh
   expect(remoteRequest).not.toHaveBeenCalled()
 })
 
+test('keeps distinct registration names without granting access through a shared alias', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const peer = {
+    id: 2,
+    device_type: 'app',
+    device_id: 'peer',
+    app_device_id: 'shared',
+    execution_target_id: 'peer-route',
+    name: 'Studio',
+    status: 'online',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: false } },
+  }
+  const other = {
+    ...peer,
+    id: 3,
+    device_id: 'other',
+    execution_target_id: 'other-route',
+    name: 'Laptop',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [peer, other] }))
+  const { cloudBackgroundApi, runtimeWorkApi } = createServices()
+  const devices = await cloudBackgroundApi!.listDevices!()
+  const names = readRegisteredDeviceNames(devices)
+  expect(names.get('shared')).toBeNull()
+  expect(names.get('peer-route')).toBe('Studio')
+  expect(names.get('other-route')).toBe('Laptop')
+  expect(devices.some(device => device.device_type === 'app')).toBe(false)
+  const address = { ...task, deviceId: 'peer-route' }
+  await expect(
+    runtimeWorkApi!.sendRuntimeMessage({ address, message: 'resume' })
+  ).rejects.toMatchObject({
+    code: 'remote_control_disabled',
+  })
+  peer.name = 'Renamed'
+  const refreshed = await cloudBackgroundApi!.listDevices!()
+  expect(readRegisteredDeviceNames(refreshed).get('peer-route')).toBe('Renamed')
+  expect(names.get('peer-route')).toBe('Studio')
+})
+
+test('rejects a side chat before the remote App HTTP transport can discard the source', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_id: 'remote',
+    device_type: 'app',
+    name: 'Remote',
+    status: 'online',
+    execution_target_id: 'remote-runtime',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const fetch = vi.fn(async (url: string) =>
+    url.endsWith('/runtime-work/create')
+      ? Response.json({ accepted: true, taskId: 'child', deviceId: app.execution_target_id })
+      : Response.json({ items: [app] })
+  )
+  vi.stubGlobal('fetch', fetch)
+  const { runtimeWorkApi, cloudBackgroundApi } = createServices()
+  const devices = await cloudBackgroundApi!.listDevices!()
+  expect(devices).toContainEqual(expect.objectContaining({ device_id: app.execution_target_id }))
+  const source = { ...task, deviceId: app.execution_target_id, runtime: 'acp' } as const
+  const create = { ...source, taskId: 'child', message: 'question', ephemeral: true }
+  await expect(
+    runtimeWorkApi!.createRuntimeTask({ ...create, sideSource: source })
+  ).rejects.toThrow('remote-app-side-source-unsupported')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(remoteRequest).not.toHaveBeenCalled()
+  await expect(runtimeWorkApi!.createRuntimeTask(create)).resolves.toMatchObject({ accepted: true })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('routes peer App composer catalog and plugin image reads to canonical execution_target_id', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_id: 'remote',
+    app_device_id: 'remote-alias',
+    device_type: 'app',
+    name: 'Remote',
+    status: 'online',
+    execution_target_id: 'remote-runtime',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const fetch = vi.fn(async (url: string) =>
+    url.includes('/plugins/installed')
+      ? Response.json({ items: [] })
+      : Response.json({ items: [app] })
+  )
+  vi.stubGlobal('fetch', fetch)
+  remoteRequest.mockImplementation(async (method: string) => {
+    if (method === 'runtime.composer.catalog.read') {
+      return {
+        taskId: 'peer-task',
+        workspacePath: '/peer-workspace',
+        projectPluginIds: [],
+        apps: [],
+        skills: [],
+        marketplaces: [],
+        store: { storePath: '/store', plugins: [] },
+      }
+    }
+    if (method === 'runtime.composer.plugin_image.read') {
+      return { mimeType: 'image/png', bytesBase64: 'AA==' }
+    }
+    return {}
+  })
+  const { composerCatalogApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+
+  await expect(
+    composerCatalogApi!.readCatalog({ deviceId: 'remote-alias', taskId: 'peer-task' }, true)
+  ).resolves.toMatchObject({
+    taskId: 'peer-task',
+    workspacePath: '/peer-workspace',
+    cloudInventoryDeviceId: 'remote-runtime',
+  })
+  expect(remoteRequest).toHaveBeenCalledWith(
+    'runtime.composer.catalog.read',
+    { taskId: 'peer-task', forceRefresh: true },
+    'remote-runtime'
+  )
+
+  await expect(
+    composerCatalogApi!.readPluginImage!('remote-alias', '/plugins/pdf/icon.png')
+  ).resolves.toEqual({ mimeType: 'image/png', bytesBase64: 'AA==' })
+  expect(remoteRequest).toHaveBeenCalledWith(
+    'runtime.composer.plugin_image.read',
+    { path: '/plugins/pdf/icon.png' },
+    'remote-runtime'
+  )
+})
+
 test('refreshes an offline relay on demand and reuses the recovered route', async () => {
   status.mockResolvedValue({ running: false, deviceId: 'desktop' })
   const remote = { id: 2, device_id: 'remote', device_type: 'remote', name: 'Remote' }
@@ -229,6 +361,52 @@ test('refreshes an offline relay on demand and reuses the recovered route', asyn
   expect(
     remoteRequest.mock.calls.filter(([method]) => method === 'runtime.tasks.send')
   ).toHaveLength(2)
+})
+
+test('binds plugin changes to the selected marketplace and observed device lifetime', async () => {
+  status.mockResolvedValue({ running: false, deviceId: 'desktop' })
+  const remote = {
+    id: 2,
+    device_id: 'remote',
+    device_type: 'remote',
+    name: 'Remote',
+    status: 'online',
+    runtime_instance_id: 'first',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [remote] }))
+  const enabled = new Map([
+    ['alpha', true],
+    ['beta', true],
+    ['wegent', true],
+  ])
+  remoteRequest.mockImplementation(async (_, { method, params }, deviceId) => {
+    if (deviceId !== 'remote') throw new Error('Wrong device')
+    if (method === 'plugin/installed')
+      return {
+        marketplaces: Array.from(enabled, ([name, active]) => ({
+          name,
+          plugins: [{ name: 'search', enabled: active }],
+        })),
+      }
+    if (method !== 'config/value/write') throw new Error('Unexpected marketplace discovery')
+    const market = /^plugins\."search@([^"]+)"\.enabled$/.exec(params.keyPath)?.[1]
+    if (!market) throw new Error('Missing marketplace')
+    enabled.set(market, params.value)
+    return {}
+  })
+  const { cloudBackgroundApi, projectDevicePluginApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+  const api = projectDevicePluginApi!('remote')
+  const [, beta, managed] = await api.readInstalledPlugins()
+  await expect(api.setPluginEnabled(managed!, false)).rejects.toThrow()
+  await api.setPluginEnabled(beta!, false)
+  const refreshed = await api.readInstalledPlugins()
+  expect(refreshed.map(plugin => plugin.spec.enabled)).toEqual([true, false, true])
+  remote.runtime_instance_id = 'replacement'
+  await cloudBackgroundApi!.listDevices!()
+  await expect(api.setPluginEnabled(refreshed[0]!, false)).rejects.toThrow()
+  expect(enabled.get('alpha')).toBe(true)
+  expect(request).not.toHaveBeenCalled()
 })
 
 test('reports cloud catalog failures, shares a retry, and removes revoked models from the mixed catalog', async () => {
@@ -437,6 +615,44 @@ test('remote device catalog registry stays bounded at 64 entries even with activ
   expect(registry.get('device-70')).toBeDefined()
 
   for (const unsubscribe of unsubscribers) unsubscribe()
+})
+
+test('a failed supervisor catalog lookup is retried by the next explicit lookup', async () => {
+  const cloudModel = { name: 'restored', type: 'public', config: { protocol: 'openai-responses' } }
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data: [cloudModel] }))
+  vi.stubGlobal('fetch', fetch)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { modelApi } = createServices()
+  const lookup = () => modelApi.listModels({ waitForCatalogs: 'all' })
+  await expect(lookup()).rejects.toMatchObject({ status: 503 })
+  await expect(lookup()).resolves.toEqual({ data: [localModel, cloudModel] })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('local model identities remain available while name resolution waits for the cloud catalog', async () => {
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => {
+    release = resolve
+  })
+  vi.stubGlobal('fetch', vi.fn().mockReturnValue(pending))
+  const { modelApi } = createServices()
+  const both = modelApi.listModels({ waitForCatalogs: 'all' })
+  const cloudModel = {
+    name: localModel.name,
+    type: 'public',
+    config: { protocol: 'openai-responses' },
+  }
+  try {
+    await expect(modelApi.listModels({ waitForCatalogs: 'local' })).resolves.toEqual({
+      data: [localModel],
+    })
+  } finally {
+    release(Response.json({ data: [cloudModel] }))
+  }
+  expect((await both).data).toEqual([localModel, cloudModel])
 })
 
 test('shares merged model arrays across panes until an underlying source changes', async () => {

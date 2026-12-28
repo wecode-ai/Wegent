@@ -29,6 +29,7 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
             .map(|(key, value)| (key.clone(), value.clone())),
     );
     for key in [
+        "web_search",
         "features.multi_agent",
         "features.multi_agent_v2",
         "features.multi_agent_v2.root_agent_usage_hint_text",
@@ -797,7 +798,14 @@ mod tests {
             json!({"name":"OpenAI","requires_openai_auth":true});
         let mut different_provider = params.clone();
         different_provider["modelProvider"] = json!("another");
-        for desired in [native, different_provider, json!({"threadId":"thread-1"})] {
+        let mut search_disabled = params.clone();
+        search_disabled["config"]["web_search"] = json!("disabled");
+        for desired in [
+            native,
+            different_provider,
+            search_disabled,
+            json!({"threadId":"thread-1"}),
+        ] {
             let plan = CodexThreadPlan {
                 start: CodexThreadStart::Request {
                     operation: "thread/resume",

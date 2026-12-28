@@ -416,6 +416,7 @@ async fn write_on<T: MysqlTransaction>(
         metadata["mentions"]
             .as_array()
             .expect("normalized mentions"),
+        super::mentions::Audience::Discussion,
         reply.preview.as_deref(),
         &message_id,
         issue.as_ref(),
@@ -439,7 +440,7 @@ async fn write_on<T: MysqlTransaction>(
         )
         .await?;
     }
-    pending.advance(transaction).await?;
+    pending.advance(transaction, scope.item_id).await?;
     let message = NewMessage {
         scope,
         message_id: &message_id,

@@ -1,3 +1,5 @@
+import { userMessageIndices } from './editableGuidance'
+import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   parseRecord,
   record,
@@ -8,18 +10,16 @@ import {
 } from './mobileMessageFields'
 import { mergeFileChangesSummaries } from './mobileFileChanges'
 import type {
-  ChatBlockStatus,
   ChatFileChangesSummary,
   ChatMessage,
   ChatProcessingBlock,
-  ChatSubagentBlock,
   RuntimeTranscriptMessage,
   RequestUserInputResponse,
 } from '@/types/runtime'
 import {
   applyMobileUserInputResponse,
+  pendingMobileUserInput,
   retainPendingMobileUserInput,
-  preserveMobileUserInput,
   resolveMobileUserInput,
   settleMobileUserInput,
 } from './requestUserInput'
@@ -29,6 +29,7 @@ import { completedContent, eventBase } from '../../../packages/chat-core/src/res
 import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
   bindStreamUser,
+  insertLocalUser,
   mergeLatestMessages,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
@@ -36,12 +37,14 @@ import {
 } from './mobileMessageOrdering'
 import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
 import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
-import { mergeProcessingBlockUpdate } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
+  applyMobileBlockUpdate,
+  type BlockUpdates,
   finalizeBlocks,
   isActiveStatus,
   isTerminalBlockStatus,
   normalizeBlockStatus,
+  preserveMobileToolState,
 } from './mobileProcessingBlocks'
 
 export interface RuntimeStreamEvent {
@@ -50,9 +53,14 @@ export interface RuntimeStreamEvent {
 }
 
 export type ChatAction =
+  | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
   | { type: 'prepend'; messages: RuntimeTranscriptMessage[] }
-  | { type: 'merge-latest'; messages: RuntimeTranscriptMessage[] }
+  | {
+      type: 'merge-latest'
+      messages: RuntimeTranscriptMessage[]
+      missingInputs?: ReadonlyMap<string, string>
+    }
   | ({ type: 'optimistic-user' } & Pick<
       ChatMessage,
       'id' | 'content' | 'createdAt' | 'attachments' | 'questionReplies'
@@ -63,24 +71,33 @@ export type ChatAction =
   | { type: 'user-input-response'; response: RequestUserInputResponse }
   | { type: 'user-input-cancelled'; key: string }
 
-interface BlockUpdates {
-  content?: string
-  contentDelta?: string
-  toolInput?: Record<string, unknown>
-  toolOutput?: unknown
-  toolOutputDelta?: string
-  renderPayload?: unknown
-  fileChanges?: ChatFileChangesSummary
-  status?: ChatBlockStatus
-  completedAt?: number
-  durationMs?: number
-  output?: string
-  summary?: string
-  parentToolUseId?: string
-  agentStatus?: 'running' | 'done' | 'interrupted'
-}
-
 export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
+  if (
+    (action.type === 'stream' && action.event.name === 'response.guidance.applied') ||
+    (action.type === 'follow-up' && action.message.runtimeGuidance && !action.correction)
+  ) {
+    const next =
+      action.type === 'stream'
+        ? applyGuidanceEvent(state, action.event.payload)
+        : projectMobileGuidance(state, action.message)
+    if (next === state) return state
+    const users = userMessageIndices.get(state)
+    const appended = next[state.length]
+    // A late turn ID may insert a segment before another steer, shifting its position.
+    const newUser = appended?.role === 'user' && users?.position(appended.id) === undefined
+    if (
+      users &&
+      (next.length === state.length || newUser) &&
+      pendingMobileUserInput(state).size === 0
+    ) {
+      retainPendingMobileUserInput(state, next)
+      if (newUser) {
+        userMessageIndices.set(next, users.appendGuidance(appended.id, state.length))
+      }
+      return next
+    }
+    return resolveMobileUserInput(next)
+  }
   if (action.type === 'stream') {
     const identity = streamIdentity(action.event.payload)
     if (!identity) return state
@@ -88,38 +105,56 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     const next = applyRuntimeEvent(bound, action.event, identity)
     if (
       bound === state &&
+      (next.length === state.length || next.at(-2) === state.at(-1)) &&
       (action.event.name === 'response.output_text.delta' ||
         action.event.name === 'response.reasoning_summary_text.delta')
     ) {
       retainPendingMobileUserInput(state, next)
       return next
     }
-    return resolveMobileUserInput(preserveMobileUserInput(state, next))
+    return resolveMobileUserInput(preserveMobileToolState(state, next))
   }
-  return resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
+  if (action.type === 'prepend' || action.type === 'merge-latest') {
+    const page = transcriptMessages(action.messages)
+    const prepend = action.type === 'prepend'
+    const next = prepend
+      ? uniqueMessages([...page, ...state])
+      : mergeLatestMessages(state, page, action.missingInputs)
+    return resolveMobileUserInput(preserveMobileToolState(state, next, prepend ? page : state))
+  }
+  const next = reduceChat(state, action)
+  return next === state ? state : resolveMobileUserInput(preserveMobileToolState(state, next))
 }
 
 function reduceChat(
   state: ChatMessage[],
-  action: Exclude<ChatAction, { type: 'stream' }>
+  action: Exclude<ChatAction, { type: 'stream' | 'prepend' | 'merge-latest' }>
 ): ChatMessage[] {
   switch (action.type) {
+    case 'follow-up': {
+      if (!action.correction)
+        return insertLocalUser(state, { ...action.message, pendingDelivery: false })
+      const index = userMessageIndices.get(state)?.position(action.message.id)
+      if (index === undefined) return state
+      const next = state.slice()
+      next[index] = { ...state[index]!, content: action.message.content }
+      return next
+    }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
-    case 'prepend':
-      return uniqueMessages([...transcriptMessages(action.messages), ...state])
-    case 'merge-latest':
-      return mergeLatestMessages(state, transcriptMessages(action.messages))
-    case 'user-delivered':
-      return state.map(message =>
-        message.id === action.id ? { ...message, pendingDelivery: false } : message
-      )
+    case 'user-delivered': {
+      const index = userMessageIndices.get(state)?.position(action.id)
+      if (index === undefined || !state[index].pendingDelivery) return state
+      const next = state.slice()
+      next[index] = { ...state[index], pendingDelivery: false }
+      return next
+    }
     case 'user-input-response':
       return applyMobileUserInputResponse(state, action.response)
     case 'user-input-cancelled':
       return settleMobileUserInput(state, action.key)
     case 'optimistic-user':
-      return upsertMessage(state, {
+      return insertLocalUser(state, {
         id: action.id,
         role: 'user',
         content: visibleRuntimeUserMessage(action.content),
@@ -168,6 +203,7 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
       role === 'user' ? visibleRuntimeUserMessage(message.content ?? '') : (message.content ?? ''),
     ...(message.attachments && { attachments: message.attachments }),
     runtimeDisplayItems: message.runtimeItems,
+    runtimeClientUserMessageId: message.runtimeClientUserMessageId,
     runtimeStatus: message.runtimeStatus,
     stoppedNotice: message.stoppedNotice,
     questionReplies: message.questionReplies,
@@ -567,51 +603,7 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
   const blocks = (message.blocks ?? []).map(block => {
-    if (block.id !== blockId) return block
-    if (block.type === 'subagent')
-      return mergeProcessingBlockUpdate(block, updates) as ChatSubagentBlock
-    const status = updates.status ?? block.status
-    const timing = {
-      ...(updates.parentToolUseId !== undefined && { parentToolUseId: updates.parentToolUseId }),
-      ...(updates.durationMs !== undefined && { durationMs: Math.max(0, updates.durationMs) }),
-      ...((updates.completedAt !== undefined || isTerminalBlockStatus(status)) && {
-        completedAt:
-          updates.completedAt ??
-          (updates.durationMs !== undefined
-            ? block.createdAt + Math.max(0, updates.durationMs)
-            : (block.completedAt ?? Date.now())),
-      }),
-    }
-    if (block.type === 'tool') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.toolInput && { toolInput: updates.toolInput }),
-        ...(updates.toolOutput !== undefined && { toolOutput: updates.toolOutput }),
-        ...(updates.toolOutputDelta !== undefined && {
-          toolOutput: `${block.toolOutput ?? ''}${updates.toolOutputDelta}`,
-        }),
-        ...(updates.renderPayload !== undefined && { renderPayload: updates.renderPayload }),
-      }
-    }
-    if (block.type === 'file_changes') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
-      }
-    }
-    return {
-      ...block,
-      ...timing,
-      status,
-      ...(updates.content !== undefined && { content: updates.content }),
-      ...(updates.contentDelta !== undefined && {
-        content: `${block.content}${updates.contentDelta}`,
-      }),
-    }
+    return block.id === blockId ? applyMobileBlockUpdate(block, updates) : block
   })
   const updatedMessage = {
     ...clearError(message),
@@ -923,12 +915,6 @@ function fileChangesFromBlocks(
 function clearError(message: ChatMessage): ChatMessage {
   const { error: _error, errorType: _errorType, ...clear } = message
   return clear
-}
-
-function upsertMessage(state: ChatMessage[], message: ChatMessage): ChatMessage[] {
-  const index = state.findIndex(current => current.id === message.id)
-  if (index < 0) return [...state, message]
-  return state.map((current, currentIndex) => (currentIndex === index ? message : current))
 }
 
 export function appendDelta(current: string, delta: string, offset?: number): string {

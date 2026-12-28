@@ -58,7 +58,12 @@ pub async fn handle(
         );
         return Ok(Reply::payload(error_ack("Internal server error")));
     }
-    let ack = success_ack(turn.task_id, turn.user_subtask_id, turn.user_message_id);
+    let ack = success_ack(
+        turn.task_id,
+        turn.user_subtask_id,
+        turn.user_message_id,
+        turn.assistant_subtask_id != 0,
+    );
     Ok(Reply::payload(ack).join(task_room(turn.task_id, session.is_wework())))
 }
 
@@ -148,8 +153,17 @@ pub(super) async fn persist_turn(
     // statement below is a member of one transaction whose first statement is
     // the users-by-id read (qs148).
     let setup_started = std::time::Instant::now();
-    let outcome = transaction_outcome::run(
+    // A continuation locks the task before allocating its next message id.
+    // Read the current maximum after acquiring that lock, even if another
+    // member committed a message since this transaction's first read.
+    let mut transaction_options = brz_mysql::MysqlTransactionOptions::default();
+    if !device_rest && payload.task_id.is_some() {
+        transaction_options =
+            transaction_options.with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted);
+    }
+    let outcome = transaction_outcome::run_with_options(
         &state.mysql,
+        transaction_options,
         async |transaction| {
             let sql: &mut MysqlTransactionService = transaction;
             tracing::debug!(user_id, elapsed_ms = setup_started.elapsed().as_millis(), stage = "transaction_started", "chat send setup progress");
@@ -161,7 +175,7 @@ pub(super) async fn persist_turn(
                 user_id,
                 payload.team_id,
                 payload.task_id,
-                state.task_store.table_templates().tasks,
+                state.task_store.as_ref(),
             )
             .await }
             {
@@ -256,47 +270,9 @@ pub(super) async fn persist_turn(
                         ))));
                     }
                 }
-                if !device_rest && let Some(task_id) = payload.task_id {
-                    match validate_interactive_form_answer_on(
-                        &mut *sql,
-                        state.task_store.table_templates().subtasks,
-                        task_id,
-                        payload.interactive_form_answer_map(),
-                        scope.is_subscription,
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(ack)) => return Ok(Completion::Rollback(Err(ack))),
-                        Err(error) => {
-                            tracing::error!(%error, task_id, "chat:send form state read failed");
-                            return Ok(Completion::Rollback(Err(error_ack(
-                                "Internal server error",
-                            ))));
-                        }
-                    }
-                }
             }
 
-            let should_trigger_ai = confirming_pipeline || match payload.trigger_reply(
-                &scope.task_json, &team.name, echo_task,
-            ) {
-                Ok(trigger) => trigger,
-                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
-            };
-
-            let rag_prompt = match process_context_and_rag(
-                state,
-                &payload,
-                should_trigger_ai,
-                user_id,
-                &payload.message,
-            )
-            .await
-            {
-                Ok(prompt) => prompt,
-                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
-            };
+            let owner_user_id = if device_rest { user_id } else { scope.task_owner_user_id };
 
             // `resolve_chat_task_device_id` (`chat_namespace.py:1105`): the
             // persisted Task carries the validated runtime route, not the raw
@@ -307,7 +283,7 @@ pub(super) async fn persist_turn(
             let mut device_result = crate::socketio::chat_device_resolution::
                 resolve_chat_task_device_id(
                     &mut device_query,
-                    user_id,
+                    owner_user_id,
                     payload.device_id.as_deref(),
                     existing_task,
                     payload.project_id.unwrap_or(0),
@@ -427,6 +403,13 @@ pub(super) async fn persist_turn(
                 is_subscription: scope.is_subscription,
                 task_json: scope.task_json.clone(),
             });
+            let group_history_window = if !device_rest && continuation.is_some()
+                && scope.task_json.pointer("/spec/is_group_chat").and_then(Value::as_bool) == Some(true)
+            {
+                Some(crate::background_jobs::subscription::history::group_history_limit())
+            } else {
+                None
+            };
             let project_id = payload.project_id.unwrap_or_default();
             // Keep the destination active through the new task's commit, ordered
             // against folder deletion's exclusive project lock.
@@ -446,6 +429,70 @@ pub(super) async fn persist_turn(
             {
                 return Ok(Completion::Rollback(Err(error_ack("Project not found"))));
             }
+            // Serialize attempts to consume the same pending form.
+            let mut form_lock = None;
+            let validated_form_answer = if !device_rest && let Some(task_id) = payload.task_id {
+                let answer = payload.interactive_form_answer_map();
+                if answer.is_some_and(|answer| !answer.is_empty()) {
+                    match session::lock_continuable_task(
+                        &mut *sql,
+                        state.task_store.table_templates().tasks,
+                        scope.task_route,
+                        task_id,
+                        owner_user_id.try_into().map_err(|_| FastApiError::internal())?,
+                        scope.is_subscription && owner_user_id == user_id,
+                    ).await {
+                        Ok(lock) => form_lock = Some(lock),
+                        Err(error) => {
+                            let message = error.detail_message().unwrap_or("Task not found");
+                            return Ok(Completion::Rollback(Err(error_ack(message))));
+                        }
+                    }
+                }
+                let use_candidate_query = scope.is_subscription
+                    || scope.task_json.pointer("/spec/is_group_chat").and_then(Value::as_bool) == Some(true);
+                match validate_interactive_form_answer_on(
+                    &mut *sql,
+                    state.task_store.table_templates().subtasks,
+                    scope.task_route,
+                    task_id,
+                    answer,
+                    use_candidate_query,
+                )
+                .await
+                {
+                    Ok(Ok(validated)) => validated,
+                    Ok(Err(ack)) => return Ok(Completion::Rollback(Err(ack))),
+                    Err(error) => {
+                        tracing::error!(%error, task_id, "chat:send form state read failed");
+                        return Ok(Completion::Rollback(Err(error_ack(
+                            "Internal server error",
+                        ))));
+                    }
+                }
+            } else {
+                false
+            };
+
+            let should_trigger_ai = confirming_pipeline || match payload.trigger_reply(
+                &scope.task_json, &team.name, echo_task, validated_form_answer,
+            ) {
+                Ok(trigger) => trigger,
+                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
+            };
+
+            let rag_prompt = match process_context_and_rag(
+                state,
+                &payload,
+                should_trigger_ai,
+                user_id,
+                &payload.message,
+            )
+            .await
+            {
+                Ok(prompt) => prompt,
+                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
+            };
             let generation = payload.generation_options();
             let user_result = payload.user_result(generation.as_ref(), echo_task);
             let initial = if device_rest && continuation.is_none() {
@@ -455,12 +502,12 @@ pub(super) async fn persist_turn(
             };
             let input = SetupChatSessionInput {
                 user_id,
-                // `owner_user_id` is the authenticated principal the Source
-                // binds on the task lookups.
-                owner_user_id: user_id as i32,
+                owner_user_id: owner_user_id.try_into().map_err(|_| FastApiError::internal())?,
                 continuation,
                 pipeline,
-            history_window: None,
+                history_window: None,
+                deferred_history_limit: group_history_window,
+                form_lock,
                 team_id: team.id,
                 bot_ids: &bots.bot_ids,
                 create_assistant: should_trigger_ai,
@@ -620,6 +667,13 @@ pub(super) async fn persist_turn(
             // `ASSISTANT`, newest `context_limit - 1`), in message order: the
             // post-commit memory block reloads each row by `subtask.id`
             // (`f084b6fc` qs173-175), never by the `message_id` above.
+            let group_history = group_history_window.is_some();
+            let deferred_cache = group_history_window
+                .filter(|_| {
+                    !scope.is_subscription
+                        && !crate::responses::create::subscription_window::is_subscription(&setup.task_json)
+                })
+                .map(|limit| (scope.task_owner_user_id, limit));
             let memory_rows = setup
                 .existing_subtasks
                 .iter()
@@ -643,6 +697,7 @@ pub(super) async fn persist_turn(
             let turn = ChatTurn {
                 device_bot: device_rest.then(|| Arc::new(first_bot)),
                 task_id: setup.task_id,
+                task_owner_user_id: owner_user_id,
                 is_subscription: scope.is_subscription,
                 user_subtask_id: setup.user_subtask_id,
                 assistant_subtask_id: setup.assistant_subtask_id,
@@ -691,14 +746,14 @@ pub(super) async fn persist_turn(
             {
                 tracing::warn!(%error, "device chat insert metrics failed");
             }
-            Ok(Completion::Commit(Ok(turn)))
+            Ok(Completion::Commit(Ok((turn, group_history, deferred_cache))))
         },
         FastApiError::internal,
     )
     .await;
 
     match outcome {
-        Ok(Ok(turn)) => {
+        Ok(Ok((turn, group_history, deferred_cache))) => {
             // Source's two post-commit refresh pairs, each at its own commit
             // point and in its own order:
             //  * `lifecycle.py:421-429` (`prepare_execution_session`):
@@ -835,8 +890,14 @@ pub(super) async fn persist_turn(
             // SQLAlchemy reloads the user through the labeled ORM projection
             // (`f084b6fc` qs172, no `LIMIT`). The fresh row's preferences — not
             // the pre-commit instance — drive the memory decision.
-            let memory_user =
-                match crate::user_reader::get_by_id_refresh(&state.mysql, user_id).await {
+            // Socket group continuations have no memory consumer here. A
+            // discarded lookup must not fail a message after it commits.
+            let memory_enabled = if group_history {
+                false
+            } else {
+                let memory_user = match crate::user_reader::get_by_id_refresh(&state.mysql, user_id)
+                    .await
+                {
                     Ok(Some(user)) => user,
                     Ok(None) => {
                         tracing::error!(user_id, "chat:send memory user refresh lost the row");
@@ -847,7 +908,8 @@ pub(super) async fn persist_turn(
                         return Err(error_ack("Internal server error"));
                     }
                 };
-            let memory_enabled = is_memory_enabled_for_user(&memory_user.preferences);
+                is_memory_enabled_for_user(&memory_user.preferences)
+            };
             if memory_enabled {
                 // `create_task_and_subtasks`' post-commit memory block
                 // (`task_manager.py:857-905`): `build_context_messages` reads
@@ -918,7 +980,7 @@ pub(super) async fn persist_turn(
                         })?;
                 }
             }
-            let turn = ChatTurn {
+            let mut turn = ChatTurn {
                 user_created_at,
                 ..turn
             };
@@ -936,15 +998,26 @@ pub(super) async fn persist_turn(
             }
             // `initialize_redis_chat_history`: a reused Task with history but an
             // empty cache rebuilds it before the turn is broadcast/triggered.
-            if let Some(redis) = state.redis.as_ref()
-                && let Err(error) =
-                    crate::background_jobs::subscription::history::initialize_from_subtasks(
-                        redis,
-                        turn.task_id,
-                        turn.existing_history.clone(),
-                    )
-                    .await
-            {
+            let history_result = if let Some((owner, limit)) = deferred_cache {
+                crate::background_jobs::subscription::history::initialize_group_turn(
+                    state,
+                    turn.task_id,
+                    owner,
+                    turn.user_message_id,
+                    limit,
+                )
+                .await
+            } else if let Some(redis) = state.redis.as_ref() {
+                crate::background_jobs::subscription::history::initialize_from_subtasks(
+                    redis,
+                    turn.task_id,
+                    std::mem::take(&mut turn.existing_history),
+                )
+                .await
+            } else {
+                Ok(())
+            };
+            if let Err(error) = history_result {
                 tracing::warn!(%error, task_id = turn.task_id, "chat history init failed");
             }
             Ok(turn)

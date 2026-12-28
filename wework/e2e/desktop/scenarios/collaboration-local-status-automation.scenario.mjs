@@ -115,6 +115,94 @@ function createStatusAutomation({ uiTimeoutMs, workbenchReadyTimeoutMs, modelRes
     return runs()
   }
 
+  const verifyIntake = async agentId => {
+    const current = await project()
+    const board = current.metadata.board_config
+    const [inbox, ...rest] = board.statuses
+    const intake = {
+      ...current.metadata.automatic_processing_rules.find(candidate => candidate.id === ruleId),
+      id: 'intake',
+      eventType: 'task.created',
+      eventConfig: { executionTarget: 'existing_issue' },
+    }
+    await rpc('projects.update', {
+      project_id: projectId,
+      project: {
+        version: current.version,
+        board_config: {
+          ...board,
+          statuses: [inbox, { id: 'in_progress', name: '进行中', color: 'blue' }, ...rest],
+        },
+        automatic_processing_rules: [intake],
+      },
+    })
+    await reopenProject('The board with the creation rule did not reopen')
+    await openRules()
+    await control.command('clickWhenEnabled', scoped('automatic-processing-edit-intake'))
+    await control.command('fill', scoped('automatic-processing-tag'), { value: 'intake' })
+    await saveRule()
+    const savedIntake = (await project()).metadata.automatic_processing_rules.find(
+      candidate => candidate.id === intake.id
+    )
+    assert.deepEqual(savedIntake.eventConfig.tags, ['intake'])
+    const press = name =>
+      control.command('clickWhenEnabled', scoped(name), { timeoutMs: uiTimeoutMs })
+    await press('collaboration-project-settings-integrations')
+    await wait('integration-import', { visible: true, timeoutMs: uiTimeoutMs })
+    const row = {
+      key: 'one',
+      title: MARKER + '_INTAKE',
+      description: MARKER,
+      status: 'inbox',
+      createTags: ['intake'],
+    }
+    const definition = {
+      version: 1,
+      id: 'intake',
+      name: 'Agent intake',
+      issues: true,
+      program: `async () => ({ issues: [${JSON.stringify(row)}] })`,
+    }
+    await control.command('selectFile', scoped('integration-file'), {
+      filename: 'intake.json',
+      mimeType: 'application/json',
+      value: Buffer.from(JSON.stringify(definition)).toString('base64'),
+    })
+    const result = (parent, text) =>
+      control.command('waitFor', scoped(parent) + ' [data-testid="integration-item-0"]', {
+        text,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+    await press('integration-preview')
+    await result('integration-install', '收集箱')
+    const items = async () =>
+      (await rpc('todos.list', { project_id: projectId })).filter(item => item.title === row.title)
+    assert.deepEqual(await items(), [], 'Preview must not create or dispatch the Issue')
+    await press('integration-save')
+    await result('integration-program-intake', '进行中 · 已接入')
+    await press('integration-sync-intake')
+    await result('integration-program-intake', '来源无变化，保留项目现状')
+    await waitForBoardValue(
+      async () =>
+        (
+          await rpc('projects.automation.runs', { project_id: projectId, automation_id: intake.id })
+        ).map(run => run.status),
+      ['succeeded'],
+      'The imported Issue must trigger exactly one completed automation run',
+      modelResponseTimeoutMs
+    )
+    const synced = await items()
+    assert.equal(synced.length, 1)
+    assert.deepEqual(synced[0].tags, ['intake'])
+    assert.equal(synced[0].assignee_agent_id, agentId)
+    assert.equal((await executions()).filter(run => run.loop_item_id === synced[0].id).length, 1)
+    await press('integration-access-intake')
+    await press('integration-remove-intake')
+    await press('integration-remove-confirm-intake')
+    await wait('integration-program-intake', { visible: false, timeoutMs: uiTimeoutMs })
+  }
+
   return {
     requiresCloudEnvironment: true,
     async prepareCloud(environment) {
@@ -298,6 +386,7 @@ function createStatusAutomation({ uiTimeoutMs, workbenchReadyTimeoutMs, modelRes
       assert.equal((await issue()).description, MARKER)
       assert.ok(modelRequests >= 2, 'Both persisted executions must reach the model service')
       assert.deepEqual([...observedPrompts].sort(), [PROMPT, UPDATED_PROMPT].sort())
+      await verifyIntake(agent.id)
       await rpc('projects.archive', { project_id: projectId, version: (await project()).version })
     },
     diagnostics() {

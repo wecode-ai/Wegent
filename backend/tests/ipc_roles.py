@@ -206,7 +206,7 @@ def _model_lookup(db, payload):
     from app.models.kind import Kind
     from app.models.namespace import Namespace
     from app.models.resource_member import ResourceMember
-    from app.schemas.kind import resolve_model_category
+    from shared.utils.model_category import resolve_model_category
 
     query = db.query(Kind).filter_by(kind="Model", is_active=True)
     if payload["scope"] == "owned":

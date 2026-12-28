@@ -89,6 +89,14 @@ function PluginsWorkspaceRouteFallback({
 
 export function PluginsPage({ routeSearch = '' }: { routeSearch?: string }) {
   const cloudConnection = useOptionalCloudConnection()
+  const runtime = getRuntimeConfig()
+  // A configured backend can serve a public catalog before sign-in.
+  const cloudMarketplaceAvailable = Boolean(
+    cloudConnection.backendUrl ||
+    runtime.wegentBackendUrl ||
+    runtime.runtimeMode === 'backend' ||
+    cloudConnection.token
+  )
   const { openRuntimeTask } = useWorkbench()
   const pluginReference = parsePluginDetailRoute(routeSearch)
   const handleOpenRuntimeTask = createPluginRouteRuntimeTaskOpener(openRuntimeTask)
@@ -108,8 +116,8 @@ export function PluginsPage({ routeSearch = '' }: { routeSearch?: string }) {
           >
             <PluginsWorkspace
               pluginReference={pluginReference}
-              cloudMarketplaceAvailable={true}
-              cloudApiBaseUrl={cloudConnection.apiBaseUrl || getRuntimeConfig().apiBaseUrl}
+              cloudMarketplaceAvailable={cloudMarketplaceAvailable}
+              cloudApiBaseUrl={cloudConnection.apiBaseUrl || runtime.apiBaseUrl}
               cloudToken={cloudConnection.token}
               cloudUserId={cloudConnection.user?.id}
               sidebarCollapsed={sidebarCollapsed}

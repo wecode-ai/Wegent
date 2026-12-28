@@ -523,13 +523,57 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
     }
 }
 
+pub(super) fn bound_specialist(
+    handler: &RuntimeWorkRpcHandler,
+    store: &LocalTaskStore,
+) -> SpawnTurnRequest {
+    let branch = json!({"root":"root","ancestors":["issue-chat"]});
+    let intent = json!({"roleId":"tester","sourceTaskId":"issue-chat","sourceDevice":"mac",
+        "targetDevice":"mac","roleDelegation":branch,
+        "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":"root"}});
+    store
+        .reserve_stand_in_role_request("test", 7, "root", &intent, 16)
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "test".into(),
+        status: "done".into(),
+        runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
+            "standInId":"tester","sourceTaskId":"issue-chat","roleDelegation":branch},
+            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}}),
+        ..Default::default()
+    });
+    SpawnTurnRequest::new("test".into(), "codex".into(), ExecutionRequest::default())
+}
+
+pub(super) fn owner_message(turn: &SpawnTurnRequest) -> SpawnTurnRequest {
+    let mut owner = turn.clone();
+    let source = super::super::stand_in_task_permissions::StandInPermissionAdmission::Message {
+        owner: Some(super::super::tasks::OwnerMessage::Direct { desktop: true }),
+        control_target_scope: None,
+        reply: false,
+        role_attempt: false,
+        role_result: false,
+    }
+    .permission_source(&owner);
+    owner.request.extra.insert(
+        "useSavedStandInTaskPermissions".into(),
+        source.queued_value().unwrap(),
+    );
+    owner
+}
+
 #[tokio::test]
 async fn reassignment_during_launch_wait_invalidates_the_verified_issue() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
     settings["roles"][0]["enabled"] = json!(true);
     settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
-    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let mut specialist = crate::test_env::stand_in_role("mac");
+    specialist["id"] = json!("tester");
+    specialist["name"] = json!("Tester");
+    specialist["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(specialist);
+    let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     origin["deviceId"] = json!("mac");
     origin["trigger"] = json!("assignment");
     handler.store.update_task("issue-chat", |link| {
@@ -551,28 +595,10 @@ async fn reassignment_during_launch_wait_invalidates_the_verified_issue() {
         Some(7),
     ));
     *handler.backend_connection.lock().unwrap() = Some(connection);
-    let branch = json!({"root":"root","ancestors":["issue-chat"]});
-    let intent = json!({"roleId":"tester","sourceTaskId":"issue-chat","sourceDevice":"mac",
-        "targetDevice":"mac","roleDelegation":branch,
-        "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":"root"}});
-    store
-        .reserve_stand_in_role_request("test", 7, "root", &intent, 16)
-        .unwrap();
-    handler.upsert_local_task(RuntimeTaskLink {
-        local_task_id: "test".into(),
-        status: "done".into(),
-        runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
-            "standInId":"tester","sourceTaskId":"issue-chat","roleDelegation":branch},
-            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}}),
-        ..Default::default()
-    });
-    handler
-        .verify_saved_issue_role_launch("test")
-        .await
-        .unwrap();
+    let turn = bound_specialist(&handler, &store);
+    handler.verify_saved_issue_role_launch(&turn).await.unwrap();
     let gate = handler.task_send_gate("test");
     let guard = gate.lock().await;
-    let turn = SpawnTurnRequest::new("test".into(), "codex".into(), ExecutionRequest::default());
     let slots = handler.restore_startup_semaphore.available_permits();
     let mut permit = None;
     let launch = handler.verify_issue_role_handoff(&turn, true, &mut permit);
@@ -597,4 +623,33 @@ async fn reassignment_during_launch_wait_invalidates_the_verified_issue() {
     assert_eq!(error.code, "permission_denied");
     assert_eq!(error.message, "Issue is no longer assigned to you");
     assert_eq!(handler.restore_startup_semaphore.available_permits(), slots);
+
+    // The owner can still use the exact bound task after reassignment and intake pause.
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(false);
+    settings["roles"][0]["collaboration"]["enabled"] = json!(false);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let owner = owner_message(&turn);
+    let proof = handler
+        .verify_saved_issue_role_launch(&owner)
+        .await
+        .unwrap();
+    handler
+        .saved_issue_role_launch_still_current("test", Some(0), &proof)
+        .unwrap();
+    let mut automatic = owner.clone();
+    automatic
+        .request
+        .extra
+        .insert("standInAutomatic".into(), json!(true));
+    assert!(handler
+        .verify_saved_issue_role_launch(&automatic)
+        .await
+        .is_err());
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle["origin"]["deviceId"] = json!("another-device");
+    });
+    assert!(handler
+        .verify_saved_issue_role_launch(&owner)
+        .await
+        .is_err());
 }

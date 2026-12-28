@@ -1,10 +1,11 @@
+import { updateMobileToolBlocks } from './mobileProcessingBlocks'
+import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import {
   applyRequestUserInputResponseToBlock,
   hasImplementationPlanText,
   isAsyncRequestUserInputPayload,
   isPendingRequestUserInputBlock,
   isRequestUserInputBlock,
-  preserveRequestUserInputResponse,
   requestUserInputPayloadKey,
   resolveAsyncRequestUserInputAnswers,
 } from '../../../packages/chat-core/src/runtime-user-input'
@@ -35,7 +36,9 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
     blocks: message.blocks?.filter((block): block is ChatToolBlock => block.type === 'tool'),
   }))
   const resolved = resolveAsyncRequestUserInputAnswers(projected)
-  return messages.map((message, index) => {
+  const users = new UserMessageIndex()
+  const next = messages.map((message, index) => {
+    users.add(message, index)
     const toolBlocks = resolved[index]?.blocks
     if (toolBlocks === projected[index]?.blocks) return message
     return {
@@ -46,11 +49,15 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
       }),
     }
   })
+  userMessageIndices.set(next, users)
+  return next
 }
 
 const pendingBySnapshot = new WeakMap<ChatMessage[], ReadonlyMap<string, RequestUserInputPayload>>()
 
 export function retainPendingMobileUserInput(previous: ChatMessage[], next: ChatMessage[]) {
+  const users = userMessageIndices.get(previous)
+  if (users && !userMessageIndices.has(next)) userMessageIndices.set(next, users)
   const pending = pendingBySnapshot.get(previous)
   if (pending) pendingBySnapshot.set(next, pending)
 }
@@ -95,30 +102,18 @@ function collectPendingInput(messages: ChatMessage[]): Map<string, RequestUserIn
   return pending
 }
 
-function updateUserInputBlocks(
-  messages: ChatMessage[],
-  update: (block: ChatToolBlock) => ChatToolBlock
-): ChatMessage[] {
-  return messages.map(message => {
-    const blocks = message.blocks?.map(block => (block.type === 'tool' ? update(block) : block))
-    return blocks?.some((block, index) => block !== message.blocks?.[index])
-      ? { ...message, blocks }
-      : message
-  })
-}
-
 export function applyMobileUserInputResponse(
   messages: ChatMessage[],
   response: RequestUserInputResponse
 ): ChatMessage[] {
-  return updateUserInputBlocks(
+  return updateMobileToolBlocks(
     messages,
     block => applyRequestUserInputResponseToBlock(block, response) as ChatToolBlock
   )
 }
 
 export function settleMobileUserInput(messages: ChatMessage[], key: string): ChatMessage[] {
-  return updateUserInputBlocks(messages, block => {
+  return updateMobileToolBlocks(messages, block => {
     if (
       !isPendingRequestUserInputBlock(block) ||
       requestUserInputPayloadKey(block.renderPayload) !== key
@@ -129,39 +124,6 @@ export function settleMobileUserInput(messages: ChatMessage[], key: string): Cha
       status: 'done',
       renderPayload: { ...block.renderPayload, interactionStatus: 'cancelled' },
     }
-  })
-}
-
-export function preserveMobileUserInput(
-  previous: ChatMessage[],
-  snapshot: ChatMessage[]
-): ChatMessage[] {
-  const previousBlocks = new Map(
-    previous
-      .flatMap(message => message.blocks ?? [])
-      .filter((block): block is ChatToolBlock => block.type === 'tool')
-      .map(block => [block.id, block])
-  )
-  return updateUserInputBlocks(snapshot, block => {
-    const local = previousBlocks.get(block.id)
-    if (
-      !local ||
-      local === block ||
-      !isRequestUserInputBlock(local) ||
-      !isRequestUserInputBlock(block)
-    )
-      return block
-    if (
-      requestUserInputPayloadKey(local.renderPayload) !==
-      requestUserInputPayloadKey(block.renderPayload)
-    )
-      return block
-    if (
-      local.renderPayload.interactionStatus === 'cancelled' &&
-      isPendingRequestUserInputBlock(block)
-    )
-      return local
-    return preserveRequestUserInputResponse(local, block) as ChatToolBlock
   })
 }
 

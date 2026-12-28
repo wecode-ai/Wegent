@@ -137,6 +137,8 @@ impl RuntimeWorkRpcHandler {
         let items = result["items"]
             .as_array_mut()
             .expect("validated device catalog");
+        // Evaluate the full inventory before status, name or type filters hide other devices.
+        let only_current = matches!(items.as_slice(), [device] if device["current"] == true);
         items.retain(|device| {
             args["status"].as_array().map_or_else(
                 || device["status"] == "online",
@@ -149,6 +151,9 @@ impl RuntimeWorkRpcHandler {
                     .is_none_or(|value| device["name"] == value)
         });
         result["total"] = json!(items.len());
+        if only_current {
+            result["_meta"] = json!({"capabilitySuggestion":"multi_device"});
+        }
         Ok(result)
     }
 

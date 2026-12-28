@@ -285,6 +285,34 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
 }
 
 #[test]
+fn subscription_control_requires_an_unambiguous_device_type_and_valid_route_fields() {
+    let control = |spec| {
+        DeviceKindRow {
+            id: 7,
+            name: "registered-device".into(),
+            json: serde_json::json!({"spec":spec}),
+        }
+        .control_identity()
+    };
+    for spec in [
+        serde_json::json!({"deviceType":"app"}),
+        serde_json::json!({"deviceType":"unknown"}),
+        serde_json::json!({"deviceType":"cloud","deviceId":42}),
+        serde_json::json!({"deviceType":"remote","runtimeInstanceId":[]}),
+        serde_json::json!([]),
+    ] {
+        assert!(control(spec).is_none());
+    }
+    let cloud = control(serde_json::json!({"deviceType":"cloud","deviceId":"socket","runtimeInstanceId":" instance "})).unwrap();
+    assert_eq!(cloud.runtime_device_id, "socket");
+    assert_eq!(cloud.runtime_instance_id.as_deref(), Some("instance"));
+    assert_eq!(
+        control(serde_json::json!({})).unwrap().device_type,
+        DeviceType::Local
+    );
+}
+
+#[test]
 fn runtime_route_identity_reduces_the_source_members() {
     let row = DeviceKindRow {
         id: 241960,

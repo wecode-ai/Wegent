@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { installedItem } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 
 const mocks = vi.hoisted(() => ({
   deviceId: 'device-a',
@@ -106,6 +107,30 @@ afterEach(async () => {
 })
 
 describe('persistent installed source recovery', () => {
+  test('a local-only refresh keeps unverified account membership and its timestamp', async () => {
+    const { getPluginMarketplaceCache } = await import('@/features/plugins/pluginMarketplaceCache')
+    const { refreshInstalledPluginInventory, writePluginInventory } =
+      await import('@/features/plugins/pluginInventory')
+    const account = installedItem('42', 'cloud', 'account-tool').raw
+    account.spec.pluginId = 42
+    account.spec.releaseId = 117
+    writePluginInventory('account-a', mocks.deviceId, {
+      installedPlugins: [account, installedItem('old', 'local', 'old-tool').raw],
+      installedPluginsFetchedAt: 1,
+    })
+
+    await refreshInstalledPluginInventory({
+      cacheKey: 'account-a',
+      deviceId: mocks.deviceId,
+      readLocal: async () => ({ deviceId: mocks.deviceId, items: [] }),
+      isCurrent: () => true,
+    })
+
+    const snapshot = getPluginMarketplaceCache('account-a')
+    expect(snapshot?.installedPlugins.map(item => item.spec.pluginId)).toEqual([42])
+    expect(snapshot?.installedPluginsFetchedAt).toBe(1)
+  })
+
   test('rebuilds personal absence from disk across repeated renderer restarts', async () => {
     mocks.emptyCodex = true
     mocks.personalInstalled = true

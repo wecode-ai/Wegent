@@ -21,7 +21,7 @@ const independent = new Set([
 ])
 const expectedCounts: Record<string, number> = {
   'tasks/chat-sandbox-connector.spec.ts': 1,
-  'tasks/agent-conversation-regression.spec.ts': 37,
+  'tasks/agent-conversation-regression.spec.ts': 39,
   'tasks/device-artifact-declaration.spec.ts': 3,
   'tasks/device-ide.spec.ts': 1,
   'tasks/claudecode-compaction.spec.ts': 4,
@@ -142,6 +142,13 @@ describe('Executor scheduling boundaries', () => {
         'tasks/agent-conversation-regression.spec.ts:device ClaudeCode preserves streamed text order after completion and reload'
       )
     ).toBe(true)
+    for (const target of ['managed', 'local']) {
+      expect(
+        identities.has(
+          `tasks/agent-conversation-regression.spec.ts:${target} ClaudeCode subscription uses each Bot's MCP and preload`
+        )
+      ).toBe(true)
+    }
     expect(
       identities.has(
         'tasks/agent-conversation-regression.spec.ts:device Codex preserves the native question across a reload and accepts an answer'

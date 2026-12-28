@@ -113,7 +113,13 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
     },
     async install(control, request = rpc, { desktop = true } = {}) {
       await writeFile(authStatePath, 'ready')
-      if (desktop) await waitForBundledMarketplaceRegistration(codexHome)
+      if (desktop) {
+        // Startup can defer the first catalog read until a plugin is needed.
+        await control.command('reconcileLocalPluginCatalog', 'body', {
+          timeoutMs: workbenchReadyTimeoutMs,
+        })
+        await waitForBundledMarketplaceRegistration(codexHome)
+      }
       const added = await request(control, 'runtime.codex.app_server.request', {
         method: 'marketplace/add',
         params: { source: root },

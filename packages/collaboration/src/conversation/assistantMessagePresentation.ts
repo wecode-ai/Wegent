@@ -1,3 +1,4 @@
+import { countSubagent, createSubagentCounts, type SubagentCounts } from './blocks/subagentPresentation'
 import {
   getAssistantContentPresentation,
   isCancelledAssistantMessage,
@@ -295,10 +296,18 @@ export function getMessageDisplayStateKey(
   return `${conversationPart}:${message.id}`;
 }
 
-export function hasRunningProcessingBlocks(blocks: ProcessingBlock[]): boolean {
-  return blocks.some(
-    (block) => block.status !== "done" && block.status !== "error",
-  );
+export function collectProcessingActivity(blocks: ProcessingBlock[]) {
+  let hasRunningBlocks = false
+  let hasPlanResponse = false
+  const mcpBlocks: Extract<ProcessingBlock, { type: 'tool' }>[] = []
+  let subagents: SubagentCounts | undefined
+  for (const block of blocks) {
+    if (block.status !== 'done' && block.status !== 'error') hasRunningBlocks = true
+    if (block.type === 'plan' && block.content.trim()) hasPlanResponse = true
+    if (block.type === 'tool' && block.mcpServer) mcpBlocks.push(block)
+    if (block.type === 'subagent') countSubagent(subagents ??= createSubagentCounts(), block)
+  }
+  return { hasRunningBlocks, hasPlanResponse, mcpBlocks, subagents }
 }
 
 type ProcessingSegment = {

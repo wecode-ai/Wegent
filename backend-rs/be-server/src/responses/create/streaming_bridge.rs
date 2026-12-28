@@ -27,7 +27,7 @@ pub(super) use streaming::BridgeInput;
 pub(super) fn stream(
     state: &AppState,
     request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    input: BridgeInput<'_>,
 ) -> Result<seam::BodyStream, FastApiError> {
     let mut host = GatewayBridge::new(state);
     // The detached bridge continues persisting images after client disconnect.
@@ -43,7 +43,7 @@ pub(super) fn stream(
 pub(super) fn stream_callback(
     state: &AppState,
     request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    input: BridgeInput<'_>,
     device_route: Option<&str>,
 ) -> Result<seam::BodyStream, FastApiError> {
     streaming::stream_callback(

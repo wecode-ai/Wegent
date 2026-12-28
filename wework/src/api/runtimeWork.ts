@@ -195,10 +195,13 @@ export function createRuntimeWorkApi(client: HttpClient) {
       request: RuntimeTranscriptRequest,
       options?: Pick<HttpRequestOptions, 'signal'>
     ): Promise<RuntimeTranscriptResponse> {
-      return readRuntimeTranscript(runtimeRequestParams({ ...request }), query =>
+      return readRuntimeTranscript(
+        runtimeRequestParams({ ...request }),
+        (query, signal) =>
+          signal
+            ? client.post('/runtime-work/transcript', query, { signal })
+            : client.post('/runtime-work/transcript', query),
         options
-          ? client.post('/runtime-work/transcript', query, options)
-          : client.post('/runtime-work/transcript', query)
       )
     },
     searchRuntimeTranscript(
@@ -239,7 +242,11 @@ export function createRuntimeWorkApi(client: HttpClient) {
     getRuntimeSupervisor(data: RuntimeSupervisorGetRequest): Promise<RuntimeSupervisorResponse> {
       return client.post('/runtime-work/supervisor/get', data)
     },
-    setRuntimeSupervisor(data: RuntimeSupervisorSetRequest): Promise<RuntimeSupervisorResponse> {
+    setRuntimeSupervisor(
+      data: RuntimeSupervisorSetRequest,
+      verifyTarget?: (deviceId: string) => Promise<void>
+    ): Promise<RuntimeSupervisorResponse> {
+      if (verifyTarget) throw new Error('Supervisor control requires a local device')
       return client.post('/runtime-work/supervisor/set', data)
     },
     clearRuntimeSupervisor(
@@ -248,8 +255,10 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/supervisor/clear', data)
     },
     runRuntimeSupervisorNow(
-      data: RuntimeSupervisorRunNowRequest
+      data: RuntimeSupervisorRunNowRequest,
+      verifyTarget?: (deviceId: string) => Promise<void>
     ): Promise<RuntimeSupervisorResponse> {
+      if (verifyTarget) throw new Error('Supervisor control requires a local device')
       return client.post('/runtime-work/supervisor/run-now', data)
     },
     resolveRuntimeSupervisor(
@@ -346,9 +355,10 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.get('/runtime-work/im-notifications')
     },
     updateGlobalImNotification(
-      data: RuntimeGlobalIMNotificationUpdateRequest
+      data: RuntimeGlobalIMNotificationUpdateRequest,
+      signal?: AbortSignal
     ): Promise<RuntimeIMNotificationSettingsResponse> {
-      return client.put('/runtime-work/im-notifications/global', data)
+      return client.put('/runtime-work/im-notifications/global', data, { signal })
     },
     updateImNotificationPresence(
       data: RuntimeIMNotificationPresenceUpdateRequest

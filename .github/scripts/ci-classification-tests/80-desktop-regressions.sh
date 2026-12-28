@@ -187,8 +187,14 @@ for coordination_path in \
   "executor/src/task_runtime/coordination_arrangements.rs" \
   "wework/e2e/desktop/scenarios/coordination-arrangements.scenario.mjs" \
   "wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs"; do
+  coordination_expected="$coordination_router_expected"
+  case "$coordination_path" in
+    executor/src/runtime_work/handler/coordination_rpc.rs | executor/src/runtime_work/handler/stand_in_arrangements.rs)
+      coordination_expected="$shared_router_expected"
+      ;;
+  esac
   assert_desktop_case "Coordination routing retains dispatch and permission coverage: $coordination_path" \
-    "$coordination_router_expected" "$coordination_path"
+    "$coordination_expected" "$coordination_path"
 done
 
 project_publication_expected="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "wework/e2e/desktop/scenarios/stand-in-processing.scenario.mjs")"

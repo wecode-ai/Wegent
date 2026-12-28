@@ -21,7 +21,7 @@ use brz_json::{JsonProjection, OpaqueJson};
 
 use super::connection::{self, ConnectorConnection};
 use super::db::{self, KindRow, UserRow};
-use super::mcp::{self, UpstreamTool};
+
 use super::models::{InstalledApp, InstalledResponse, ToolSummary, connected_no_auth};
 
 /// Runtime view of one connector app (`ConnectorApp` dataclass).
@@ -33,6 +33,10 @@ pub struct ConnectorApp {
     pub description: String,
     pub(crate) icon_url: Option<String>,
     pub(crate) enabled: bool,
+    /// An enabled deployment that policy has suspended still needs an
+    /// explicit deactivation to invalidate its stored grants permanently.
+    pub(crate) activation_suspended: bool,
+    pub(crate) imported: Option<std::sync::Arc<crate::profiles::Profile>>,
     pub(crate) visibility: String,
     pub(crate) allowed_roles: Vec<String>,
     pub(crate) auth_type: String,
@@ -61,6 +65,9 @@ pub struct ConnectorApp {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct AppSpec {
+    #[serde(rename = "pieceProfile")]
+    #[json(presence, lenient)]
+    piece_profile: OpaqueJson,
     #[serde(rename = "oauthClientEpoch")]
     oauth_epoch: serde_json::Value,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
@@ -163,7 +170,7 @@ struct ConnectorTool {
 /// Convert one `kinds` row to a `ConnectorApp` like `_row_to_app`.
 pub fn row_to_app(row: &KindRow) -> ConnectorApp {
     let spec = AppSpec::from_row(row);
-    ConnectorApp {
+    let mut app = ConnectorApp {
         id: row.kinds_id,
         oauth_epoch: if json_truthy(&spec.oauth_epoch) {
             wegent_python_compat::json_compat::python_str(&spec.oauth_epoch)
@@ -182,6 +189,12 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         icon_url: spec.icon_url,
         // `bool(spec.get("enabled", True))`.
         enabled: spec.enabled.unwrap_or(true),
+        activation_suspended: false,
+        imported: spec
+            .piece_profile
+            .into_value()
+            .as_ref()
+            .and_then(|value| crate::profiles::snapshot(value, &row.kinds_kind)),
         // `str(spec.get("visibility") or "all")`.
         visibility: if spec.visibility.is_empty() {
             "all".to_string()
@@ -225,7 +238,12 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         http_tools: spec.http_tools.into_value().unwrap_or_default(),
         created_at: row.kinds_created_at,
         updated_at: row.kinds_updated_at,
+    };
+    if app.enabled && crate::profiles::managed(&app) && crate::profiles::binding(&app).is_none() {
+        app.enabled = false;
+        app.activation_suspended = true;
     }
+    app
 }
 
 /// The OAuth members of the administrator connector view
@@ -297,24 +315,13 @@ impl AppUser for crate::auth::UserRow {
     }
 }
 
-fn visible_apps<'a, U: AppUser + ?Sized>(
+pub(crate) fn list_visible_apps<'a, U: AppUser + ?Sized>(
     apps: &'a [ConnectorApp],
     user: &U,
 ) -> Vec<&'a ConnectorApp> {
     apps.iter()
         .filter(|app| is_visible_for_role(app, user.role()))
         .collect()
-}
-
-/// `list_visible_apps`: enabled apps visible to the user's role.
-///
-/// Shared with the connector-runtime tool listing, which applies the same
-/// visibility filter before its per-app connection check.
-pub(crate) fn list_visible_apps<'a>(
-    apps: &'a [ConnectorApp],
-    user: &UserRow,
-) -> Vec<&'a ConnectorApp> {
-    visible_apps(apps, user)
 }
 
 pub(crate) fn is_visible(app: &ConnectorApp, user: &UserRow) -> bool {
@@ -331,11 +338,95 @@ pub(super) async fn credential_row<M: Mysql>(
     app: &ConnectorApp,
     user_id: i64,
 ) -> MysqlResult<Option<KindRow>> {
-    if app.slug == "github" {
+    if crate::profiles::managed(app) {
+        db::current_grant::load_managed(mysql, app, user_id).await
+    } else if app.slug == "github" {
         db::find_connector_connection(mysql, &app.slug, user_id).await
     } else {
         db::find_bound_app_connection(mysql, &app.slug, user_id, Some((app.id, &app.mcp_url))).await
     }
+}
+
+pub(crate) struct Grant {
+    pub row: KindRow,
+    pub connection: ConnectorConnection,
+}
+
+impl Grant {
+    pub(crate) fn fresh_for(&self, app: &ConnectorApp) -> bool {
+        fresh_surface(&self.connection, app)
+    }
+}
+
+pub(crate) fn fresh_surface(connection: &ConnectorConnection, app: &ConnectorApp) -> bool {
+    connection.fresh_directory()
+            // Compare the same database revision on both sides. MySQL DATETIME
+            // may use local time, while toolsDiscoveredAt is always UTC.
+            && connection.tool_summaries.first()
+                .and_then(|summary| summary.runtime_metadata.as_ref())
+                .is_some_and(|metadata| {
+                    let metadata = metadata.to_value();
+                    metadata["appId"].as_i64() == Some(app.id)
+                        && metadata["appUpdatedAt"].as_str() == Some(app.updated_at.to_string().as_str())
+                })
+            && connection::response(Some(connection)).status == "connected"
+}
+
+pub(crate) type Grants = HashMap<String, Grant>;
+
+/// Batch the catalog projection only. Before sending credentials upstream the
+/// runtime still checks the current registration, app epoch and resource atomically.
+pub(crate) async fn grants<'a, M: Mysql>(
+    mysql: &M,
+    apps: impl Iterator<Item = &'a ConnectorApp>,
+    user_id: i64,
+) -> MysqlResult<Grants> {
+    let by_slug: BTreeMap<_, _> = apps
+        .filter(|app| app.auth_type != "none")
+        .map(|app| (app.slug.as_str(), app))
+        .collect();
+    let requested = by_slug
+        .values()
+        .map(|app| (app.slug.as_str(), crate::personal_credentials::managed(app)));
+    let rows = db::list_connector_connections(mysql, user_id, requested).await?;
+    let mut grants: Grants = rows
+        .into_iter()
+        .filter_map(|row| {
+            let app = by_slug.get(row.kinds_name.as_str())?;
+            if row.kinds_user_id != user_id
+                || (!row.kinds_is_active && !crate::personal_credentials::managed(app))
+            {
+                return None;
+            }
+            let connection = ConnectorConnection::for_app(&row, app, user_id);
+            Some((row.kinds_name.clone(), Grant { connection, row }))
+        })
+        .collect();
+    let owners = db::binding_owners(
+        mysql,
+        grants
+            .values()
+            .filter(|g| g.connection.slug != "github")
+            .filter_map(|g| g.connection.oauth_registration_id),
+    )
+    .await?;
+    for (slug, grant) in &mut grants {
+        if slug == "github" {
+            continue;
+        }
+        let app = by_slug[slug.as_str()];
+        grant.connection.oauth_registration_id =
+            grant.connection.oauth_registration_id.filter(|id| {
+                owners
+                    .get(id)
+                    .is_some_and(|(owner, epoch)| *owner == app.id && *epoch == app.oauth_epoch)
+            });
+    }
+    Ok(grants)
+}
+
+pub(crate) fn available(app: &ConnectorApp, grants: &Grants) -> bool {
+    app.auth_type == "none" || connection::is_usable(grants.get(&app.slug).map(|g| &g.connection))
 }
 
 /// Resolve usable grants for task construction in at most two queries.
@@ -344,46 +435,13 @@ pub(crate) async fn available_app_ids<'a, M: Mysql>(
     apps: impl Iterator<Item = &'a ConnectorApp>,
     user_id: i64,
 ) -> MysqlResult<HashSet<i64>> {
-    let mut available = HashSet::new();
-    let mut oauth_apps = std::collections::BTreeMap::new();
-    for app in apps {
-        if app.auth_type == "none" {
-            available.insert(app.id);
-        } else {
-            oauth_apps.insert(app.slug.as_str(), app);
-        }
-    }
-    if oauth_apps.is_empty() {
-        return Ok(available);
-    }
-    let rows = db::list_connector_connections(mysql, user_id, oauth_apps.keys().copied()).await?;
-    let grants = rows
-        .iter()
-        .map(ConnectorConnection::from_row)
-        .collect::<Vec<_>>();
-    let owners = db::binding_owners(
-        mysql,
-        grants
-            .iter()
-            .filter(|g| g.slug != "github")
-            .filter_map(|g| g.oauth_registration_id),
-    )
-    .await?;
-    for grant in grants {
-        let Some(app) = oauth_apps.remove(grant.slug.as_str()) else {
-            continue;
-        };
-        if connection::is_usable(Some(&grant))
-            && (grant.slug == "github"
-                || grant
-                    .oauth_registration_id
-                    .and_then(|id| owners.get(&id))
-                    .is_some_and(|(id, epoch)| *id == app.id && *epoch == app.oauth_epoch))
-        {
-            available.insert(app.id);
-        }
-    }
-    Ok(available)
+    let apps: Vec<_> = apps.collect();
+    let grants = grants(mysql, apps.iter().copied(), user_id).await?;
+    Ok(apps
+        .into_iter()
+        .filter(|app| available(app, &grants))
+        .map(|app| app.id)
+        .collect())
 }
 
 /// `_connected_apps`: the visible apps whose connection view is `connected`.
@@ -409,7 +467,7 @@ where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
 {
-    let visible = visible_apps(apps, user);
+    let visible = list_visible_apps(apps, user);
     let available = available_app_ids(mysql, visible.iter().copied(), user.user_id()).await?;
     Ok(visible
         .into_iter()
@@ -469,101 +527,190 @@ impl SessionError {
 pub(crate) async fn session_headers<M>(
     mysql: &M,
     app: &ConnectorApp,
-    user: &UserRow,
+    user: &(impl AppUser + Sync),
 ) -> Result<(Vec<(String, String)>, Option<String>), SessionError>
 where
     M: Mysql,
 {
-    session_headers_for(mysql, app, user).await
+    session_for_call(mysql, app, user)
+        .await
+        .map(|session| (session.headers, session.attempted_access))
 }
 
-async fn session_headers_for<M, U>(
+pub(crate) struct CallSession {
+    pub headers: Vec<(String, String)>,
+    pub attempted_access: Option<String>,
+    pub grant: Option<Grant>,
+}
+
+/// Scoped discovery requires a usable credential, but never needs to build
+/// outbound headers for the local HTTP action directory.
+pub(crate) async fn scoped_grants(
+    mysql: &impl Mysql,
+    app: &ConnectorApp,
+    user_id: i64,
+) -> Result<Grants, SessionError> {
+    provider_headers(app)?;
+    let mut grants = Grants::new();
+    if app.auth_type != "none" {
+        let (grant, _) = verified_grant(mysql, app, user_id).await?;
+        grants.insert(app.slug.clone(), grant);
+    } else {
+        verify_activation(mysql, app, user_id, None).await?;
+    }
+    Ok(grants)
+}
+
+// Local actions have no grant. A personal credential, when required, must
+// still be the same grant that supplied the outbound request headers.
+pub(crate) async fn verify_activation(
+    mysql: &impl Mysql,
+    app: &ConnectorApp,
+    user_id: i64,
+    grant: Option<&Grant>,
+) -> Result<(), SessionError> {
+    if !crate::profiles::managed(app) {
+        return Ok(());
+    }
+    let credential = match (app.auth_type.as_str(), grant) {
+        ("none", None) => None,
+        ("bearer", Some(grant)) => Some((
+            grant.row.kinds_id,
+            grant
+                .connection
+                .personal_revision
+                .as_deref()
+                .ok_or(SessionError::AuthorizationRequired)?,
+        )),
+        _ => return Err(SessionError::AuthorizationRequired),
+    };
+    if !db::current_grant::visible_activation(mysql, app, user_id, credential)
+        .await
+        .map_err(SessionError::Database)?
+    {
+        return Err(SessionError::AuthorizationRequired);
+    }
+    Ok(())
+}
+
+async fn verified_grant(
+    mysql: &impl Mysql,
+    app: &ConnectorApp,
+    user_id: i64,
+) -> Result<(Grant, String), SessionError> {
+    let row = credential_row(mysql, app, user_id)
+        .await
+        .map_err(SessionError::Database)?;
+    let mut connection = row
+        .as_ref()
+        .map(|row| ConnectorConnection::for_app(row, app, user_id));
+    if let Some(stored) = connection
+        .as_ref()
+        .filter(|stored| connection::has_oauth_client(stored))
+    {
+        if !stored.access_token_encrypted.is_empty()
+            && stored
+                .access_token()
+                .map_err(|_| SessionError::Crypto)?
+                .is_empty()
+        {
+            return Err(SessionError::Crypto);
+        }
+        if stored.refresh_token_encrypted.is_some() && stored.refresh_token().is_none() {
+            return Err(SessionError::Crypto);
+        }
+    }
+    // `_server_config` renews an expired grant before the upstream call.
+    if connection
+        .as_ref()
+        .is_some_and(|stored| connection::response(Some(stored)).status == "expired")
+    {
+        if app.auth_type != "oauth2" {
+            return Err(SessionError::AuthorizationRequired);
+        }
+        let started = Instant::now();
+        match super::refresh::refresh_observed(mysql, app, user_id, row.as_ref()).await {
+            Ok(refreshed) => {
+                refreshed.log(&app.slug, "automatic", started);
+                connection = Some(refreshed.connection);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    connector = %app.slug,
+                    request_id = crate::request_id().as_deref(),
+                    failure = error.kind(),
+                    trigger = "automatic",
+                    "connector grant refresh failed"
+                );
+                return Err(SessionError::from_refresh(error));
+            }
+        }
+    }
+    let connection = connection.ok_or(SessionError::AuthorizationRequired)?;
+    if connection::response(Some(&connection)).status != "connected" {
+        return Err(SessionError::AuthorizationRequired);
+    }
+    let access_token = connection
+        .access_token()
+        .map_err(|_| SessionError::Crypto)?;
+    if access_token.is_empty() {
+        // A stored ciphertext the configured key cannot read is an
+        // environment fault, not a missing grant.
+        return Err(if connection.access_token_encrypted.is_empty() {
+            SessionError::AuthorizationRequired
+        } else {
+            SessionError::Crypto
+        });
+    }
+
+    let row = row.ok_or(SessionError::AuthorizationRequired)?;
+    Ok((Grant { row, connection }, access_token))
+}
+
+pub(crate) async fn session_for_call<M, U>(
     mysql: &M,
     app: &ConnectorApp,
     user: &U,
-) -> Result<(Vec<(String, String)>, Option<String>), SessionError>
+) -> Result<CallSession, SessionError>
 where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
 {
+    let mut authenticated = None;
     let mut attempted_access = None;
     let mut headers = provider_headers(app)?;
-    if app.auth_type != "none" {
-        let row = credential_row(mysql, app, user.user_id())
-            .await
-            .map_err(SessionError::Database)?;
-        let mut connection = row.as_ref().map(ConnectorConnection::from_row);
-        if let Some(stored) = connection
-            .as_ref()
-            .filter(|stored| connection::has_oauth_client(stored))
-        {
-            if !stored.access_token_encrypted.is_empty()
-                && stored
-                    .access_token()
-                    .map_err(|_| SessionError::Crypto)?
-                    .is_empty()
-            {
-                return Err(SessionError::Crypto);
-            }
-            if stored.refresh_token_encrypted.is_some() && stored.refresh_token().is_none() {
-                return Err(SessionError::Crypto);
-            }
-        }
-        // `_server_config` renews an expired grant before the upstream call.
-        if connection
-            .as_ref()
-            .is_some_and(|stored| connection::response(Some(stored)).status == "expired")
-        {
-            let started = Instant::now();
-            match super::refresh::refresh_observed(mysql, app, user.user_id(), row.as_ref()).await {
-                Ok(refreshed) => {
-                    refreshed.log(&app.slug, "automatic", started);
-                    connection = Some(refreshed.connection);
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        connector = %app.slug,
-                        request_id = crate::request_id().as_deref(),
-                        failure = error.kind(),
-                        trigger = "automatic",
-                        "connector grant refresh failed"
-                    );
-                    return Err(SessionError::from_refresh(error));
-                }
-            }
-        }
-        let connection = connection.ok_or(SessionError::AuthorizationRequired)?;
-        if connection::response(Some(&connection)).status != "connected" {
-            return Err(SessionError::AuthorizationRequired);
-        }
-        let access_token = connection
-            .access_token()
-            .map_err(|_| SessionError::Crypto)?;
-        if access_token.is_empty() {
-            // A stored ciphertext the configured key cannot read is an
-            // environment fault, not a missing grant.
-            return Err(if connection.access_token_encrypted.is_empty() {
-                SessionError::AuthorizationRequired
-            } else {
-                SessionError::Crypto
-            });
-        }
+    if app.auth_type == "none" {
+        verify_activation(mysql, app, user.user_id(), None).await?;
+    } else {
+        let (grant, access_token) = verified_grant(mysql, app, user.user_id()).await?;
         // Pair the ciphertext with the exact bearer token placed in `headers`.
         // A lookup after the request could observe a newer grant instead.
-        attempted_access = Some(connection.access_token_encrypted.clone());
+        attempted_access = Some(grant.connection.access_token_encrypted.clone());
+        let authorization = if crate::personal_credentials::profile(app).is_some() {
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+            format!(
+                "WegentFields {}",
+                URL_SAFE_NO_PAD.encode(access_token.as_bytes())
+            )
+        } else {
+            format!("Bearer {access_token}")
+        };
+        insert_header(&mut headers, "Authorization", authorization);
+        authenticated = Some(grant);
+    }
+    if !crate::oauth::personal::custom(&app.slug) && !crate::profiles::managed(app) {
         insert_header(
             &mut headers,
-            "Authorization",
-            format!("Bearer {access_token}"),
+            "X-Wegent-Username",
+            user.user_name().to_string(),
         );
+        insert_header(&mut headers, "X-Wegent-User-Id", user.user_id().to_string());
     }
-    insert_header(
-        &mut headers,
-        "X-Wegent-Username",
-        user.user_name().to_string(),
-    );
-    insert_header(&mut headers, "X-Wegent-User-Id", user.user_id().to_string());
-    Ok((headers, attempted_access))
+    Ok(CallSession {
+        headers,
+        attempted_access,
+        grant: authenticated,
+    })
 }
 
 /// `_decrypt_json(app.provider_headers_encrypted)`: the decrypted JSON object's
@@ -606,24 +753,14 @@ fn insert_header(headers: &mut Vec<(String, String)>, name: &str, value: String)
     }
 }
 
-/// `connector_runtime_service.list_tools` restricted to this endpoint's
-/// needs: per connected app, MCP tools filtered by the allowlist. Apps whose
-/// discovery fails are skipped with a warning, exactly like the source's
-/// `except HTTPException` branch. The connection lookup itself runs inside
-/// `_connected_apps`, outside that catch, so its failures propagate.
-async fn list_tools<M, U>(
+/// Probe selected directories with bounded concurrency.
+async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
     mysql: &M,
-    apps: &[ConnectorApp],
+    apps: &[&ConnectorApp],
     user: &U,
-) -> MysqlResult<HashMap<String, Vec<ConnectorTool>>>
-where
-    M: Mysql,
-    U: AppUser + Sync + ?Sized,
-{
-    // A present empty entry means discovery succeeded without any tools.
-    // An absent entry means unavailable, where an existing cache is useful.
-    let mut tools = HashMap::new();
-    for app in connected_apps_for(mysql, apps, user).await? {
+    grants: &Grants,
+) -> MysqlResult<HashMap<String, Vec<ConnectorTool>>> {
+    let batches = crate::apps_installed::directory::parallel(apps, |app| async move {
         let mut app_tools = Vec::new();
         if app.transport == "http" {
             // `_http_tools`: inline `httpTools` definitions, filtered by the
@@ -632,9 +769,7 @@ where
             match super::http_tools::definitions(app) {
                 Ok(definitions) => {
                     for tool in definitions {
-                        if !app.tool_allowlist.is_empty()
-                            && !app.tool_allowlist.contains(&tool.name)
-                        {
+                        if !app.allows_tool(&tool.name) {
                             continue;
                         }
                         app_tools.push(ConnectorTool {
@@ -644,7 +779,7 @@ where
                             raw_tool_name: tool.name,
                         });
                     }
-                    tools.insert(app.slug.clone(), app_tools);
+                    return Some((app.slug.clone(), app_tools));
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -654,61 +789,66 @@ where
                     );
                 }
             }
-            continue;
+            return None;
         }
-        let row = if app.auth_type == "none" {
-            None
-        } else {
-            db::find_connector_connection(mysql, &app.slug, user.user_id()).await?
-        };
-        let (headers, attempted_access) = match session_headers_for(mysql, app, user).await {
+        let grant = grants.get(&app.slug);
+        let row = grant.map(|g| &g.row);
+        let CallSession {
+            headers,
+            attempted_access,
+            ..
+        } = match session_for_call(mysql, app, user).await {
             Ok(headers) => headers,
             // `_upstream_tools` wraps configuration failures in its 502
             // `HTTPException`, which `list_tools` skips.
             Err(error) => {
-                super::refresh::record_session_error(mysql, row.as_ref(), &error).await;
+                super::refresh::record_session_error(mysql, row, &error).await;
                 tracing::warn!(
                     connector = %app.slug,
                     %error,
                     "skipping unavailable connector during tool discovery"
                 );
-                continue;
+                return None;
             }
         };
-        let upstream: Vec<UpstreamTool> =
-            match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-                Ok(tools) => tools,
-                Err(error) => {
-                    super::refresh::record_directory_error(
-                        mysql,
-                        row.as_ref(),
-                        attempted_access.as_deref(),
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(
-                        connector = %app.slug,
-                        %error,
-                        "skipping unavailable connector during tool discovery"
-                    );
-                    continue;
-                }
-            };
-        let allowlist = &app.tool_allowlist;
-        for tool in upstream {
-            if !allowlist.is_empty() && !allowlist.contains(&tool.name) {
+        let upstream = match crate::apps_installed::directory::discover(
+            mysql,
+            grant,
+            attempted_access.as_deref(),
+            user.user_id(),
+            app,
+            &headers,
+        )
+        .await
+        {
+            Ok(upstream) => upstream,
+            Err(error) => {
+                tracing::warn!(connector=%app.slug,%error,"skipping unavailable connector");
+                return None;
+            }
+        };
+        for tool in upstream.iter() {
+            if !app.allows_tool(&tool.name) {
                 continue;
             }
             app_tools.push(ConnectorTool {
                 name: wegent_protocol::connector::qualify_tool(&app.slug, &tool.name),
-                title: tool.title,
-                description: tool.description.unwrap_or_default(),
-                raw_tool_name: tool.name,
+                title: tool.title.clone(),
+                description: tool.description.clone().unwrap_or_default(),
+                raw_tool_name: tool.name.clone(),
             });
         }
-        tools.insert(app.slug.clone(), app_tools);
-    }
-    Ok(tools)
+        Some((app.slug.clone(), app_tools))
+    })
+    .await;
+    Ok(batches.into_iter().flatten().collect())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inventory {
+    Live,
+    Cached,
+    Compact,
 }
 
 /// Build the response for `installed_apps`.
@@ -716,21 +856,41 @@ pub(crate) async fn installed_apps<M, U>(
     mysql: &M,
     apps: &[ConnectorApp],
     user: &U,
-    compact: bool,
+    inventory: Inventory,
 ) -> MysqlResult<InstalledResponse>
 where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
 {
-    // `_tool_summaries_by_app` runs discovery before the projection loop.
-    // Desktop synchronization must not contact lazy upstreams before an
-    // agent requests discovery. Settings keep the full directory by default.
-    let discovery_apps = apps
+    let visible = list_visible_apps(apps, user);
+    let mut loaded = grants(mysql, visible.iter().copied(), user.user_id()).await?;
+    let compact = inventory == Inventory::Compact;
+    let probes: Vec<_> = visible
         .iter()
-        .filter(|app| !compact || app.tool_loading_mode != "lazy")
-        .cloned()
-        .collect::<Vec<_>>();
-    let tools = list_tools(mysql, &discovery_apps, user).await?;
+        .copied()
+        .filter(|app| {
+            if compact && app.tool_loading_mode == "lazy" {
+                return false;
+            }
+            if !available(app, &loaded) {
+                return false;
+            }
+            // Settings reads must observe upstream removals even within the cache TTL.
+            inventory == Inventory::Live
+                || app.transport == "http"
+                || !loaded.get(&app.slug).is_some_and(|g| g.fresh_for(app))
+        })
+        .collect();
+    let tools = list_tools(mysql, &probes, user, &loaded).await?;
+    // A live probe can refresh or expire a grant. Reload only affected rows in one batch.
+    let probed = probes
+        .iter()
+        .copied()
+        .filter(|app| app.transport != "http" && app.auth_type != "none");
+    for app in probed.clone() {
+        loaded.remove(&app.slug);
+    }
+    loaded.extend(grants(mysql, probed, user.user_id()).await?);
     let tools_by_app: HashMap<String, Vec<ToolSummary>> = tools
         .into_iter()
         .map(|(slug, tools)| {
@@ -742,56 +902,18 @@ where
                     description: tool.description,
                     raw_tool_name: Some(tool.raw_tool_name),
                     input_schema: None,
+                    runtime_metadata: None,
                 })
                 .collect();
             (slug, summaries)
         })
         .collect();
 
-    // The projection loop re-lists visible apps (a second identical query in
-    // the source) and keeps apps whose connection view is "connected" or
-    // "expired"; expired apps stay visible with their cached tool summaries
-    // so users can see the integration exists and re-authorize it.
-    let visible = visible_apps(apps, user);
-    let mut grants: HashMap<_, _> = db::list_connector_connections(
-        mysql,
-        user.user_id(),
-        visible
-            .iter()
-            .filter(|app| app.auth_type != "none")
-            .map(|app| app.slug.as_str()),
-    )
-    .await?
-    .into_iter()
-    .map(|row| (row.kinds_name.clone(), ConnectorConnection::from_row(&row)))
-    .collect();
-    let mut stored_apps = Vec::with_capacity(visible.len());
-    let mut registration_ids = Vec::new();
+    let mut items = Vec::with_capacity(visible.len());
     for app in visible {
-        let stored = grants.remove(&app.slug);
-        let validate_registration = app.auth_type == "oauth2" && app.slug != "github";
-        if validate_registration {
-            registration_ids.extend(
-                stored
-                    .as_ref()
-                    .and_then(|grant| grant.oauth_registration_id),
-            );
-        }
-        stored_apps.push((app, stored, validate_registration));
-    }
-    let owners = db::binding_owners(mysql, registration_ids).await?;
-    let mut items = Vec::with_capacity(stored_apps.len());
-    for (app, mut stored, validate_registration) in stored_apps {
-        if validate_registration && let Some(grant) = stored.as_mut() {
-            // Project the invalid binding as expired without changing the saved grant.
-            grant.oauth_registration_id = grant.oauth_registration_id.filter(|id| {
-                owners
-                    .get(id)
-                    .is_some_and(|(owner, epoch)| *owner == app.id && *epoch == app.oauth_epoch)
-            });
-        }
+        let stored = loaded.get(&app.slug).map(|g| &g.connection);
         let live_tools = tools_by_app.get(app.slug.as_str()).map(Vec::as_slice);
-        if let Some(item) = installed_app_projection(app, stored.as_ref(), live_tools, compact) {
+        if let Some(item) = installed_app_projection(app, stored, live_tools, compact) {
             items.push(item);
         }
     }
@@ -818,7 +940,7 @@ fn installed_app_projection(
     if !(connected || connection.status == "expired") {
         return None;
     }
-    let mut app_tools = if stored.is_some_and(|grant| !connection::has_oauth_client(grant)) {
+    let mut app_tools = if stored.is_some_and(|grant| !connection::has_current_binding(grant)) {
         Vec::new()
     } else {
         live_tools.map(<[_]>::to_vec).unwrap_or_else(|| {
@@ -844,7 +966,7 @@ fn installed_app_projection(
         app_tools.retain(|tool| {
             tool.raw_tool_name
                 .as_ref()
-                .is_some_and(|name| app.tool_allowlist.contains(name))
+                .is_some_and(|name| app.allows_tool(name))
         });
     }
     let deferred = compact && app.tool_loading_mode == "lazy";

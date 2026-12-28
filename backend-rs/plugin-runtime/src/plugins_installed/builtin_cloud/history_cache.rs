@@ -1,4 +1,5 @@
 //! Complete candidate IDs, fenced by the names shared with released writers.
+use super::super::periodic_policy::ADVANCE_DESIRED;
 use super::*;
 use crate::sql_support::StatementArg;
 
@@ -263,9 +264,11 @@ async fn store<Q: MysqlExecutor>(
         fence.push_str(&format!(" AND {}", legacy_counter_guard(true)));
     }
     let tracked_change = if created.is_empty() {
-        ""
+        String::new()
     } else {
-        ",'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1"
+        format!(
+            ",{ADVANCE_DESIRED},'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1"
+        )
     };
     args.extend([
         Str(serde_json::to_string(&cache).expect("cache serializes")),
@@ -287,7 +290,7 @@ async fn touch<Q: MysqlExecutor>(query: &mut Q, user_id: i64, stamp: &Stamp) -> 
     let mut args = vec![Int(user_id)];
     args.extend(fence_args);
     let result = query.execute(format!(
-        "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {fence}"
+        "UPDATE kinds SET json=JSON_SET(json,{ADVANCE_DESIRED},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {fence}"
     ), args).await?;
     if result.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));
@@ -345,7 +348,7 @@ pub(in crate::plugins_installed) async fn invalidate<Q: MysqlExecutor>(
     args.push(Int(user_id));
     args.extend(guard_args);
     let result = query.execute(format!(
-        "UPDATE kinds SET json=JSON_SET(JSON_SET(json,'$.spec.historyMembershipRevisions',COALESCE(JSON_EXTRACT(json,'$.spec.historyMembershipRevisions'),JSON_OBJECT())),{},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1,'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {}", changes.join(","), guards.join(" AND ")
+        "UPDATE kinds SET json=JSON_SET(JSON_SET(json,'$.spec.historyMembershipRevisions',COALESCE(JSON_EXTRACT(json,'$.spec.historyMembershipRevisions'),JSON_OBJECT())),{},{ADVANCE_DESIRED},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1,'$.spec.historyMembershipRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipRevision')) AS SIGNED),0)+1,'$.spec.historyMembershipTrackedRevision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.historyMembershipTrackedRevision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {}", changes.join(","), guards.join(" AND ")
     ), args).await?;
     if result.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));

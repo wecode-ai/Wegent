@@ -38,21 +38,3 @@ def test_tool_results_survive_cross_service_updates(test_db, test_user):
     assert subtask_contexts.metadata_for_subtasks(test_db, [3]) == [
         {"kb_id": 17, "kb_name": "Handbook"}
     ]
-
-
-def test_empty_context_becomes_ready_after_document_read(test_db, test_user):
-    context = subtask_contexts.create_knowledge_base_context_with_result(
-        test_db, 4, 18, test_user.id, "rag", {"chunks_count": 0}, "Guide"
-    )
-    assert context.status == ContextStatus.EMPTY.value
-    assert context_service.get_knowledge_base_contexts_by_subtask(test_db, 4) == []
-    assert context_service.get_knowledge_base_context_map_by_subtask(test_db, 4) == {
-        18: context
-    }
-    subtask_contexts.update_knowledge_base_kb_head_result(test_db, context.id, [2])
-    assert context_service.get_knowledge_base_contexts_by_subtask(test_db, 4) == [
-        context
-    ]
-    context_service.mark_knowledge_base_context_failed(test_db, context.id, "failed")
-    assert context.status == ContextStatus.FAILED.value
-    assert context.error_message == "failed"

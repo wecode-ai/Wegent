@@ -86,6 +86,7 @@ export interface ApplicationMenuDependencies {
   /** Closes the window that currently owns the native menu. */
   closeWindow?: () => BrowserWindow | null
   dispatch: (action: ApplicationMenuAction, window: BrowserWindow) => void
+  refreshWindow?: (window: BrowserWindow) => void
   openDevTools: (window: BrowserWindow) => void
   openLogDirectory: () => Promise<void>
   openProcessExplorer: () => Promise<void>
@@ -411,7 +412,12 @@ export class ApplicationMenu {
             id: 'view.refresh',
             label: labels.refresh,
             accelerator: 'CommandOrControl+R',
-            click: () => this.withWindow(window => window.webContents.reload()),
+            click: () =>
+              this.withWindow(window =>
+                this.dependencies.refreshWindow
+                  ? this.dependencies.refreshWindow(window)
+                  : window.webContents.reload()
+              ),
           },
           separator,
           {

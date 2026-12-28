@@ -1,12 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Read-only access to the direct parent of an Executor-bound Issue.
+//! Parent relationships preserve the delegated project and Issue scopes.
 
 use super::*;
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn authorize_local_write(
+    runtime: &TaskRuntime,
+    context: &SpaceMcpRequestContext,
+    project: &str,
+    fields: &Value,
+) -> Result<(), String> {
+    let Some(parent) = fields["parent_id"]
+        .as_str()
+        .filter(|_| is_role_bound(context.grant()))
+    else {
+        return Ok(());
+    };
+    runtime
+        .stand_in_store()
+        .require_scoped_parent(project, parent)
+        .map_err(|error| error.to_string())
+}
 
 fn is_parent_read_tool(name: &str) -> bool {
     matches!(

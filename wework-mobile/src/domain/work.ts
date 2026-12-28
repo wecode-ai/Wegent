@@ -1,3 +1,4 @@
+import { isRuntimeTaskQueued } from '../../../packages/chat-core/src/runtime-sidebar'
 import type {
   ConversationItem,
   RuntimeDeviceWorkspace,
@@ -219,6 +220,7 @@ function workspaceConversations(
         : {}),
       updatedAt: timestamp(task.updatedAt ?? task.createdAt),
       running: Boolean(task.running),
+      queued: isRuntimeTaskQueued(task),
       pinThreadId: runtimeTaskThreadId(task),
       pinned: task.pinned,
       pinnedOrder: task.pinnedOrder,

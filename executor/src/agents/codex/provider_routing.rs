@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use plugin_selection::NativeTool;
 
 /// Resolve the same inference route for ordinary tasks and personal stand-ins.
 pub(super) fn request_upstream(
@@ -72,6 +73,7 @@ fn official_openai_proxy_upstream(
 pub(super) fn configure_request_provider(
     launch: &mut CodexLaunchConfig,
     request: &ExecutionRequest,
+    user_config: &Value,
     route_scope: &str,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<(), String> {
@@ -88,12 +90,20 @@ pub(super) fn configure_request_provider(
         });
     let provider = request_provider(request)?;
     launch.inference_model_provider = Some(provider.clone());
-    log_route(request, route, &provider)?;
-    if let Some((mut upstream, _)) = upstream {
+    log_route(request, route, &provider, launch.thread_model.as_deref())?;
+    let search = if let Some((mut upstream, _)) = upstream {
         inject_session_headers(&mut upstream.default_headers, &request.task_id);
-        upstream.routing_model_id = codex_request_model(request);
-        let official_websocket = upstream.is_official_chatgpt_codex()
-            && native_provider::official_websocket_enabled(&request_home(request)?)?;
+        upstream.routing_model_id = launch.thread_model.clone();
+        let official = upstream.is_official_chatgpt_codex();
+        let search = if official {
+            NativeTool::Standalone
+        } else if upstream.forwards_hosted_tools() {
+            NativeTool::Hosted
+        } else {
+            NativeTool::Unavailable
+        };
+        let official_websocket =
+            official && native_provider::websocket_preference(user_config).unwrap_or(false);
         configure_codex_router(
             launch,
             route_scope,
@@ -103,6 +113,7 @@ pub(super) fn configure_request_provider(
             official_websocket,
             gateway_credentials,
         )?;
+        search
     } else {
         launch.model_provider = Some(codex_model_catalog::PROVIDER_ID.to_owned());
         let headers = if is_builtin_codex_provider(&provider) {
@@ -114,15 +125,12 @@ pub(super) fn configure_request_provider(
                 &request.task_id,
             )
         };
-        launch
-            .config_overrides
-            .extend(super::native_provider::with_headers(
-                &request_home(request)?,
-                &provider,
-                headers,
-                request.cwd(),
-            )?);
-    }
+        let (overrides, search) =
+            native_provider::with_headers(user_config, &provider, headers, request.cwd())?;
+        launch.config_overrides.extend(overrides);
+        search
+    };
+    launch.configure_search(request, user_config, search);
     Ok(())
 }
 
@@ -143,14 +151,19 @@ fn request_provider(request: &ExecutionRequest) -> Result<String, String> {
     )
 }
 
-fn log_route(request: &ExecutionRequest, route: &str, provider: &str) -> Result<(), String> {
+fn log_route(
+    request: &ExecutionRequest,
+    route: &str,
+    provider: &str,
+    model: Option<&str>,
+) -> Result<(), String> {
     log_executor_event(
         "codex model route selected",
         &[
             ("task_id", request.task_id.clone()),
             ("route", route.to_owned()),
             ("provider", provider.to_owned()),
-            ("model", codex_request_model(request).unwrap_or_default()),
+            ("model", model.unwrap_or_default().to_owned()),
             (
                 "payload_base_url_present",
                 non_empty_config(&request.model_config, "base_url")

@@ -1,5 +1,17 @@
 import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistribution'
 import {
+  isCloudManagedInstalledPlugin,
+  isWegentManagedStorePlugin,
+  localPluginId,
+} from '@wegent/chat-core/installed-plugin-merge'
+import {
+  getKnownLocalExecutorDeviceId,
+  getKnownLocalExecutorRuntimeInstanceId,
+} from '@/desktop/localExecutor'
+import { getPluginMarketplaceAccountEpoch } from '@/features/plugins/pluginCatalogEpoch'
+import { isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
+import { ExpiredPluginInventoryRequest } from './installedCatalog'
+import {
   mergeInstalledPluginSummaries,
   toInstalledPlugin,
   isLocalMarketplacePath,
@@ -12,7 +24,7 @@ import {
   createLocalCodexPluginApi,
   toMarketplaceItem,
   applyInstalledPluginsToMarketplaceItems,
-  pluginEnabledConfigKeyPath,
+  pluginEnabledConfig,
   installedPluginConfigId,
   writeCodexPluginEnabled,
   pluginMarketplaceIdentity,
@@ -35,6 +47,57 @@ import {
 
 export { ProjectPluginsUnsupportedError, type ProjectDevicePluginApi, type ProjectPluginRequest }
 
+export function writeDevicePluginEnabled(
+  pluginId: string,
+  enabled: boolean,
+  request: ProjectPluginRequest
+) {
+  return request('runtime.codex.app_server.request', {
+    method: 'config/value/write',
+    params: pluginEnabledConfig(pluginId, enabled),
+  })
+}
+
+/** A name or account installation ID alone is never proof of device membership. */
+function deviceInventory(
+  read: () => Promise<InstalledPlugin[]>,
+  write: (id: string, enabled: boolean, assertCurrent: () => void) => Promise<void>,
+  revision: () => string | number
+) {
+  type Inventory = { items?: WeakSet<InstalledPlugin>; assertCurrent(): void }
+  let current: Inventory | undefined
+  return {
+    async readInstalledPlugins() {
+      const account = getPluginMarketplaceAccountEpoch()
+      const owner = revision()
+      const snapshot: Inventory = {
+        assertCurrent() {
+          if (
+            snapshot !== current ||
+            owner !== revision() ||
+            account !== getPluginMarketplaceAccountEpoch()
+          )
+            throw new ExpiredPluginInventoryRequest()
+        },
+      }
+      current = snapshot
+      const items = await read()
+      snapshot.assertCurrent()
+      snapshot.items = new WeakSet(items)
+      return items
+    },
+    async setPluginEnabled(plugin: InstalledPlugin, enabled: boolean) {
+      if (!current?.items?.has(plugin)) throw new ExpiredPluginInventoryRequest()
+      current.assertCurrent()
+      if (isCloudManagedInstalledPlugin(plugin) || isWegentManagedStorePlugin(plugin))
+        throw new Error('Managed plugins require account settings')
+      const id = localPluginId(plugin)
+      if (!id) throw new Error('Installed plugin identity is missing')
+      await write(installedPluginConfigId(plugin, id), enabled, current.assertCurrent)
+    },
+  }
+}
+
 function pluginMatches(plugin: InstalledPlugin, item: PluginMarketplaceItem): boolean {
   return (
     pluginMarketplaceIdentity(
@@ -45,20 +108,43 @@ function pluginMatches(plugin: InstalledPlugin, item: PluginMarketplaceItem): bo
 }
 
 /** Project installation changes global activation only for a newly installed plugin. */
-export function createLocalProjectDevicePluginApi(): ProjectDevicePluginApi {
+export function createLocalProjectDevicePluginApi(deviceId?: string): ProjectDevicePluginApi {
   const local = createLocalCodexPluginApi()
+  let generation = 0
   return {
+    ...deviceInventory(
+      async () => {
+        const result = await local.listInstalledPlugins({ requireComplete: true })
+        if (
+          !result.deviceId ||
+          (deviceId &&
+            !isLocalWorkbenchDeviceAlias(deviceId) &&
+            deviceId !== result.deviceId &&
+            deviceId !== getKnownLocalExecutorRuntimeInstanceId())
+        )
+          throw new ExpiredPluginInventoryRequest()
+        return result.items
+      },
+      writeCodexPluginEnabled,
+      () =>
+        JSON.stringify([
+          generation,
+          getKnownLocalExecutorDeviceId(),
+          getKnownLocalExecutorRuntimeInstanceId(),
+        ])
+    ),
+    invalidate() {
+      generation++
+    },
     readState: local.readState,
     async installAvailablePlugin(item) {
       const before = await local.readState({ mergeAllMarketplaces: true, refresh: true })
       const existing = before.installedPlugins.find(plugin => pluginMatches(plugin, item))
       if (existing) return existing
       const installed = await local.installAvailablePlugin(item)
-      const labels = installed.metadata.labels as Record<string, unknown> | undefined
-      const id = labels?.id
       if (installed.spec.enabled) {
-        if (typeof id !== 'string' && typeof id !== 'number')
-          throw new Error('Installed plugin identity is missing')
+        const id = localPluginId(installed)
+        if (!id) throw new Error('Installed plugin identity is missing')
         await writeCodexPluginEnabled(installedPluginConfigId(installed, id), false)
       }
       return { ...installed, spec: { ...installed.spec, enabled: false } }
@@ -116,7 +202,16 @@ export function createRemoteProjectDevicePluginApi(
       throw error
     }
   }
+  const setEnabled = async (id: string, enabled: boolean) => {
+    const revision = generation
+    ensureSameRuntime(revision)
+    await writeDevicePluginEnabled(id, enabled, deviceRequest)
+    ensureSameRuntime(revision)
+    inventoryRevision += 1
+    cached = null
+  }
   return {
+    ...deviceInventory(installedInventory, setEnabled, () => generation),
     observeDevice(device) {
       const revision = projectEditingDeviceRevision(device)
       if (revision === deviceRevision) return
@@ -233,14 +328,7 @@ export function createRemoteProjectDevicePluginApi(
             key => i18n.t(key)
           )
         : remotePluginInstallation(item, result)
-      await request('config/value/write', {
-        keyPath: pluginEnabledConfigKeyPath(`${item.name}@${marketplaceId}`),
-        value: false,
-        mergeStrategy: 'upsert',
-      })
-      ensureSameRuntime(revision)
-      inventoryRevision += 1
-      cached = null
+      await setEnabled(`${item.name}@${marketplaceId}`, false)
       return { ...installed, spec: { ...installed.spec, enabled: false } }
     },
   }

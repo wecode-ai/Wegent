@@ -1,3 +1,4 @@
+import type { CustomMcpService } from './mcpContracts'
 import i18n from '@/i18n'
 import type { LocalPluginInventoryRead } from '@/features/plugins/pluginInventorySources'
 import type {
@@ -223,6 +224,10 @@ export type ProjectDevicePluginApi = Pick<
   RuntimeLocalPluginApi,
   'readState' | 'installAvailablePlugin'
 > & {
+  /** Live device inventory without marketplace discovery or account rows. */
+  readInstalledPlugins(): Promise<InstalledPlugin[]>
+  /** Only native installations from this device's current inventory are writable. */
+  setPluginEnabled(plugin: InstalledPlugin, enabled: boolean): Promise<void>
   observeDevice?: (device: DeviceInfo | null) => void
   invalidate?: () => void
   checkSupport?: () => Promise<void>
@@ -269,10 +274,18 @@ export interface RuntimePluginConnectorAuth {
   appAuthorizationUrl(app: LocalDeviceApp): string | null
 }
 
+export type {
+  CustomMcpConfig,
+  CustomMcpList,
+  CustomMcpEdit,
+  CustomMcpService,
+} from './mcpContracts'
+
 export interface RuntimeProviderPluginService {
+  readonly customMcp: CustomMcpService
   readonly externalImportSources: readonly ExternalContentImportOption[]
   createLocalPluginApi(): RuntimeLocalPluginApi
-  createLocalProjectDevicePluginApi(): ProjectDevicePluginApi
+  createLocalProjectDevicePluginApi(deviceId?: string): ProjectDevicePluginApi
   createRemoteProjectDevicePluginApi(
     deviceId: string,
     request: ProjectPluginRequest

@@ -4,3 +4,5 @@ allowBuilds:
   react-native-enriched-markdown: true
 minimumReleaseAgeExclude:
   - posthog-react-native@4.87.3
+patchedDependencies:
+  expo-speech-recognition@57.1.1: patches/expo-speech-recognition@57.1.1.patch

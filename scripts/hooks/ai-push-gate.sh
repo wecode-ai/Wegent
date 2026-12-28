@@ -311,53 +311,51 @@ run_changed_python_syntax_check() {
     fi
 }
 
-# Get the commits being pushed
-# When run by pre-commit, stdin may not be available, so we detect changes differently
-get_changed_files() {
-    local files=""
+# Check each pushed revision against its own diff before combining the paths
+# for the working-tree checks. Never validate an unrelated local draft.
+collect_push_changes() {
+    local revision="$1" files="$2"
+    [ -n "$files" ] || return 0
+    if grep -qE '^(wework/|packages/collaboration/)' <<< "$files"; then
+        node wework/scripts/check-home-tips.mjs "$revision" <<< "$files" || return 1
+    fi
+    CHANGED_FILES="${CHANGED_FILES:+$CHANGED_FILES$'\n'}$files"
+}
 
-    # Try to read from stdin first (direct pre-push hook provides ref info)
-    if ! [ -t 0 ]; then
-        # stdin is available (piped), try to read pre-push hook format
-        while read local_ref local_sha remote_ref remote_sha 2>/dev/null; do
-            if [ -n "$local_sha" ] && [ "$local_sha" != "0000000000000000000000000000000000000000" ]; then
-                if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-                    # New branch, compare with default branch
-                    local default_base
-                    default_base=$(resolve_default_base "$REMOTE_NAME" || true)
-                    if [ -n "$default_base" ]; then
-                        files=$(git diff --name-only "$default_base...$local_sha" 2>/dev/null || true)
-                    fi
-                else
-                    # Existing branch, compare with remote
-                    files=$(git diff --name-only "$remote_sha...$local_sha" 2>/dev/null || true)
-                fi
-                if [ -n "$files" ]; then
-                    echo "$files"
-                    return
-                fi
+get_changed_files() {
+    local local_ref local_sha remote_ref remote_sha base files
+    local zero=0000000000000000000000000000000000000000
+    if [ ! -t 0 ]; then
+        while read -r local_ref local_sha remote_ref remote_sha; do
+            [ -n "$local_sha" ] && [ "$local_sha" != "$zero" ] || continue
+            base="$remote_sha"
+            if [ "$base" = "$zero" ]; then
+                base=$(resolve_default_base "$REMOTE_NAME" || true)
             fi
+            [ -n "$base" ] || continue
+            files=$(git diff --name-only "$base...$local_sha" 2>/dev/null || true)
+            collect_push_changes "$local_sha" "$files" || return 1
         done
     fi
-
-    # Fallback: Compare current branch with its upstream or origin/main
-    local base_ref
-    base_ref=$(resolve_default_base "$REMOTE_NAME" || true)
-    if [ -n "$base_ref" ]; then
-        files=$(git diff --name-only "$base_ref"...HEAD 2>/dev/null || true)
-    fi
-
-    if [ -n "$files" ]; then
-        echo "$files"
+    if [ -n "$CHANGED_FILES" ]; then
+        CHANGED_FILES=$(awk '!seen[$0]++' <<< "$CHANGED_FILES")
         return
     fi
 
-    # Last resort: compare with last commit
-    git diff --name-only HEAD~1 HEAD 2>/dev/null || true
+    # Manual hook invocations may not provide ref updates.
+    base=$(resolve_default_base "$REMOTE_NAME" || true)
+    files=""
+    if [ -n "$base" ]; then
+        files=$(git diff --name-only "$base...HEAD" 2>/dev/null || true)
+    fi
+    if [ -z "$files" ]; then
+        files=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+    fi
+    collect_push_changes HEAD "$files"
 }
 
-# Get list of changed files in the commits being pushed
-CHANGED_FILES=$(get_changed_files)
+CHANGED_FILES=""
+get_changed_files || exit 1
 
 # Git exports checkout-local context to hooks. Preserve it for the pushed diff,
 # then isolate checks so their temporary repositories cannot target this checkout.
@@ -890,35 +888,14 @@ if [ "$EXECUTOR_MGR_COUNT" -gt 0 ] 2>/dev/null; then
 fi
 
 # -----------------------------------------------------------------------------
-# Alembic Multi-Head Checks (if backend files changed)
+# Validate native MySQL migrations
 # -----------------------------------------------------------------------------
 if [ "$BACKEND_COUNT" -gt 0 ] 2>/dev/null; then
-    echo -e "${BLUE}🔍 Alembic Multi-Head Check:${NC}"
-
-    # Get script directory and run alembic check
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    ALEMBIC_CHECK_SCRIPT="$SCRIPT_DIR/check-alembic-heads.sh"
-
-    if [ -x "$ALEMBIC_CHECK_SCRIPT" ]; then
-        "$ALEMBIC_CHECK_SCRIPT" > "$TEMP_DIR/alembic.log" 2>&1
-        ALEMBIC_EXIT=$?
-
-        if [ $ALEMBIC_EXIT -eq 0 ]; then
-            echo -e "   ${GREEN}✅ Alembic Multi-Head Check: PASSED${NC}"
-        elif [ $ALEMBIC_EXIT -eq 1 ]; then
-            echo -e "   ${RED}❌ Alembic Multi-Head Check: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Alembic Multi-Head")
-            FAILED_LOGS+=("$TEMP_DIR/alembic.log")
-        else
-            echo -e "   ${YELLOW}⚠️ Alembic check could not determine status${NC}"
-            WARNINGS+=("Alembic: check returned unexpected exit code $ALEMBIC_EXIT")
-        fi
-    else
-        echo -e "   ${YELLOW}⚠️ SKIP: Alembic check script not found${NC}"
-        WARNINGS+=("Alembic: check script not found at $ALEMBIC_CHECK_SCRIPT")
+    if ! node backend-rs/scripts/check-migrations.mjs > "$TEMP_DIR/migrations.log" 2>&1; then
+        CHECK_FAILED=1
+        FAILED_CHECKS+=("MySQL migrations")
+        FAILED_LOGS+=("$TEMP_DIR/migrations.log")
     fi
-    echo ""
 fi
 
 # -----------------------------------------------------------------------------

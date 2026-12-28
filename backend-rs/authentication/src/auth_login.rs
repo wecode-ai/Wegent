@@ -20,6 +20,7 @@
 //! `405 {"detail":"Method Not Allowed"}` plus `Allow: POST`, which the
 //! composed router's `FastApiFallback` renders once the route is
 //! registered.
+mod setup;
 use brz_mysql::{Mysql, MysqlTransaction};
 use serde::Serialize;
 use serde_json::{Value, json};

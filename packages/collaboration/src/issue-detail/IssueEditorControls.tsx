@@ -115,6 +115,7 @@ export function ScheduleRangeControl({
       )}
       <PopoverContent
         {...portalTheme}
+        initialFocus="button:not(:disabled)"
         sideOffset={4}
         collisionPadding={8}
         align="start"

@@ -74,6 +74,10 @@ interface SearchableSelectCommonProps<T extends string> {
   groupLimit?: number
   open?: boolean
   onOpenChange?(open: boolean): void
+  /** A selection can drill into another list in the same picker. */
+  keepOpenOnSelect?: boolean
+  /** The complete option set stays stable while the caller controls query text. */
+  indexedSearch?: boolean
   showAllLabel?(group: string, count: number): string
   onSearchChange?(query: string): void
   searchStatus?: ReactNode
@@ -277,7 +281,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     normalized,
     showAllLabel ? groupLimit : undefined,
     openGroups,
-    controlledQuery === undefined && !onSearchChange
+    props.indexedSearch ?? (controlledQuery === undefined && !onSearchChange)
   )
   const setOpen = (next: boolean) => {
     setInternalOpen(next)
@@ -330,6 +334,12 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         if (trigger?.isConnected && !trigger.closest('[hidden], [inert]')) trigger.focus()
       }}
       onOpenChange={(next, details) => {
+        if (!next && details.reason === 'item-press' && props.keepOpenOnSelect) {
+          details.cancel()
+          setQuery('')
+          searchRef.current?.focus()
+          return
+        }
         if (
           !next &&
           hideTrigger &&

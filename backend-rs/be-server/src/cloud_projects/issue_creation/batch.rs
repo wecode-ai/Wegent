@@ -64,9 +64,6 @@ pub(super) async fn access(
     )
     .await
 }
-pub(super) async fn parent(tx: &mut Tx, id: &str) -> MysqlResult<Option<repository::Parent>> {
-    tx.fetch_optional(format!("SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('task')",literal(id)),()).await
-}
 pub(super) async fn lock_assignment(tx: &mut Tx, id: &str) -> MysqlResult<()> {
     let _:(String,)=tx.fetch_one(format!("SELECT loop_items.id AS loop_items_id FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('task') FOR UPDATE",literal(id)),()).await?;
     Ok(())

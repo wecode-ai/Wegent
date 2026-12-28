@@ -1,7 +1,6 @@
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { useTranslation } from '@/hooks/useTranslation'
-import { requestEmbeddedBrowserOpen } from '@/lib/embedded-browser'
 import {
   embeddedBrowserHistoryEntryKey,
   type EmbeddedBrowserHistoryEntry,
@@ -13,11 +12,9 @@ import { useIntersectionEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown, Globe, History, Loader2, MoreHorizontal, Search, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { createBrowserHistoryResource } from './browserHistoryResource'
-import { ClearBrowserDataDialog } from './ClearBrowserDataDialog'
-
-const OPEN_REQUEST_RETRY_DELAY_MS = 100
-const OPEN_REQUEST_RETRY_LIMIT = 50
+import { createBrowserHistoryResource, openEntryInBrowser } from './browserHistoryResource'
+import { BrowserChoice } from '@/features/browser-tabs/BrowserChoice'
+import { ClearBrowserDataDialog, type BrowserClearSelected } from './ClearBrowserDataDialog'
 
 interface HistoryGroup {
   key: string
@@ -70,19 +67,6 @@ function formatEntryTime(visitTimeMs: number, locale: string): string {
     hour: '2-digit',
     minute: '2-digit',
   }).format(new Date(visitTimeMs))
-}
-
-function openEntryInBrowser(url: string) {
-  navigateTo('/')
-  let attempts = 0
-  const tryOpen = () => {
-    attempts += 1
-    if (requestEmbeddedBrowserOpen(url)) return
-    if (attempts < OPEN_REQUEST_RETRY_LIMIT) {
-      window.setTimeout(tryOpen, OPEN_REQUEST_RETRY_DELAY_MS)
-    }
-  }
-  window.setTimeout(tryOpen, OPEN_REQUEST_RETRY_DELAY_MS)
 }
 
 function HistoryEntryFavicon({ url }: { url: string }) {
@@ -155,6 +139,7 @@ function HistoryEntryRow({
         <span className="min-w-0 truncate text-text-secondary">{hostname}</span>
       </a>
       <span className="shrink-0 text-sm text-text-secondary">
+        {t(`workbench.browser_actor_${entry.actor ?? 'unknown'}`)} ·{' '}
         {formatEntryTime(entry.visitTimeMs, locale)}
       </span>
       <ActionMenu
@@ -240,8 +225,8 @@ export function BrowserHistoryPage() {
     [entries, selected]
   )
 
-  const clearBrowsingData = async () => {
-    if (await resource.clear()) {
+  const clearBrowsingData: BrowserClearSelected = async (kinds, range) => {
+    if (await resource.clear(kinds, range)) {
       setClearDialogOpen(false)
       setSelected(new Set())
     }
@@ -418,9 +403,24 @@ export function BrowserHistoryPage() {
       </div>
 
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-text-primary">
-          {t('workbench.browser_history_all_time')}
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold text-text-primary">
+            {t('workbench.browser_history_all_time')}
+          </h2>
+          <BrowserChoice
+            value={state.actor}
+            label={t('workbench.browser_actor_label')}
+            testId="browser-history-source"
+            options={(['all', 'agent', 'user', 'unknown'] as const).map(value => ({
+              value,
+              label: t(`workbench.browser_actor_${value}`),
+            }))}
+            onChange={value => {
+              setSelected(new Set())
+              resource.changeActor(value)
+            }}
+          />
+        </div>
         <div className="flex items-center gap-2">
           {selectedIds.length > 0 ? (
             <ControlButton
@@ -486,7 +486,7 @@ export function BrowserHistoryPage() {
         <ClearBrowserDataDialog
           loading={clearing}
           onCancel={() => setClearDialogOpen(false)}
-          onConfirm={() => void clearBrowsingData()}
+          onConfirm={clearBrowsingData}
         />
       ) : null}
       <TransientNotice

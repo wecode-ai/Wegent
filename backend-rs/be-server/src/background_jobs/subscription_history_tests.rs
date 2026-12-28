@@ -55,9 +55,13 @@ fn assert_window(sql: &RecordedSql, limit: i64, before: Option<i64>) {
     assert_eq!(sql.calls.len(), 1, "{:?}", sql.calls);
     let (route, statement, args) = &sql.calls[0];
     assert_eq!(*route, RouteKey::Task(123));
+    // Both bounded reads must sort only the materialized candidate keys.
     assert!(statement.starts_with(
         "SELECT /*+ NO_MERGE(history_candidates) */ id, message_id, created_at FROM ("
     ));
+    assert!(
+        statement.contains("SELECT id, message_id, created_at FROM subtasks WHERE task_id = ?")
+    );
     assert!(statement.contains("SELECT id FROM tasks WHERE id = ? AND user_id = ?"));
     assert!(statement.ends_with("ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"));
     assert_eq!(statement.contains("AND message_id < ?"), before.is_some());

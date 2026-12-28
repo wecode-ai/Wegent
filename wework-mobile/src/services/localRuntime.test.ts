@@ -1,4 +1,6 @@
+import { gzipSync, strToU8 } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
+import * as transcriptBinding from '../../modules/wework-transcript'
 import {
   LocalRuntime,
   type LocalRuntimeEvent,
@@ -7,6 +9,7 @@ import {
 } from './localRuntime'
 import { LocalRuntimeApi } from './localRuntimeApi'
 import { RuntimeApi } from './runtimeApi'
+import { RuntimeStream } from './runtimeStream'
 import { LocalCodexLogin } from './localCodexLogin'
 import { setDiagnosticRecording } from './mobileDiagnostics'
 
@@ -94,6 +97,27 @@ function journalEvent(sequence: number, generation = 1): LocalRuntimeEvent {
 type JournalPage = Awaited<ReturnType<NativeLocalRuntime['getEventsAsync']>>
 
 describe('phone-local runtime ownership and lifecycle', () => {
+  it('shares account reads within one generation and prevents late lists from reversing a switch', async () => {
+    const { runtime, native, emit } = fixture()
+    await runtime.initialize()
+    const previous = deferred<unknown>()
+    const entry = (id: string) => ({
+      type: 'response',
+      ok: true,
+      result: { activeAccountId: id, accounts: [{ id, accountType: 'chatgpt' }] },
+    })
+    native.requestAsync.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(entry('new'))
+    const read = runtime.readAccounts()
+    const other = runtime.readAccounts()
+    await runtime.switchAccount('new')
+    previous.resolve(entry('old'))
+    await Promise.all([read, other])
+    expect(runtime.accounts()?.activeAccountId).toBe('new')
+    expect(native.requestAsync).toHaveBeenCalledTimes(2)
+    emit('onRuntimeStatus', { ...runtime.status, generation: 2 })
+    expect(runtime.accounts()).toBeUndefined()
+    expect(runtime.activeAccountType()).toBeUndefined()
+  })
   it('keeps a missing native runtime isolated and rejects local operations explicitly', async () => {
     const runtime = new LocalRuntime(null, scope)
     await runtime.initialize()
@@ -514,6 +538,99 @@ describe('phone-local PC protocol adapter', () => {
     },
   }
 
+  it.each(['parent', 'child', 'rpc'])(
+    'stops decoding a stale %s response after the first native block',
+    async kind => {
+      const { api, runtime, native, emit } = await setup()
+      const stream = new RuntimeStream(null, undefined, runtime)
+      const address = { deviceId, taskId: 'task' }
+      const bytes = gzipSync(
+        strToU8(
+          JSON.stringify({
+            transcript: { ...address, threadId: 'child', turns: [] },
+            strings: ['a'.repeat(512 * 1024)],
+            references: [],
+          })
+        )
+      )
+      const payload = Buffer.from(bytes).toString('base64')
+      native.requestAsync.mockResolvedValueOnce({
+        type: 'response',
+        ok: true,
+        id: 'work',
+        result:
+          kind === 'rpc'
+            ? { __runtimeRpcEncoding: 'gzip+base64+json', payload }
+            : {
+                transcriptProtocolVersion: 2,
+                transfer: {
+                  encoding: 'gzip+base64+json',
+                  snapshotId: 'b'.repeat(64),
+                  offset: 0,
+                  nextOffset: null,
+                  totalBytes: bytes.length,
+                  payload,
+                },
+              },
+      })
+      const decoder = transcriptBinding.createTranscriptDecoder()
+      const read = decoder.read.bind(decoder)
+      const blocks = vi.spyOn(decoder, 'read').mockImplementationOnce(async (...args) => {
+        const block = await read(...args)
+        if (kind === 'parent') emit('onRuntimeStatus', { ...runtime.status, generation: 2 })
+        else runtime.dispose()
+        return block
+      })
+      const release = vi.spyOn(decoder, 'release')
+      const factory = vi
+        .spyOn(transcriptBinding, 'createTranscriptDecoder')
+        .mockReturnValueOnce(decoder)
+      try {
+        if (kind === 'parent')
+          await expect(stream.getTranscript(address)).rejects.toThrow('执行环境已变化')
+        else {
+          const pending =
+            kind === 'child'
+              ? api.getSubagentTranscript(address, 'child')
+              : runtime.request('runtime.tasks.list')
+          await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        }
+        expect(blocks).toHaveBeenCalledOnce()
+        expect(release).toHaveBeenCalledOnce()
+      } finally {
+        factory.mockRestore()
+        stream.dispose()
+      }
+    }
+  )
+
+  it('does not fetch more local chunks when the child view closes during IPC', async () => {
+    const { api, native } = await setup()
+    const packet = deferred<unknown>()
+    native.requestAsync.mockReturnValueOnce(packet.promise)
+    const controller = new AbortController()
+    const read = api.getSubagentTranscript({ deviceId, taskId: 'task' }, 'child', controller.signal)
+    controller.abort()
+    packet.resolve({
+      type: 'response',
+      ok: true,
+      id: 'work',
+      result: {
+        transcriptProtocolVersion: 2,
+        transfer: {
+          encoding: 'gzip+base64+json',
+          snapshotId: 'b'.repeat(64),
+          offset: 0,
+          nextOffset: 3,
+          totalBytes: 100,
+          payload: 'H4sI',
+        },
+      },
+    })
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    expect(native.requestAsync).toHaveBeenCalledOnce()
+  })
+
   it('rejects a cloud model submission if Backend identity changes while model synchronization is pending', async () => {
     const { runtime, native } = await setup()
     const gate = deferred<void>()
@@ -598,6 +715,29 @@ describe('phone-local PC protocol adapter', () => {
     })
     expect(send.params.executionRequest.new_session).toBe(false)
     expect(send.params.executionRequest.client_user_message_id).toBe('user-2')
+    const address = { deviceId, taskId: 'task', workspacePath: '/root/project' }
+    await api.sendMessage(address, 'replace', 'interrupt', send.params.modelSelection, {
+      interrupt: true,
+    })
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.interrupt_and_send',
+        params: expect.objectContaining({
+          address,
+          executionRequest: expect.objectContaining({ client_user_message_id: 'interrupt' }),
+        }),
+      })
+    )
+    const guidanceCorrection = { clientGuidanceId: 'guide', content: 'new' }
+    await api.sendMessage(address, 'correct', 'correction', send.params.modelSelection, {
+      guidanceCorrection,
+    })
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.send',
+        params: expect.objectContaining({ address, guidanceCorrection }),
+      })
+    )
   })
 
   it.each(['read-only', 'workspace-write'])(

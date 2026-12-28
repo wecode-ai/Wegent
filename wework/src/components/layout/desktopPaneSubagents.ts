@@ -1,3 +1,5 @@
+import { getSubagentConversationId } from '@/components/chat/blocks/subagentPresentation'
+import type { SubagentBlock } from '@/types/workbench'
 import { formatOperationError } from '@/lib/operation-error'
 import type { TFunction } from 'i18next'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -6,7 +8,7 @@ import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 
 export interface DesktopPaneSubagentInput {
   currentRuntimeTask: RuntimeTaskAddress | null
-  selectedSubagentStatus: string | undefined
+  selectedSubagent: SubagentBlock | undefined
   loadRuntimeTranscriptForPane: WorkbenchContextValue['loadRuntimeTranscriptForPane']
   tChat: TFunction<'chat'>
 }
@@ -37,18 +39,18 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
         if (Object.keys(state.getSnapshot().subagentTranscripts).length)
           state.setSubagentTranscripts({})
       }
-      const threadId = state.getSnapshot().selectedSubagentConversationId
-      if (
-        !next.currentRuntimeTask ||
-        !threadId ||
-        (next.selectedSubagentStatus !== 'done' && next.selectedSubagentStatus !== 'error') ||
-        requested.has(threadId)
-      )
-        return
+      const selected = next.selectedSubagent
+      if (!next.currentRuntimeTask || !selected) return
+      const { status } = selected
+      if (status !== 'done' && status !== 'error') return
+      // A projected spawn can terminate before a child thread exists.
+      if (selected.anchorBlockId && !selected.agentThreadId && !selected.agentId) return
+      const threadId = getSubagentConversationId(selected)
+      if (requested.has(threadId)) return
       if (
         lastAttempt?.task === next.currentRuntimeTask &&
         lastAttempt.thread === threadId &&
-        lastAttempt.status === next.selectedSubagentStatus &&
+        lastAttempt.status === status &&
         lastAttempt.loader === next.loadRuntimeTranscriptForPane &&
         lastAttempt.tChat === next.tChat
       )
@@ -56,7 +58,7 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
       lastAttempt = {
         task: next.currentRuntimeTask,
         thread: threadId,
-        status: next.selectedSubagentStatus,
+        status,
         loader: next.loadRuntimeTranscriptForPane,
         tChat: next.tChat,
       }

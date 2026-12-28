@@ -2,6 +2,26 @@ use super::*;
 use axum::{routing::get, Json, Router};
 use std::sync::atomic::AtomicUsize;
 
+#[test]
+fn unversioned_or_equal_revisions_need_cloud_validation() {
+    let mut wait = TurnWait::default();
+    for (id, version) in [
+        ("legacy", 0),
+        ("second", 2),
+        ("other", 2),
+        ("second", 1),
+        ("other", 1),
+    ] {
+        assert!(wait.register(id, version).is_none());
+    }
+    assert_eq!(wait.ids.len(), 3);
+    assert_eq!(
+        wait.register("latest", 3),
+        Some(("second".into(), "latest".into()))
+    );
+    assert!(wait.ids.contains("legacy") && wait.ids.contains("other"));
+}
+
 #[tokio::test]
 async fn pending_cloud_binding_is_finalized_without_replaying_an_accepted_task() {
     let root = tempfile::tempdir().unwrap();
@@ -441,7 +461,7 @@ async fn stand_in_dispatch_recovers_a_reservation_after_failure_and_restart() {
     );
     *issue.lock().unwrap() = initial_issue.clone();
     restarted
-        .queue_stand_in_dispatches(&[config], &initial_issue)
+        .queue_stand_in_dispatches(std::slice::from_ref(&config), &initial_issue)
         .unwrap();
     restarted.upsert_local_task(RuntimeTaskLink {
         local_task_id: "stand-in-human-review".into(),
@@ -459,6 +479,89 @@ async fn stand_in_dispatch_recovers_a_reservation_after_failure_and_restart() {
         2,
         "An accepted failed task needs explicit retry, not intent replay"
     );
+    // A new assignment reuses the previous conversation even after an unsuccessful turn.
+    let mut next = initial_issue;
+    next["human_task_binding"]["humanAssignmentId"] = json!("human-next");
+    next["human_task_binding"]["dispatchRoundId"] = json!("direct");
+    *issue.lock().unwrap() = next.clone();
+    let task = "stand-in-human-review";
+    next["version"] = json!(3);
+    let mut previous = next.clone();
+    previous["version"] = json!(2);
+    previous["human_task_binding"]["humanAssignmentId"] = json!("human-previous");
+    let generation = restarted.start_local_task_execution(
+        task.into(),
+        tokio::sync::oneshot::channel().0,
+        tokio::sync::oneshot::channel().1,
+    );
+    for delivery in [&previous, &next, &next, &previous] {
+        restarted
+            .start_cloud_stand_in_with_roles(std::slice::from_ref(&config), delivery)
+            .await
+            .unwrap();
+    }
+    let pending = store.pending_stand_in_dispatches().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1["binding"]["humanAssignmentId"], "human-next");
+    assert_eq!(pending[0].1["errorCode"], "stand_in_busy");
+    let receipts = store.pending_assignment_receipts().unwrap();
+    assert!(receipts
+        .iter()
+        .any(|(_, r)| r["dispatch"]["state"] == "queued"
+            && r["dispatch"]["reasonCode"] == "stand_in_busy"));
+    assert!(!receipts
+        .iter()
+        .any(|(_, r)| r["dispatch"]["failureCode"] == "stand_in_busy"));
+    let before = calls.load(Ordering::SeqCst);
+    restarted
+        .flush_stand_in_dispatches_at(i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    assert!(restarted.finish_local_task_execution(task, generation));
+    restarted.finish_scheduled_turn(task).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        restarted.dispatch_waits.wake.notified(),
+    )
+    .await
+    .expect("turn release must signal dispatch");
+    restarted.resume_issue_dispatches().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    assert!(store.pending_stand_in_dispatches().unwrap().is_empty());
+    assert!(store
+        .pending_assignment_receipts()
+        .unwrap()
+        .iter()
+        .any(|(_, r)| r["dispatch"]["state"] == "failed"
+            && r["dispatch"]["reasonCode"] == "execution_rejected"));
+
+    // A restart has no in-memory signal. The durable wait must resume immediately.
+    let ids = restarted
+        .queue_stand_in_dispatches(std::slice::from_ref(&config), &next)
+        .unwrap();
+    store
+        .defer_stand_in_dispatch(&ids[0], "stand_in_busy")
+        .unwrap();
+    drop(restarted);
+    let restored = make_handler();
+    restored.flush_stand_in_dispatches().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), before + 2);
+    assert!(store.pending_stand_in_dispatches().unwrap().is_empty());
+
+    // Reassignment while offline invalidates the pending grant.
+    let ids = restored
+        .queue_stand_in_dispatches(&[config], &next)
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    store
+        .defer_stand_in_dispatch(&ids[0], "stand_in_busy")
+        .unwrap();
+    issue.lock().unwrap()["assignee_user_id"] = json!(8);
+    drop(restored);
+    make_handler().flush_stand_in_dispatches().await.unwrap();
+    assert!(store.pending_stand_in_dispatches().unwrap().is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), before + 2);
     server.abort();
 }
 

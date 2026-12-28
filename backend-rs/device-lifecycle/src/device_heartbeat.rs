@@ -376,6 +376,7 @@ async fn recover_heartbeat(
         snapshot.client_ip.as_deref(),
         &register_payload_for_recovery(payload),
         &RuntimeTransfer {
+            personal_key_id: snapshot.device.personal_key_id,
             host,
             port,
             instance_id: payload.runtime_instance_id.as_deref(),

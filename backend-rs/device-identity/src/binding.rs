@@ -28,6 +28,10 @@ impl DeviceBinding {
         &self.identity.logical_device_id
     }
 
+    pub fn runtime_identity(&self) -> &RuntimeRouteIdentity {
+        &self.identity
+    }
+
     pub fn record_id(&self) -> i64 {
         self.record_id
     }

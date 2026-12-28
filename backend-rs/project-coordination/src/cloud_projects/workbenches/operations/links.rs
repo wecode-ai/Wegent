@@ -56,7 +56,7 @@ async fn workbench_links(
         format!("SELECT JSON_OBJECT('cursor',l.id,'linkId',l.id,'installationId',i.id,'name',i.metadata->>'$.config.name') AS entry
         {ACTIVE}
         JOIN loop_items l FORCE INDEX(idx_loop_items_user_type_item) ON i.id=l.parent_id
-        WHERE i.parent_id=CONCAT(?) AND l.user_id IS NULL
+        WHERE i.parent_id=CONCAT(?) AND l.user_id <=> DEFAULT(l.user_id)
         AND l.resource_type='wb_link' AND l.loop_item_id=? AND l.id>?
         AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('resources.link'))
         ORDER BY l.id LIMIT 21"),
@@ -121,7 +121,7 @@ pub(super) async fn dispatch(
         let (cursor, limit) = page(p)?;
         let rows: Vec<Record> = state.mysql.fetch_all(
             "SELECT JSON_OBJECT('cursor',id,'resource',metadata) AS entry FROM loop_items FORCE INDEX(idx_loop_items_project_path)
-             WHERE resource_type='wb_link' AND cloud_project_id IS NULL
+             WHERE resource_type='wb_link' AND cloud_project_id <=> DEFAULT(cloud_project_id)
                AND path>CONCAT('wb:l:',?,':',HEX(?),':',?) AND path<CONCAT('wb:l:',?,':',HEX(?),':Z')
              ORDER BY path LIMIT ?",
             (installation,issue,cursor,installation,issue,limit+1)

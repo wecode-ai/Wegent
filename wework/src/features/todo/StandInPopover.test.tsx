@@ -1,8 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import type { HttpClient } from '@/api/http'
+import { captureActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  createPersonalAssistantAccountApi,
   publishPersonalAssistantAccount,
   type PersonalAssistantAccount,
 } from '@/api/personalAssistantAccount'
@@ -25,6 +28,8 @@ import {
   collectRuntimeTaskReminderItems,
   EMPTY_RUNTIME_TASK_REMINDERS,
 } from '@/features/workbench/runtimeTaskReminders'
+import { useStandInMessageReminders } from '@/features/workbench/useStandInMessageReminders'
+import { defaultNotificationPreferences } from '@/features/notifications/notificationPreferences'
 import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
 import {
   RuntimeTaskRemindersContext,
@@ -781,11 +786,13 @@ it('keeps the edited handoff if the original task cancels before admission', asy
 it('keeps chat mounted and reads earlier runs only for the requested report period', async () => {
   const user = userEvent.setup()
   const { props, reportRuns, services, items } = standInReportFixture()
+  const onOpenTask = vi.fn()
   renderConnected(
     <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
       <RuntimeTaskRemindersContext.Provider value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items }}>
         <StandInOverviewPage
           {...props}
+          onOpenTask={onOpenTask}
           services={services}
           devices={[makeDevice('device', 'local')]}
           initialDeviceId="device"
@@ -795,12 +802,20 @@ it('keeps chat mounted and reads earlier runs only for the requested report peri
     </RuntimeTaskLifecycleProvider>
   )
   const chat = await screen.findByTestId('stand-in-conversation')
+  expect(captureActivePaneDiagnostics().deviceId).toBe('device')
   const toggle = await screen.findByTestId('stand-in-report-toggle')
   await user.click(toggle)
   expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
-  expect(screen.getByTestId('stand-in-report-carry')).toHaveTextContent('等待对方')
+  expect(captureActivePaneDiagnostics().deviceId).toBeNull()
+  expect(screen.getByTestId('stand-in-report-carry')).toHaveTextContent('等待 sifang 回复')
   expect(screen.getByTestId('stand-in-report-filter-all')).toHaveTextContent('2')
   expect(reportRuns).not.toHaveBeenCalled()
+  const delegated = screen.getByTestId('stand-in-report-row-issue')
+  expect(delegated).toHaveTextContent('AI 处理中 · 代码审查专员')
+  await user.click(delegated)
+  await user.click(screen.getByTestId('stand-in-report-delegation'))
+  expect(onOpenTask).toHaveBeenCalledWith({ deviceId: 'device', taskId: 'review' })
+  await user.click(delegated)
   const pickSource = async (source: string) => {
     await user.click(screen.getByTestId('stand-in-report-source'))
     await user.click(await screen.findByTestId('stand-in-report-source-' + source))
@@ -816,7 +831,7 @@ it('keeps chat mounted and reads earlier runs only for the requested report peri
   expect(await screen.findByTestId('stand-in-report-empty')).toHaveTextContent('钉钉')
   await pickSource('collaboration')
   expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
-  expect(screen.getByTestId('stand-in-report-row-awaiting')).toHaveTextContent('等待对方')
+  expect(screen.getByTestId('stand-in-report-row-awaiting')).toHaveTextContent('等待 sifang 回复')
   expect(reportRuns).toHaveBeenCalledOnce()
   await user.click(toggle)
   expect(screen.queryByTestId('stand-in-report')).not.toBeInTheDocument()
@@ -862,14 +877,74 @@ it('shows and announces only the current chat count across sessions and device a
       },
     ],
   })
-  const store = new RuntimeTaskLifecycleStore()
+  const store = new RuntimeTaskLifecycleStore('stand-in-session-badges')
+  let deviceId = 'cloud'
+  const accountApi = createPersonalAssistantAccountApi({
+    get: async () => ({
+      assistant: makeAccount([
+        { roleId: '@primary', name: 'Primary', deviceId: 'local' },
+        { roleId: 'reviewer', name: 'Reviewer', deviceId },
+      ]),
+    }),
+  } as unknown as HttpClient)
+  const devices = [
+    makeDevice('local', 'local'),
+    makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
+  ]
+  const {
+    result,
+    rerender: changeOwner,
+    unmount,
+  } = renderHook(
+    (userId: number) =>
+      useStandInMessageReminders(items, store, defaultNotificationPreferences, devices, userId, {
+        personalAssistantAccountApi: accountApi,
+      }),
+    { initialProps: 7 }
+  )
+  act(() => {
+    for (const item of items.slice(1)) {
+      store.messageReceipts.observe(
+        item.key,
+        [{ id: 'reply', createdAt: Date.now() + 1, text: 'answer' }],
+        false
+      )
+    }
+  })
+  expect(result.current.standInUnreadCount).toBe(1)
+  changeOwner(8)
+  expect(result.current.standInUnreadCount).toBe(0)
+  changeOwner(7)
+  expect(result.current.standInUnreadCount).toBe(1)
+  // The same role can leave an unread conversation on its previous device.
+  await act(async () => {
+    await accountApi.get()
+  })
+  act(() => {
+    store.messageReceipts.observe(
+      items[0].key,
+      [{ id: 'old', createdAt: Date.now() + 1, text: 'device-owned reply' }],
+      false
+    )
+  })
+  expect(result.current.standInUnreadCount).toBe(1)
+  act(() => store.messageReceipts.markRead(items[2].key))
+  expect(result.current.standInUnreadCount).toBe(0)
+  expect(result.current.unreadMessageCounts.get(items[1].key)).toBe(1)
+  expect(result.current.unreadMessageCounts.get(items[0].key)).toBe(1)
+  // When the configured device is removed, the overview opens the role on the primary device.
+  deviceId = 'removed-device'
+  await act(async () => {
+    await accountApi.get()
+  })
+  expect(result.current.standInUnreadCount).toBe(1)
+  act(() => store.markRead(items[0].address))
+  expect(result.current.standInUnreadCount).toBe(0)
+  unmount()
   const page = (
     <StandInOverviewPage
       {...props}
-      devices={[
-        makeDevice('local', 'local'),
-        makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
-      ]}
+      devices={devices}
       initialDeviceId="local"
       primaryDeviceId="local"
     />
@@ -1033,6 +1108,8 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
     const initialConversation = await screen.findByTestId('stand-in-conversation')
     expect(initialConversation.getAttribute('data-instance-id')).toContain('stand-in:local-dev:')
     expect(initialConversation.getAttribute('data-instance-id')).toContain('reviewer')
+    const localFeedback = captureActivePaneDiagnostics()
+    expect(localFeedback.deviceId).toBe('local-dev')
 
     await user.click(screen.getByTestId('stand-in-create-role'))
     await screen.findByTestId('stand-in-welcome-templates')
@@ -1040,6 +1117,8 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
     const createConversation = screen.getByTestId('stand-in-conversation')
     expect(createConversation.getAttribute('data-instance-id')).toContain('stand-in:cloud-dev:')
     expect(createConversation.getAttribute('data-instance-id')).not.toContain('reviewer')
+    expect(captureActivePaneDiagnostics().deviceId).toBe('cloud-dev')
+    expect(localFeedback.deviceId).toBe('local-dev')
 
     await user.click(screen.getByTestId('stand-in-direct-submit'))
 

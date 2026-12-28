@@ -40,7 +40,13 @@ async function runArtifactPython(args: string[], data?: ArtifactDatabaseRequest)
         ...process.env,
         UV_NO_SYNC: '0',
         UV_NO_EDITABLE: '0',
-        PYTHONPATH: [join(repository, 'backend'), repository, process.env.PYTHONPATH]
+        PYTHONSAFEPATH: '1',
+        PYTHONPATH: [
+          join(repository, 'backend-rs/tests/.legacy'),
+          join(repository, 'backend'),
+          repository,
+          process.env.PYTHONPATH,
+        ]
           .filter(Boolean)
           .join(delimiter),
         ...(data ? { WEGENT_ARTIFACT_E2E_REQUEST: JSON.stringify(data) } : {}),

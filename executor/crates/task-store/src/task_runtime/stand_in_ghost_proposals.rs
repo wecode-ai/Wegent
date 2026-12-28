@@ -19,6 +19,7 @@ fn prompt_digest(prompt: &Value) -> String {
 
 #[path = "stand_in_ghost_history.rs"]
 mod history;
+pub(super) use history::{forget_evidence, forget_evidence_batch};
 #[path = "stand_in_ghost_sampling.rs"]
 mod sampling;
 pub use sampling::GhostSampling;
@@ -235,25 +236,6 @@ fn visible_cases(
     })
     .collect::<Vec<_>>();
     Ok((cases.len() == refs.len()).then_some(cases))
-}
-
-pub(super) fn forget_evidence(
-    connection: &Connection,
-    user: i64,
-    case_id: &str,
-) -> Result<(), TaskRuntimeError> {
-    connection.execute(
-        "UPDATE loop_items
-        SET status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
-            metadata=CASE WHEN status='pending' THEN json_object('roleId',json_extract(metadata,'$.roleId'),'sampling',json_extract(metadata,'$.sampling'))
-                ELSE json_remove(metadata,'$.judgments','$.evidence') END,updated_at=?3
-        WHERE resource_type='ghost_evaluation' AND user_id=?1
-            AND (status='pending' OR (status='unchanged' AND json_type(metadata,'$.judgments')='array'))
-            AND EXISTS (
-        SELECT 1 FROM json_each(metadata,'$.evidence') WHERE json_extract(value,'$.id')=?2)",
-        params![user, case_id, now()],
-    )?;
-    Ok(())
 }
 
 /// Settings and the candidate share the same optimistic base revision.

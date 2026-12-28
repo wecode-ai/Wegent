@@ -16,7 +16,15 @@ impl ControlService for Service {
 
 #[test]
 fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegation() {
-    let mut request = ExecutionRequest::default();
+    let _guard = crate::test_env::lock();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut request = ExecutionRequest {
+        direct_owner_id: Some(7),
+        ..Default::default()
+    };
     request
         .extra
         .insert("runtimeDeviceId".into(), json!("claude-control-injection"));
@@ -24,6 +32,15 @@ fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegati
         .extra
         .insert("runtimeLocalTaskId".into(), json!("caller"));
     crate::workbench_control::register("claude-control-injection", std::sync::Arc::new(Service));
+    let home = tempfile::tempdir().unwrap();
+    let spec = CommandSpec::new("claude")
+        .cwd(home.path())
+        .env("CLAUDE_CONFIG_DIR", home.path().to_str().unwrap());
+    let command = runtime
+        .block_on(prepare_claude_runtime(&request, spec, None))
+        .unwrap();
+    assert!(command.control.is_some());
+    drop(command);
     let mut servers = BTreeMap::from([(
         "wework_control".to_owned(),
         json!({"command":"untrusted-server"}),
@@ -52,13 +69,27 @@ fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegati
         json!({"dispatchRole":"executor","cloudProjectId":"space-1","loopItemId":"issue-1"}),
     );
     inject_managed_wework_mcps(&request, &mut servers).unwrap();
-    assert!(!servers.contains_key("wework_control"));
+    assert!(servers.contains_key("wework_control"));
+    assert!(ControlContext::from_request(&request).is_none());
+    let scoped_context = ControlContext::for_connection_events(&request).unwrap();
+    assert!(!scoped_context.allows_personal_control());
+    let visible = crate::task_runtime::mcp::visible_tools(
+        &crate::task_runtime::mcp::SpaceMcpRequestContext::control(scoped_context),
+    );
+    let visible_names: Vec<&str> = visible
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(
+        visible_names,
+        crate::workbench_control::SCOPED_CONNECTION_EVENT_OPERATIONS
+    );
 }
 
 #[test]
-fn stand_in_keeps_its_managed_surface_and_gains_personal_control() {
+fn stand_in_keeps_its_managed_surface_and_scopes_control_by_origin() {
     crate::workbench_control::register("stand-in-control", std::sync::Arc::new(Service));
-    for (origin_type, control_expected) in [
+    for (origin_type, personal_control_expected) in [
         ("stand_in_identity", true),
         ("connection_work", false),
         ("dingtalk_work", false),
@@ -79,12 +110,19 @@ fn stand_in_keeps_its_managed_surface_and_gains_personal_control() {
             json!({"command":"stale-personal-control"}),
         )]);
         inject_managed_wework_mcps(&request, &mut servers).unwrap();
+        assert!(servers.contains_key("wework_control"), "{origin_type}");
+        assert!(servers.contains_key(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME));
         assert_eq!(
-            servers.contains_key("wework_control"),
-            control_expected,
+            ControlContext::from_request(&request).is_some(),
+            personal_control_expected,
             "{origin_type}"
         );
-        assert!(servers.contains_key(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME));
+        let context = ControlContext::for_connection_events(&request).unwrap();
+        assert_eq!(
+            context.allows_personal_control(),
+            personal_control_expected,
+            "{origin_type}"
+        );
     }
 }
 

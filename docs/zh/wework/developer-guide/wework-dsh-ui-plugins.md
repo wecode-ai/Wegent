@@ -180,7 +180,6 @@ Wework 当前随 Core DSH 打包以下 UI 插件：
 - `@wegent/dsh-ui-automations`
 - `@wegent/dsh-ui-cloud-work`
 - `@wegent/dsh-ui-git`
-- `@wegent/dsh-ui-collaboration-exp`
 - `@wegent/dsh-ui-feedback`
 - `@wegent/dsh-ui-process-explorer`
 - `@wegent/dsh-ui-reply-predictions`

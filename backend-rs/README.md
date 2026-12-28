@@ -22,7 +22,7 @@ enable Python fallback by default.
 
 ## Run
 
-Both `backend/start.sh` and the repository-level `start.sh` default to hybrid
+Both `backend/start.sh` and the repository-level `start.sh` use hybrid
 mode: Rust listens on `0.0.0.0:8000` and Python on `127.0.0.1:8004`.
 
 ```bash
@@ -33,9 +33,13 @@ mode: Rust listens on `0.0.0.0:8000` and Python on `127.0.0.1:8004`.
 cd backend
 ./start.sh
 
-# Python-only debugging; Rust-owned APIs are unavailable in this mode.
-WEGENT_BACKEND_MODE=python ./start.sh
+# Use an existing Legacy service instead of the pinned local Docker container.
+LEGACY_BACKEND_URL=http://127.0.0.1:8010 ./start.sh
 ```
+
+The local launchers start the pinned Legacy image using Docker host networking
+for routes awaiting migration. On Docker Desktop, enable host networking or set
+`LEGACY_BACKEND_URL` to a service sharing the same database and Redis.
 
 Both launchers resolve the Rust backend directory from `WEGENT_BACKEND_RS_DIR`,
 which defaults to `backend-rs`. To select a different Rust backend, run from the

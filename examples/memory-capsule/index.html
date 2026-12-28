@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>记忆胶囊 · Wegent 本地联调</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f7f5ee;
+        color: #153e38;
+        font:
+          16px/1.7 system-ui,
+          sans-serif;
+      }
+      main {
+        width: min(840px, 92%);
+        margin: 5vh auto;
+      }
+      header,
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        justify-content: space-between;
+      }
+      header {
+        margin-bottom: 24px;
+        font-size: 20px;
+        font-weight: 650;
+      }
+      small,
+      #status,
+      footer {
+        font-size: 14px;
+        color: #526761;
+        font-weight: 400;
+      }
+      b {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      b:before {
+        content: '';
+        width: 31px;
+        height: 16px;
+        border-radius: 18px;
+        border: 2px solid;
+        transform: rotate(-40deg);
+        background: linear-gradient(90deg, #eea169 50%, #153e38 50%);
+      }
+      article {
+        background: #fffefa;
+        border-radius: 22px;
+        overflow: hidden;
+        box-shadow: 0 14px 50px #183d3410;
+        border: 1px solid #183d3418;
+      }
+      section {
+        padding: clamp(20px, 5vw, 40px);
+      }
+      .banner {
+        position: relative;
+        isolation: isolate;
+        background: #f6e8d0;
+        padding-block: 30px;
+      }
+      svg {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        height: 100%;
+        width: 52%;
+        z-index: -1;
+      }
+      h1 {
+        font:
+          600 clamp(24px, 4vw, 34px)/1.4 Georgia,
+          'Songti SC',
+          serif;
+        margin: 0 0 7px;
+      }
+      h2,
+      label {
+        display: block;
+        font-size: 16px;
+        font-weight: 650;
+        margin: 0;
+      }
+      textarea {
+        width: 100%;
+        resize: vertical;
+        margin: 12px 0 20px;
+        border: 1px solid #d9dfd6;
+        border-radius: 12px;
+        background: #fcfbf6;
+        font:
+          17px/2 Georgia,
+          'Songti SC',
+          serif;
+        padding: 13px 17px;
+        color: inherit;
+      }
+      button {
+        border: none;
+        font: inherit;
+        cursor: pointer;
+        background: #15564a;
+        color: white;
+        border-radius: 11px;
+        padding: 11px 22px;
+        font-weight: 550;
+      }
+      button:hover {
+        background: #0c4036;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #simulate {
+        background: #e6f3ed;
+        color: #125447;
+      }
+      #revoke {
+        color: #875130;
+        background: transparent;
+        font-size: 14px;
+        padding: 5px 0;
+      }
+      #result {
+        border-top: 1px dashed #c2cec5;
+        margin-top: 22px;
+        padding-top: 20px;
+      }
+      #draft {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #usage {
+        display: inline-block;
+        background: #e6f3ed;
+        color: #125447;
+        border-radius: 8px;
+        padding: 5px 10px;
+      }
+      #status {
+        margin: 14px 0 0;
+      }
+      footer {
+        text-align: center;
+        margin-top: 20px;
+      }
+      @media (max-width: 600px) {
+        svg {
+          opacity: 0.6;
+          width: 40%;
+        }
+        .banner small {
+          max-width: 65%;
+          display: block;
+        }
+        .row form,
+        .row form button,
+        #simulate,
+        #generate {
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><b>记忆胶囊</b><small>通过 Wegent 调用个人模型</small></header>
+      <article>
+        <section class="banner">
+          <svg viewBox="0 0 400 145" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+            <circle cx="274" cy="70" r="46" fill="#ed9564" />
+            <path d="M0 145 Q90 75 162 101 T285 83 T420 51 V145" fill="#a5bb9d" />
+            <path d="M135 145 Q206 91 276 108 T410 68 V145" fill="#52887a" />
+            <path d="M197 145 Q282 143 345 110 T425 103 V145" fill="#20594e" />
+            <path
+              d="M174 40 q8 -3 14 4 q4 -9 13 -9 M146 59 q5 -3 10 2 q3 -6 8 -6"
+              fill="none"
+              stroke="#315b50"
+              stroke-width="2"
+            />
+          </svg>
+          <h1>把今天，留给未来。</h1>
+          <small>写下一段回忆，用自己的 Wegent 模型整理成文。</small>
+        </section>
+        <section>
+          <div class="row">
+            <label for="memory">今天想记住什么？</label><small id="account"></small>
+          </div>
+          <textarea id="memory" data-testid="capsule-memory" rows="4" maxlength="1000">
+傍晚和爸爸沿着海边走了很久，他第一次跟我讲起了小时候的故事。</textarea
+          >
+          <div class="row">
+            <form method="post" action="/login" id="login" hidden>
+              <button data-testid="capsule-login">使用 Wegent 登录 ↗</button>
+            </form>
+            <button id="generate" data-testid="capsule-draft" hidden>用 DeepSeek 生成</button>
+            <button id="simulate" data-testid="capsule-simulate" hidden>免费模拟</button>
+            <button id="revoke" data-testid="capsule-revoke" hidden>撤销本次授权</button>
+          </div>
+          <p role="status" id="status"></p>
+          <div id="result" hidden aria-live="polite">
+            <h2>这一天的回忆</h2>
+            <p id="draft"></p>
+            <small id="usage"></small>
+          </div>
+        </section>
+      </article>
+      <footer>DeepSeek 会收到上方文字并使用你的个人额度。免费模拟仅在本机运行。</footer>
+    </main>
+    <script type="module">
+      const el = (id) => document.getElementById(id)
+      const memory = el('memory')
+      const status = el('status')
+      const errors = {
+        state: '登录请求已过期或与当前会话不符，请重新登录。',
+        denied: '你拒绝了授权，应用无法调用模型。',
+        login: '登录未完成，请重试。',
+        token: '无法兑换授权码，请重新登录。',
+        identity: '无法确认 Wegent 账号，请重新登录。',
+      }
+      function show(name, message) {
+        el('account').textContent = name ? '已登录 · ' + name : '未连接 Wegent'
+        el('login').hidden = !!name
+        el('generate').hidden = el('simulate').hidden = el('revoke').hidden = !name
+        el('result').hidden = true
+        status.textContent = message
+      }
+      el('login').onsubmit = () => sessionStorage.setItem('memory', memory.value)
+      memory.value = sessionStorage.getItem('memory') ?? memory.value
+      sessionStorage.removeItem('memory')
+      try {
+        const { name } = await (await fetch('/session')).json()
+        const error = new URLSearchParams(location.search).get('error')
+        show(
+          name,
+          errors[error] ||
+            (name
+              ? 'DeepSeek 会消耗个人额度，请勿输入敏感信息。'
+              : '登录后，在 Wegent 确认是否允许记忆胶囊调用模型。'),
+        )
+        history.replaceState(null, '', '/')
+      } catch {
+        status.textContent = '暂时无法连接测试应用，请刷新页面。'
+      }
+
+      async function submit(action) {
+        const revoke = action === 'revoke'
+        const real = action === 'deepseek'
+        if (!revoke && !memory.value.trim()) {
+          status.textContent = '请先写下一段回忆。'
+          return
+        }
+        el('generate').disabled = el('simulate').disabled = el('revoke').disabled = true
+        el('result').hidden = true
+        status.textContent = revoke
+          ? '正在撤销授权…'
+          : real
+            ? '正在通过 Wegent 调用 DeepSeek…'
+            : '正在本地模拟…'
+        try {
+          const res = await fetch(revoke ? '/revoke' : '/draft?model=' + action, {
+            method: 'POST',
+            body: revoke ? undefined : memory.value,
+          })
+          if (res.status === 401) return show(null, '授权已失效，请重新登录并授权。')
+          if (!res.ok && !revoke) {
+            const { error, status: code } = await res.json()
+            const hint = {
+              401: '请检查个人模型的 API Key。',
+              402: '模型账户余额不足。',
+              404: '请在 Wegent 检查个人模型名称和模型 ID。',
+              429: '请求过于频繁，请稍后重试。',
+            }
+            status.textContent =
+              error === 'invalid_model'
+                ? '模型服务不支持该模型 ID，请在 Wegent 修改。'
+                : error === 'empty'
+                  ? '模型未返回正文。'
+                  : hint[code] ||
+                    (real
+                      ? 'DeepSeek 调用失败，请检查 Wegent 中的个人模型 deepseek。'
+                      : '本地模拟失败，请检查模拟服务。')
+            return
+          }
+          if (!res.ok) throw Error()
+          if (revoke) return show(null, '已撤销本次授权。再次生成前需要重新登录。')
+          const { text, account, count, model, input, output, total, truncated } = await res.json()
+          el('draft').textContent = text
+          el('usage').textContent = real
+            ? (model || 'DeepSeek') +
+              (Number.isInteger(total)
+                ? ' · ' +
+                  total +
+                  ' Token' +
+                  (Number.isInteger(input) && Number.isInteger(output)
+                    ? '（输入 ' + input + '，输出 ' + output + '）'
+                    : '')
+                : ' · 未返回用量')
+            : '本地模拟 · ' + account + ' 累计调用 ' + count + ' 次'
+          el('result').hidden = false
+          status.textContent = truncated ? '已达到输出上限，文章可能不完整。' : '文章已生成'
+        } catch {
+          status.textContent = revoke
+            ? '未能确认撤销，请在 Wegent 检查授权。'
+            : '成稿失败，请检查模型权限和服务状态。'
+        } finally {
+          el('generate').disabled = el('simulate').disabled = el('revoke').disabled = false
+        }
+      }
+      el('generate').onclick = () => submit('deepseek')
+      el('simulate').onclick = () => submit('capsule-draft')
+      el('revoke').onclick = () => submit('revoke')
+    </script>
+  </body>
+</html>

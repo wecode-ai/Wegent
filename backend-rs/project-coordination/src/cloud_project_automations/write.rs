@@ -190,3 +190,93 @@ async fn mutate(
     }),FastApiError::internal).await;
     Ok(Response::owned_bytes(status, lease.hold(body?)).content_type("application/json"))
 }
+
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/automations/migrate-workflow",group=project_coordination)]
+async fn promote_workflow(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> ApiResult<Response> {
+    let version = body
+        .get("projectVersion")
+        .unwrap_or(&body["project_version"])
+        .as_i64()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| super::invalid("Invalid project version"))?;
+    let definition = body
+        .get("workflowDefinition")
+        .unwrap_or(&body["workflow_definition"]);
+    let workflow = crate::cloud_projects::update::workflow_definition_value(definition)?;
+    let mut values = input::parse(&body["automation"], true)?;
+    prepare_workflow(&mut values, &workflow)?;
+    let project = parse_project_id(project_id)?;
+    let response=transaction_outcome::run(&mysql,async move |tx|{
+        let user=session_user_in_transaction(tx,&principal.user_name).await.map_err(session_auth_error)?;
+        let access=require_role(&TransactionView::new(tx,&state.mysql),project,user.id,"Maintainer").await?;
+        let parent=project_row(tx,project,true).await?;
+        if parent.version!=version{return Err(FastApiError::detail(StatusCode::CONFLICT,"Cloud project changed"));}
+        if let Some(previous)=super::text(&parent.metadata.0["workflow_automation_id"]){
+            let active:Option<(i32,)>=tx.fetch_optional(format!("SELECT 1 FROM loop_items WHERE id=? AND resource_type='automation_rule' AND {} FOR UPDATE",crate::project_store::LIVE),(previous,)).await.map_err(internal_error)?;
+            if active.is_some(){return Err(FastApiError::detail(StatusCode::CONFLICT,"Project workflow has already been promoted"));}
+        }
+        let id=mutation::save(tx,state,project,&access.project,&user,values,None).await?;
+        let reset=json!({"version":workflow["version"],"stage_mode":"none","advancement_policy":"manual","coordinator_prompt":"","approval_policy":"required","ai_automation_rule_id":null,"execution_config":null,"nodes":[]});
+        tx.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.workflow_automation_id',?,'$.workflow_definition',CAST(? AS JSON)),version=version+1,updated_at=now() WHERE id=? AND resource_type='project'",(id.as_str(),Json(reset),project.to_string())).await.map_err(internal_error)?;
+        let rule=locked_rule(tx,project,&id).await?;
+        let response=json!({"automation":rule_view(rule,vec![])?,"projectVersion":version+1,"workflowAutomationId":id});
+        Ok(Completion::Commit(response))
+    },FastApiError::internal).await?;
+    Ok(Response::owned_bytes(
+        StatusCode::CREATED,
+        serde_json::to_vec(&response).map_err(|_| FastApiError::internal())?,
+    )
+    .content_type("application/json"))
+}
+
+fn prepare_workflow(values: &mut Value, workflow: &Value) -> ApiResult<()> {
+    let event = values["eventType"].as_str().unwrap_or_default().to_owned();
+    let mut cfg = values["eventConfig"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if cfg.contains_key("feedback_handoff_grant")
+        || cfg.remove("feedback_handoff").is_some_and(|v| !v.is_null())
+    {
+        return Err(super::invalid(
+            "Feedback handoff cannot be bound to a migrated workflow",
+        ));
+    }
+    if event.starts_with("change_request.") {
+        for key in ["priorities", "tags"] {
+            if cfg
+                .get(key)
+                .is_some_and(|v| !v.is_null() && v != &json!([]))
+            {
+                return Err(super::invalid(format!(
+                    "Change request events do not carry {key}"
+                )));
+            }
+        }
+    }
+    if event == "change_request.checks_completed" {
+        cfg.insert("require_head_match".into(), json!(true));
+        cfg.entry("execution_target")
+            .or_insert(json!("continue_binding"));
+    }
+    cfg.insert("runtime_workflow_definition".into(), workflow.clone());
+    values["eventConfig"] = Value::Object(cfg);
+    Ok(())
+}
+
+#[test]
+fn promotion_route_registered() {
+    assert!(
+        crate::registered_routes()
+            .iter()
+            .any(|(path, methods)| *path
+                == "/api/v1/cloud-projects/:project_id/automations/migrate-workflow"
+                && methods & 32 != 0)
+    );
+}

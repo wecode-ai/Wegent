@@ -21,7 +21,7 @@ import {
   type LocalHarnessPreference,
 } from '@/lib/local-harness'
 
-import { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
+import { workbenchDefaults } from '../../electron/src/shared/workbench-defaults'
 import {
   normalizeAppearanceThemeSnapshot,
   type AppearanceThemeSnapshot,
@@ -54,7 +54,6 @@ export interface AppPreferences {
   terminalContextInjectionEnabled: boolean
   contextCompactionThreshold: number
   experimentalFeaturesEnabled: boolean
-  collaborationExperienceEnabled: boolean
   localCodexSubscriptionEnabled: boolean
   persistentModeEnabled: boolean
   telemetryConsentAsked: boolean
@@ -146,7 +145,6 @@ export interface AppPreferencesPatch {
   terminalContextInjectionEnabled?: boolean
   contextCompactionThreshold?: number
   experimentalFeaturesEnabled?: boolean
-  collaborationExperienceEnabled?: boolean
   localCodexSubscriptionEnabled?: boolean
   persistentModeEnabled?: boolean
   telemetryConsentAsked?: boolean
@@ -184,11 +182,9 @@ export interface AppPreferencesPatch {
 }
 
 export const defaultAppPreferences: AppPreferences = {
+  ...workbenchDefaults,
   workbenchMode: 'developer',
-  appearanceMode: 'system',
   appearanceThemeSnapshot: null,
-  closeToTrayEnabled: true,
-  showMainWindowOnLaunch: true,
   fixedWorkspaceTabs: [
     { id: 'fixed-task', kind: 'task' },
     { id: 'fixed-board', kind: 'board' },
@@ -196,45 +192,13 @@ export const defaultAppPreferences: AppPreferences = {
     { id: INTERACTIONS_TAB_ID, kind: 'auxiliary', contentRoute: INTERACTIONS_PATH },
   ],
   startupWorkspaceTabId: 'fixed-task',
-  systemDragEnabled: true,
-  preventSleepWhileTasksRunning: true,
   closeToTrayHintSeen: false,
-  language: 'zh-CN',
-  terminalContextInjectionEnabled: true,
-  contextCompactionThreshold: DEFAULT_CONTEXT_COMPACTION_THRESHOLD,
-  experimentalFeaturesEnabled: false,
-  collaborationExperienceEnabled: false,
-  localCodexSubscriptionEnabled: true,
-  persistentModeEnabled: false,
   telemetryConsentAsked: false,
   telemetryConsentRevision: 0,
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
-  performanceRecordingEnabled: false,
-  runtimeTokenMetricsEnabled: true,
-  windowActivationDiagnosticsEnabled: false,
-  supervisorPrinciples: '',
-  supervisorModelSelection: null,
-  projectAiModelSelection: null,
-  supervisorIntervalSeconds: 30,
-  trayUnreadEnabled: true,
-  trayRunningEnabled: true,
-  trayUsageEnabled: true,
-  trayWegentUsageEnabled: true,
-  browserExternalLinkTarget: 'system',
-  browserLocalLinkTarget: 'wework',
-  browserDownloadDirectory: null,
   browserFullControl: false,
-  browserAskBeforeDownload: false,
-  appshotsPlaySound: true,
-  appshotsShortcut: 'CommandOrControl+Shift+2',
   computerUseEnabled: false,
-  popoutWindowShortcut: 'Alt+Shift+Space',
-  popoutWindowProjectlessDefaultEnabled: false,
-  friendlyTaskTitlesEnabled: false,
-  friendlyTaskTitleModel: null,
-  replyPredictionsEnabled: true,
-  changeRequestStatusEnabled: true,
   quickPhrases: defaultQuickPhrases,
   localHarnesses: defaultLocalHarnessPreferences,
   cloudConnection: null,
@@ -375,7 +339,6 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.experimentalFeaturesEnabled === 'boolean'
         ? record.experimentalFeaturesEnabled
         : defaultAppPreferences.experimentalFeaturesEnabled,
-    collaborationExperienceEnabled: record.collaborationExperienceEnabled === true,
     persistentModeEnabled: record.persistentModeEnabled === true,
     localCodexSubscriptionEnabled:
       typeof record.localCodexSubscriptionEnabled === 'boolean'

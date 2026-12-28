@@ -29,7 +29,7 @@ jest.mock('@/features/common/UserContext', () => ({
 }))
 
 jest.mock('@/features/tasks/hooks/useErrorRecommendations', () => ({
-  useErrorRecommendations: () => mockUseErrorRecommendations(),
+  useErrorRecommendations: (enabled?: boolean) => mockUseErrorRecommendations(enabled),
 }))
 
 function getRecommendedModel() {
@@ -92,6 +92,41 @@ describe('ErrorCard', () => {
     expect(screen.queryByTestId('error-card-retry')).not.toBeInTheDocument()
     expect(mockGetRecommendedModels).toHaveBeenCalledWith('rate_limit')
   })
+
+  it.each([
+    [
+      'runtime_error',
+      'ClaudeCode native subagents cannot isolate distinct Bot tool grants (member: unnamed-2, field: mcp_servers)',
+      'team_tool_permissions_conflict_hint',
+    ],
+    [
+      'team_tool_permissions_conflict',
+      'ClaudeCode Coordinate MCP roles require ClaudeCode 2.1.310 or later',
+      'team_claude_version_hint',
+    ],
+  ])(
+    'explains %s without suggesting a model change or immediate retry',
+    (errorType, error, hint) => {
+      mockGetRecommendedModels.mockReturnValue([getRecommendedModel()])
+      render(
+        <ErrorCard
+          error={error}
+          errorType={errorType}
+          timestamp={1000}
+          message={createErrorMessage(1000, error)}
+          isLastErrorMessage
+          onRetry={jest.fn()}
+        />
+      )
+      expect(screen.getByText('errors.team_tool_permissions_conflict')).toBeInTheDocument()
+      expect(screen.getByText('errors.' + hint)).toBeInTheDocument()
+      expect(mockUseErrorRecommendations).toHaveBeenCalledWith(false)
+      expect(screen.queryByTestId('error-card-retry')).not.toBeInTheDocument()
+      expect(
+        screen.queryByTestId('error-card-model-recommend-gemini-2.5-pro')
+      ).not.toBeInTheDocument()
+    }
+  )
 
   it('offers a current-model retry when the Agent Home is busy', () => {
     mockGetRecommendedModels.mockReturnValue([getRecommendedModel()])

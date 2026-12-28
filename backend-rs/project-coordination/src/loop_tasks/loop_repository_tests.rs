@@ -128,7 +128,7 @@ async fn detail_related_read_renders_the_source_statement() {
         metadata: None,
     };
     let rows = LoopItemRepository::new(&mysql)
-        .related_task_items(&item)
+        .related_task_items(&item, false)
         .await
         .expect("captured");
     assert!(rows.is_empty());
@@ -144,7 +144,7 @@ async fn detail_related_read_renders_the_source_statement() {
     // A root issue whose stored parent is NULL renders the `IS NULL` branch.
     item.parent_id = None;
     LoopItemRepository::new(&mysql)
-        .related_task_items(&item)
+        .related_task_items(&item, false)
         .await
         .expect("captured");
     let queries = mysql.queries();

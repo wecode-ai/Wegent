@@ -25,9 +25,6 @@ import {
   FolderOpen,
   Hourglass,
   Laptop,
-  List,
-  MessageCircle,
-  MessageCircleOff,
   MessageCircleQuestionMark,
   Pin,
   RotateCw,
@@ -66,7 +63,8 @@ import { useRuntimeTaskRateLimitWait } from '@/features/workbench/useRuntimeTask
 import { WorkbenchQueueActionsContext } from '@/features/workbench/workbenchContexts'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 
-import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
+import { buildRuntimeTaskRoute } from '@/lib/navigation'
+import { openWorkspaceRouteWindow } from '@/features/workspace-tabs/workspaceWindow'
 
 import { useTranslation } from '@/hooks/useTranslation'
 
@@ -76,7 +74,6 @@ import { SidebarTaskTitle } from './SidebarTaskTitle'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
-  RuntimeIMNotificationSettingsResponse,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
   RuntimeTaskSummary,
@@ -108,10 +105,9 @@ import {
   getRuntimeWorkspaceDeviceColor,
   getSidebarDeviceState,
   hasRuntimeTaskBranchWarning,
-  isRuntimeTaskNotificationSubscribed,
 } from './desktopSidebarHelpers'
 import type { ProjectCreateMenuPosition, RuntimeTaskPriorityReason } from './desktopSidebarTypes'
-import { ArchiveConversationsConfirmDialog } from './DesktopSidebarWidgets'
+import { ArchiveConversationsConfirmDialog, SidebarQueuedTaskStatus } from './DesktopSidebarWidgets'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
 
 function sameRowStatus(
@@ -149,7 +145,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   unread,
   marked: controlledMarked,
   indentClassName = 'pl-12',
-  imNotificationSettings,
   showDeviceMarker,
   stateDeviceId,
   onOpenRuntimeTask,
@@ -157,7 +152,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   onSetRuntimeTaskPinned,
   onRenameRuntimeTask,
   onArchiveRuntimeTask,
-  onToggleRuntimeTaskNotification,
   priorityReason,
   priorityLayout = false,
   statusInIndent = false,
@@ -177,7 +171,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   unread?: boolean
   marked?: boolean
   indentClassName?: string
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   showDeviceMarker: boolean
   stateDeviceId?: string | null
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
@@ -188,10 +181,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
   ) => Promise<ArchiveRuntimeTaskResult | void> | ArchiveRuntimeTaskResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
   priorityReason?: RuntimeTaskPriorityReason
   priorityLayout?: boolean
   statusInIndent?: boolean
@@ -203,7 +192,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   delegatedParentTaskId?: string
 }) {
   const { t } = useTranslation('common')
-  const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
   const [optimisticMarked, setOptimisticMarked] = useState<{
     base: boolean
     value: boolean
@@ -298,15 +286,11 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     queued && Number.isInteger(task.queuePosition) && Number(task.queuePosition) > 0
       ? Number(task.queuePosition)
       : null
+  const queuedLabel = showQueuedStatus ? t('workbench.runtime_task_queued') : ''
   const threadId = getRuntimeTaskThreadId(task)
-  const notificationsSubscribed = isRuntimeTaskNotificationSubscribed(
-    imNotificationSettings,
-    taskAddress
-  )
   const persistedMarked = controlledMarked ?? task.pinned ?? false
   const marked =
     optimisticMarked?.base === persistedMarked ? optimisticMarked.value : persistedMarked
-  const notificationsDisabled = !workspace.available || !onToggleRuntimeTaskNotification
   const handleOpen = () => {
     if (disabled) return
     onMarkRuntimeTaskRead?.(taskAddress)
@@ -356,12 +340,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     await runArchive({ force: true })
     setRuntimeTaskArchiveConfirmationActive(archiveKey, false)
   }
-  const handleToggleNotification = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    event.currentTarget.blur()
-    if (notificationsDisabled) return
-    void onToggleRuntimeTaskNotification?.(taskAddress, notificationsSubscribed)
-  }
   const forceStartTask = async () => {
     if (!queued || !workbench || forceStarting) return
     setForceStarting(true)
@@ -389,32 +367,8 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       setQueueReordering(false)
     }
   }
-  const notificationActionLabel = notificationsSubscribed
-    ? t('workbench.unsubscribe_runtime_task_notifications', '取消任务通知')
-    : t('workbench.subscribe_runtime_task_notifications', '订阅任务通知')
-  const NotificationIcon = notificationsSubscribed ? MessageCircle : MessageCircleOff
-  const renderNotificationButton = (testId: string, iconTestId: string) => (
-    <Tooltip label={notificationActionLabel} testId={`${testId}-tooltip`}>
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid={testId}
-        disabled={notificationsDisabled}
-        aria-pressed={notificationsSubscribed}
-        onClick={handleToggleNotification}
-        className={cn(
-          'flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45',
-          notificationsSubscribed && 'text-primary'
-        )}
-        aria-label={notificationActionLabel}
-      >
-        <NotificationIcon
-          data-testid={iconTestId}
-          className={cn('h-[15px] w-[15px]', notificationsSubscribed && 'fill-current')}
-        />
-      </ControlButton>
-    </Tooltip>
-  )
+  const renameLabel = t('workbench.rename_chat')
+  const renameDisabled = !workspace.available || !onRenameRuntimeTask
 
   return (
     <>
@@ -472,14 +426,20 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             )
             if (interactive && !interactive.hasAttribute('data-sidebar-task-open')) return
             event.stopPropagation()
-            if (!disabled && onRenameRuntimeTask) {
-              setRenameOpen(true)
-            }
+            if (disabled) return
+            void openWorkspaceRouteWindow(
+              'task',
+              buildRuntimeTaskRoute(taskAddress),
+              task.title
+            ).catch(error => {
+              console.error('Failed to open conversation window', error)
+              workbench?.setWorkbenchError(t('workbench.conversation_window_failed'))
+            })
           }}
           className={cn(
             'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 leading-5',
             delegatedChild ? 'text-sm' : 'text-base',
-            priorityLayout ? 'min-h-[48px] py-1.5' : 'h-[30px]',
+            priorityLayout ? 'min-h-12 py-1' : 'sidebar-row',
             indentClassName,
             disabled ? 'cursor-not-allowed opacity-55' : 'cursor-default',
             selected
@@ -516,7 +476,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             className="flex h-full min-h-0 min-w-0 flex-1 items-center rounded-lg bg-transparent p-0 text-left text-inherit disabled:opacity-100"
           >
             {priorityLayout ? (
-              <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
                 <SidebarTaskTitle
                   text={task.title}
                   testId={`runtime-local-task-title-${task.taskId}`}
@@ -526,7 +486,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                 />
                 <span
                   data-testid={`runtime-local-task-source-${task.taskId}`}
-                  className="flex min-w-0 items-center gap-1 text-sm leading-[18px] text-[rgb(var(--color-sidebar-text-muted))]"
+                  className="flex min-w-0 items-center gap-1 text-sm leading-4 text-[rgb(var(--color-sidebar-text-muted))]"
                 >
                   {projectName ? (
                     <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -554,7 +514,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                 data-split-group={splitGroup.groupId}
                 data-split-group-active={splitGroup.active ? 'true' : undefined}
                 aria-label={splitGroupLabel}
-                className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1.5 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
+                className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
               >
                 <Columns2 className="h-3 w-3" aria-hidden="true" />
                 <span>{splitGroup.displayNumber}</span>
@@ -563,70 +523,31 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           ) : null}
           <span
             data-testid={`runtime-local-task-trailing-${task.taskId}`}
-            className={cn(
-              'relative ml-1 flex min-w-[30px] shrink-0 items-center justify-end',
-              priorityLayout ? 'self-stretch' : 'h-[30px]'
-            )}
+            className="relative ml-1 flex min-w-8 shrink-0 items-center justify-end self-stretch"
           >
             <span
               data-testid={`runtime-local-task-time-${task.taskId}`}
               className="runtime-task-row-metadata flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
             >
               {trailingAccessory}
-              {experimentalFeaturesEnabled &&
-                notificationsSubscribed &&
-                renderNotificationButton(
-                  `runtime-local-task-notify-${task.taskId}`,
-                  `runtime-local-task-notify-icon-${task.taskId}`
-                )}
-              <span className="flex h-[30px] w-[30px] items-center justify-center">
+              <span className="flex size-8 items-center justify-center">
                 {showQueuedStatus ? (
-                  <Tooltip
+                  <SidebarQueuedTaskStatus
+                    taskId={task.taskId}
+                    position={queuePosition}
                     label={
                       queuePosition
-                        ? `${t('workbench.runtime_task_queued')} · ${t(
-                            'workbench.runtime_task_queue_position',
-                            'Position {{position}}',
-                            { position: queuePosition }
-                          )}`
-                        : t('workbench.runtime_task_queued')
+                        ? `${queuedLabel} · ${t('workbench.runtime_task_queue_position', 'Position {{position}}', { position: queuePosition })}`
+                        : queuedLabel
                     }
-                  >
-                    <span
-                      data-testid={`runtime-local-task-queued-${task.taskId}`}
-                      role="status"
-                      aria-label={
-                        queuePosition
-                          ? `${t('workbench.runtime_task_queued')} · ${t(
-                              'workbench.runtime_task_queue_position',
-                              'Position {{position}}',
-                              { position: queuePosition }
-                            )}`
-                          : t('workbench.runtime_task_queued')
-                      }
-                      className="flex h-[30px] min-w-[30px] items-center justify-center gap-0.5"
-                    >
-                      <List
-                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                        aria-hidden="true"
-                      />
-                      {queuePosition ? (
-                        <span
-                          data-testid={`runtime-local-task-queue-position-${task.taskId}`}
-                          className="text-xs tabular-nums text-[rgb(var(--color-sidebar-text-muted))]"
-                        >
-                          {queuePosition}
-                        </span>
-                      ) : null}
-                    </span>
-                  </Tooltip>
+                  />
                 ) : showQueuePausedStatus ? (
                   <Tooltip label={t('workbench.runtime_task_queue_paused')}>
                     <span
                       data-testid={`runtime-local-task-queue-paused-${task.taskId}`}
                       role="status"
                       aria-label={t('workbench.runtime_task_queue_paused')}
-                      className="flex h-[30px] w-[30px] items-center justify-center"
+                      className="flex size-8 items-center justify-center"
                     >
                       <CirclePause
                         className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
@@ -659,7 +580,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                       data-testid={`runtime-local-task-rate-limit-wait-${task.taskId}`}
                       role="status"
                       aria-label={t('workbench.runtime_task_rate_limit_wait')}
-                      className="flex h-[30px] w-[30px] items-center justify-center"
+                      className="flex size-8 items-center justify-center"
                     >
                       <Hourglass
                         className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
@@ -683,7 +604,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                           ? t('workbench.runtime_task_running_with_goal')
                           : t('workbench.runtime_task_running')
                       }
-                      className="flex h-[30px] w-[30px] items-center justify-center"
+                      className="flex size-8 items-center justify-center"
                     >
                       <span
                         data-testid={
@@ -729,20 +650,27 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             <span
               data-testid={`runtime-local-task-hover-actions-${task.taskId}`}
               data-sidebar-title-actions
-              className={cn(
-                'pointer-events-none absolute right-0 top-1/2 z-[70] flex -translate-y-1/2 items-center justify-end gap-1 opacity-0 transition-opacity',
-                queued ? 'w-[96px]' : 'w-[72px]'
-              )}
+              className="pointer-events-none absolute right-0 top-1/2 z-[70] flex w-max -translate-y-1/2 items-center opacity-0 transition-opacity"
             >
-              {experimentalFeaturesEnabled &&
-                renderNotificationButton(
-                  notificationsSubscribed
-                    ? `runtime-local-task-notify-hover-${task.taskId}`
-                    : `runtime-local-task-notify-${task.taskId}`,
-                  notificationsSubscribed
-                    ? `runtime-local-task-notify-hover-icon-${task.taskId}`
-                    : `runtime-local-task-notify-icon-${task.taskId}`
-                )}
+              <Tooltip
+                label={renameLabel}
+                testId={`runtime-local-task-rename-${task.taskId}-tooltip`}
+              >
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`runtime-local-task-rename-${task.taskId}`}
+                  disabled={renameDisabled}
+                  aria-label={renameLabel}
+                  onClick={event => {
+                    event.stopPropagation()
+                    setRenameOpen(true)
+                  }}
+                  className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Edit3 className="h-4 w-4" aria-hidden="true" />
+                </ControlButton>
+              </Tooltip>
               {queued ? (
                 <>
                   <Tooltip
@@ -764,10 +692,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                         queuePosition === null ||
                         queuePosition <= 1
                       }
-                      className="flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45"
+                      className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
                       aria-label={t('workbench.runtime_task_queue_move_up')}
                     >
-                      <ArrowUp className="h-[15px] w-[15px]" />
+                      <ArrowUp className="size-4" />
                     </ControlButton>
                   </Tooltip>
                   <Tooltip
@@ -788,10 +716,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                         queueReordering ||
                         queuePosition === null
                       }
-                      className="flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45"
+                      className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
                       aria-label={t('workbench.runtime_task_queue_move_down')}
                     >
-                      <ArrowDown className="h-[15px] w-[15px]" />
+                      <ArrowDown className="size-4" />
                     </ControlButton>
                   </Tooltip>
                   <Tooltip
@@ -807,13 +735,13 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                         void forceStartTask()
                       }}
                       disabled={!workspace.available || !workbench || forceStarting}
-                      className="flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45"
+                      className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
                       aria-label={t('workbench.runtime_task_force_start')}
                     >
                       {forceStarting ? (
-                        <RotateCw className="h-3.5 w-3.5 animate-spin" />
+                        <RotateCw className="size-4 animate-spin" />
                       ) : (
-                        <Sparkles className="h-[15px] w-[15px]" />
+                        <Sparkles className="size-4" />
                       )}
                     </ControlButton>
                   </Tooltip>
@@ -832,7 +760,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     onClick={handleToggleMark}
                     disabled={!workspace.available || !threadId || !onSetRuntimeTaskPinned}
                     className={cn(
-                      'flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))]',
+                      'sidebar-task-action',
                       marked && 'text-[rgb(var(--color-sidebar-marked-accent))]'
                     )}
                     aria-label={
@@ -841,7 +769,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                   >
                     <Pin
                       data-testid={`runtime-local-task-pin-icon-${task.taskId}`}
-                      className={cn('h-[15px] w-[15px]', marked && 'fill-current')}
+                      className={cn('size-4', marked && 'fill-current')}
                     />
                   </ControlButton>
                 </Tooltip>
@@ -856,15 +784,15 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                   data-testid={`runtime-local-task-archive-${task.taskId}`}
                   disabled={archiveDisabled}
                   onClick={handleArchive}
-                  className="flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
                   aria-label={t('workbench.archive_runtime_task', '归档')}
                 >
                   {archiving ? (
-                    <RotateCw className="h-3.5 w-3.5 animate-spin" />
+                    <RotateCw className="size-4 animate-spin" />
                   ) : (
                     <Archive
                       data-testid={`runtime-local-task-archive-icon-${task.taskId}`}
-                      className="h-[15px] w-[15px]"
+                      className="size-4"
                     />
                   )}
                 </ControlButton>
@@ -940,26 +868,14 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               onSelect: toggleTaskPinned,
             },
             {
-              label: t('workbench.rename_chat', '重命名任务'),
+              label: renameLabel,
               icon: Edit3,
               testId: `runtime-local-task-menu-rename-${task.taskId}`,
-              disabled: !workspace.available || !onRenameRuntimeTask,
+              disabled: renameDisabled,
               onSelect: () => setRenameOpen(true),
             },
           ]}
           afterExtensions={[
-            ...(experimentalFeaturesEnabled
-              ? [
-                  {
-                    label: notificationActionLabel,
-                    icon: NotificationIcon,
-                    testId: `runtime-local-task-menu-notify-${task.taskId}`,
-                    disabled: notificationsDisabled,
-                    onSelect: () =>
-                      onToggleRuntimeTaskNotification?.(taskAddress, notificationsSubscribed),
-                  },
-                ]
-              : []),
             {
               label: t('workbench.archive_runtime_task', '归档'),
               icon: Archive,
@@ -973,7 +889,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       {renameOpen && (
         <TextInputDialog
           open
-          title={t('workbench.rename_chat', '重命名会话')}
+          title={renameLabel}
           label={t('workbench.chat_name', '会话名称')}
           description={t('workbench.rename_chat_description', '保持简短且易于识别')}
           initialValue={task.title}

@@ -18,8 +18,9 @@ impl ExternalIssue<'_> {
         &self,
         tx: &mut impl MysqlTransaction,
         recipient: i32,
+        provider_issue: &mut Option<wegent_project_coordination::loop_item_pages::PageIssue>,
     ) -> Result<Issue, FastApiError> {
-        let item = super::read::visible_external(
+        let item = super::read::visible_external_on(
             &mut &mut *tx,
             self.state,
             self.http,
@@ -27,6 +28,7 @@ impl ExternalIssue<'_> {
             self.item_id,
             recipient,
             None,
+            provider_issue,
         )
         .await
         .map_err(recipient_error)?;

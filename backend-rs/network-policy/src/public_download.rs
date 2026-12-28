@@ -18,33 +18,7 @@ pub async fn get_with_headers(
     let mut current =
         url::Url::parse(raw).map_err(|_| anyhow::anyhow!("Invalid public download URL"))?;
     for hop in 0..=redirects {
-        if current.scheme() != "https"
-            || !current.username().is_empty()
-            || current.password().is_some()
-        {
-            bail!("Download URL must use HTTPS without credentials")
-        }
-        let host = current
-            .host_str()
-            .ok_or_else(|| anyhow::anyhow!("Download URL has no host"))?;
-        if host.eq_ignore_ascii_case("localhost")
-            || host.ends_with(".localhost")
-            || host.eq_ignore_ascii_case("metadata.google.internal")
-        {
-            bail!("Download host is not public")
-        }
-        let port = current.port_or_known_default().unwrap_or(443);
-        let addresses = match current.host().expect("host checked") {
-            url::Host::Ipv4(ip) => vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)],
-            url::Host::Ipv6(ip) => vec![std::net::SocketAddr::new(IpAddr::V6(ip), port)],
-            url::Host::Domain(_) => tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|_| anyhow::anyhow!("Download host could not be resolved"))?
-                .collect::<Vec<_>>(),
-        };
-        if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
-            bail!("Download host is not public")
-        }
+        let (host, addresses) = public_destination(&current).await?;
         let http = brz_http::Client::builder()
             .connect_timeout(Duration::from_secs(60))
             .read_timeout(Duration::from_secs(60))
@@ -197,4 +171,34 @@ pub async fn bounded_body(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+pub async fn public_destination(current: &url::Url) -> Result<(&str, Vec<std::net::SocketAddr>)> {
+    if current.scheme() != "https" || !current.username().is_empty() || current.password().is_some()
+    {
+        bail!("Download URL must use HTTPS without credentials")
+    }
+    let host = current
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Download URL has no host"))?;
+    if host.eq_ignore_ascii_case("localhost")
+        || host.ends_with(".localhost")
+        || host.eq_ignore_ascii_case("metadata.google.internal")
+    {
+        bail!("Download host is not public")
+    }
+    let port = current.port_or_known_default().unwrap_or(443);
+    let addresses = match current.host().expect("host checked") {
+        url::Host::Ipv4(ip) => vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)],
+        url::Host::Ipv6(ip) => vec![std::net::SocketAddr::new(IpAddr::V6(ip), port)],
+        url::Host::Domain(_) => tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| anyhow::anyhow!("Download host could not be resolved"))?
+            .collect::<Vec<_>>(),
+    };
+    if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
+        bail!("Download host is not public")
+    }
+
+    Ok((host, addresses))
 }

@@ -304,3 +304,55 @@ test('delivery metadata rejects parent traversal before resolving plugin paths',
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('shellOnly packages only runtime shell libraries and excludes business connection packages', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'remote-connection-shell-only-'))
+  try {
+    const options = await fixture(root)
+    const semver = join(options.runtimeRoot, 'node_modules', 'semver')
+    const semverSource = await realpath(semver)
+    await rm(semver)
+    await cp(semverSource, semver, { recursive: true })
+    const dshRoot = join(root, 'dsh')
+    for (const [index, source] of options.packageRoots.entries())
+      await cp(source, join(dshRoot, `package-${index}`), { recursive: true })
+    const coordinator = join(dshRoot, 'coordination-runtime')
+    await mkdir(coordinator)
+    await writeFile(
+      join(coordinator, 'package.json'),
+      JSON.stringify({ name: '@wegent/dsh-coordination-runtime', version: '0.1.0' })
+    )
+    await cp(
+      new URL('../coordination-runtime/remote-worker.js', import.meta.url),
+      join(coordinator, 'remote-worker.js')
+    )
+    const destination = join(root, 'delivery-shell')
+    const manifest = await packageConnectionRuntime({
+      runtimeRoot: options.runtimeRoot,
+      dshRoot,
+      nodeExecutable: process.execPath,
+      destination,
+      shellOnly: true,
+    })
+    assert.equal(manifest.packageRoots.length, 4)
+    assert.equal(
+      manifest.packageRoots.some(path => path.endsWith('package-3')),
+      false,
+      'Business connection packages must be excluded in shellOnly mode'
+    )
+    const delivered = await readConnectionRuntimeDelivery(
+      join(destination, 'connection-runtime.json')
+    )
+    const profile = await prepareRemoteConnectionProfile({
+      ...delivered,
+      dataRoot: options.dataRoot,
+      ownerId: 9,
+    })
+    const profileManifest = JSON.parse(
+      await readFile(join(profile.profileRoot, 'package.json'), 'utf8')
+    )
+    assert.deepEqual(profileManifest.dsh.profile.bundles, ['@wegent/dsh-connection-host'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

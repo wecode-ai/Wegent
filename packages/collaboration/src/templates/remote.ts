@@ -10,7 +10,7 @@ import type {
 } from './types'
 
 export interface TemplateHttpClient {
-  get<T>(path: string): Promise<T>
+  get<T>(path: string, options?: { signal: AbortSignal }): Promise<T>
   post<T>(path: string, body?: unknown): Promise<T>
   put<T>(path: string, body?: unknown): Promise<T>
   delete<T>(path: string, data: undefined, options: { headers: HeadersInit }): Promise<T>
@@ -62,9 +62,28 @@ export function createCollaborationTemplateRemote(
         headers: { 'If-Match': `"${revision}"` },
       })
     },
+    async getPublication(record, signal) {
+      const { id, document } = record
+      const listing = await client.get<TemplateListing & { status: string }>(
+        `/resource-library/listings/${id}/publication`,
+        { signal }
+      )
+      if (
+        listing.id !== id ||
+        listing.resource_type !== 'template' ||
+        listing.name !== document.metadata.name ||
+        listing.publisher_namespace !== document.metadata.namespace ||
+        listing.current_version?.version !== document.spec.version ||
+        (listing.status !== 'published' && listing.status !== 'archived')
+      )
+        throw new Error('template_publication_changed')
+      return listing.status === 'published' ? 'published' : 'available'
+    },
     async publish(id, version) {
       const record = await client.get<TemplateRecord>(`/v1/collaboration-templates/${id}`)
       validateTemplate(record.document)
+      if (record.id !== id || record.document.spec.version !== version)
+        throw new Error('template_publication_changed')
       await client.post('/resource-library/listings', {
         resource_type: 'template',
         source_id: id,

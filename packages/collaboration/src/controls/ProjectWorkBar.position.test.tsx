@@ -185,4 +185,37 @@ describe('project chooser positioning', () => {
     render({ projectMenuOpenSignal: 2, externalMenuOpenSignal: 1 })
     expect(element('project-work-menu')).not.toBeNull()
   })
+
+  test('tracks horizontal scroll overflow and edge fade distances for single-row bars', () => {
+    render()
+    const bar = element('project-work-bar')
+    let clientWidth = 400
+    let scrollWidth = 520
+    let scrollLeft = 0
+    Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => clientWidth })
+    Object.defineProperty(bar, 'scrollWidth', { configurable: true, get: () => scrollWidth })
+    Object.defineProperty(bar, 'scrollLeft', { configurable: true, get: () => scrollLeft })
+
+    act(() => bar.dispatchEvent(new Event('scroll')))
+    expect(bar.hasAttribute('data-horizontal-scroll-overflow')).toBe(true)
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('0px')
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('16px')
+
+    scrollLeft = 40
+    act(() => bar.dispatchEvent(new Event('scroll')))
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('16px')
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('16px')
+
+    scrollLeft = 120
+    act(() => bar.dispatchEvent(new Event('scroll')))
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('16px')
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('0px')
+
+    scrollWidth = 400
+    scrollLeft = 0
+    act(() => bar.dispatchEvent(new Event('scroll')))
+    expect(bar.hasAttribute('data-horizontal-scroll-overflow')).toBe(false)
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-start')).toBe('0px')
+    expect(bar.style.getPropertyValue('--horizontal-scroll-fade-end')).toBe('0px')
+  })
 })

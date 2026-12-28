@@ -80,6 +80,7 @@ impl<'a> CommentViews<'a> {
         };
         let actor = actor.filter(|_| view["generationSource"] != "system");
         if owner == Some(self.viewer) {
+            row.restore_private_sender(self.viewer, &mut view);
             if !view["traceRef"].is_null() {
                 view["traceState"] = json!("available");
             }

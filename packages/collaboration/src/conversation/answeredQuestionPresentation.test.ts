@@ -1,12 +1,26 @@
-import type { ProcessingBlock, WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import type {
+  ProcessingBlock,
+  RuntimeConversationTurn,
+  WorkbenchMessage,
+} from '@wegent/chat-core/runtime-conversation'
+import {
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import {
   resolveAsyncRequestUserInputAnswers,
   resolveAsyncRequestUserInputReplies,
   type RequestUserInputBlock,
 } from '@wegent/chat-core/runtime-user-input'
 import { expect, test } from 'vitest'
-import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
+import { questionPresentationOverrides } from './answeredQuestionPresentation'
 import { splitProcessingBlocks } from './assistantMessagePresentation'
+import { visibleMessageHistory } from './messageHistory'
+
+function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]) {
+  const overrides = questionPresentationOverrides(messages, messages, true)
+  return messages.map((message, index) => overrides.get(index) ?? message)
+}
 
 function question(id: string, answered = true): RequestUserInputBlock {
   return {
@@ -72,6 +86,73 @@ test('hides only answered questions followed by a result in their own turn', () 
   expect(message.blocks).toEqual([answered, pending, approval])
 })
 
+test('ending an async form does not answer it or hide a blocking request in the same message', () => {
+  const form = question('form', false)
+  form.renderPayload.delivery = 'async'
+  const approval = question('approval', false)
+  const answered = question('answered')
+  answered.renderPayload.delivery = 'async'
+  const message = {
+    ...assistant('mixed', '', [form, approval, answered]),
+    runtimeDisplayItems: [form, approval, answered].map(({ id }) => ({
+      type: 'block' as const,
+      id,
+    })),
+  }
+
+  const reply: WorkbenchMessage = {
+    id: 'reply',
+    role: 'user',
+    status: 'done',
+    content: 'Continue',
+    createdAt: '',
+  }
+  const later = assistant('later', '', [form])
+  const messages = [message, reply, later]
+  const overrides = questionPresentationOverrides(messages, messages, false)
+  expect(overrides.has(2)).toBe(false)
+  const visible = overrides.get(0)!
+  expect(visible.blocks).toEqual([approval, answered])
+  expect(visible.runtimeDisplayItems).toEqual(message.runtimeDisplayItems.slice(1))
+  expect(message.blocks).toEqual([form, approval, answered])
+  expect(form.renderPayload.response).toBeUndefined()
+  for (const other of [
+    { ...reply, status: 'pending' as const },
+    { ...reply, status: 'failed' as const },
+    { ...reply, source: { source: 'connection_event' } },
+  ]) {
+    const history = [message, other]
+    expect(questionPresentationOverrides(history, history, true).size).toBe(0)
+  }
+})
+
+test('refreshes a linked answer alongside a superseded form after the user edits the reply', () => {
+  const forms = [question('old', false), question('current', false)]
+  for (const form of forms) form.renderPayload.delivery = 'async'
+  const original = assistant('forms', '', forms)
+  for (const answer of ['Local', 'Remote']) {
+    const history: WorkbenchMessage[] = [
+      original,
+      {
+        id: 'reply',
+        role: 'user',
+        status: 'done',
+        content: answer,
+        createdAt: '',
+        questionReplies: [{ questionItemId: 'current', questionId: 'scope', answer }],
+      },
+    ]
+    const resolved = resolveAsyncRequestUserInputAnswers(history)
+    const visible = questionPresentationOverrides(history, resolved, false).get(0)
+    expect(visible?.blocks).toMatchObject([
+      {
+        id: 'current',
+        renderPayload: { response: { answers: { scope: { answers: [answer] } } } },
+      },
+    ])
+  }
+})
+
 test('honors the order of text and questions in a single assistant message', () => {
   const answered = question('answered')
   const text = { type: 'assistant_text' as const, id: 'text', content: 'A reply' }
@@ -89,7 +170,7 @@ test('honors the order of text and questions in a single assistant message', () 
 test('preserves the async answer pairing while hiding the redundant summary after a later turn', () => {
   const asyncQuestion = question('async', false)
   asyncQuestion.renderPayload.delivery = 'async'
-  const response: WorkbenchMessage = {
+  const response: WorkbenchMessage & { role: 'user' } = {
     id: 'answer',
     questionReplies: [{ questionItemId: 'async', questionId: 'scope', answer: 'Local' }],
     role: 'user',
@@ -116,6 +197,40 @@ test('preserves the async answer pairing while hiding the redundant summary afte
   expect(resolveAsyncRequestUserInputReplies(source).get(response.id)).toEqual([
     { question: 'Which project?', answer: 'Local' },
   ])
+
+  // A partial answer may be discarded after the summary has already disappeared.
+  let turns: RuntimeConversationTurn[] = [
+    { id: 'turn', status: 'done', items: [{ id: 'async', type: 'block', block: asyncQuestion }] },
+    {
+      id: 'next',
+      status: 'streaming',
+      items: [{ id: response.id, type: 'user_message', message: response }],
+    },
+  ]
+  const visibleRoles = () => {
+    const rows = projectRuntimeConversationTurns(turns)
+    const resolved = resolveAsyncRequestUserInputAnswers(rows)
+    return visibleMessageHistory(
+      rows,
+      resolved,
+      { rows: [], get: () => undefined },
+      true
+    ).visibleMessages.map(row => row.role)
+  }
+  expect(visibleRoles()).toEqual(['assistant', 'user', 'assistant'])
+  turns = reduceRuntimeConversationTurns(turns, {
+    type: 'assistant_chunk',
+    subtaskId: 'next',
+    itemId: 'partial',
+    content: 'Draft',
+  })
+  expect(visibleRoles()).toEqual(['user', 'assistant'])
+  turns = reduceRuntimeConversationTurns(turns, {
+    type: 'assistant_items_discarded',
+    subtaskId: 'next',
+    itemIds: ['partial'],
+  })
+  expect(visibleRoles()).toEqual(['assistant', 'user', 'assistant'])
 })
 
 test('recognizes completed image-only results in their original order', () => {

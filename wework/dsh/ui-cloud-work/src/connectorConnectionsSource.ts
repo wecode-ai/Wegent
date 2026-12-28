@@ -1,123 +1,173 @@
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import {
   authorizeWegentConnector,
   connectorAuthorizationErrorMessage,
+  disconnectWegentConnector,
+  hasPersonalCredentials,
   listWegentConnectorApps,
-  listWegentInstalledConnectorApps,
+  saveWegentConnectorCredentials,
   notifyConnectorAuthorizationChanged,
   refreshWegentConnector,
   type WegentConnectorApp,
-  type WegentInstalledConnectorApp,
 } from '@/api/cloud/connectorApps'
+import { ApiError } from '@/api/http'
 import { openConnectorAuthorizationWindow } from '@/lib/connector-authorization-window'
 import type { useTranslation } from '@/hooks/useTranslation'
-export type ConnectorConnectionRow = WegentInstalledConnectorApp & {
-  name: string
-  auth_type: WegentConnectorApp['auth_type']
-}
 
 export interface ConnectorConnectionsProps {
   apiBaseUrl: string | null
   token: string | null
 }
 
-function mergeConnectorRows(
-  catalog: WegentConnectorApp[],
-  installed: WegentInstalledConnectorApp[]
-): ConnectorConnectionRow[] {
-  const installedBySlug = new Map(installed.map(app => [app.slug, app]))
-  return catalog.map(app => {
-    const installedApp = installedBySlug.get(app.slug)
-    return {
-      id: app.slug,
-      slug: app.slug,
-      name: app.name,
-      description: app.description,
-      icon_url: app.icon_url,
-      auth_type: app.auth_type,
-      runtime_name: installedApp?.runtime_name ?? null,
-      enabled: installedApp?.enabled ?? true,
-      callable: installedApp?.callable ?? false,
-      tool_loading_mode:
-        (installedApp?.tool_loading_mode ?? app.tool_loading_mode) === 'lazy' ? 'lazy' : 'static',
-      connection: installedApp?.connection ?? app.connection,
-      tool_summaries: installedApp?.tool_summaries ?? [],
-    }
+type ConnectionAction = 'refresh' | 'authorize' | 'save' | 'disconnect'
+export type PersonalChange =
+  | { action: 'save'; fields: Record<string, string> }
+  | { action: 'disconnect' }
+
+type Owner = { apiBaseUrl: string; token: string }
+type Translate = ReturnType<typeof useTranslation>['t']
+
+/** The page reads the visible list once. Each row owns its subsequent updates. */
+export function createConnectorConnectionsSource(owner: Owner) {
+  return createAsyncResource('connector-settings', async signal => {
+    const apps = await listWegentConnectorApps(owner.apiBaseUrl, owner.token, signal)
+    const waiting = new Set<string>()
+    const rows = new Map(apps.map(app => [app.slug, createConnectionRow(owner, app, waiting)]))
+    return { rows, waiting }
   })
 }
 
-type ConnectionAction = 'refresh' | 'authorize'
+export type ConnectionRow = ReturnType<typeof createConnectionRow>
 
-/** Catalog reads and authorization receipts are fenced by one settings account owner. */
-export function createConnectorConnectionsSource({ apiBaseUrl, token }: ConnectorConnectionsProps) {
+function createConnectionRow(
+  { apiBaseUrl, token }: Owner,
+  initial: WegentConnectorApp,
+  waiting: Set<string>
+) {
   let snapshot = {
-    apps: [] as ConnectorConnectionRow[],
-    loading: Boolean(apiBaseUrl && token),
-    error: null as string | null,
-    pending: null as { slug: string; action: ConnectionAction } | null,
+    app: initial as WegentConnectorApp | undefined,
+    error: null as ((t: Translate) => string) | null,
+    reading: false,
+    syncPending: false,
+    pending: null as ConnectionAction | null,
   }
   const listeners = new Set<() => void>()
-  let translator: ReturnType<typeof useTranslation>['t'] | undefined
   let epoch = 0
   let readRevision = 0
   let actionRevision = 0
   const publish = (patch: Partial<typeof snapshot>) => {
+    if (patch.syncPending === true) waiting.add(initial.slug)
+    if (patch.syncPending === false) waiting.delete(initial.slug)
     snapshot = { ...snapshot, ...patch }
     listeners.forEach(listener => listener())
   }
   const active = () => listeners.size > 0
-  async function load() {
-    if (!apiBaseUrl || !token || !active() || !translator) return
-    const revision = ++readRevision
-    const generation = epoch
-    const t = translator
-    const current = () => active() && generation === epoch && revision === readRevision
+  async function reload() {
+    if (!active()) return
+    const current = ++readRevision
+    publish({ reading: true })
+    const { slug } = initial
     try {
-      const [installed, catalog] = await Promise.all([
-        listWegentInstalledConnectorApps(apiBaseUrl, token),
-        listWegentConnectorApps(apiBaseUrl, token),
-      ])
-      if (current()) publish({ apps: mergeConnectorRows(catalog, installed.apps), error: null })
+      const catalog = await listWegentConnectorApps(apiBaseUrl, token, undefined, slug)
+      if (!active() || current !== readRevision) return
+      const app = catalog.find(item => item.slug === slug)
+      publish({
+        app,
+        reading: false,
+        error: null,
+        syncPending: snapshot.syncPending && app?.connection.status === 'connected',
+      })
     } catch {
-      if (current()) publish({ error: t('workbench.connector_connections_load_failed') })
-    } finally {
-      if (current()) publish({ loading: false })
+      if (active() && current === readRevision)
+        publish({ reading: false, error: t => t('workbench.connector_connections_load_failed') })
     }
   }
+  async function synchronize() {
+    const generation = epoch
+    const synced = await notifyConnectorAuthorizationChanged(initial.slug)
+    if (generation === epoch && active() && snapshot.syncPending !== (synced === false))
+      publish({ syncPending: synced === false })
+  }
   return {
+    slug: initial.slug,
     getSnapshot: () => snapshot,
-    subscribe(listener: () => void, t: NonNullable<typeof translator>) {
-      const shouldLoad = !active() || translator !== t
-      translator = t
+    subscribe(listener: () => void) {
       listeners.add(listener)
-      if (shouldLoad) void load()
       return () => {
         listeners.delete(listener)
-        queueMicrotask(() => {
-          if (!active()) {
-            epoch++
-            readRevision++
-          }
-        })
+        if (!active()) {
+          epoch++
+          readRevision++
+        }
       }
     },
-    retry: load,
+    reload,
+    synchronize,
+    toolsReady() {
+      if (snapshot.syncPending) publish({ syncPending: false })
+    },
     cancelAuthorization() {
-      if (snapshot.pending?.action !== 'authorize') return
+      if (snapshot.pending !== 'authorize') return
       actionRevision++
       publish({ pending: null })
     },
-    async updateConnection(app: ConnectorConnectionRow, action: ConnectionAction) {
-      if (!apiBaseUrl || !token || !active() || !translator || snapshot.pending) return
+    async changeCredentials(app: WegentConnectorApp, change: PersonalChange, t: Translate) {
+      if (
+        !active() ||
+        snapshot.reading ||
+        snapshot.pending ||
+        app !== snapshot.app ||
+        !hasPersonalCredentials(app)
+      )
+        return
       const generation = epoch
       const revision = ++actionRevision
-      const t = translator
       const current = () => active() && generation === epoch && revision === actionRevision
-      publish({ pending: { slug: app.slug, action }, error: null })
+      const { slug } = app
+      // Never store field values in the shared snapshot or publish them to the executor.
+      publish({ pending: change.action, error: null, syncPending: false })
+      try {
+        if (change.action === 'save') {
+          await saveWegentConnectorCredentials(
+            apiBaseUrl,
+            token,
+            slug,
+            app.credential_revision,
+            change.fields
+          )
+        } else {
+          await disconnectWegentConnector(apiBaseUrl, token, slug)
+        }
+        // Leaving settings during a save must not suppress the local directory update.
+        if (change.action === 'save') await synchronize()
+        else notifyConnectorAuthorizationChanged(slug)
+      } catch (cause) {
+        if (!current()) return
+        if (cause instanceof ApiError && [404, 409].includes(cause.status)) {
+          await reload()
+          if (current()) publish({ error: t => t('workbench.connector_credentials_changed') })
+          return
+        }
+        return t(
+          change.action === 'save'
+            ? 'workbench.connector_credentials_save_error'
+            : 'workbench.connector_credentials_disconnect_error'
+        )
+      } finally {
+        if (current()) publish({ pending: null })
+      }
+    },
+    async updateConnection(app: WegentConnectorApp, action: 'refresh' | 'authorize') {
+      if (!active() || snapshot.reading || snapshot.pending || app !== snapshot.app) return
+      const generation = epoch
+      const revision = ++actionRevision
+      const current = () => active() && generation === epoch && revision === actionRevision
+      publish({ pending: action, error: null })
       try {
         if (action === 'refresh') {
           await refreshWegentConnector(apiBaseUrl, token, app.slug)
           if (!current()) return
-          notifyConnectorAuthorizationChanged()
+          notifyConnectorAuthorizationChanged(app.slug)
         } else {
           await authorizeWegentConnector(
             apiBaseUrl,
@@ -127,11 +177,10 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
             { isCurrent: current }
           )
         }
-        if (current()) void load()
       } catch (cause) {
         if (!current() || (cause as { name?: string } | null)?.name === 'AbortError') return
         publish({
-          error:
+          error: t =>
             action === 'refresh'
               ? cause instanceof Error
                 ? cause.message

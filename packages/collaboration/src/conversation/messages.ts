@@ -123,6 +123,34 @@ export const conversationMessages: Record<
     "conversation.workbench.browser_annotation_adjustment_height": "高度",
     "conversation.workbench.browser_annotation_adjustment_padding": "内边距",
     "conversation.workbench.browser_annotation_adjustment_margin": "外边距",
+    "conversation.workbench.browser_annotation_adjustment_display": "布局方式",
+    "conversation.workbench.browser_annotation_adjustment_flex-direction":
+      "排列方向",
+    "conversation.workbench.browser_annotation_adjustment_justify-content":
+      "主轴对齐",
+    "conversation.workbench.browser_annotation_adjustment_align-items":
+      "交叉轴对齐",
+    "conversation.workbench.browser_annotation_adjustment_flex-wrap":
+      "换行方式",
+    "conversation.workbench.browser_annotation_adjustment_gap": "间距",
+    "conversation.workbench.browser_annotation_adjustment_column-gap": "列间距",
+    "conversation.workbench.browser_annotation_adjustment_row-gap": "行间距",
+    "conversation.workbench.browser_annotation_adjustment_margin-top":
+      "上外边距",
+    "conversation.workbench.browser_annotation_adjustment_margin-right":
+      "右外边距",
+    "conversation.workbench.browser_annotation_adjustment_margin-bottom":
+      "下外边距",
+    "conversation.workbench.browser_annotation_adjustment_margin-left":
+      "左外边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-top":
+      "上内边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-right":
+      "右内边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-bottom":
+      "下内边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-left":
+      "左内边距",
     "conversation.workbench.browser_annotation_adjustment_border-radius":
       "圆角",
     "conversation.workbench.browser_annotation_adjustment_border-color":
@@ -243,6 +271,10 @@ export const conversationMessages: Record<
       "当前会话的附件服务不可用，请重试。",
     "conversation.subagent.active_count": "进行中 · {{count}}",
     "conversation.subagent.activity": "子代理活动",
+    "conversation.subagent.progress": "{{count}} 个运行中",
+    "conversation.subagent.completed_count": "{{count}} 个子代理已完成",
+    "conversation.subagent.failed_count": "{{count}} 个失败",
+    "conversation.subagent.interrupted_count": "{{count}} 个中断",
     "conversation.subagent.agent": "子代理",
     "conversation.subagent.back": "返回主对话",
     "conversation.subagent.back_to_list": "返回子代理列表",
@@ -513,6 +545,35 @@ export const conversationMessages: Record<
     "conversation.workbench.browser_annotation_adjustment_height": "Height",
     "conversation.workbench.browser_annotation_adjustment_padding": "Padding",
     "conversation.workbench.browser_annotation_adjustment_margin": "Margin",
+    "conversation.workbench.browser_annotation_adjustment_display": "Display",
+    "conversation.workbench.browser_annotation_adjustment_flex-direction":
+      "Flex direction",
+    "conversation.workbench.browser_annotation_adjustment_justify-content":
+      "Justify content",
+    "conversation.workbench.browser_annotation_adjustment_align-items":
+      "Align items",
+    "conversation.workbench.browser_annotation_adjustment_flex-wrap":
+      "Flex wrap",
+    "conversation.workbench.browser_annotation_adjustment_gap": "Gap",
+    "conversation.workbench.browser_annotation_adjustment_column-gap":
+      "Column gap",
+    "conversation.workbench.browser_annotation_adjustment_row-gap": "Row gap",
+    "conversation.workbench.browser_annotation_adjustment_margin-top":
+      "Top margin",
+    "conversation.workbench.browser_annotation_adjustment_margin-right":
+      "Right margin",
+    "conversation.workbench.browser_annotation_adjustment_margin-bottom":
+      "Bottom margin",
+    "conversation.workbench.browser_annotation_adjustment_margin-left":
+      "Left margin",
+    "conversation.workbench.browser_annotation_adjustment_padding-top":
+      "Top padding",
+    "conversation.workbench.browser_annotation_adjustment_padding-right":
+      "Right padding",
+    "conversation.workbench.browser_annotation_adjustment_padding-bottom":
+      "Bottom padding",
+    "conversation.workbench.browser_annotation_adjustment_padding-left":
+      "Left padding",
     "conversation.workbench.browser_annotation_adjustment_border-radius":
       "Corner radius",
     "conversation.workbench.browser_annotation_adjustment_border-color":
@@ -643,6 +704,11 @@ export const conversationMessages: Record<
       "Attachment services are unavailable for this conversation. Try again.",
     "conversation.subagent.active_count": "Active · {{count}}",
     "conversation.subagent.activity": "Subagent activity",
+    "conversation.subagent.progress": "{{count}} running",
+    "conversation.subagent.completed_count_one": "{{count}} subagent completed",
+    "conversation.subagent.completed_count_other": "{{count}} subagents completed",
+    "conversation.subagent.failed_count": "{{count}} failed",
+    "conversation.subagent.interrupted_count": "{{count}} interrupted",
     "conversation.subagent.agent": "Subagent",
     "conversation.subagent.back": "Back to main conversation",
     "conversation.subagent.back_to_list": "Back to subagents",

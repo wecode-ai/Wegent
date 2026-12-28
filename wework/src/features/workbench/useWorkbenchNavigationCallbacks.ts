@@ -8,6 +8,7 @@ import {
   findFirstSelectableProject,
   getModelSelectionScopeKey,
   getProjectChatScopeKey,
+  hasBlankComposerContent,
 } from './workbenchProviderHelpers'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
@@ -41,6 +42,8 @@ import type { WorkbenchState } from '@/types/workbench'
 import type { ActionDispatch, RefObject } from 'react'
 import { useCallback } from 'react'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import type { ScopedDraftStore } from './scopedDraftStore'
+import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import type { WorkbenchAction } from './workbenchReducer'
 import type { WorkbenchServices } from './workbenchServices'
 import {
@@ -299,6 +302,8 @@ export function useOpenStandaloneWorkspace({
   projectSelectionStartedRef,
   state,
   getSnapshot,
+  draftStore,
+  attachmentModel,
   workspaceTabId,
   executorClient,
   dispatch,
@@ -309,6 +314,8 @@ export function useOpenStandaloneWorkspace({
   projectSelectionStartedRef: RefObject<boolean>
   state: WorkbenchState
   getSnapshot(): { state: WorkbenchState }
+  draftStore: ScopedDraftStore
+  attachmentModel: ReturnType<typeof useWorkbenchAttachments>['model']
   workspaceTabId?: string
   executorClient: ExecutorClient
   dispatch: ActionDispatch<[action: WorkbenchAction]>
@@ -337,6 +344,9 @@ export function useOpenStandaloneWorkspace({
             : getSnapshot().state
         ),
       })
+      // Read after the requests finish, so edits made while they run are kept too.
+      const shouldStartFreshChat = () =>
+        !hasBlankComposerContent(getSnapshot().state.standaloneChatKey, draftStore, attachmentModel)
       const requestDeviceId = deviceId.trim()
       const normalizedWorkspacePath = workspacePath.trim()
       if (!requestDeviceId || !normalizedWorkspacePath) return
@@ -411,7 +421,7 @@ export function useOpenStandaloneWorkspace({
               },
             ],
           }),
-          startFreshChat: true,
+          startFreshChat: shouldStartFreshChat(),
         })
         if (launchOptions)
           queueWorkbenchWorkspaceLaunch(
@@ -451,6 +461,7 @@ export function useOpenStandaloneWorkspace({
         deviceId: openedDeviceId,
         workspacePath: openedWorkspacePath,
         label: normalizedLabel,
+        startFreshChat: shouldStartFreshChat(),
       })
       if (launchOptions)
         queueWorkbenchWorkspaceLaunch(
@@ -465,6 +476,8 @@ export function useOpenStandaloneWorkspace({
       projectSelectionStartedRef,
       state.devices,
       getSnapshot,
+      draftStore,
+      attachmentModel,
       workspaceTabId,
       executorClient.runtime,
       executorClient.commands,

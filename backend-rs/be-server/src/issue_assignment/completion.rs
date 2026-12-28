@@ -421,25 +421,8 @@ async fn complete_on(
         .extra
         .get("tags")
         .map(|_| item.metadata["tags"].clone());
-    let mut extra = Vec::new();
-    let mut changed =
-        patch::fields::apply(tx, &mut item, actor.id, &access, &request.extra, &mut extra).await?;
-    if let Some(Some(text)) = content::text_field(&request.extra, "description")? {
-        changed |= item.entity.description.as_deref() != Some(text);
-        extra.push(format!("description={}", quote_sql_literal(text)));
-        item.entity.description = Some(text.to_owned());
-    }
-    if request.extra.get("title").is_some() || request.extra.get("description").is_some() {
-        project_issues::update_change_request_source(
-            &mut item.metadata,
-            "issue",
-            &format!(
-                "{}\n{}",
-                item.entity.title.as_deref().unwrap_or_default(),
-                item.entity.description.as_deref().unwrap_or_default()
-            ),
-        );
-    }
+    let (mut extra, mut changed) =
+        apply_transition_fields(tx, &mut item, actor, &access, request, None).await?;
     let mut assignment = None;
     if request.extra.get("assignee_group_id").is_some()
         || request.extra.get("assignee_user_id").is_some()
@@ -551,14 +534,42 @@ async fn complete_on(
     }))
 }
 
-async fn transition(
+async fn apply_transition_fields(
     tx: &mut MysqlTransactionService,
-    item: &Item,
+    item: &mut Item,
     actor: &UserRow,
     access: &ItemReadAccess,
     request: &Request,
-) -> Result<Option<(LoopNodeSchema, cleanup::Pending)>, FastApiError> {
-    transition_with_fields(tx, item, actor, access, request, vec![], false).await
+    schema: Option<&LoopNodeSchema>,
+) -> Result<(Vec<String>, bool), FastApiError> {
+    let mut extra = Vec::new();
+    let mut changed = patch::fields::apply(
+        tx,
+        item,
+        actor.id,
+        access,
+        &request.extra,
+        schema,
+        &mut extra,
+    )
+    .await?;
+    if let Some(Some(text)) = content::text_field(&request.extra, "description")? {
+        changed |= item.entity.description.as_deref() != Some(text);
+        extra.push(format!("description={}", quote_sql_literal(text)));
+        item.entity.description = Some(text.to_owned());
+    }
+    if request.extra.get("title").is_some() || request.extra.get("description").is_some() {
+        project_issues::update_change_request_source(
+            &mut item.metadata,
+            "issue",
+            &format!(
+                "{}\n{}",
+                item.entity.title.as_deref().unwrap_or_default(),
+                item.entity.description.as_deref().unwrap_or_default()
+            ),
+        );
+    }
+    Ok((extra, changed))
 }
 
 async fn transition_with_fields(

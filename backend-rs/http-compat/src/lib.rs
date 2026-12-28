@@ -15,14 +15,33 @@ pub mod validation;
 
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
 
+const MAX_LOG_REQUEST_ID_BYTES: usize = 128;
+
 /// Keep untrusted correlation headers bounded and safe for structured logs.
 pub fn log_safe_request_id(value: &str) -> Option<&str> {
     (!value.is_empty()
-        && value.len() <= 128
+        && value.len() <= MAX_LOG_REQUEST_ID_BYTES
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
     .then_some(value)
+}
+
+/// Optional correlation metadata that never changes request validation.
+pub struct LogRequestId<'a>(pub Option<&'a str>);
+
+impl<'a> brz_http_server::FromHeader<'a> for LogRequestId<'a> {
+    fn from_header(value: &'a [u8]) -> Result<Self, brz_http_server::ExtractError> {
+        // Correlation metadata must never reject an otherwise valid request.
+        if value.len() > MAX_LOG_REQUEST_ID_BYTES {
+            return Ok(Self(None));
+        }
+        Ok(Self(
+            std::str::from_utf8(value)
+                .ok()
+                .and_then(log_safe_request_id),
+        ))
+    }
 }
 
 /// A mapped FastAPI-style HTTP failure: status, JSON body, and extra headers.
@@ -36,8 +55,14 @@ pub struct FastApiError {
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 enum ErrorBody {
-    Detail { detail: String },
-    Validation { detail: brz_json::RawJson },
+    Detail {
+        detail: String,
+        #[serde(skip)]
+        reason: Option<&'static str>,
+    },
+    Validation {
+        detail: brz_json::RawJson,
+    },
     Custom(brz_json::RawJson),
     Unhandled(UnhandledErrorBody),
 }
@@ -51,9 +76,17 @@ struct UnhandledErrorBody {
 }
 
 impl FastApiError {
+    /// Stable internal classification, omitted from FastAPI response bodies.
+    pub fn detail_reason(&self) -> Option<&'static str> {
+        match &self.body {
+            ErrorBody::Detail { reason, .. } => *reason,
+            _ => None,
+        }
+    }
+
     pub fn detail_message(&self) -> Option<&str> {
         match &self.body {
-            ErrorBody::Detail { detail } => Some(detail),
+            ErrorBody::Detail { detail, .. } => Some(detail),
             ErrorBody::Validation { .. } | ErrorBody::Custom(_) | ErrorBody::Unhandled(_) => None,
         }
     }
@@ -61,10 +94,20 @@ impl FastApiError {
     /// `<status> {"detail": <message>}` — the default FastAPI error body.
     #[must_use]
     pub fn detail(status: StatusCode, message: impl Into<String>) -> Self {
+        Self::detail_with_reason(status, message, None)
+    }
+
+    #[must_use]
+    pub fn detail_with_reason(
+        status: StatusCode,
+        message: impl Into<String>,
+        reason: Option<&'static str>,
+    ) -> Self {
         Self {
             status,
             body: ErrorBody::Detail {
                 detail: message.into(),
+                reason,
             },
             headers: Vec::new(),
         }
@@ -79,6 +122,7 @@ impl FastApiError {
             status: StatusCode::UNAUTHORIZED,
             body: ErrorBody::Detail {
                 detail: message.into(),
+                reason: None,
             },
             headers: vec![("www-authenticate", "Bearer".to_string())],
         }
@@ -188,7 +232,7 @@ impl FastApiError {
     #[must_use]
     pub fn validation_detail(&self) -> String {
         match &self.body {
-            ErrorBody::Detail { detail } => {
+            ErrorBody::Detail { detail, .. } => {
                 serde_json::to_string(detail).expect("string serializes")
             }
             ErrorBody::Validation { detail } => detail.get().to_owned(),

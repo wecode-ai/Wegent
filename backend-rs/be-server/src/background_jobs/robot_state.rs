@@ -1,14 +1,14 @@
 //! Conditional lifecycle writes preserve process liveness and the winning outcome.
 use wegent_runtime_execution::runtime_projection::lifecycle::lock_issue_version;
 
-use crate::project_activity_comments::ACTIVITY_COLUMNS;
 use anyhow::Result;
-use brz_mysql::{FromMysqlRow, MysqlTransaction};
+use brz_mysql::MysqlTransaction;
 use chrono::Utc;
 use serde_json::json;
 use wegent_project_coordination::loop_item_executions::{
     ExecutionRow, queue_targets::execution_columns,
 };
+use wegent_project_coordination::project_execution::progress::output_probe;
 
 use super::projection::Effects;
 use super::{
@@ -35,6 +35,11 @@ pub(crate) async fn cancel(
             if terminal {
                 // A pending comment can already have an activity on the Issue.
                 lock_issue_version(tx, Some(&row.loop_item_id)).await?;
+            }
+            if note == wegent_project_coordination::project_execution::STALL_NOTE
+                && !confirmed_no_output(tx, row).await?
+            {
+                return Ok((false, Effects::default()));
             }
             let now = Utc::now().naive_utc();
             let changed = row.request_cancellation(tx, note, now).await?;
@@ -94,7 +99,7 @@ impl ExecutionCancellations for ProjectCancellations {
     }
 
     async fn publish_runtime(&self, rows: &[Execution]) {
-        super::wake::cancels(&self.0, rows).await;
+        super::wake::cancels(&self.0, rows, "project").await;
     }
 }
 
@@ -121,9 +126,8 @@ pub(crate) async fn fail_preparation(state: &AppState, row: &Execution, error: &
     projection::publish(state, messages).await
 }
 
-/// The post-commit refresh, terminal-run probe and first manager locks use
-/// one recovery session. Cancellation RPCs finish before taking any row lock.
-/// A terminal run repair commits independently and starts a fresh manager scan.
+/// Commit the retry reservation before any RPC, without holding a connection
+/// or database locks while waiting for a Runtime acknowledgement.
 async fn begin_recovery(
     state: &AppState,
     context: &super::JobContext,
@@ -137,17 +141,23 @@ async fn begin_recovery(
         Managers(super::manager_failures::Batch),
     }
 
-    let mut refresh = Some(revoked);
+    if !revoked.is_empty() {
+        let rows = state
+            .mysql
+            .with_transaction(async |tx| refresh_cancellations(tx, revoked).await)
+            .await?;
+        super::wake::cancels(state, &rows, "queue_sweep").await;
+    }
+    if context.cancellation.is_cancelled() {
+        anyhow::bail!("Robot queue scan cancelled");
+    }
+    let mut probe_terminal = true;
     loop {
         let phase = transaction_outcome::run(
             &state.mysql,
             async |tx| {
-                if let Some(ids) = refresh.take() {
-                    let rows = refresh_cancellations(tx, ids).await?;
-                    super::wake::cancels(state, &rows).await;
-                    if context.cancellation.is_cancelled() {
-                        anyhow::bail!("Robot queue scan cancelled");
-                    }
+                if probe_terminal {
+                    probe_terminal = false;
                     let runs = tx.fetch_all(projection::terminal_runs(), ()).await?;
                     if !runs.is_empty() {
                         return Ok(Completion::Rollback(Phase::Terminal(runs)));
@@ -206,12 +216,13 @@ pub(super) async fn recover(
         }
         let requeue = row.status == "claimed" && unset(row.start_requested_at);
         if !requeue {
-            mark_expired_dispatch_unknown(state, row.id, row.version).await?;
-            unknown += 1;
+            if mark_expired_dispatch_unknown(state, row.id, row.version, threshold).await? {
+                unknown += 1;
+            }
             continue;
         }
         let (changed,messages)=state.mysql.with_transaction(async|tx|{
-            let result=tx.execute("UPDATE loop_item_executions SET status='queued',queued_at=UTC_TIMESTAMP(6),lease_expires_at='1970-01-01 00:00:01',start_requested_at='1970-01-01 00:00:01',observed_state='unconfirmed',observed_at='1970-01-01 00:00:01',sync_state='pending',termination_reason='',error_message='Claim lease expired before Runtime dispatch',execution_note='claim_lease_expired_before_start',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='claimed' AND version=? AND (start_requested_at IS NULL OR start_requested_at<='1970-01-01 00:00:01')",(row.id,row.version)).await?;
+            let result=tx.execute("UPDATE loop_item_executions SET status='queued',queued_at=UTC_TIMESTAMP(6),lease_expires_at='1970-01-01 00:00:01',start_requested_at='1970-01-01 00:00:01',observed_state='unconfirmed',observed_at='1970-01-01 00:00:01',sync_state='pending',termination_reason='',error_message='Claim lease expired before Runtime dispatch',execution_note='claim_lease_expired_before_start',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='claimed' AND version=? AND lease_expires_at > '1970-01-01 00:00:01' AND lease_expires_at < ? AND (start_requested_at IS NULL OR start_requested_at<='1970-01-01 00:00:01')",(row.id,row.version,threshold)).await?;
             if result.rows_affected==0{return Ok((false,Effects::default()));}
             Ok((true, Effects::from(projection::requeued_on(tx,&row).await?)))
         }).await?;
@@ -230,29 +241,24 @@ fn mark_unknown_statement(id: i64, version: i64) -> String {
         error_message='Runtime state must be reconciled after lease expiry', \
         version=(loop_item_executions.version + 1), updated_at=now() \
         WHERE loop_item_executions.id = {id} AND loop_item_executions.version = {version} \
+        AND lease_expires_at > '1970-01-01 00:00:01' AND lease_expires_at < ? \
         AND loop_item_executions.status IN ('claimed', 'cancel_requested', 'running')"
     )
 }
 
-/// A dispatched execution may still own capacity. Reload the winning version
-/// after both a successful write and an optimistic concurrency conflict.
-async fn mark_expired_dispatch_unknown(state: &AppState, id: i64, version: i64) -> Result<()> {
-    use wegent_backend_persistence::transaction_outcome::{self, Completion};
-    transaction_outcome::run(
-        &state.mysql,
-        async |tx| {
-            let result = tx.execute(mark_unknown_statement(id, version), ()).await?;
-            Ok(if result.rows_affected == 1 {
-                Completion::Commit(())
-            } else {
-                Completion::Rollback(())
-            })
-        },
-        || anyhow::anyhow!("marking expired execution stale failed"),
-    )
-    .await?;
-    load_execution(state, id).await?;
-    Ok(())
+/// A late snapshot may already have renewed the lease, even if a later
+/// candidate was reloaded with its new version. Recheck both in the write.
+async fn mark_expired_dispatch_unknown(
+    state: &AppState,
+    id: i64,
+    version: i64,
+    before: chrono::NaiveDateTime,
+) -> Result<bool> {
+    let result = state
+        .mysql
+        .execute(mark_unknown_statement(id, version), (before,))
+        .await?;
+    Ok(result.rows_affected == 1)
 }
 
 async fn load_execution(state: &AppState, id: i64) -> Result<Option<ExecutionRow>> {
@@ -268,71 +274,174 @@ async fn load_execution(state: &AppState, id: i64) -> Result<Option<ExecutionRow
         .await?)
 }
 
+/// A scan may use a replica. A stop requires a fresh primary read under the
+/// same version fence as the stop. A new turn or progress always wins.
+async fn confirmed_no_output(
+    tx: &mut impl MysqlTransaction,
+    row: &Execution,
+) -> brz_mysql::MysqlResult<bool> {
+    let cutoff = stall_cutoff();
+    let live: Option<(i64,)> = tx
+        .fetch_optional(
+            format!(
+                "SELECT id FROM loop_item_executions WHERE id=? AND version=? AND {} FOR UPDATE",
+                stall_candidate("?", "?")
+            ),
+            (row.id, row.version, cutoff, cutoff),
+        )
+        .await?;
+    if live.is_none() {
+        return Ok(false);
+    }
+    let mut args = Vec::new();
+    let Some(probe) = output_probe(row, &mut args) else {
+        return Ok(false);
+    };
+    let evidence: Option<(i64,)> = tx.fetch_optional(probe, args).await?;
+    Ok(evidence.is_none())
+}
+
+fn stall_cutoff() -> chrono::NaiveDateTime {
+    Utc::now().naive_utc() - chrono::Duration::minutes(20)
+}
+
+// A recent observation must be about this task. Device connectivity and
+// lease renewals alone do not demonstrate that its turn is still running.
+fn stall_candidate(start: &str, observation: &str) -> String {
+    format!(
+        "status='running' AND started_at > '1970-01-01 00:00:01' AND started_at < {start} \
+        AND NOT (observed_state <=> 'running' AND observed_at IS NOT NULL AND observed_at >= {observation})"
+    )
+}
+
 pub(super) async fn stalled(state: &AppState) -> Result<Vec<Execution>> {
-    let threshold = Utc::now().naive_utc() - chrono::Duration::minutes(20);
+    let threshold = stall_cutoff();
     let columns = execution_columns();
     let cutoff = render_source_text("?", &[StatementArg::DateTime(threshold)])?;
-    let sql = format!(
-        "SELECT {columns} FROM loop_item_executions WHERE loop_item_executions.status = 'running' AND NOT (loop_item_executions.started_at IS NULL OR loop_item_executions.started_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_item_executions.started_at < {cutoff}"
-    );
-    let rows: Vec<ExecutionRow> = state.mysql.fetch_all(sql, ()).await?;
+    const PAGE: usize = 64;
+    let mut after = 0;
     let mut stalled = Vec::new();
-    for row in rows {
-        let row = Execution::from(row);
-        let Some(produced) = has_text(state, &row).await? else {
-            continue;
-        };
-        if produced {
-            continue;
+    let candidate = stall_candidate(&cutoff, &cutoff);
+    loop {
+        let sql = format!(
+            "SELECT {columns} FROM loop_item_executions WHERE {candidate} \
+             AND loop_item_executions.id > {after} ORDER BY loop_item_executions.id LIMIT {PAGE}"
+        );
+
+        let rows: Vec<ExecutionRow> = state.mysql.fetch_all(sql, ()).await?;
+        let full = rows.len() == PAGE;
+        let mut candidates = Vec::new();
+        let mut probes = Vec::new();
+        let mut args = Vec::new();
+        for row in rows {
+            let row = Execution::from(row);
+            after = row.id;
+            if let Some(query) = output_probe(&row, &mut args) {
+                probes.push(query);
+                candidates.push(row);
+            }
         }
-        if let Some(cancelled) = cancel(
-            state,
-            &row,
-            "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）",
-        )
-        .await?
-        {
-            stalled.push(cancelled);
+        // One bounded batch of indexed existence checks, without loading messages.
+        if !probes.is_empty() {
+            let found: Vec<(i64,)> = state
+                .mysql
+                .fetch_all(probes.join(" UNION ALL "), args)
+                .await?;
+            let active: std::collections::BTreeSet<_> = found.into_iter().map(|v| v.0).collect();
+            for row in candidates {
+                if !active.contains(&row.id)
+                    && let Some(cancelled) = cancel(
+                        state,
+                        &row,
+                        wegent_project_coordination::project_execution::STALL_NOTE,
+                    )
+                    .await?
+                {
+                    stalled.push(cancelled);
+                }
+            }
+        }
+        if !full {
+            break;
         }
     }
     Ok(stalled)
 }
 
-async fn has_text(state: &AppState, row: &Execution) -> Result<Option<bool>> {
-    #[derive(FromMysqlRow)]
-    struct Found {
-        #[mysql(rename = "project_chat_messages_id")]
-        id: i64,
+#[cfg(test)]
+pub(crate) async fn verify_stall_guard(mysql: &brz_mysql::MysqlService) -> Result<()> {
+    use wegent_project_coordination::project_execution::STALL_NOTE;
+    let app = crate::app_test_support::app(mysql.clone());
+    let mut ids = Vec::new();
+    for task in [
+        "tool",
+        "question",
+        "live",
+        "start-only",
+        "retry",
+        "racing",
+        "legacy-full",
+    ] {
+        let id = mysql.execute(
+            "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,observed_state,sync_state,started_at,observed_at,heartbeat_at,runtime_device_id,runtime_task_id,execution_payload,error_message)
+             VALUES ('root','1001','member',7,'running','running','in_sync',UTC_TIMESTAMP()-INTERVAL 23 MINUTE,UTC_TIMESTAMP()-INTERVAL 22 MINUTE,UTC_TIMESTAMP(),'device',?,JSON_OBJECT('origin_context',JSON_OBJECT('dispatch_role','member')),'')",
+            (task,)).await?.last_insert_id as i64;
+        ids.push(id);
     }
-    let mut args = Vec::new();
-    let trigger = row.context()["comment_trigger_message_id"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    let extra = if trigger.is_empty() {
-        ""
-    } else {
-        args.push(StatementArg::Str(trigger));
-        "project_chat_messages.trigger_message_id=? AND "
-    };
-    let identity = if !row.runtime_device_id.is_empty() && !row.runtime_task_id.is_empty() {
-        args.push(StatementArg::Str(row.runtime_device_id.clone()));
-        args.push(StatementArg::Str(row.conversation_id()));
-        "project_chat_messages.runtime_device_id=? AND project_chat_messages.runtime_task_id=?"
-    } else if !row.agent_id.is_empty() {
-        args.push(StatementArg::Str(row.loop_item_id.clone()));
-        args.push(StatementArg::Str(row.agent_id.clone()));
-        "project_chat_messages.task_id=? AND project_chat_messages.agent_id=?"
-    } else {
-        return Ok(None);
-    };
-    let found: Option<Found> = state.mysql.fetch_optional(format!(
-        "SELECT {ACTIVITY_COLUMNS} FROM project_chat_messages WHERE {extra}{identity} \
-         AND project_chat_messages.sender_type='agent' AND (project_chat_messages.deleted_at IS NULL \
-         OR project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND length(trim(project_chat_messages.content)) > 0 LIMIT 1"
-    ), args).await?;
-    Ok(Some(found.is_some_and(|row| row.id != 0)))
+    mysql.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.origin_context.runtime_output_execution_id',?) WHERE id IN (?,?)", (ids[0],ids[0],ids[4])).await?;
+    mysql.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.origin_context.public_output_execution_id',?) WHERE id=?", (ids[1],ids[1])).await?;
+    mysql.execute("UPDATE loop_item_executions SET lease_expires_at=UTC_TIMESTAMP()-INTERVAL 5 MINUTE,sync_state='stale' WHERE id=?",(ids[2],)).await?;
+    mysql
+        .with_transaction(async |tx| {
+            let row = wegent_runtime_execution::runtime_projection::reload_execution(tx, ids[2])
+                .await?
+                .unwrap();
+            wegent_runtime_execution::device_reconcile::apply_snapshot(
+                tx,
+                &crate::socketio::runtime_projection::ProjectActivities,
+                &row,
+                "running",
+                true,
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await?;
+    let (version,): (i64,) = mysql.fetch_one("SELECT version FROM loop_item_executions WHERE id=? AND lease_expires_at > UTC_TIMESTAMP() AND sync_state='in_sync'",(ids[2],)).await?;
+    assert!(!mark_expired_dispatch_unknown(&app, ids[2], version, Utc::now().naive_utc()).await?);
+    let (_sender, stop) = tokio::sync::watch::channel(false);
+    let context = super::JobContext::for_process("robot", stop);
+    assert_eq!(recover(&app, &context, &[]).await?, (0, 0));
+    mysql.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,runtime_device_id,runtime_task_id,content,metadata)
+        VALUES ('start','1001','root','agent','device','start-only','开始处理',JSON_OBJECT('collaboration_turn_start',true))", ()).await?;
+
+    // A legacy row may have been admitted before progress space was reserved.
+    let mut legacy = json!({"origin_context":{"dispatch_role":"member"}, "text":""});
+    legacy["text"] = json!("x".repeat(u16::MAX as usize - legacy.to_string().len()));
+    mysql
+        .execute(
+            "UPDATE loop_item_executions SET execution_payload=? WHERE id=?",
+            (legacy.to_string(), ids[6]),
+        )
+        .await?;
+
+    let stale: Execution = mysql
+        .fetch_one(
+            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=?"),
+            (ids[5],),
+        )
+        .await?;
+    mysql.execute("UPDATE loop_item_executions SET version=version+1, observed_at=UTC_TIMESTAMP() WHERE id=?", (ids[5],)).await?;
+    assert!(cancel(&app, &stale, STALL_NOTE).await?.is_none());
+
+    let stopped = stalled(&app).await?;
+    assert_eq!(
+        stopped.iter().map(|row| row.id).collect::<Vec<_>>(),
+        ids[3..5]
+    );
+    assert!(stopped.iter().all(|row| row.status == "cancel_requested"));
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -352,7 +461,7 @@ pub(super) async fn prepared_on(
     } else {
         row.execution_note.as_str()
     };
-    let result=tx.execute("UPDATE loop_item_executions SET executor_owner_user_id=?,team_id=?,execution_environment=?,execution_device_id=?,runtime_device_id=?,execution_payload=?,status=?,approval_status=CASE WHEN ?='pending_approval' THEN 'pending' ELSE approval_status END,execution_note=?,dispatch_device_id=0,next_dispatch_at='1970-01-01 00:00:00',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='queued' AND version=?",(owner,team,environment,device,row.runtime_device_id.as_str(),payload.to_string(),status,status,note,row.id,row.version)).await?;
+    let result=tx.execute("UPDATE loop_item_executions SET executor_owner_user_id=?,team_id=?,execution_environment=?,execution_device_id=?,runtime_device_id=?,execution_payload=?,status=?,approval_status=CASE WHEN ?='pending_approval' THEN 'pending' ELSE approval_status END,execution_note=?,dispatch_device_id=0,next_dispatch_at='1970-01-01 00:00:00',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='queued' AND version=?",(owner,team,environment,device,row.runtime_device_id.as_str(),wegent_project_coordination::project_execution::dispatch::encode(payload)?,status,status,note,row.id,row.version)).await?;
     if result.rows_affected == 0 {
         return Ok(Effects::default());
     }
@@ -478,7 +587,11 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn missing_post_commit_row_aborts_recovery_before_locks() {
-        let fixture = MysqlRows::start_results(|_| (vec![("id", Value::I64(1))], vec![])).await;
+        let fixture = MysqlRows::start_results(|_| {
+            let count = vec![("COUNT(*)", Value::I64(0))];
+            (count.clone(), vec![count])
+        })
+        .await;
         let app = crate::app_test_support::app(fixture.mysql.clone());
         let (_, stop) = tokio::sync::watch::channel(false);
         let context = super::super::JobContext::for_process("robot", stop);
@@ -486,11 +599,11 @@ mod recovery_tests {
         let commands: Vec<_> = fixture
             .requests()
             .into_iter()
-            .map(|q| q.sql)
-            .skip_while(|s| s != "BEGIN")
+            .skip_while(|q| q.sql != "BEGIN")
             .collect();
         assert_eq!(commands.len(), 3, "{commands:?}");
-        assert!(commands[1].ends_with("loop_item_executions.id = 17"));
-        assert_eq!(commands[2], "ROLLBACK");
+        assert!(commands[1].sql.ends_with("WHERE id IN (?, ?)"));
+        assert_eq!(commands[1].first_integer, Some(17));
+        assert_eq!(commands[2].sql, "ROLLBACK");
     }
 }

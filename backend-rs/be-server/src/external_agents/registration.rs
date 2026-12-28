@@ -28,6 +28,7 @@ struct Registration {
 enum Transport {
     Hook { hook: super::hook::Hook },
     Worker,
+    A2a { a2a: super::a2a::Registration },
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/external-agents", api_log = false)]
@@ -68,6 +69,12 @@ async fn create(
                 json!({"credential": hash}),
                 Some(format!("{agent}.{token}")),
             )
+        }
+        Transport::A2a { a2a } => {
+            let private = a2a.discover(&allowed_origins()).await.map_err(invalid)?;
+            let protected = super::hook::protect(&state.auth.jwt_key, &agent, &private)
+                .ok_or_else(FastApiError::internal)?;
+            ("a2a", json!({"a2a":protected}), None)
         }
         Transport::Hook { hook } => {
             hook.validate(&allowed_origins()).map_err(invalid)?;

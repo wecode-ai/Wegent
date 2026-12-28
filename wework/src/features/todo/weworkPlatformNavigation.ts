@@ -1,3 +1,4 @@
+import { createCollaborationVisit } from './collaborationTelemetry'
 import type { CollaborationPlatformLocation, CollaborationProject } from '@wegent/collaboration'
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
@@ -22,6 +23,9 @@ export interface PlatformNavigationInput {
   focusedCommentId: WeworkCollaborationPlatformProps['focusedCommentId']
   focusedCommentRequestKey: WeworkCollaborationPlatformProps['focusedCommentRequestKey']
   onActiveProjectChange: WeworkCollaborationPlatformProps['onActiveProjectChange']
+  workspaceActive?: boolean
+  issueSelection?: string | null
+  issueLogin?: boolean
   startupActive: WeworkCollaborationPlatformProps['startupActive']
 }
 export function createWeworkPlatformNavigation(initial: PlatformNavigationInput) {
@@ -32,6 +36,7 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
     },
     personalHomeEntryKey: 0,
   }
+  const visit = createCollaborationVisit()
   let input = initial
   const observers = new Map<() => void, PlatformNavigationInput>()
   let generation = 0
@@ -49,6 +54,7 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
       location,
       personalHomeEntryKey: snapshot.personalHomeEntryKey + (homeEntry ? 1 : 0),
     }
+    visit(location, input)
     observers.forEach((_, listener) => listener())
   }
   function syncRoute(force = false) {
@@ -157,6 +163,7 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
       observers.set(listener, next)
       input = next
       syncRoute()
+      visit(snapshot.location, input)
       return () => {
         observers.delete(listener)
         input = [...observers.values()].at(-1) ?? input

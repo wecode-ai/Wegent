@@ -19,7 +19,8 @@
     "./connection-tools": "./connection-tools.js",
     "./connection-runtime": "./connection-runtime.js",
     "./connection-observations": "./connection-observations.js",
-    "./cloud-observations": "./cloud-observations.js"
+    "./cloud-observations": "./cloud-observations.js",
+    "./email-helpers": "./email-helpers.js"
   },
   "files": [
     "cordis.patch.yml",
@@ -34,7 +35,8 @@
     "event-bus.js",
     "connection-observations.js",
     "cloud-observations.js",
-    "connection-schema.js"
+    "connection-schema.js",
+    "email-helpers.js"
   ],
   "dsh": {
     "bundle": {

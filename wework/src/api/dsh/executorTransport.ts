@@ -418,6 +418,7 @@ function connectDshExecutorEventStream(
       lastEvent = event
       if (performance.now() >= deadline) break
     }
+    const eventsEndedAt = turnUpdate ? performance.now() : undefined
     if (import.meta.env.VITE_WEWORK_E2E === 'true' && lastEvent) {
       const durationMs = performance.now() - startedAt
       if (durationMs >= 50) {
@@ -430,6 +431,7 @@ function connectDshExecutorEventStream(
         })
       }
     }
+    const diagnosticsEndedAt = turnUpdate ? performance.now() : undefined
     deliveryScheduled = false
     if (head) scheduleDelivery()
     if (turnUpdate) {
@@ -442,6 +444,8 @@ function connectDshExecutorEventStream(
           ...turn,
           delivered,
           sliceStartedAt: startedAt,
+          eventsEndedAt,
+          diagnosticsEndedAt,
           sliceEndedAt,
           microtaskAt: performance.now(),
         })

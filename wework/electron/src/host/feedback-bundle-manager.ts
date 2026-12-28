@@ -3,12 +3,26 @@ import type { FeedbackResult, FeedbackTarget } from './feedback-contract.js'
 import { ZipArchive } from 'archiver'
 import { createWriteStream } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { basename, extname, join } from 'node:path'
+import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { ensureDirectory } from './ensure-directory.js'
+import {
+  REDACTION_RULES,
+  SENSITIVE_JSON_KEY_PATTERN,
+  redactFeedbackText,
+} from '../runtime/log-redaction.js'
+import {
+  collectChildLogDirectories,
+  collectDiagnosticsSubdirectories,
+  collectRemoteDeviceLogs,
+  collectRuntimeLogs,
+  serializeBoundedDiagnostics,
+  type RemoteDeviceLogBundle,
+  type RemoteDeviceLogFile,
+} from './feedback-log-collector.js'
 
-const MAX_LOG_BYTES = 200 * 1024 * 1024
+export type { RemoteDeviceLogBundle, RemoteDeviceLogFile }
+
 const MAX_ENTRY_PREVIEW_CHARS = 20_000
 const MAX_ATTACHMENT_COUNT = 20
 const MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024
@@ -29,6 +43,9 @@ export interface FeedbackExportRequest {
   taskContext: unknown | null
   composerDiagnostics: unknown | null
   conversationDiagnostics?: unknown | null
+  networkDiagnostics?: unknown | null
+  runtimeErrorDiagnostics?: unknown | null
+  remoteDeviceLogs?: RemoteDeviceLogBundle[] | null
   attachments: FeedbackAttachment[]
 }
 
@@ -83,6 +100,9 @@ export class FeedbackBundleManager {
       logDirectories: string[]
       captureScreenshot: () => Promise<Buffer | null>
       channel: FeedbackChannel
+      diagnosticsDirectories?: string[]
+      childLogDirectories?: Array<{ prefix: string; directory: string }>
+      maxLogFamilyBytes?: number
     }
   ) {}
 
@@ -243,27 +263,45 @@ export class FeedbackBundleManager {
       ),
       textEntry(
         'redaction-report.json',
-        JSON.stringify(
-          { applied: true, rules: ['authorization', 'credentials', 'urlUserInfo'] },
-          null,
-          2
-        )
+        JSON.stringify({ applied: true, rules: [...REDACTION_RULES] }, null, 2)
       ),
     ]
 
     if (request.includeRuntimeLogs) {
       const entryCount = entries.length
-      await this.collectLogs(entries, logFiles, warnings)
-      for (const [name, diagnostics] of [
-        ['composer', request.composerDiagnostics],
-        ['conversation', request.conversationDiagnostics],
+      const collectorTarget = {
+        entries,
+        logFiles,
+        warnings,
+        archivePaths: new Set(entries.map(item => item.archivePath)),
+      }
+      await collectRuntimeLogs(
+        this.options.logDirectories,
+        this.options.maxLogFamilyBytes,
+        collectorTarget
+      )
+      await collectDiagnosticsSubdirectories(
+        this.options.diagnosticsDirectories ?? [],
+        collectorTarget
+      )
+      await collectChildLogDirectories(this.options.childLogDirectories ?? [], collectorTarget)
+      collectRemoteDeviceLogs(request.remoteDeviceLogs ?? [], collectorTarget)
+      for (const [name, fileName, diagnostics] of [
+        ['Composer', 'composer-diagnostics.json', request.composerDiagnostics],
+        ['Conversation', 'conversation-diagnostics.json', request.conversationDiagnostics],
+        ['Network', 'network-diagnostics.json', request.networkDiagnostics],
+        ['Runtime errors', 'runtime-errors.json', request.runtimeErrorDiagnostics],
       ] as const) {
         if (diagnostics == null) continue
-        const content = JSON.stringify(redactJson(diagnostics), null, 2)
-        if (Buffer.byteLength(content) <= MAX_WEBVIEW_DIAGNOSTICS_BYTES) {
-          entries.push(textEntry(`logs/webview/${name}-diagnostics.json`, content))
-        } else {
-          warnings.add(`${name}_too_large`)
+        const serialized = serializeBoundedDiagnostics(
+          name,
+          diagnostics,
+          MAX_WEBVIEW_DIAGNOSTICS_BYTES,
+          warnings,
+          redactJson
+        )
+        if (serialized != null) {
+          entries.push(textEntry(`logs/webview/${fileName}`, serialized))
         }
       }
       if (entries.length === entryCount) skipped.push('runtimeLogs')
@@ -331,52 +369,6 @@ export class FeedbackBundleManager {
       logFiles,
     }
   }
-
-  private async collectLogs(
-    entries: PendingEntry[],
-    logFiles: Array<{ archivePath: string; sourceBytes: number }>,
-    warnings: Set<string>
-  ): Promise<void> {
-    const seen = new Set<string>()
-    const archivePaths = new Set<string>()
-    for (const directory of this.options.logDirectories) {
-      const directoryEntries = await readdir(directory, { withFileTypes: true }).catch(
-        (error: NodeJS.ErrnoException) => {
-          // Optional log directories are created only when their component writes a log.
-          if (error.code !== 'ENOENT') warnings.add('logs_unreadable')
-          return []
-        }
-      )
-      for (const entry of directoryEntries) {
-        if (!entry.isFile() || !isRuntimeLogFile(entry.name)) continue
-        const path = join(directory, entry.name)
-        if (seen.has(path)) continue
-        seen.add(path)
-        const metadata = await stat(path).catch(() => {
-          warnings.add('logs_unreadable')
-          return null
-        })
-        if (!metadata) continue
-        if (metadata.size > MAX_LOG_BYTES) {
-          throw new Error(
-            `Log file ${path} is larger than 200 MB; remove old logs or export it separately`
-          )
-        }
-        const content = await readFile(path, 'utf8').catch(() => {
-          warnings.add('logs_unreadable')
-          return null
-        })
-        if (content == null) continue
-        const archivePath = reserveLogArchivePath(entry.name, archivePaths)
-        entries.push(textEntry(archivePath, redact(content)))
-        logFiles.push({ archivePath, sourceBytes: metadata.size })
-      }
-    }
-  }
-}
-
-function isRuntimeLogFile(fileName: string): boolean {
-  return /\.log(?:\.\d+)?$/i.test(fileName)
 }
 
 async function writeBundleArchive(bundle: PendingBundle, destination: string): Promise<void> {
@@ -428,17 +420,47 @@ function validateRequest(request: FeedbackExportRequest): void {
 }
 
 function previewEntry(entry: PendingEntry): FeedbackEntryPreview {
-  const text = entry.previewable ? entry.data.toString('utf8') : null
-  const characters = text ? [...text] : []
-  const truncated = characters.length > MAX_ENTRY_PREVIEW_CHARS
+  if (!entry.previewable) {
+    return {
+      category: categorizeEntry(entry.archivePath),
+      archivePath: entry.archivePath,
+      sizeBytes: entry.data.length,
+      previewable: false,
+      content: null,
+      truncated: false,
+    }
+  }
+  // Decode only the prefix needed for preview instead of converting multi-MB buffers to UTF-16.
+  const maxDecodeBytes = MAX_ENTRY_PREVIEW_CHARS * 4 + 4
+  let decodeLength = Math.min(entry.data.length, maxDecodeBytes)
+  if (decodeLength < entry.data.length) {
+    while (decodeLength > 0 && (entry.data[decodeLength] & 0xc0) === 0x80) decodeLength -= 1
+  }
+  const text = entry.data.subarray(0, decodeLength).toString('utf8')
+  const { content, truncated } = slicePreviewChars(text, MAX_ENTRY_PREVIEW_CHARS)
   return {
     category: categorizeEntry(entry.archivePath),
     archivePath: entry.archivePath,
     sizeBytes: entry.data.length,
-    previewable: entry.previewable,
-    content: text == null ? null : characters.slice(0, MAX_ENTRY_PREVIEW_CHARS).join(''),
-    truncated,
+    previewable: true,
+    content,
+    truncated: truncated || decodeLength < entry.data.length,
   }
+}
+
+function slicePreviewChars(
+  text: string,
+  maxChars: number
+): { content: string; truncated: boolean } {
+  if (text.length <= maxChars) return { content: text, truncated: false }
+  let codePoints = 0
+  let index = 0
+  while (index < text.length && codePoints < maxChars) {
+    const code = text.charCodeAt(index)
+    index += code >= 0xd800 && code <= 0xdbff && index + 1 < text.length ? 2 : 1
+    codePoints += 1
+  }
+  return { content: text.slice(0, index), truncated: index < text.length }
 }
 
 function textEntry(archivePath: string, content: string): PendingEntry {
@@ -494,11 +516,7 @@ function redactJson(value: unknown): unknown {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        /^(authorization|cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password)$/i.test(
-          key
-        )
-          ? '[REDACTED]'
-          : redactJson(item),
+        SENSITIVE_JSON_KEY_PATTERN.test(key) ? '[REDACTED]' : redactJson(item),
       ])
     )
   }
@@ -506,45 +524,7 @@ function redactJson(value: unknown): unknown {
 }
 
 export function redact(content: string): string {
-  const patterns: Array<[RegExp, string]> = [
-    [/(authorization\s*[:=]\s*bearer\s+)[^\s,]+/gi, '$1[REDACTED]'],
-    [
-      /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password)\s*[=:]\s*["']?)[^\s,"']+/gi,
-      '$1[REDACTED]',
-    ],
-    [/(cookie\s*[:=]\s*)[^\r\n]+/gi, '$1[REDACTED]'],
-    [/(https?:\/\/[^\s/:]+:)[^@\s]+@/gi, '$1[REDACTED]@'],
-  ]
-  const redacted = patterns.reduce(
-    (value, [pattern, replacement]) => value.replace(pattern, replacement),
-    content
-  )
-  const home = homedir()
-  if (!home) return redacted
-  return redacted.split(home).join('~').split(home.replaceAll('\\', '\\\\')).join('~')
-}
-
-function reserveLogArchivePath(fileName: string, used: Set<string>): string {
-  const lower = fileName.toLowerCase()
-  const source = lower.includes('executor')
-    ? 'executor'
-    : lower.includes('frontend') || lower.includes('webview')
-      ? 'webview'
-      : 'app'
-  const requested = `logs/${source}/${fileName}`
-  if (!used.has(requested)) {
-    used.add(requested)
-    return requested
-  }
-  const extension = extname(fileName)
-  const stem = extension ? fileName.slice(0, -extension.length) : fileName
-  for (let suffix = 2; ; suffix += 1) {
-    const candidate = `logs/${source}/${stem}-${suffix}${extension}`
-    if (!used.has(candidate)) {
-      used.add(candidate)
-      return candidate
-    }
-  }
+  return redactFeedbackText(content)
 }
 
 function validateStagingId(value: string): string {

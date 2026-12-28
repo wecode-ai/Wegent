@@ -251,3 +251,7 @@ wegent-task-export-docx = { path = "task-export-docx" }
 wegent-tasks = { path = "tasks" }
 wegent-wework-transcripts = { path = "wework-transcripts" }
 wegent-workspaces = { path = "workspaces" }
+
+# Keep first-run RSA key provisioning within the HTTP deadline in debug builds.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

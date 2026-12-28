@@ -7,7 +7,7 @@ use crate::{auth::AppAuthenticator, models_unified, state::AppState};
 use anyhow::{Context as _, Result};
 use std::sync::Arc;
 
-struct RedisDevicePresence(Arc<wegent_runtime_work::RuntimeWorkState>);
+struct RedisDevicePresence(Arc<wegent_runtime_work::RuntimeWorkState>, Arc<AppState>);
 
 impl RedisDevicePresence {
     async fn read_online_info<T: serde::de::DeserializeOwned>(
@@ -24,6 +24,53 @@ impl RedisDevicePresence {
 
 #[async_trait::async_trait]
 impl wegent_workspaces::DevicePresence for RedisDevicePresence {
+    async fn prepare_environment(
+        &self,
+        owner: i64,
+        logical: &str,
+        route: &str,
+        environment: &str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, wegent_http_compat::FastApiError> {
+        crate::user_git_accounts_sync_summary::prepare::execute(
+            &self.1,
+            owner,
+            logical,
+            route,
+            environment,
+            request,
+        )
+        .await
+    }
+    async fn disconnect_runner(&self, owner: i32, device: &str) -> Result<(), String> {
+        use brz_redis::Redis as _;
+        let info = self
+            .online_info(&[(owner, device.to_owned())])
+            .await
+            .pop()
+            .flatten();
+        let Some(sid) = info
+            .as_ref()
+            .and_then(|v| v["socket_id"].as_str())
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(());
+        };
+        if crate::socketio::runtime::disconnect_executor(sid) {
+            return Ok(());
+        }
+        let redis = self
+            .1
+            .socketio_redis
+            .as_ref()
+            .ok_or("Runner socket adapter unavailable")?;
+        let msg = serde_json::json!({"method":"disconnect","namespace":"/local-executor","sid":sid,"host_id":crate::socketio_emit::host_id()});
+        redis
+            .publish(crate::socketio_emit::SOCKETIO_CHANNEL, msg.to_string())
+            .await
+            .map_err(|_| "Runner disconnect failed".to_owned())?;
+        Ok(())
+    }
     async fn refresh_catalog(&self, owner: i32, route: &str) -> Result<serde_json::Value, String> {
         wegent_runtime_work::runner_catalog(&self.0, i64::from(owner), route)
             .await
@@ -295,7 +342,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         auth: app.auth.clone(),
         proxy: Arc::new(crate::runtime_work::AccountProxy),
     });
-    let device_presence = Arc::new(RedisDevicePresence(runtime_work.clone()));
+    let device_presence = Arc::new(RedisDevicePresence(runtime_work.clone(), app.clone()));
     let mcp_providers = Arc::new(wegent_mcp_providers::ProviderState {
         http: brz_http::Client::builder()
             .timeout(std::time::Duration::from_secs(30))

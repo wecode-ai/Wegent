@@ -191,6 +191,69 @@ async fn ensure_bucket(
         .map_err(|_| DeliveryReadError::Unavailable)
 }
 
+pub(crate) fn max_bytes() -> usize {
+    crate::config::env_or_dotenv("DELIVERY_MAX_ASSET_SIZE_MB")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2048)
+        .saturating_mul(1024 * 1024)
+}
+
+pub(crate) type DownloadStream = std::pin::Pin<
+    Box<dyn futures_util::Stream<Item = std::io::Result<brz_http_server::Bytes>> + Send>,
+>;
+
+// Poll the upstream only when the downstream is ready. Returning an error breaks
+// a partial response rather than treating an oversized or failed download as EOF.
+fn download_stream(response: brz_http::Response, limit: usize) -> DownloadStream {
+    Box::pin(futures_util::stream::try_unfold(
+        (response, limit),
+        |(mut response, remaining)| async move {
+            while let Some(chunk) = response.chunk().await.map_err(std::io::Error::other)? {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let remaining = remaining.checked_sub(chunk.len()).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Object exceeds download limit",
+                    )
+                })?;
+                return Ok(Some((chunk, (response, remaining))));
+            }
+            Ok(None)
+        },
+    ))
+}
+
+pub(crate) async fn inline_content(
+    http: &impl minio_client::MinioHttp,
+    key: &str,
+    name: &str,
+    mime: Option<&str>,
+) -> Result<brz_http_server::HttpResponse<DownloadStream>, crate::http_compat::FastApiError> {
+    use crate::{http_compat::FastApiError, loop_item_attachments::content_disposition};
+    use brz_http_server::HttpResponse;
+    use wegent_http_compat::content_type::content_type_value;
+    let limit = max_bytes();
+    let config = ready_config(http)
+        .await
+        .map_err(|_| FastApiError::unhandled())?;
+    let open = || minio_client::open_object(http, &config, key, limit);
+    let response = match open().await {
+        Err(minio_client::StorageError::NotFound) => open().await,
+        result => result,
+    }
+    .map_err(|_| FastApiError::unhandled())?;
+    let mime = content_type_value(
+        mime.filter(|s| !s.is_empty())
+            .unwrap_or("application/octet-stream"),
+    );
+    HttpResponse::new(download_stream(response, limit))
+        .header("content-type", mime.as_ref())
+        .and_then(|r| r.header("content-disposition", &content_disposition(name)))
+        .map_err(|_| FastApiError::internal())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +290,47 @@ mod tests {
             lines
         });
         (config, task)
+    }
+
+    #[tokio::test]
+    async fn download_yields_before_eof_and_fails_before_emitting_excess_bytes() {
+        use futures_util::StreamExt;
+        use tokio::time::{Duration, timeout};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let (send, next) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let socket = reader.get_mut();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n")
+                .await
+                .unwrap();
+            next.await.unwrap();
+            socket.write_all(b"1\r\nd\r\n0\r\n\r\n").await.unwrap();
+        });
+        let reply = HttpClient::new().get(&url).unwrap().send().await.unwrap();
+        let mut stream = download_stream(reply, 3);
+        let first = timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("waiting for the first chunk")
+            .unwrap()
+            .unwrap();
+        assert_eq!(&first[..], b"abc");
+        send.send(()).unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(stream.next().await.is_none());
+        server.await.unwrap();
     }
 
     #[tokio::test]

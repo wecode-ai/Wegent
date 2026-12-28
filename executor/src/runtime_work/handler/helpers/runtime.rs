@@ -91,6 +91,12 @@ fn side_source_address(payload: &Value) -> Option<&Value> {
         .or_else(|| payload.get("side_source"))
 }
 
+fn acp_side_source_address(payload: &Value) -> Option<&Value> {
+    side_source_address(payload).filter(|address| {
+        address["runtime"] == "acp" || runtime_session_id_from_payload(address).is_none()
+    })
+}
+
 fn side_source_thread(payload: &Value) -> Result<Option<SideSourceThread>, AppIpcError> {
     let Some(source) = side_source_address(payload) else {
         return Ok(None);

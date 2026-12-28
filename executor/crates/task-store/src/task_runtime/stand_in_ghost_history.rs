@@ -1,5 +1,33 @@
 use super::*;
 
+pub(in super::super) fn forget_evidence(
+    connection: &Connection,
+    user: i64,
+    case_id: &str,
+) -> Result<(), TaskRuntimeError> {
+    forget_evidence_batch(connection, user, &json!([case_id]).to_string())
+}
+
+/// Invalidate every dependent evaluation once for a page of evicted case IDs.
+pub(in super::super) fn forget_evidence_batch(
+    connection: &Connection,
+    user: i64,
+    case_ids_json: &str,
+) -> Result<(), TaskRuntimeError> {
+    connection.execute(
+        "UPDATE loop_items
+        SET status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
+            metadata=CASE WHEN status='pending' THEN json_object('roleId',json_extract(metadata,'$.roleId'),'sampling',json_extract(metadata,'$.sampling'))
+                ELSE json_remove(metadata,'$.judgments','$.evidence') END,updated_at=?3
+        WHERE resource_type='ghost_evaluation' AND user_id=?1
+            AND (status='pending' OR (status='unchanged' AND json_type(metadata,'$.judgments')='array'))
+            AND EXISTS (
+        SELECT 1 FROM json_each(metadata,'$.evidence') WHERE json_extract(value,'$.id') IN (SELECT value FROM json_each(?2)))",
+        params![user, case_ids_json, now()],
+    )?;
+    Ok(())
+}
+
 pub(super) fn evaluation_count(db: &Connection, owner: &str) -> Result<i64, TaskRuntimeError> {
     // Only evaluations created before iteration numbers were stored need to be counted.
     Ok(db.query_row(

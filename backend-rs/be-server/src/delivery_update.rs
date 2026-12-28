@@ -493,12 +493,15 @@ pub(crate) fn asset_insert_sql(required: &HashSet<String>) -> String {
 }
 
 pub(crate) async fn cleanup(state: &AppState, keys: &[&str]) {
-    for key in keys.iter().filter(|key| !key.is_empty()) {
-        if delivery_storage::delete_object(&state.attachment_http, key)
-            .await
-            .is_err()
-        {
-            tracing::warn!("Could not remove obsolete delivery object");
-        }
-    }
+    use futures_util::StreamExt;
+    futures_util::stream::iter(keys.iter().copied().filter(|key| !key.is_empty()))
+        .for_each_concurrent(4, |key| async move {
+            if delivery_storage::delete_object(&state.attachment_http, key)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Could not remove obsolete delivery object");
+            }
+        })
+        .await;
 }

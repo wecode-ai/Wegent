@@ -1,4 +1,8 @@
 import {
+  bindProjectChatClient,
+  type ProjectChatClient,
+} from '../../../packages/chat-core/src/project-chat'
+import {
   beginMobileDiagnostic,
   recordMobileDiagnostic,
   mobileSocketLogger,
@@ -10,6 +14,7 @@ import {
 import {
   createWorkbenchDeviceResolver,
   AmbiguousExecutorIdentityError,
+  workbenchDevicesShareRuntimeIdentity,
 } from '../../../packages/chat-core/src/runtime-device-identity'
 
 import type { RuntimeStreamEvent } from '@/domain/chatReducer'
@@ -19,12 +24,14 @@ import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packa
 import type {
   RuntimeTaskAddress,
   RuntimeTranscriptResponse,
+  TranscriptPageOptions,
   RuntimeWorkListResponse,
   DeviceInfo,
 } from '@/types/runtime'
 import type { RuntimeSessionConfig } from './backendConfig'
 import {
   readMobileRuntimeTranscript,
+  TRANSCRIPT_ACK_TIMEOUT_MS,
   TRANSCRIPT_PAGE_SIZE,
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
@@ -60,8 +67,27 @@ interface RuntimeRequestAck<T> {
 
 let nextRequestId = 1
 
+function deviceDirectory(devices: DeviceInfo[]) {
+  const records = new Map<string, DeviceInfo>()
+  const targets = new Map<string, DeviceInfo>()
+  for (const device of devices) {
+    records.set(device.device_id, device)
+    if (device.execution_target_id) targets.set(device.execution_target_id, device)
+  }
+  const { resolve } = createWorkbenchDeviceResolver(devices)
+  return { devices, records, targets, resolve }
+}
+
 export class RuntimeStream {
+  private directory?: ReturnType<typeof deviceDirectory>
   private client: AuthenticatedSocketClient | null = null
+  private chat?: ProjectChatClient
+
+  projectChat() {
+    if (!this.client) throw new Error('请先连接云端')
+    return (this.chat ??= bindProjectChatClient(this.client))
+  }
+
   private backendIdentity: string | null = null
   private backendRevision = 0
   private readonly pendingRemote = new Set<(cause: Error) => void>()
@@ -96,12 +122,30 @@ export class RuntimeStream {
       )
   }
 
+  private deviceDirectory() {
+    const inventory = this.getDevices()
+    if (this.directory?.devices !== inventory) this.directory = deviceDirectory(inventory)
+    return this.directory
+  }
+
   isAppDevice(deviceId: string): boolean {
-    return this.getDevices().some(
-      device =>
-        device.device_type === 'app' &&
-        (device.execution_target_id === deviceId || device.device_id === deviceId)
-    )
+    const { targets, records } = this.deviceDirectory()
+    return (targets.get(deviceId) ?? records.get(deviceId))?.device_type === 'app'
+  }
+
+  // An executor can report its installation alias inside a nested workspace reference.
+  // Explicit Backend routes always win, including two registrations of one installation.
+  resolveFileDeviceId(deviceId: string, selected?: string): string {
+    if (isPhoneLocalDeviceId(deviceId)) return deviceId
+    const { targets, records, resolve } = this.deviceDirectory()
+    if (targets.has(deviceId)) return deviceId
+    const device = resolve(deviceId)
+    if (device?.device_type !== 'app') return deviceId
+    const record = records.get(deviceId)
+    if (record?.device_type === 'app') return record.execution_target_id ?? record.device_id
+    const owner = selected && targets.get(selected)
+    if (owner && workbenchDevicesShareRuntimeIdentity(device, owner)) return selected
+    return device.execution_target_id ?? device.device_id
   }
 
   updateBackend(config: RuntimeSessionConfig | null, userId = 0): void {
@@ -121,6 +165,8 @@ export class RuntimeStream {
       this.listener = null
       this.reconnectListener = null
     }
+    this.chat?.dispose()
+    this.chat = undefined
     this.client?.dispose()
     this.client = null
     this.backendIdentity = identity
@@ -246,13 +292,13 @@ export class RuntimeStream {
 
   async getTranscript(
     address: RuntimeTaskAddress,
-    options: { beforeCursor?: string } = {}
+    options: TranscriptPageOptions = {}
   ): Promise<RuntimeTranscriptResponse> {
-    const local = this.local?.ownsDevice(address.deviceId) ?? false
+    const local = this.local?.ownsDevice(address.deviceId) ? this.local : undefined
     const revision = this.backendRevision
-    const assertCurrent = () => {
-      if (!local) this.assertBackendRevision(revision)
-    }
+    const assertCurrent = local
+      ? local.createRequestGuard(address.deviceId)
+      : () => this.assertBackendRevision(revision)
     const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
       { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
       query => {
@@ -261,13 +307,15 @@ export class RuntimeStream {
           'runtime.tasks.transcript',
           query,
           address.deviceId,
-          TRANSCRIPT_TIMEOUT_MS
+          local ? TRANSCRIPT_TIMEOUT_MS : TRANSCRIPT_ACK_TIMEOUT_MS,
+          { relayTimeoutSeconds: TRANSCRIPT_TIMEOUT_MS / 1000 }
         )
-      }
+      },
+      assertCurrent
     )
     assertCurrent()
     recordMobileDiagnostic('[MobileTranscript] Transport received', () => ({
-      local,
+      local: Boolean(local),
       turns: response.turns?.length,
       messages: response.messages?.length,
       runtimeTurns: response.runtimeTurns?.length,
@@ -351,7 +399,10 @@ export class RuntimeStream {
     this.lifecycleListener = null
     this.reconnectListener = null
     this.lifecycleReconnectListener = null
+    this.chat?.dispose()
+    this.chat = undefined
     this.client?.dispose()
+    this.client = null
     this.localSubscriptions.forEach(unsubscribe => unsubscribe())
   }
 
@@ -377,12 +428,11 @@ export class RuntimeStream {
     )
       return
     let deviceId = rawDeviceId
-    const devices = this.getDevices()
     // Backend execution targets are routing addresses, not preferred aliases
     // for a runtime that can have multiple persisted registrations.
-    if (rawDeviceId && !devices.some(device => device.execution_target_id === rawDeviceId)) {
+    if (rawDeviceId && !this.deviceDirectory().targets.has(rawDeviceId)) {
       try {
-        const device = createWorkbenchDeviceResolver(devices).resolve(rawDeviceId)
+        const device = this.deviceDirectory().resolve(rawDeviceId)
         deviceId =
           device?.device_type === 'app'
             ? (device.execution_target_id ?? device.device_id)
@@ -435,7 +485,7 @@ export class RuntimeStream {
     const { signal } = options
     throwIfAborted(signal)
     if (this.local?.ownsDevice(deviceId)) {
-      const result = await this.local.request<T>(method, { ...params, deviceId }, timeoutMs)
+      const result = await this.local.request<T>(method, { ...params, deviceId }, timeoutMs, signal)
       throwIfAborted(signal)
       return result
     }
@@ -494,7 +544,10 @@ export class RuntimeStream {
             fail(Object.assign(new Error(runtimeRequestError(ack)), { code: ack.error?.code }))
             return
           }
-          void decodeRuntimeResult(ack.result).then(result => {
+          void decodeRuntimeResult(ack.result, () => {
+            if (settled) throw mobileAbortError()
+            assertCurrent()
+          }).then(result => {
             if (settled) return
             try {
               assertCurrent()

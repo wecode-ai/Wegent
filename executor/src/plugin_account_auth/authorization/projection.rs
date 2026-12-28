@@ -556,6 +556,9 @@ mod tests {
 
     #[test]
     fn versions_and_removed_installations_are_cleaned_without_rewriting_unchanged_roots() {
+        // Bulk syncs hold WRITER across each disk flush. Keep them outside the
+        // activation test's deadline for returning while recursive cleanup is paused.
+        let _guard = crate::plugin_account_auth::broker::test_lock().blocking_lock();
         for count in [1, 16, 64] {
             let home = tempfile::tempdir().unwrap();
             let owners: HashMap<_, _> = (1..=count)

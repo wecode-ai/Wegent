@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
-import type { WebContents } from 'electron'
+import { afterAll, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
+import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron'
 import { createHash } from 'node:crypto'
 import type { Session } from 'electron'
 import { DshBrowserAuthentication } from '../runtime/dsh-browser-auth.js'
@@ -13,11 +14,76 @@ import {
   FakeWebContents,
 } from '../../test-fixtures/embedded-browser.js'
 import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
+import { BrowserAnnotationController } from './browser-annotation-controller.js'
+import { sanitizePageFilename } from './browser-page-actions.js'
 import { DownloadTargetPolicy } from './download-target-policy.js'
+import { BrowserProfileStore } from './browser-profile-store.js'
+import * as storageTasks from './browser-storage-task.js'
 
 describe('EmbeddedBrowserManager lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  test('protects only the edited visit when traversing repeated form URLs', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-form-visits-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    onTestFinished(async () => {
+      await manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const contents = Object.assign(new FakeWebContents(), {
+      isCurrentlyAudible: () => false,
+      mainFrame: {},
+    })
+    const label = 'form-visits'
+    const form = 'https://example.test/form'
+    const visits: string[] = []
+    const history = contents.navigationHistory
+    history.length.mockImplementation(() => visits.length)
+    history.getEntryAtIndex.mockImplementation(index => ({ url: visits[index]! }))
+    manager.attach(label, contents as unknown as WebContents)
+    await manager.open({
+      label,
+      url: form,
+      visible: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    const commit = (index: number, traversal: boolean, early = false) => {
+      const url = visits[index]!
+      history.getActiveIndex.mockReturnValue(index)
+      history.canGoForward.mockReturnValue(index < visits.length - 1)
+      contents.commitUrl(url)
+      if (early) manager.noteNavigationCommitted(contents.id, traversal)
+      contents.emit('did-navigate', {}, url)
+      if (!early) manager.noteNavigationCommitted(contents.id, traversal)
+      return manager.tabProtected(label)
+    }
+    for (const url of [form, 'https://example.test/other', form]) {
+      visits.push(url)
+      commit(visits.length - 1, false)
+    }
+    manager.markFormEdited(contents.id)
+    for (const early of [false, true]) {
+      expect(commit(1, true, early)).toBeNull()
+      expect(commit(0, true, early)).toBeNull()
+      expect(commit(1, true, early)).toBeNull()
+      expect(commit(2, true, early)).toBe('unsaved_input')
+    }
+    // Supersede an early traversal notification with a different frame at the same slot.
+    commit(1, true)
+    contents.prependOnceListener('did-navigate', () => {
+      contents.mainFrame = {}
+    })
+    expect(commit(2, true, true)).toBeNull()
+    commit(1, true)
+    expect(commit(2, true)).toBeNull()
+    manager.markFormEdited(contents.id)
+    commit(0, true)
+    visits.splice(1, 2, form)
+    expect(commit(1, false)).toBeNull()
+    expect(commit(0, true)).toBeNull()
+    expect(commit(1, true)).toBeNull()
   })
 
   test('does not backfill a previous visit with a callback page title during navigation', async () => {
@@ -48,6 +114,48 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+
+  test('only a successful clear discards visits that started before it', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-history-clear-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    onTestFinished(async () => {
+      await manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const contents = new FakeWebContents()
+    const label = 'history'
+    const url = 'https://example.test/first'
+    manager.attach(label, contents as unknown as WebContents)
+    await manager.open({
+      label,
+      url,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: true,
+      navigateExisting: true,
+    })
+    const query = { text: '', endTimeMs: null, offset: 0, maxResults: 10 }
+    await manager.downloads.list()
+    const lock = new DatabaseSync(join(directory, 'browser-download-history.sqlite'))
+    try {
+      lock.exec('BEGIN EXCLUSIVE')
+      contents.emit('did-start-navigation', {}, url, false, true)
+      contents.commitUrl(url)
+      const failed = manager.clearData(['downloads', 'history'], 'hour')
+      contents.emit('did-finish-load')
+      await expect(failed).rejects.toMatchObject({ errcode: 5 })
+      await expect(manager.searchHistory(query)).resolves.toMatchObject([{ url }])
+    } finally {
+      lock.close()
+    }
+    const success = manager.clearData(['downloads', 'history'], 'hour')
+    contents.emit('did-finish-load')
+    const next = 'https://example.test/next'
+    contents.emit('did-start-navigation', {}, next, false, true)
+    contents.commitUrl(next)
+    contents.emit('did-finish-load')
+    await success
+    await expect(manager.searchHistory(query)).resolves.toMatchObject([{ url: next }])
   })
 
   test('bounds managed DSH cookies through the existing browser request hook', async () => {
@@ -972,7 +1080,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     ).rejects.toThrow('Browser operation cancelled')
     expect(contents.loadURL).not.toHaveBeenCalled()
 
-    await manager.searchHistory({ text: '' })
+    await manager.searchHistory({ text: '', endTimeMs: null, offset: 0, maxResults: 10 })
     await rm(directory, { recursive: true, force: true })
   })
 
@@ -1144,6 +1252,128 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       expect(emitBeforeInput(contents, remapped).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
       expect(events.filter(event => event.type === 'toggle-panel-request')).toHaveLength(5)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('handles standard browser shortcuts inside focused guests and routes focused reload', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    const hostFocus = vi.fn()
+    const hostWebContents = {
+      id: 42,
+      focus: hostFocus,
+      isDestroyed: () => false,
+    } as unknown as WebContents
+    const contents = new FakeWebContents()
+    const isFocused = vi.fn(() => true)
+    ;(contents as unknown as { isFocused: ReturnType<typeof vi.fn> }).isFocused = isFocused
+    ;(contents as unknown as { hostWebContents: WebContents }).hostWebContents = hostWebContents
+    ;(
+      contents as unknown as { reloadIgnoringCache: ReturnType<typeof vi.fn> }
+    ).reloadIgnoringCache = vi.fn()
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    manager.attach('workspace-browser-shortcuts', contents as unknown as WebContents)
+    try {
+      const state = await manager.open({
+        label: 'workspace-browser-shortcuts',
+        url: 'https://example.test/page',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        rightWorkspacePanel: true,
+        visible: true,
+        pageFindEnabled: true,
+      })
+      const mod = {
+        meta: process.platform === 'darwin',
+        control: process.platform !== 'darwin',
+      }
+      // Reload and hard reload directly target the guest.
+      expect(
+        emitBeforeInput(contents, { ...mod, key: 'r', code: 'KeyR' }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(contents.reload).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...mod, shift: true, key: 'R', code: 'KeyR' }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(
+        (contents as unknown as { reloadIgnoringCache: ReturnType<typeof vi.fn> })
+          .reloadIgnoringCache
+      ).toHaveBeenCalledOnce()
+
+      // Page find has its own focus-aware route. Other chrome shortcuts use the generic route.
+      const shortcutEvents = () =>
+        events
+          .filter(event => event.type === 'browser-shortcut-request')
+          .map(event => event.payload)
+      hostFocus.mockClear()
+      for (const input of [
+        { ...mod, key: 'f', code: 'KeyF' },
+        { ...mod, key: 'l', code: 'KeyL' },
+        { ...mod, key: 'd', code: 'KeyD' },
+        { ...mod, key: 't', code: 'KeyT' },
+      ]) {
+        expect(emitBeforeInput(contents, input).preventDefault).toHaveBeenCalledOnce()
+      }
+      expect(hostFocus).toHaveBeenCalledTimes(4)
+      expect(
+        events.filter(event => event.type === 'find-request').map(event => event.payload)
+      ).toEqual([
+        { label: 'workspace-browser-shortcuts', nativeLabel: state.nativeLabel, action: 'open' },
+      ])
+
+      // Reopen, zoom, and tab-switch shortcuts emit without stealing focus from the webpage.
+      hostFocus.mockClear()
+      for (const input of [
+        { ...mod, shift: true, key: 'T', code: 'KeyT' },
+        { ...mod, key: '=', code: 'Equal' },
+        { ...mod, key: '-', code: 'Minus' },
+        { ...mod, key: '0', code: 'Digit0' },
+        { ...mod, key: '2', code: 'Digit2' },
+        { ...mod, key: '9', code: 'Digit9' },
+      ]) {
+        expect(emitBeforeInput(contents, input).preventDefault).toHaveBeenCalledOnce()
+      }
+      expect(hostFocus).not.toHaveBeenCalled()
+      expect(shortcutEvents()).toEqual(
+        [
+          'focus-address',
+          'bookmark',
+          'new-tab',
+          'reopen-tab',
+          'zoom-in',
+          'zoom-out',
+          'zoom-reset',
+          'select-tab-2',
+          'select-tab-last',
+        ].map(action => ({
+          label: 'workspace-browser-shortcuts',
+          nativeLabel: state.nativeLabel,
+          action,
+        }))
+      )
+
+      // view-source popup tabs are allowed only for http/https URLs.
+      manager.requestPopupTab('workspace-browser-shortcuts', 'view-source:https://example.test/a')
+      manager.requestPopupTab('workspace-browser-shortcuts', 'view-source:file:///etc/passwd')
+      const popups = events.filter(event => event.type === 'popup').map(event => event.payload)
+      expect(popups).toEqual([
+        expect.objectContaining({
+          url: 'view-source:https://example.test/a',
+          origin: 'https://example.test',
+        }),
+      ])
+
+      // Save-page filename sanitization strips dotfiles, reserved device names, and unsafe control/BiDi chars.
+      expect(sanitizePageFilename('. .bashrc')).toBe('bashrc')
+      expect(sanitizePageFilename('...   .hidden')).toBe('hidden')
+      expect(sanitizePageFilename('foo. .')).toBe('foo')
+      expect(sanitizePageFilename('CON')).toBe('_CON')
+      expect(sanitizePageFilename('a\x7f\u202eb')).toBe('a__b')
+      expect(sanitizePageFilename(`${'a'.repeat(79)}😀`)).toBe(`${'a'.repeat(79)}😀`)
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
@@ -1446,6 +1676,10 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       '前进',
       '重新加载',
       'separator',
+      '网页存储为...',
+      '打印...',
+      'separator',
+      '查看网页源代码',
       '检查',
     ])
     expect(items[3]).toMatchObject({ enabled: false })
@@ -1455,7 +1689,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     items[0].click?.()
     items[1].click?.()
     items[5].click?.()
-    items[7].click?.()
+    items[11].click?.()
 
     expect(contents.reload).toHaveBeenCalledOnce()
     expect(contents.inspectElement).toHaveBeenCalledWith(80, 120)
@@ -1530,6 +1764,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       '评论',
       'separator',
       '在新标签页中打开链接',
+      '在新窗口中打开链接',
       '在外部浏览器中打开',
       'separator',
       '复制链接地址',
@@ -1567,6 +1802,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       '快速评论',
       '评论',
       'separator',
+      '添加图片到对话草稿',
       '在新标签页中打开图片',
       '图片存储为...',
       '复制图片',
@@ -1670,9 +1906,71 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
+  test('orders annotation updates across guest replacement and tab transfers', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-annotation-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const label = 'workspace-browser'
+    const source = 'workspace-browser-source'
+    const manager: EmbeddedBrowserManager = new EmbeddedBrowserManager(
+      directory,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      key => annotations.isActive(key),
+      (key, next) => (next ? annotations.moveLabel(key, next) : annotations.closeLabel(key))
+    )
+    const annotations = new BrowserAnnotationController({ browser: manager, publish: vi.fn() })
+    const attach = async (key: string) => {
+      const contents = Object.assign(new FakeWebContents(), { send: vi.fn() })
+      const url = 'https://example.test/'
+      contents.loadURL.mockImplementation(async address => contents.commitUrl(address))
+      manager.attach(key, contents as unknown as WebContents)
+      await manager.open({
+        label: key,
+        url,
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      annotations.handleRuntimeEvent(contents.id, {
+        type: 'runtime-ready',
+        pageSessionId: String(contents.id),
+        pageUrl: url,
+      })
+    }
+    try {
+      await attach(source)
+      await attach(label)
+      annotations.start(label, 'batch')
+      let previous = annotations.state(label)
+      for (const transfer of [false, true]) {
+        if (transfer) {
+          manager.close(label)
+          manager.relabel(source, label)
+        } else await attach(label)
+        const ready = annotations.state(label)
+        expect(ready.mode).toBe('off')
+        expect(ready.scope?.pageSessionId).not.toBe(previous.scope?.pageSessionId)
+        expect(ready.runtimeRevision).toBeGreaterThan(previous.runtimeRevision)
+        annotations.start(label, 'batch')
+        const active = annotations.state(label)
+        expect(active.mode).toBe('batch')
+        expect(active.runtimeRevision).toBeGreaterThan(ready.runtimeRevision)
+        annotations.stop(label)
+        previous = annotations.state(label)
+        expect(previous.mode).toBe('off')
+        expect(previous.runtimeRevision).toBeGreaterThan(active.runtimeRevision)
+      }
+    } finally {
+      await manager.stop()
+    }
+  })
+
   test('replaces an attached browser and ignores a stale identity-scoped close', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
     const previousContents = new FakeWebContents()
     previousContents.loadURL.mockImplementation(async url => {
       previousContents.commitUrl(url)
@@ -1701,13 +1999,47 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
     expect(previousContents.close).toHaveBeenCalledOnce()
     expect(currentState.nativeLabel).not.toBe(previousState.nativeLabel)
+    const targets = [{ label: 'smart-app:test', nativeLabel: previousState.nativeLabel }]
+    const siblings = [new FakeWebContents(), new FakeWebContents()]
+    for (const [index, sibling] of siblings.entries()) {
+      const label = 'sibling-' + index
+      manager.attach(label, sibling as unknown as WebContents)
+      const state = await manager.open({
+        label,
+        url: 'https://sibling.example/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: false,
+        navigateExisting: true,
+      })
+      targets.push({ label, nativeLabel: state.nativeLabel })
+    }
+    const decisions = targets.map(({ label }) => {
+      const approval = manager.registerAgentApproval(label, 'fill', {
+        error: { code: 'approval_required' },
+      })!
+      return manager.waitForAgentApproval(label, approval.approvalId, new AbortController().signal)
+    })
+    const beforeClose = events.length
+    manager.closeMany(targets)
+    manager.closeMany(targets)
+    await expect(Promise.all(decisions.slice(1))).resolves.toEqual(['cancelled', 'cancelled'])
+    for (const sibling of siblings) expect(sibling.close).toHaveBeenCalledOnce()
+    expect(events.slice(beforeClose)).toMatchObject([
+      { type: 'agent-state', payload: { status: 'closed', labels: ['sibling-0', 'sibling-1'] } },
+    ])
+    expect(currentContents.close).not.toHaveBeenCalled()
     manager.close('smart-app:test', previousState.nativeLabel)
+    expect(manager.agentApprovalStates()).toMatchObject([
+      { label: 'smart-app:test', status: 'needs_user' },
+    ])
     expect(manager.state('smart-app:test')).toMatchObject({
       nativeLabel: currentState.nativeLabel,
       url: 'https://current.example/',
     })
 
     manager.close('smart-app:test', currentState.nativeLabel)
+    await expect(decisions[0]).resolves.toBe('cancelled')
+    expect(manager.agentApprovalStates()).toEqual([])
     expect(currentContents.close).toHaveBeenCalledOnce()
     await rm(directory, { recursive: true, force: true })
   })
@@ -2163,6 +2495,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       const item = {
         cancel: vi.fn(),
         getFilename: () => 'video_123.mp4',
+        getContentDisposition: () => '',
         getSavePath: () => savePath,
         getURL: () => 'https://example.test/video_123.mp4?sig=synthetic-download-secret',
         getURLChain: () => ['https://example.test/video_123.mp4'],
@@ -2190,15 +2523,38 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       })
 
       await writeFile(expectedPath, 'downloaded file')
-      for (const cb of doneListeners) cb({}, 'completed')
-      const downloadEvents = events.filter(event => event.type === 'download')
-      expect(downloadEvents.at(-1)?.payload).toMatchObject({ status: 'finished' })
-      expect(downloadEvents.every(event => !('url' in event.payload))).toBe(true)
+      const index = Promise.withResolvers<never>()
+      const worker = vi
+        .spyOn(storageTasks, 'runBrowserStorageTask')
+        .mockReturnValueOnce(index.promise)
+      const search = manager.downloads.search('video')
+      const queuedList = manager.downloads.list()
+      const clearing = manager.clearData(['downloads'])
+      try {
+        expect(worker).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'index', table: 'downloads' })
+        )
+        for (const cb of doneListeners) cb({}, 'completed')
+        const downloadEvents = events.filter(event => event.type === 'download')
+        expect(downloadEvents.at(-1)?.payload).toMatchObject({ status: 'finished' })
+        expect(downloadEvents.every(event => !('url' in event.payload))).toBe(true)
+      } finally {
+        index.reject(new Error('Index unavailable'))
+        worker.mockRestore()
+        await expect(search).rejects.toThrow('Index unavailable')
+        await clearing
+      }
+      const { downloads: duringIndex } = await queuedList
+      expect(duringIndex).toMatchObject([{ fileName: 'video_123.mp4', status: 'finished' }])
+      expect(
+        events.find(event => event.type === 'download' && event.payload.cleared)?.payload
+      ).toMatchObject({ retained: { [duringIndex[0]!.id]: true } })
 
       const preventedEventsStart = events.length
       const preventedItem = {
         cancel: vi.fn(),
         getFilename: () => 'blocked.mp4',
+        getContentDisposition: () => '',
         getSavePath: () => '',
         getURL: () => 'https://example.test/blocked.mp4',
         getURLChain: () => ['https://example.test/blocked.mp4'],
@@ -2258,6 +2614,20 @@ describe('EmbeddedBrowserManager lifecycle', () => {
           db.close()
         }
         expect((await restored.downloads.list()).downloads).toHaveLength(1)
+        const worker = vi
+          .spyOn(storageTasks, 'runBrowserStorageTask')
+          .mockRejectedValueOnce(new Error('Worker unavailable'))
+        try {
+          await expect(restored.clearData(['downloads'], 'hour')).rejects.toThrow(
+            'Worker unavailable'
+          )
+          expect(worker).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'clearDownloads', since: expect.any(Number) })
+          )
+          expect((await restored.downloads.list()).downloads).toHaveLength(1)
+        } finally {
+          worker.mockRestore()
+        }
         await restored.clearData(null)
         expect((await restored.downloads.list()).downloads).toEqual([])
         expect(await readFile(moved, 'utf8')).toBe('downloaded file')
@@ -2267,5 +2637,312 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+})
+
+describe('embedded browser extension approvals and session lifecycle', () => {
+  const choose = vi.fn()
+  const confirm = vi.fn()
+  let popup: TestPopup
+  let rejectPopup = false
+  let BrowserExtensions: typeof import('./browser-extensions.js').BrowserExtensions
+
+  class TestPopup extends EventEmitter {
+    readonly webContents = new FakeWebContents()
+    readonly focus = vi.fn()
+    private destroyed = false
+    constructor(readonly options: BrowserWindowConstructorOptions) {
+      super()
+    }
+    isDestroyed() {
+      return this.destroyed
+    }
+    show() {}
+    // A page can prevent a normal close, but never a forced teardown.
+    close() {}
+    destroy() {
+      this.destroyed = true
+      this.emit('closed')
+    }
+    async loadURL(url: string) {
+      if (rejectPopup) throw new Error('Missing popup')
+      this.webContents.commitUrl(url)
+    }
+  }
+
+  beforeAll(async () => {
+    vi.resetModules()
+    vi.doMock('electron', () => ({
+      BrowserWindow: function (options: BrowserWindowConstructorOptions) {
+        popup = new TestPopup(options)
+        return popup
+      },
+      dialog: { showOpenDialog: choose, showMessageBox: confirm },
+    }))
+    vi.doMock('./native-dialog-copy.js', () => ({
+      readNativeDialogCopy: async () =>
+        JSON.parse(
+          await readFile(
+            new URL('../../../src/i18n/locales/en/common.json', import.meta.url),
+            'utf8'
+          )
+        ).workbench,
+    }))
+    BrowserExtensions = (await import('./browser-extensions.js')).BrowserExtensions
+  })
+  afterAll(() => {
+    vi.doUnmock('./native-dialog-copy.js')
+    vi.doUnmock('electron')
+    vi.resetModules()
+  })
+
+  async function fixture() {
+    const root = await mkdtemp(join(tmpdir(), 'wework-extensions-'))
+    const source = join(root, 'source')
+    const copies = join(root, 'browser-extensions')
+    const manifest = {
+      manifest_version: 3,
+      version: '1.0',
+      name: 'Reading list',
+      permissions: ['storage'],
+      host_permissions: ['https://notes.test/*'],
+      action: { default_popup: 'popup.html' },
+    }
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify(manifest))
+    await writeFile(join(source, 'popup.html'), '<p>Notes</p>')
+    choose.mockReset().mockResolvedValue({ filePaths: [source], canceled: false })
+    confirm.mockReset().mockResolvedValue({ response: 0 })
+    rejectPopup = false
+    const approve = () => confirm.mockResolvedValueOnce({ response: 1 })
+    const active = new Set<string>()
+    const runtime = Object.assign(new EventEmitter(), {
+      loadExtension: vi.fn(async (path: string, options: { allowFileAccess: boolean }) => {
+        if (options.allowFileAccess !== false) throw new Error('Unexpected file access')
+        const manifest = JSON.parse(await readFile(join(path, 'manifest.json'), 'utf8'))
+        const id = 'a'.repeat(32)
+        active.add(id)
+        return {
+          name: manifest.name,
+          version: manifest.version,
+          manifest,
+          id,
+          path,
+          url: 'chrome-extension://' + id + '/',
+        }
+      }),
+      removeExtension: (id: string) => active.delete(id),
+    })
+    const partition = { extensions: runtime } as unknown as Session
+    const profile = new BrowserProfileStore(root)
+    const changed = vi.fn()
+    const create = () => new BrowserExtensions(root, partition, profile, changed)
+    let host = create()
+    const restart = () => {
+      host.stop()
+      host = create()
+      return host
+    }
+    onTestFinished(async () => {
+      host.stop()
+      await profile.close()
+      await rm(root, { recursive: true, force: true })
+    })
+    const parent = { isDestroyed: () => false } as BrowserWindow
+    const update = (operation: string, key?: string, enabled?: boolean) =>
+      host.update(parent, operation, key, enabled, 'en')
+    async function install() {
+      approve()
+      return (await update('install'))[0]!.key
+    }
+    return {
+      host,
+      source,
+      copies,
+      manifest,
+      approve,
+      runtime,
+      active,
+      partition,
+      profile,
+      update,
+      install,
+      restart,
+      changed,
+    }
+  }
+
+  test('cancels the staged copy and refuses a changed manifest while approval is pending', async () => {
+    const { copies, update, active, manifest, runtime } = await fixture()
+    expect(await update('install')).toEqual([])
+    expect(await readdir(copies)).toEqual([])
+    expect(confirm.mock.calls[0]?.[1]).toMatchObject({
+      cancelId: 0,
+      defaultId: 0,
+      detail: expect.stringContaining('https://notes.test/*'),
+    })
+    confirm.mockImplementationOnce(async () => {
+      const [key] = await readdir(copies)
+      await writeFile(
+        join(copies, key!, 'manifest.json'),
+        JSON.stringify({ ...manifest, permissions: ['tabs'] })
+      )
+      return { response: 1 }
+    })
+    await expect(update('install')).rejects.toThrow()
+    expect(runtime.loadExtension).not.toHaveBeenCalled()
+    expect(active.size).toBe(0)
+    expect(await readdir(copies)).toEqual([])
+  })
+
+  test('restores the approved copy, pins only while enabled, and closes popups even when the page vetoes close', async () => {
+    const { host, source, copies, update, approve, partition, active, install, restart } =
+      await fixture()
+    const key = await install()
+    await update('pin', key, true)
+    const pinned = [{ key, name: 'Reading list' }]
+    expect(await host.pinned()).toEqual(pinned)
+    await host.open(key)
+    expect(popup.options.webPreferences).toMatchObject({
+      session: partition,
+      sandbox: true,
+      nodeIntegration: false,
+    })
+    expect(popup.webContents.getURL()).toBe('chrome-extension://' + 'a'.repeat(32) + '/popup.html')
+    await host.open(key)
+    expect(popup.focus).toHaveBeenCalledOnce()
+    await update('enable', key, false)
+    expect(popup.isDestroyed()).toBe(true)
+    expect(active.size).toBe(0)
+    expect(await host.pinned()).toEqual([])
+    await expect(host.open(key)).rejects.toThrow()
+    await update('enable', key, true)
+    const restored = restart()
+    expect(await restored.pinned()).toEqual(pinned)
+    await restored.open(key)
+    await update('remove', key)
+    expect(active.size).toBe(1)
+    approve()
+    expect(await update('remove', key)).toEqual([])
+    expect(popup.isDestroyed()).toBe(true)
+    expect(active.size).toBe(0)
+    expect(await restart().list()).toEqual([])
+    expect(await readdir(copies)).toEqual([])
+    expect(await readFile(join(source, 'popup.html'), 'utf8')).toBe('<p>Notes</p>')
+  })
+
+  test('requires a fresh decision for a changed installed manifest before restoring its pinned popup', async () => {
+    const { copies, manifest, install, update, restart, active, approve, runtime } = await fixture()
+    const key = await install()
+    await update('pin', key, true)
+    const changed = { ...manifest, host_permissions: ['https://mail.test/*'] }
+    await writeFile(join(copies, key, 'manifest.json'), JSON.stringify(changed))
+    const restored = restart()
+    expect(await restored.pinned()).toEqual([])
+    expect(await restored.list()).toMatchObject([{ key, failed: true }])
+    await update('enable', key, true)
+    expect(confirm.mock.calls.at(-1)?.[1].detail).toContain('https://mail.test/*')
+    expect(active.size).toBe(0)
+    expect(runtime.loadExtension).toHaveBeenCalledTimes(1)
+    approve()
+    await update('enable', key, true)
+    expect(await restart().list()).toMatchObject([
+      { key, enabled: true, permissions: ['storage', 'https://mail.test/*'] },
+    ])
+    expect(active.size).toBe(1)
+  })
+
+  test('invalidates the toolbar and popup when a runtime reload changes already approved access', async () => {
+    const { host, runtime, active, update, install, changed } = await fixture()
+    const key = await install()
+    await update('pin', key, true)
+    await host.open(key)
+    const original = await runtime.loadExtension.mock.results.at(-1)!.value
+    runtime.emit(
+      'extension-loaded',
+      {},
+      { ...original, manifest: structuredClone(original.manifest) }
+    )
+    expect(await host.pinned()).toHaveLength(1)
+    changed.mockClear()
+    runtime.emit(
+      'extension-loaded',
+      {},
+      {
+        ...original,
+        manifest: { ...original.manifest, optional_host_permissions: ['https://extra.test/*'] },
+      }
+    )
+    expect(active.size).toBe(0)
+    expect(popup.isDestroyed()).toBe(true)
+    expect(await host.pinned()).toEqual([])
+    expect(await host.list()).toMatchObject([{ key, failed: true }])
+    expect(changed).toHaveBeenCalledOnce()
+    expect(runtime.listenerCount('extension-loaded')).toBe(0)
+  })
+
+  test('releases a late native load after shutdown without installing a stale copy', async () => {
+    const { host, runtime, active, copies, profile, install } = await fixture()
+    const load = runtime.loadExtension.getMockImplementation()!
+    runtime.loadExtension.mockImplementationOnce(async (...args) => {
+      const extension = await load(...args)
+      host.stop()
+      return extension
+    })
+    await expect(install()).rejects.toThrow()
+    expect(active.size).toBe(0)
+    expect(profile.extensions()).toEqual([])
+    expect(await readdir(copies)).toEqual([])
+    expect(runtime.listenerCount('extension-loaded')).toBe(0)
+  })
+
+  test('keeps the original extension enabled when a duplicate public key or native unload fails', async () => {
+    const { host, source, manifest, runtime, active, install, update, restart } = await fixture()
+    await writeFile(
+      join(source, 'manifest.json'),
+      JSON.stringify({ ...manifest, key: Buffer.from('test-public-key').toString('base64') })
+    )
+    const key = await install()
+    await expect(install()).rejects.toThrow()
+    expect(await host.list()).toHaveLength(1)
+    vi.spyOn(runtime, 'removeExtension').mockImplementationOnce(() => {
+      throw new Error('Native unload failed')
+    })
+    await expect(update('enable', key, false)).rejects.toThrow('Native unload failed')
+    expect(active.size).toBe(1)
+    expect(await restart().list()).toMatchObject([{ key, enabled: true }])
+    expect(active.size).toBe(1)
+  })
+
+  test('retains the last saved state on write failure and propagates a popup load failure', async () => {
+    const { host, copies, profile, active, install, update, approve } = await fixture()
+    const failWrite = () => {
+      throw new Error('Storage busy')
+    }
+    vi.spyOn(profile, 'saveExtension').mockImplementationOnce(failWrite)
+    await expect(install()).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(0)
+    expect(await readdir(copies)).toEqual([])
+    const key = await install()
+    await update('enable', key, false)
+    vi.spyOn(profile, 'saveExtension').mockImplementationOnce(failWrite)
+    await expect(update('enable', key, true)).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(0)
+    expect(await host.list()).toMatchObject([{ key, enabled: false }])
+    await update('enable', key, true)
+    vi.spyOn(profile, 'saveExtension').mockImplementationOnce(failWrite)
+    await expect(update('enable', key, false)).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(1)
+    rejectPopup = true
+    await expect(host.open(key)).rejects.toThrow('Missing popup')
+    expect(popup.isDestroyed()).toBe(true)
+    rejectPopup = false
+    await host.open(key)
+    approve()
+    vi.spyOn(profile, 'removeExtension').mockImplementationOnce(failWrite)
+    await expect(update('remove', key)).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(1)
+    expect(popup.isDestroyed()).toBe(false)
+    expect(await host.list()).toMatchObject([{ key, enabled: true }])
   })
 })

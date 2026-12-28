@@ -129,6 +129,27 @@ describe('RuntimeApi', () => {
       { address, queueIfBusy: true, attachmentIds: [3], clientUserMessageId: 'q' },
       { address, attachmentIds: [4], clientGuidanceId: 'g' },
     ])
+    const selection = { modelName: 'model', options: {} }
+    await api.sendMessage(address, 'replace', 'interrupt', selection, {
+      interrupt: true,
+      attachmentIds: [3],
+    })
+    expect(fetchMock.mock.calls[2]![0]).toBe(`${config.apiBaseUrl}/runtime-work/interrupt-and-send`)
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1].body))).toEqual({
+      address,
+      message: 'replace',
+      clientUserMessageId: 'interrupt',
+      attachmentIds: [3],
+      modelId: 'model',
+      modelOptions: {},
+      modelSelection: selection,
+    })
+    const guidanceCorrection = { clientGuidanceId: 'g', content: 'new' }
+    await api.sendMessage(address, 'correct', 'new', selection, { guidanceCorrection })
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1].body))).toMatchObject({
+      address,
+      guidanceCorrection,
+    })
     expect(() => api.guideTask(address, 'now', 'g', [-1])).toThrow('其他设备')
   })
 
@@ -401,6 +422,9 @@ describe('RuntimeApi', () => {
       },
       message: '继续',
       clientUserMessageId: 'message-1',
+      modelId: 'wework-gpt-5.6-sol',
+      modelType: 'public',
+      modelOptions: { reasoning: 'high' },
       modelSelection: {
         modelName: 'wework-gpt-5.6-sol',
         modelType: 'public',
@@ -599,6 +623,9 @@ describe('RuntimeApi', () => {
       message: initialGoal.objective,
       clientUserMessageId: 'id',
       modelSelection,
+      modelId: 'model',
+      modelType: 'public',
+      modelOptions: {},
     })
   })
 

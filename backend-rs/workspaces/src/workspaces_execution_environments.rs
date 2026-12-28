@@ -559,8 +559,22 @@ async fn execution_environments(
         .await
         .map_err(internal_error)?;
 
+    Ok(ExecutionEnvironmentListResponse {
+        items: render(state, workspace_id, user_id, user_name, &rows).await?,
+    })
+}
+
+mod add;
+mod runners;
+async fn render(
+    state: &WorkspaceState,
+    workspace_id: i64,
+    user_id: i32,
+    user_name: &str,
+    rows: &[EnvironmentGrantRow],
+) -> Result<Vec<ExecutionEnvironmentItem>, FastApiError> {
     // One Redis `MGET` of the online keys for every device.
-    let statuses = execution_environment_statuses(state, &rows).await;
+    let statuses = execution_environment_statuses(state, rows).await;
 
     // `owner_values`: the authenticated user's name seeds the owner cache,
     // matching the session identity map the source reuses.
@@ -569,7 +583,7 @@ async fn execution_environments(
 
     let workspace_id_text = workspace_id.to_string();
     let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for row in rows {
         let spec = row.spec();
         let device_type = spec.kind_type().as_str().to_string();
         let (owner_type, owner_id, owner_name, owner_user_id) =
@@ -605,7 +619,7 @@ async fn execution_environments(
         });
     }
 
-    Ok(ExecutionEnvironmentListResponse { items })
+    Ok(items)
 }
 
 impl DeviceKindType {

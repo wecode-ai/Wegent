@@ -521,7 +521,10 @@ function createIsolatedClipboardRouter(
     start?: (input: Record<string, unknown>) => Promise<unknown>
   },
   services?: Partial<ElectronDesktopServices>,
-  storedPreferences: Record<string, unknown> = { workbenchMode: 'developer' }
+  storedPreferences: Record<string, unknown> = { workbenchMode: 'developer' },
+  browser?: Partial<
+    Pick<EmbeddedBrowserManager, 'setActiveTab' | 'closeMany' | 'setViewportObserver'>
+  >
 ) {
   const notificationNavigation = {
     events: {
@@ -547,7 +550,7 @@ function createIsolatedClipboardRouter(
     () => (smartApps ?? null) as never,
     { read: vi.fn().mockResolvedValue(storedPreferences) } as never,
     {} as never,
-    {} as never,
+    (browser ?? {}) as EmbeddedBrowserManager,
     {} as never,
     {
       executorHome: '/tmp/wework-clipboard-test/executor',
@@ -572,6 +575,171 @@ function createIsolatedClipboardRouter(
   )
   return { router, targetWindow, notificationNavigation }
 }
+
+test('limits desktop task input to the core app and exact input methods', async () => {
+  const submitTaskInput = vi.fn(async () => ({ accepted: true }))
+  const { router } = createIsolatedClipboardRouter(true, undefined, undefined, { submitTaskInput })
+  const params = { taskId: 'code-task', executionRequest: { runtime_project_key: 'repo' } }
+  const invoke = (method: string, principal = WEWORK_APP_PRINCIPAL) =>
+    router.invoke(principal, 'runtime.submitTaskInput', { method, params })
+  for (const method of [
+    'runtime.tasks.create',
+    'runtime.tasks.send',
+    'runtime.tasks.rollback',
+    'runtime.tasks.interrupt_and_send',
+  ]) {
+    await expect(invoke(method)).resolves.toEqual({ accepted: true })
+    expect(submitTaskInput).toHaveBeenLastCalledWith(method, params)
+  }
+  for (const method of [
+    'runtime.tasks.sync_account_scope',
+    'runtime.tasks.send_personal_scoped',
+    'runtime.tasks.send ',
+    'runtime.tasks.list',
+    'device.execute_command',
+  ]) {
+    await expect(invoke(method)).rejects.toMatchObject({ code: 'capability_denied' })
+  }
+  await expect(invoke('runtime.tasks.create', WEWORK_WORKBENCH_PRINCIPAL)).rejects.toMatchObject({
+    code: 'capability_denied',
+  })
+  expect(submitTaskInput).toHaveBeenCalledTimes(4)
+})
+
+test('allows a foreground workspace with no selected browser tab and rejects malformed labels', async () => {
+  const setActiveTab = vi.fn()
+  const { router } = createIsolatedClipboardRouter(
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { setActiveTab }
+  )
+  const params = { baseLabel: 'task-2', activeTabLabel: null, foreground: true }
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setActiveTab', params)
+  expect(setActiveTab).toHaveBeenCalledWith('task-2', null, true)
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setActiveTab', { ...params, activeTabLabel: 42 })
+  ).rejects.toThrow(/activeTabLabel/)
+})
+
+test('validates browser batches before closing guests or detaching observers', async () => {
+  const closeMany = vi.fn()
+  const setViewportObserver = vi.fn()
+  const { router } = createIsolatedClipboardRouter(
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { closeMany, setViewportObserver }
+  )
+  const tab = { label: 'task-1', nativeLabel: 'guest-1' }
+  const invoke = (targets: unknown[]) =>
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.closeMany', { targets })
+  for (const invalid of [
+    { label: 'task-2' },
+    { ...tab, label: ' task-1' },
+    { ...tab, nativeLabel: '' },
+  ]) {
+    await expect(invoke([tab, invalid])).rejects.toMatchObject({ code: 'invalid_params' })
+  }
+  expect(closeMany).not.toHaveBeenCalled()
+  const targets = [tab, { label: 'task-2', nativeLabel: 'guest-2' }]
+  await invoke(targets)
+  expect(closeMany).toHaveBeenCalledExactlyOnceWith(targets)
+  const detach = (items: unknown[]) =>
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setViewportObservers', {
+      targets: items,
+      windowLabel: 'main',
+      observed: false,
+    })
+  const first = { label: 'task-1', observerId: 'active' }
+  await expect(
+    detach([first, { label: 'x'.repeat(161), observerId: 'invalid' }])
+  ).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(setViewportObserver).not.toHaveBeenCalled()
+  await detach([first, { label: 'task-1', observerId: 'previous' }])
+  expect(setViewportObserver.mock.calls).toEqual([
+    ['task-1', 'active', 'main', false],
+    ['task-1', 'previous', 'main', false],
+  ])
+})
+
+test('forwards browser open source through open, navigate, and reload capabilities', async () => {
+  const browser = {
+    open: vi.fn(async () => ({})),
+    navigate: vi.fn(async () => undefined),
+    reload: vi.fn(),
+  }
+  const { router } = createIsolatedClipboardRouter(
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    browser as never
+  )
+  const bounds = { x: 0, y: 0, width: 800, height: 600 }
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.open', {
+    label: 'agent-tab',
+    url: 'https://example.test/',
+    bounds,
+    visible: true,
+    navigateExisting: true,
+    source: 'agent',
+  })
+  expect(browser.open).toHaveBeenCalledWith(
+    expect.objectContaining({ label: 'agent-tab', source: 'agent' })
+  )
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.open', {
+    label: 'popup-tab',
+    url: 'https://example.test/popup',
+    bounds,
+    visible: true,
+    navigateExisting: true,
+    source: 'popup',
+    agentAttributed: true,
+  })
+  expect(browser.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({ label: 'popup-tab', source: 'popup', agentAttributed: true })
+  )
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.navigate', {
+    label: 'agent-tab',
+    url: 'https://example.test/',
+    source: 'agent',
+  })
+  expect(browser.navigate).toHaveBeenCalledWith('agent-tab', 'https://example.test/', {
+    actor: 'agent',
+  })
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.navigate', {
+    label: 'popup-tab',
+    url: 'https://example.test/popup',
+    agentAttributed: true,
+  })
+  expect(browser.navigate).toHaveBeenLastCalledWith('popup-tab', 'https://example.test/popup', {
+    actor: 'agent',
+  })
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.reload', {
+    label: 'agent-tab',
+    source: 'agent',
+  })
+  expect(browser.reload).toHaveBeenCalledWith('agent-tab', false, 'agent')
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.reload', {
+    label: 'popup-tab',
+    agentAttributed: true,
+  })
+  expect(browser.reload).toHaveBeenLastCalledWith('popup-tab', false, 'agent')
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.open', {
+      label: 'agent-tab',
+      url: 'https://example.test/',
+      bounds,
+      source: 'unexpected',
+    })
+  ).rejects.toThrow()
+})
 
 describe('external browser capability', () => {
   test('routes explicit browser opens through the host and keeps unsafe protocols rejected', async () => {

@@ -173,11 +173,11 @@ pub(crate) async fn verify_personal_api_key(
     let Some(user) = user.filter(|user| user.is_active != 0) else {
         return Err(unknown);
     };
-    let _ = key.id;
     Ok(Identity {
         user_id: user.id,
         user_name: user.user_name,
         auth_type: "api_key",
+        personal_key_id: Some(key.id),
         email: user.email,
     })
 }
@@ -200,6 +200,7 @@ pub(super) async fn verify_jwt(state: &AppState, token: &str) -> Result<Identity
         user_id: user.id,
         user_name: user.user_name,
         auth_type: "jwt",
+        personal_key_id: None,
         email: user.email,
     })
 }
@@ -256,6 +257,7 @@ async fn verify_runner(state: &AppState, token: &str) -> Result<Identity, AuthEr
         user_id: device.user_id,
         user_name: device.name,
         auth_type: "workspace_runner",
+        personal_key_id: None,
         email: None,
     })
 }

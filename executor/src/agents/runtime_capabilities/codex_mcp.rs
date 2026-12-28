@@ -143,6 +143,22 @@ pub(in crate::agents) fn is_managed_server(name: &str) -> bool {
     )
 }
 
+/// Host transports also include local capabilities outside the task grant policy.
+pub(crate) fn is_host_mcp_server(name: &str) -> bool {
+    is_managed_server(name)
+        || matches!(
+            name,
+            crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME
+                | crate::computer_use_mcp::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
+                | "wework_diagnostics"
+        )
+}
+
+pub(crate) fn validate_native_mcp_server(server: &Value) -> Result<(), String> {
+    crate::mcp_utils::validate_mcp_server_definition(server)?;
+    validation::validate(server)
+}
+
 pub(super) fn bind_transport_context(
     servers: &mut BTreeMap<String, Value>,
     request: &ExecutionRequest,
@@ -182,8 +198,7 @@ fn prepare_runtime(
             let mut resolved = definition.clone();
             resolve_context(&mut resolved, &environment)?;
             resolved = native_definition(resolved)?;
-            crate::mcp_utils::validate_mcp_server_definition(&resolved)?;
-            validation::validate(&resolved)?;
+            validate_native_mcp_server(&resolved)?;
             node_resolver.apply(&mut resolved);
             if crate::agents::codex::uses_assistant_tool_reviewer(request) {
                 resolved["default_tools_approval_mode"] = json!("prompt");

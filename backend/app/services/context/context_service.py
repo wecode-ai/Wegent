@@ -37,7 +37,6 @@ from app.services.attachment.parser import (
 from app.services.attachment.storage_backend import StorageError, generate_storage_key
 from app.services.attachment.storage_factory import get_storage_backend
 from app.services.knowledge import subtask_contexts
-from app.stores.tasks import subtask_store
 from shared.telemetry.decorators import trace_sync
 from shared.utils.attachment_block import (
     build_attachment_download_url,
@@ -961,21 +960,6 @@ class ContextService:
             db=db, subtask_id=subtask_id, knowledge_ids=knowledge_ids
         )
 
-    def get_knowledge_base_meta_for_task(
-        self,
-        db: Session,
-        task_id: int,
-    ) -> List[Dict[str, Any]]:
-        # Get all subtask IDs for the task
-        subtask_ids = [
-            subtask.id
-            for subtask in subtask_store.list_by_task_unfiltered(db, task_id=task_id)
-        ]
-
-        return subtask_contexts.metadata_for_subtasks(db, subtask_ids)
-
-    # ==================== Common Operations ====================
-
     def get_context(
         self,
         db: Session,
@@ -1180,38 +1164,6 @@ class ContextService:
             )
             .order_by(SubtaskContext.created_at)
             .first()
-        )
-
-    def get_attachments_by_task(
-        self,
-        db: Session,
-        task_id: int,
-    ) -> List[SubtaskContext]:
-        """
-        Get all attachment contexts for a task (across all subtasks).
-
-        This method is used by the executor to pre-download all attachments
-        for a task at sandbox startup.
-
-        Args:
-            db: Database session
-            task_id: Task ID
-
-        Returns:
-            List of attachment SubtaskContext records for all subtasks of the task
-        """
-        subtask_ids = subtask_store.ids_query_by_task(db, task_id=task_id)
-
-        # Resolve membership in SQL without loading the task's messages.
-        return (
-            db.query(SubtaskContext)
-            .filter(
-                SubtaskContext.subtask_id.in_(subtask_ids),
-                SubtaskContext.context_type == ContextType.ATTACHMENT.value,
-                SubtaskContext.status == ContextStatus.READY.value,
-            )
-            .order_by(SubtaskContext.created_at)
-            .all()
         )
 
     def delete_context(

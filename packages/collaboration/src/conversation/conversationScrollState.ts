@@ -28,7 +28,7 @@ import {
 } from './conversationScrollGeometry'
 import { createReaderViewportAnchor } from './readerViewportAnchor'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
-import { getMessageLayoutSignature } from './messagePretextLayout'
+import { findMessageIndex, messageScrollState, streamingLayoutChanged } from './messageHistory'
 import { runtimeTranscriptGapKey } from './RuntimeTranscriptGapMarker'
 import { recordConversationScrollDiagnostic } from './conversationDiagnostics'
 import { notifyConversationScrollIntentReset } from './conversationScrollWrite'
@@ -110,7 +110,7 @@ export function createConversationScrollState(
     mode: 'follow',
     virtualAnchorToEnd:
       !initialInput.autoScrollSuspended &&
-      !initialInput.messages.some(message => message.status === 'streaming'),
+      messageScrollState(initialInput.messages).streaming.length === 0,
     showScrollButton: false,
     turnNavigationLoading: false,
     turnNavigationTargetMessageId: null,
@@ -572,7 +572,7 @@ export function createConversationScrollState(
       initialScrollPosition,
       onLoadTranscriptGap,
     } = next)
-    streaming = messages.some(message => message.status === 'streaming')
+    streaming = messageScrollState(messages).streaming.length > 0
     publish({
       viewport: scrollRef.current,
       interaction: externalScrollInteractionRef?.current ?? null,
@@ -606,12 +606,8 @@ export function createConversationScrollState(
     const firstUserAfterHistory = user !== null && previous?.user === null
     const previousTail =
       guidanceChanged || firstUserAfterHistory ? previous?.messages.at(-1) : undefined
-    const previousTailIndex = previousTail
-      ? messages.findIndex(message => message.id === previousTail.id)
-      : -1
-    const guidanceIndex = guidanceChanged
-      ? messages.findIndex(message => message.id === guidance)
-      : -1
+    const previousTailIndex = previousTail ? findMessageIndex(messages, previousTail.id) : -1
+    const guidanceIndex = guidanceChanged ? findMessageIndex(messages, guidance) : -1
     const latestGuidance = messages[guidanceIndex]
     // Guidance can split and replace the tail message. In that case its creation
     // time distinguishes a new instruction from an older hydrated instruction.
@@ -631,8 +627,7 @@ export function createConversationScrollState(
       ((user !== null &&
         user !== previous.user &&
         (previous.user !== null ||
-          (previousTailIndex >= 0 &&
-            messages.findIndex(message => message.id === user) > previousTailIndex))) ||
+          (previousTailIndex >= 0 && findMessageIndex(messages, user) > previousTailIndex))) ||
         (previous.count === 0 && messages.at(-1)?.role === 'user') ||
         newGuidance)
     // Opening/hydrating history establishes a position; only new content in an
@@ -650,18 +645,7 @@ export function createConversationScrollState(
       cancelMotion()
       followBehavior = sent && streaming ? 'smooth' : 'auto'
     } else if (!streaming) followBehavior = 'auto'
-    else if (
-      messages !== previous.messages &&
-      messages.some(message => {
-        if (message.status !== 'streaming') return false
-        const before = previous.messages.find(candidate => candidate.id === message.id)
-        return (
-          !before ||
-          message.content.length !== before.content.length ||
-          getMessageLayoutSignature(message) !== getMessageLayoutSignature(before)
-        )
-      })
-    )
+    else if (messages !== previous.messages && streamingLayoutChanged(previous.messages, messages))
       followBehavior = 'smooth'
     previousCommit = {
       key: currentScrollKey,

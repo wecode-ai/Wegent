@@ -20,9 +20,12 @@ export const WorkbenchTaskStatusContext = createContext<
   | null
 >(null)
 
-export const WorkbenchSidebarRemindersContext = createContext<Pick<
-  RuntimeTaskReminderState,
-  'unreadTaskKeys' | 'unreadMessageCounts' | 'markRuntimeTaskRead' | 'unreadKeySource'
-> | null>(null)
+export const WorkbenchSidebarRemindersContext = createContext<
+  | (Pick<
+      RuntimeTaskReminderState,
+      'unreadTaskKeys' | 'markRuntimeTaskRead' | 'unreadKeySource'
+    > & { standInUnreadCount: number })
+  | null
+>(null)
 
 export const WorkbenchOwnerLeaseContext = createContext<(() => () => void) | null>(null)

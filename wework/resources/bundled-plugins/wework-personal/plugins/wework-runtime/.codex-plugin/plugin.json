@@ -1,6 +1,6 @@
 {
   "name": "wework-runtime",
-  "version": "0.1.9",
+  "version": "0.1.12",
   "description": "Wework host workflows loaded on demand.",
   "author": {
     "name": "Wework"

@@ -124,6 +124,7 @@ fi
 deadline=$((SECONDS + wait_seconds))
 discovery_started=$SECONDS
 polls=0
+producer_delay=2
 artifact_id=""
 while [[ -z "$artifact_id" ]]; do
   polls=$((polls + 1))
@@ -212,11 +213,18 @@ if matches:
     echo "Workflow $source_workflow run $run_id completed without artifact $artifact_name for $source_head_sha" >&2
     exit 1
   fi
-  if ((SECONDS >= deadline)); then
+  remaining=$((deadline - SECONDS))
+  if ((remaining <= 0)); then
     echo "Artifact $artifact_name was not available after ${wait_seconds}s" >&2
     exit 1
   fi
-  sleep 2
+  if [[ "$producer_ready" == false ]]; then
+    # Matrix consumers share the repository API quota during long builds.
+    sleep "$((producer_delay < remaining ? producer_delay : remaining))"
+    producer_delay=$((producer_delay < 15 ? producer_delay * 2 : 30))
+  else
+    sleep 2
+  fi
 done
 
 printf '[actions-artifact] name=%s run=%s id=%s phase=discovery-wait seconds=%s polls=%s\n' \

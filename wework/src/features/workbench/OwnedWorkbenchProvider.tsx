@@ -1,7 +1,7 @@
+import { ProjectBridge } from './ProjectControl'
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
-import { workbenchWorkspaceFileApi } from './workbenchWorkspaceFileApi'
 import { NotificationTaskRegistryContext } from '@/features/notifications/NotificationTaskSourceContext'
 import { WorkbenchContextProviders } from './WorkbenchContextProviders'
 import {
@@ -150,6 +150,7 @@ export function OwnedWorkbenchProvider({
   syncCoreDshModels = false,
   taskRouteActive = false,
   syncRemoteProjects = true,
+  temporaryProjectSession = false,
   syncRuntimeTaskLifecycle = true,
   workbenchIdentity,
   ownershipKey,
@@ -232,6 +233,7 @@ export function OwnedWorkbenchProvider({
     t,
     executorClient,
     isWorkspaceTabActive,
+    temporaryProjectSession,
     syncRuntimeTaskLifecycle,
     syncRemoteProjects,
     consumePluginTrials,
@@ -544,6 +546,8 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
   } = useRuntimeTaskModelSelection({
+    devices: state.devices,
+    readCatalog: resolvedServices.standInApi?.catalog,
     userId: currentUser.id,
     resolveTask: resolveRuntimeTaskSummary,
     modelStore: modelSelection,
@@ -709,6 +713,8 @@ export function OwnedWorkbenchProvider({
 
   const openStandaloneWorkspace = useOpenStandaloneWorkspace({
     getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    attachmentModel: attachmentSelection.model,
     workspaceTabId,
     projectSelectionStartedRef,
     state,
@@ -868,10 +874,7 @@ export function OwnedWorkbenchProvider({
   // The shared inventory owns membership, enablement, metadata and authorization.
   // Project scope is a view projection and never mutates that shared snapshot.
 
-  const workspaceFileApi = useMemo(
-    () => workbenchWorkspaceFileApi(executorClient),
-    [executorClient]
-  )
+  const workspaceFileApi = executorClient.files
   const paneState = useWorkbenchPaneState(state)
   const supportsModelProviderSwitch = Boolean(
     state.currentRuntimeTask &&
@@ -1072,6 +1075,7 @@ export function OwnedWorkbenchProvider({
       lifecycleStore={lifecycleStore}
       refreshDevicesAfterRestart={session.operations.refreshDevicesAfterRestart}
     >
+      {syncRuntimeTaskLifecycle && <ProjectBridge />}
       {children}
     </WorkbenchContextProviders>
   )

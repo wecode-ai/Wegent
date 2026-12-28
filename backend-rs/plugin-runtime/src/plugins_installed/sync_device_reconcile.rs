@@ -15,7 +15,8 @@
 use super::*;
 use crate::device_identity::{DeviceBinding, resolve_plugin_runtime_binding_on};
 use crate::plugins_installed::desired_capabilities::{BuildError, build_desired_plugins_on};
-use crate::plugins_installed::online_route::supports_plugin_delta;
+use crate::plugins_installed::online_route::{resolve_bound_online_route, supports_plugin_delta};
+use crate::plugins_installed::plugin_sync_protocol::periodic;
 use crate::plugins_installed::plugin_sync_protocol::{
     BoundPluginSnapshot, WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state,
     retry_plugin_receipt, retry_reconciliation_receipt, touch_desired_state,
@@ -29,6 +30,7 @@ enum ReconcileSession {
     Rejected(FastApiError),
     Resolved {
         user_id: i64,
+        personal_key_id: Option<i64>,
         binding: Option<DeviceBinding>,
         request_id: String,
     },
@@ -36,11 +38,12 @@ enum ReconcileSession {
 
 /// Source `reconcile_device_plugins`: dispatch the plugins-only payload and
 /// require the executor's `scope="plugins"` acknowledgement.
-pub(super) async fn reconcile_device_plugins(
+pub(in crate::plugins_installed) async fn reconcile_device_plugins(
     state: &PluginState,
     actor: &auth::SyncDeviceUser,
     device_id: Result<&str, FastApiError>,
     correlation_id: Option<&str>,
+    periodic_report: Option<&periodic::Report>,
 ) -> Result<Value, FastApiError> {
     // `current_user` is the auth dependency's row, read on the same request
     // session the endpoint receives. A device key resolves through
@@ -64,10 +67,10 @@ pub(super) async fn reconcile_device_plugins(
                     .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                 async |transaction| {
                     let mut session = &mut *transaction;
-                    let user_id = match &actor.api_key {
+                    let (user_id, personal_key_id) = match &actor.api_key {
                         Some(api_key) => {
                             match auth::verify_personal_api_key_on(&mut session, api_key).await? {
-                                Some(user) => user.id,
+                                Some((user, id)) => (user.id, Some(id)),
                                 None => {
                                     slot = Some(ReconcileSession::Rejected(
                                         FastApiError::unauthorized(auth::INVALID_API_KEY_DETAIL),
@@ -77,7 +80,7 @@ pub(super) async fn reconcile_device_plugins(
                             }
                         }
                         None => match session_user(&mut session, &actor.user_name).await? {
-                            Ok(user) => user.id,
+                            Ok(user) => (user.id, None),
                             Err(rejection) => {
                                 slot = Some(ReconcileSession::Rejected(rejection));
                                 return Err(request_session_rollback());
@@ -107,6 +110,7 @@ pub(super) async fn reconcile_device_plugins(
                     .await?;
                     slot = Some(ReconcileSession::Resolved {
                         user_id,
+                        personal_key_id,
                         binding,
                         request_id: normalized_device_id.to_owned(),
                     });
@@ -125,13 +129,14 @@ pub(super) async fn reconcile_device_plugins(
             Ok(()) => unreachable!("the request-session transaction always rolls back"),
         }
     };
-    let (user_id, binding, request_id) = match resolved {
+    let (user_id, personal_key_id, binding, request_id) = match resolved {
         ReconcileSession::Rejected(rejection) => return Err(rejection),
         ReconcileSession::Resolved {
             user_id,
+            personal_key_id,
             binding,
             request_id,
-        } => (user_id, binding, request_id),
+        } => (user_id, personal_key_id, binding, request_id),
     };
     let Some(binding) = binding else {
         return Err(FastApiError::detail(
@@ -142,17 +147,52 @@ pub(super) async fn reconcile_device_plugins(
     let device_id = binding.canonical_id().to_owned();
     // Reconcile builtin intent before any installation lease or payload snapshot.
     // Older Runtimes already call this entry on their ordinary periodic timer.
-    if let Err(error) = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
+    let builtin = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
         state,
         user_id,
         &binding,
         correlation_id.unwrap_or_default(),
     )
-    .await
-    {
+    .await;
+    if let Err(error) = &builtin {
         tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
     }
-    let versioned = supports_plugin_delta(state, user_id, &request_id).await;
+    let legacy = periodic::Report::default();
+    let (report, versioned) = match personal_key_id.filter(|_| actor.legacy_candidate) {
+        Some(key_id) => {
+            let (supported, eligibility) =
+                legacy_timer_binding(state, user_id, &binding, &request_id, key_id).await;
+            match eligibility {
+                Ok(()) => (Some(&legacy), Some(supported)),
+                Err(reason) => {
+                    tracing::info!(
+                        source = source(),
+                        hit = false,
+                        reason,
+                        "plugin_periodic_reconcile"
+                    );
+                    (None, Some(supported))
+                }
+            }
+        }
+        None => (periodic_report, None),
+    };
+    if let Some(report) = report
+        && periodic::hit(
+            &mut &state.mysql,
+            user_id,
+            &binding,
+            report,
+            builtin.as_ref().is_ok_and(|result| !result.deferred),
+        )
+        .await
+    {
+        return Ok(periodic::unchanged(&device_id));
+    }
+    let versioned = match versioned {
+        Some(value) => value,
+        None => supports_plugin_delta(state, user_id, &request_id).await,
+    };
     // Repair catalog references before taking the ordered complete snapshot.
     if versioned {
         desired_plugins(state, user_id, &binding).await?;
@@ -212,6 +252,45 @@ pub(super) async fn reconcile_device_plugins(
         brz_http_server::StatusCode::CONFLICT,
         "Plugin installations changed during reconciliation; refresh again",
     ))
+}
+
+// Reuse the full path's protocol lookup on misses. Revalidate the owned row
+// by primary key instead of resolving the submitted alias a second time.
+async fn legacy_timer_binding(
+    state: &PluginState,
+    user_id: i64,
+    binding: &DeviceBinding,
+    requested: &str,
+    key_id: i64,
+) -> (bool, Result<(), &'static str>) {
+    let Ok(OnlineRouteResolution::Ready(route)) =
+        resolve_bound_online_route(state, user_id, binding).await
+    else {
+        return (false, Err("route_unavailable"));
+    };
+    let supported = supports_plugin_sync_v2(route.online.get("runtime_features"));
+    (
+        supported,
+        validate_legacy_route(requested, key_id, &route, supported),
+    )
+}
+
+pub(super) fn validate_legacy_route(
+    requested: &str,
+    key_id: i64,
+    route: &OnlineRoute,
+    supported: bool,
+) -> Result<(), &'static str> {
+    if requested != route.runtime_device_id || route.runtime_instance_id.is_none() {
+        return Err("legacy_route_mismatch");
+    }
+    if route.online["personal_key_id"].as_i64() != Some(key_id) {
+        return Err("legacy_key_mismatch");
+    }
+    if !supported {
+        return Err("legacy_protocol");
+    }
+    Ok(())
 }
 
 /// `load_payload` of `reconcile_device_plugins`: the versioned loader bumps the

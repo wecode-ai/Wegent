@@ -10,8 +10,8 @@ const errors: Record<Failure, [string, string]> = {
     'Use a URL without credentials. Browser reads and writes require HTTPS outside localhost.',
   ],
   arguments: [
-    'HTTP 查询只接受清单中声明的字符串、数字或布尔参数。表格来源不接受参数。',
-    'Use declared string, number or boolean query values for HTTP. Tables take no arguments.',
+    '请核对清单声明的查询参数和 POST 字段、类型与取值范围。表格来源不接受参数。',
+    'Check declared query parameters, POST fields, types and allowed values. Tables take no arguments.',
   ],
   invalidOutput: [
     '程序输出无法写入。请检查业务键是否重复、字段格式和项目允许的状态。',
@@ -29,9 +29,13 @@ const errors: Record<Failure, [string, string]> = {
     '网页采集未完成。请在这台设备的内置浏览器核对地址、登录状态和页面加载情况。',
     'Could not read this page. Check the URL, sign-in and page loading in the built-in browser on this device.',
   ],
+  browserAccount: [
+    '未发送。请核对内置浏览器的登录账号、来源页面和绑定的站点账号。',
+    'Nothing was sent. Check the signed-in browser account, source page and configured account.',
+  ],
   browserBlocked: [
-    '浏览器已停止操作。请检查授权范围、跳转地址或需要人工确认的操作。',
-    'The browser stopped. Check access, redirects and actions requiring human approval.',
+    '浏览器已停止操作。请在「接入权限」中打开来源，检查登录、跳转地址和授权范围。需要人工确认时，请先在内置浏览器完成确认。',
+    'The browser stopped. Open the source under Permissions to check sign-in, redirects and access. Complete any required confirmation in the built-in browser.',
   ],
   browserTarget: [
     '未找到可操作的网页元素。请核对选择器和页面状态，或重新读取控件。',
@@ -67,8 +71,8 @@ const errors: Record<Failure, [string, string]> = {
     'Check project access and the current issue status.',
   ],
   unconfirmed: [
-    '未确认接收结果。请用此事件编号核对目标系统，再同步并决定是否重试。',
-    'Delivery is unconfirmed. Check this event ID at the destination, then sync before deciding whether to retry.',
+    '提交结果未知。请根据业务记录核对目标系统，核实前不要重复提交。',
+    'Delivery is unconfirmed. Check the destination record before taking further action.',
   ],
   offline: [
     '未完成，请检查运行设备的服务和项目连接。',
@@ -155,6 +159,9 @@ export function authorPrompt(zh: boolean, headers?: string[]) {
     zh
       ? '按需声明 model:true 调用 model.generate({instruction,input})，issues:true 读写事项，collections 声明工作台集合，actions:[{id,url}] 声明 POST 目标。调用统一用 call(方法名,参数)。结果格式为 {issues?:[{key,title,description,status}],data?:[{collection,key,value,revision}],actions?:[{id,key,body}],state?:{...}}。每个事件使用稳定且唯一的编号。'
       : 'Optional privileges: model:true for model.generate {instruction,input}, issues:true for issues.get {key} and issues output, collections:[name] for data.get {collection,key} and data output, actions:[{id,url}] for POST. Result: {issues?:[{key,title,description,status}],data?:[{collection,key,value,revision}],actions?:[{id,key,body}],state?:{...}}. Use a stable, unique key per action. Input state is the previous checkpoint. Values must be JSON.',
+    zh
+      ? '仅在明确要求复用本机浏览器登录态提交时，声明动作 {kind:"browserPost",id,sourceId,path,encoding:"form"或"json",account:{selector,fromBinding},fields,review:"required"}。来源必须为 browser 且 access 为 site。path 是固定的同源根路径，fields 按字段声明 {type:"string"} 或 {fromBinding:"设置名"}。通过 actions 输出提议，call("actions.result",{id,key}) 读取本机回执。不要在预览内点击提交。'
+      : 'Only for an explicitly requested signed-in POST, declare a browserPost action with id, sourceId (browser with site access), fixed root-relative path, encoding form or json, account {selector,fromBinding}, fields mapping names to {type:"string"} or {fromBinding:"setting"}, and required review. Propose through actions output. Read local receipts via call("actions.result",{id,key}). Never click submit during preview.',
     zh
       ? 'run.mode 标明 preview、sync、review、confirm、retry 或 decline。run.revision 是安装版本。每次从头执行，state 是上次成功保存的本机 JSON 进度。只有同步完成且没有待处理提案才保存新进度。用 call("actions.status",{id,key}) 区分 none、pending、sent 和 declined，先核对业务系统结果。必须逐次确认的动作声明 review:"required"。确认和拒绝都会重读来源，请勿根据运行模式跳过复核。'
       : 'Read run.mode (preview, sync, review, confirm, retry or decline) and run.revision (installed revision). Each execution starts from the beginning with the last saved device state. Only a full sync without outstanding proposals saves state. Check call("actions.status",{id,key}) for none, pending, sent or declined and reconcile the destination ledger. Set review:"required" on actions that always need consent. Recheck the source even during confirm or decline.',

@@ -163,6 +163,27 @@ describe('board drag source and tag semantics', () => {
     expect(mutation).toMatchObject({ kind: 'tag', tags: [] })
   })
 
+  it('changes lanes across projected root groups without using a non-sibling rank', () => {
+    const child = { ...baseItem, parent_id: 'another-project' }
+    const target = { ...baseItem, id: 'target', status: 'completed' }
+    const items = [child, target]
+    const input = {
+      activeItemId: child.id,
+      beforeItemId: target.id,
+      columnDropKey: target.status,
+      sourceColumnKey: child.status,
+      columns: [column(child.status), column(target.status)],
+      extensions: {},
+      groupBy: 'status' as const,
+      items,
+      projectHierarchy: new Map(items.map(item => [item.id, item])),
+    }
+    expect(resolveStandardCloudBoardDrop(input)).toMatchObject({ beforeItemId: null })
+    expect(resolveStandardCloudBoardDrop({ ...input, targetParentId: null })).toBeNull()
+    input.projectHierarchy.set(child.parent_id, { ...baseItem, id: child.parent_id })
+    expect(resolveStandardCloudBoardDrop(input)).toBeNull()
+  })
+
   it('rejects cancelled, stale, mismatched and foreign targets', () => {
     const target = { ...baseItem, id: 'target', status: 'completed' }
     const input = {

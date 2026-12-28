@@ -2,6 +2,7 @@ import { ChevronDown } from 'lucide-react'
 import { type ReactNode, type RefObject, useCallback } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button as ControlButton } from '../markdown/Button'
+import { selectionTriggerClasses } from './recipes'
 import { Tooltip } from './Tooltip'
 import styles from './ModelSelector.module.css'
 
@@ -20,6 +21,7 @@ interface ModelSelectorTriggerProps {
   tooltipLabel: string
   modelProviderId?: string
   buttonClassName?: string
+  fieldValue?: string
   buttonTestId?: string
   maxClosedWidth?: number
   openWidth?: number
@@ -60,6 +62,7 @@ export function ModelSelectorTrigger({
   tooltipLabel,
   modelProviderId,
   buttonClassName,
+  fieldValue,
   buttonTestId = 'model-selector-button',
   maxClosedWidth,
   openWidth,
@@ -70,7 +73,7 @@ export function ModelSelectorTrigger({
       buttonRef.current = element
       onButtonChange?.(element)
     },
-    [buttonRef, onButtonChange]
+    [buttonRef, onButtonChange],
   )
   return (
     <Tooltip
@@ -84,6 +87,8 @@ export function ModelSelectorTrigger({
         ref={setButton}
         type="button"
         data-testid={buttonTestId}
+        data-value={fieldValue}
+        data-model-field={fieldValue !== undefined || undefined}
         data-model-provider-id={modelProviderId}
         onClick={onToggle}
         disabled={disabled}
@@ -92,10 +97,12 @@ export function ModelSelectorTrigger({
           maxWidth: maxClosedWidth === undefined ? undefined : `min(100%, ${maxClosedWidth}px)`,
         }}
         className={cn(
-          'flex h-11 min-w-11 max-w-full items-center gap-1 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-w-8',
+          fieldValue !== undefined
+            ? selectionTriggerClasses('outline', 'default')
+            : 'flex h-11 min-w-11 max-w-full items-center gap-1 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-w-8',
           !isMobile &&
             'transition-[background-color,color,opacity] duration-200 [transition-timing-function:cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none',
-          buttonClassName
+          buttonClassName,
         )}
         aria-haspopup="dialog"
         aria-controls={open ? popupId : undefined}

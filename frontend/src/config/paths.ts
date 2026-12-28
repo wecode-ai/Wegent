@@ -66,6 +66,7 @@ export const paths = {
   feedInvitations: {
     getHref: () => '/feed/invitations',
   },
+  developer: { getHref: () => '/developer' },
   settings: {
     root: {
       getHref: () => '/settings',

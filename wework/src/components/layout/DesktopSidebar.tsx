@@ -26,11 +26,7 @@ import { rightWorkspaceDshSidebar } from './workspace-panels/rightWorkspaceDshSi
 import { navigateTo } from '@/lib/navigation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 
-import {
-  getRuntimeProjectReorderRequest,
-  getRuntimeProjectSidebarStateKey,
-} from '@/lib/runtime-project-state'
-import { cn } from '@/lib/utils'
+import { getRuntimeProjectSidebarStateKey } from '@/lib/runtime-project-state'
 import { SidebarWorklistsScroll } from './SidebarWorklistsScroll'
 
 import { DesktopSidebarAccount } from './DesktopSidebarAccount'
@@ -43,18 +39,16 @@ import {
 import { DesktopSidebarPrioritySection } from './DesktopSidebarPrioritySection'
 import { DesktopSidebarTaskViewControlWithAttention } from './DesktopSidebarTaskViewControl'
 import { DesktopWindowControls } from './DesktopWindowControls'
-import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import { SidebarSortableList } from './SidebarSortableList'
 import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 
 import { runtimeSidebarScrollMetrics } from '@/features/workbench/runtimeSidebarDiagnostics'
 import { isRuntimeTaskSelected } from './runtimeTaskSidebarHelpers'
 
-import {
-  SIDEBAR_HEADER_ICON_BUTTON_CLASS,
-  getRuntimeTaskSortableId,
-  getRuntimeTaskSplitGroup,
-} from './desktopSidebarHelpers'
+import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
+import { getRuntimeTaskSortableId, getRuntimeTaskSplitGroup } from './desktopSidebarHelpers'
+import { DesktopSidebarProjectList } from './DesktopSidebarProjectList'
+import type { SidebarProject } from './sidebarProjectGroups'
 import { ProjectItem } from './DesktopSidebarProjectItem'
 import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
 import { SidebarDelegatedTaskGroup } from './SidebarDelegatedTaskGroup'
@@ -71,7 +65,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     onPointerLeave,
     resizing,
     sidebarWidth,
-    usesOverlayTitlebar,
     onToggleSidebar,
     onOpenSearch,
     t,
@@ -122,12 +115,10 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
-    imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
-    onToggleRuntimeTaskNotification,
     pinnedTaskItems,
     pinnedProjects,
     visiblePinnedTaskItems,
@@ -160,6 +151,9 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     projectCreateDialogOpen,
     showEmptyProjectCreateAction,
     regularSortableProjects,
+    projectGroups,
+    groupProjectsByDevice,
+    setGroupProjectsByDevice,
     displayedChatsExpanded,
     standaloneLocalHarnessSessions,
     chatTaskItemsWithPinState,
@@ -185,6 +179,49 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     hideResizeHandle,
     handleResizeStart,
   } = model
+  const renderProject = ({ project, runtimeProjectWork }: SidebarProject, grouped = false) => (
+    <ProjectItem
+      nowMs={nowMs}
+      project={project}
+      groupedByDevice={grouped}
+      expanded={displayedExpandedProjectIds.has(project.id)}
+      localHarnessSessions={localHarnessSessionsByProjectId.get(project.id) ?? []}
+      activeLocalHarnessSessionId={activeLocalHarnessSessionId}
+      devices={devices}
+      runtimeProjectWork={runtimeProjectWork}
+      runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
+      currentRuntimeTask={currentRuntimeTask}
+      splitGroupMemberships={splitGroupMemberships}
+      unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
+      collapsedReadTaskKeys={collapsedReadTaskKeys}
+      showDeviceMarker={false}
+      sidebarStateDeviceId={sidebarStateDeviceId}
+      onToggleProject={handleToggleProject}
+      onStartNewProjectChat={onStartNewProjectChat}
+      onRemoveProject={onRemoveProject}
+      onCreatePermanentWorktree={onCreatePermanentWorktree}
+      onSetRuntimeProjectPinned={onSetRuntimeProjectPinned}
+      onSetRuntimeProjectAppearance={onSetRuntimeProjectAppearance}
+      onReorderRuntimeProjectTasks={onReorderRuntimeProjectTasks}
+      onSetRuntimeTaskPinned={
+        onSetRuntimeTaskPinned ? setRuntimeTaskPinnedOptimistically : undefined
+      }
+      onRenameProject={openProjectEditor}
+      onOpenRuntimeTask={onOpenRuntimeTask}
+      onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+      onRenameRuntimeTask={onRenameRuntimeTask}
+      onArchiveRuntimeTask={onArchiveRuntimeTask}
+      projectArchives={model.projectArchives}
+      onArchiveProjectConversations={onArchiveProjectConversations}
+      onOpenLocalHarnessSession={onOpenLocalHarnessSession}
+      onCloseLocalHarnessSession={onCloseLocalHarnessSession}
+      delegationGroups={projectDelegationGroupsById.get(project.id)}
+      expandedDelegationKeys={expandedDelegationKeys}
+      onToggleDelegationParent={onToggleDelegationParent}
+      onActivateDelegationParent={onActivateDelegationParent}
+      onActivateDelegationChild={onActivateDelegationChild}
+    />
+  )
   return (
     <DesktopSidebarFrame
       containerTestId={containerTestId}
@@ -197,39 +234,17 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     >
       <div className="h-full select-none overflow-hidden">
         <div
-          className={cn(
-            'relative flex h-full flex-col px-1.5 max-md:max-w-[calc(100dvw-3rem)]',
-            usesOverlayTitlebar ? 'pt-[44px]' : 'pt-1.5'
-          )}
+          className="relative flex h-full flex-col px-1 max-md:max-w-[calc(100dvw-3rem)] max-md:pt-2"
           style={{ width: sidebarWidth }}
         >
-          {usesOverlayTitlebar && (
-            <MacOSTitleBarDragRegion className="absolute inset-x-0 top-0 z-0 h-[38px]" />
-          )}
-          {usesOverlayTitlebar && onToggleSidebar && (
-            <div
-              data-testid="desktop-sidebar-chrome-controls"
-              className={cn(
-                'absolute inset-x-0 top-0 z-chrome flex h-[38px] items-center justify-between pr-2',
-                'pl-[92px]'
-              )}
-            >
-              <DesktopWindowControls
-                sidebarCollapsed={false}
-                onToggleSidebar={onToggleSidebar}
-                className="gap-1"
-                buttonClassName={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
-              />
-            </div>
-          )}
           <DesktopSidebarHeader
+            actionsTestId="desktop-sidebar-header-actions"
             actions={
               <>
                 {onToggleSidebar && (
                   <DesktopWindowControls
                     sidebarCollapsed={false}
                     onToggleSidebar={onToggleSidebar}
-                    className="gap-0"
                     buttonClassName={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
                   />
                 )}
@@ -245,7 +260,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                       type="button"
                       data-testid="runtime-search-button"
                       onClick={onOpenSearch}
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500"
+                      className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
                       aria-label={t('workbench.search')}
                     >
                       <Search className="h-4 w-4" />
@@ -275,7 +290,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
               </>
             }
           />
-          <nav className="space-y-0.5">
+          <nav>
             <DesktopSidebarNavItem
               icon={Plus}
               label={t('workbench.new_task')}
@@ -330,7 +345,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
               setSidebarScrolled(viewport.scrollTop > 0)
             }}
           >
-            <nav className="mb-4 space-y-0.5">
+            <nav>
               {sidebarNavigation.map(item => {
                 if (item.surface === 'module') {
                   return (
@@ -428,7 +443,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     priorityReason={item.reason ?? undefined}
                     priorityLayout
                     indentClassName="pl-2"
-                    imNotificationSettings={imNotificationSettings}
                     showDeviceMarker={false}
                     stateDeviceId={item.projectStateDeviceId}
                     onOpenRuntimeTask={onOpenRuntimeTask}
@@ -438,17 +452,16 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     onSetRuntimeTaskPinned={
                       onSetRuntimeTaskPinned ? setRuntimeTaskPinnedOptimistically : undefined
                     }
-                    onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                   />
                 )}
               />
             ) : (
               <>
                 {(pinnedTaskItems.length > 0 || pinnedProjects.length > 0) && (
-                  <section data-testid="sidebar-pinned-section" className="mb-5">
+                  <section data-testid="sidebar-pinned-section" className="mt-6">
                     <div
                       data-testid="sidebar-pinned-section-header"
-                      className="mb-1 flex h-[30px] items-center px-2.5 text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75"
+                      className="sidebar-section-heading text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75"
                     >
                       {t('workbench.pinned')}
                     </div>
@@ -456,7 +469,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                       <SidebarSortableList
                         testId="pinned-runtime-task-sortable-list"
                         accessibleLabel={t('workbench.pinned') + ' · ' + t('workbench.chats')}
-                        className="space-y-0.5"
                         items={visiblePinnedTaskItems}
                         getId={({ workspace, task }) => getRuntimeTaskSortableId(workspace, task)}
                         getLabel={({ task }) => task.title}
@@ -515,8 +527,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               getRuntimeTaskReminderItemKey(workspace, task)
                             )}
                             marked
-                            indentClassName="pl-2.5"
-                            imNotificationSettings={imNotificationSettings}
+                            indentClassName="pl-2"
                             showDeviceMarker={false}
                             stateDeviceId={projectWork?.project.stateDeviceId || workspace.deviceId}
                             onOpenRuntimeTask={onOpenRuntimeTask}
@@ -528,7 +539,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             }
                             onRenameRuntimeTask={onRenameRuntimeTask}
                             onArchiveRuntimeTask={onArchiveRuntimeTask}
-                            onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                           />
                         )}
                       />
@@ -537,7 +547,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                       <SidebarSortableList
                         testId="pinned-runtime-project-sortable-list"
                         accessibleLabel={t('workbench.pinned') + ' · ' + t('workbench.projects')}
-                        className="mt-1 space-y-1"
                         items={pinnedProjects}
                         getId={({ project }) => `project:${project.id}`}
                         getLabel={({ project }) => project.name}
@@ -563,59 +572,12 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               : null,
                           })
                         }}
-                        renderItem={({ project, runtimeProjectWork }) => (
-                          <ProjectItem
-                            nowMs={nowMs}
-                            project={project}
-                            expanded={displayedExpandedProjectIds.has(project.id)}
-                            localHarnessSessions={
-                              localHarnessSessionsByProjectId.get(project.id) ?? []
-                            }
-                            activeLocalHarnessSessionId={activeLocalHarnessSessionId}
-                            devices={devices}
-                            runtimeProjectWork={runtimeProjectWork}
-                            runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
-                            currentRuntimeTask={currentRuntimeTask}
-                            splitGroupMemberships={splitGroupMemberships}
-                            unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                            collapsedReadTaskKeys={collapsedReadTaskKeys}
-                            imNotificationSettings={imNotificationSettings}
-                            showDeviceMarker={false}
-                            sidebarStateDeviceId={sidebarStateDeviceId}
-                            onToggleProject={handleToggleProject}
-                            onStartNewProjectChat={onStartNewProjectChat}
-                            onRemoveProject={onRemoveProject}
-                            onCreatePermanentWorktree={onCreatePermanentWorktree}
-                            onReorderRuntimeProjects={onReorderRuntimeProjects}
-                            onSetRuntimeProjectPinned={onSetRuntimeProjectPinned}
-                            onSetRuntimeProjectAppearance={onSetRuntimeProjectAppearance}
-                            onReorderRuntimeProjectTasks={onReorderRuntimeProjectTasks}
-                            onSetRuntimeTaskPinned={
-                              onSetRuntimeTaskPinned
-                                ? setRuntimeTaskPinnedOptimistically
-                                : undefined
-                            }
-                            onRenameProject={openProjectEditor}
-                            onOpenRuntimeTask={onOpenRuntimeTask}
-                            onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                            onRenameRuntimeTask={onRenameRuntimeTask}
-                            onArchiveRuntimeTask={onArchiveRuntimeTask}
-                            onArchiveProjectConversations={onArchiveProjectConversations}
-                            onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
-                            onOpenLocalHarnessSession={onOpenLocalHarnessSession}
-                            onCloseLocalHarnessSession={onCloseLocalHarnessSession}
-                            delegationGroups={projectDelegationGroupsById.get(project.id)}
-                            expandedDelegationKeys={expandedDelegationKeys}
-                            onToggleDelegationParent={onToggleDelegationParent}
-                            onActivateDelegationParent={onActivateDelegationParent}
-                            onActivateDelegationChild={onActivateDelegationChild}
-                          />
-                        )}
+                        renderItem={renderProject}
                       />
                     )}
                   </section>
                 )}
-                <section>
+                <section className="mt-6">
                   <div>
                     <DesktopSidebarSectionHeader
                       title={t('workbench.sidebar_project_spaces', '项目空间')}
@@ -625,54 +587,63 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                       iconTestId="projects-section-chevron-right"
                       onToggle={() => setProjectsExpanded(expanded => !expanded)}
                     >
-                      <div className="flex items-center">
-                        <ActionMenu
-                          ariaLabel={t('workbench.project_list_actions', '项目列表操作')}
-                          testId="projects-section-menu"
-                          items={[
-                            {
-                              label: t('workbench.archive_all_chats', '归档所有聊天'),
-                              icon: Archive,
-                              testId: 'projects-section-archive-all-chats',
-                              disabled:
-                                !onArchiveProjectsConversations ||
-                                projectSectionArchiveCount === 0 ||
-                                isArchivingProjectSection,
-                              onSelect: () => setArchiveSectionMode('projects'),
-                            },
-                            {
-                              label: t(
-                                'workbench.show_offline_device_items',
-                                '显示离线设备中的项目和任务'
-                              ),
-                              testId: 'projects-section-show-offline-device-items',
-                              checked: showOfflineDeviceItems,
-                              onSelect: () => setShowOfflineDeviceItems(visible => !visible),
-                            },
-                          ]}
-                          density="compact"
-                          triggerClassName="flex items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]"
-                        />
-                        <Tooltip
-                          label={t('workbench.new_project', '新建项目')}
-                          testId="projects-create-button-tooltip"
+                      <ActionMenu
+                        ariaLabel={t('workbench.project_list_actions', '项目列表操作')}
+                        testId="projects-section-menu"
+                        items={[
+                          {
+                            label: t('workbench.archive_all_chats', '归档所有聊天'),
+                            icon: Archive,
+                            testId: 'projects-section-archive-all-chats',
+                            disabled:
+                              !onArchiveProjectsConversations ||
+                              projectSectionArchiveCount === 0 ||
+                              isArchivingProjectSection,
+                            onSelect: () => setArchiveSectionMode('projects'),
+                          },
+                          ...(projectGroups.length > 1
+                            ? [
+                                {
+                                  label: t('workbench.group_projects_by_device'),
+                                  testId: 'projects-section-group-by-device',
+                                  checked: groupProjectsByDevice,
+                                  onSelect: () => setGroupProjectsByDevice(grouped => !grouped),
+                                },
+                              ]
+                            : []),
+                          {
+                            label: t(
+                              'workbench.show_offline_device_items',
+                              '显示离线设备中的项目和任务'
+                            ),
+                            testId: 'projects-section-show-offline-device-items',
+                            checked: showOfflineDeviceItems,
+                            onSelect: () => setShowOfflineDeviceItems(visible => !visible),
+                          },
+                        ]}
+                        density="dense"
+                        unstyledTrigger
+                        triggerClassName="sidebar-icon-action"
+                      />
+                      <Tooltip
+                        label={t('workbench.new_project', '新建项目')}
+                        testId="projects-create-button-tooltip"
+                      >
+                        <ControlButton
+                          variant="unstyled"
+                          type="button"
+                          aria-label={t('workbench.new_project', '新建项目')}
+                          data-testid="projects-create-button"
+                          onClick={event => {
+                            event.stopPropagation()
+                            openProjectCreateDialog(event)
+                          }}
+                          className="sidebar-icon-action"
+                          aria-expanded={projectCreateDialogOpen}
                         >
-                          <ControlButton
-                            variant="unstyled"
-                            type="button"
-                            aria-label={t('workbench.new_project', '新建项目')}
-                            data-testid="projects-create-button"
-                            onClick={event => {
-                              event.stopPropagation()
-                              openProjectCreateDialog(event)
-                            }}
-                            className="flex h-8 w-8 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]"
-                            aria-expanded={projectCreateDialogOpen}
-                          >
-                            <FolderPlus className="h-4 w-4" />
-                          </ControlButton>
-                        </Tooltip>
-                      </div>
+                          <FolderPlus className="h-4 w-4" />
+                        </ControlButton>
+                      </Tooltip>
                     </DesktopSidebarSectionHeader>
                   </div>
                   <DesktopSidebarProjectCreateMenu {...model.projectCreateMenu} />
@@ -687,84 +658,22 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                         />
                       )}
                       {sidebarProjects.length > 0 && (
-                        <SidebarSortableList
-                          testId="runtime-project-sortable-list"
-                          accessibleLabel={t('workbench.projects')}
-                          className="space-y-1"
-                          items={regularSortableProjects}
-                          getId={({ project }) => `project:${project.id}`}
-                          getLabel={({ project }) => project.name}
-                          canDrag={({ runtimeProjectWork }) =>
-                            Boolean(runtimeProjectWork?.project.key && onReorderRuntimeProjects)
-                          }
-                          onMove={async (moved, before) => {
-                            const movedRuntimeProject = moved.runtimeProjectWork
-                            if (!movedRuntimeProject || !onReorderRuntimeProjects) {
-                              throw new Error('Runtime project ordering is unavailable')
-                            }
-                            const request = getRuntimeProjectReorderRequest(
-                              movedRuntimeProject,
-                              before?.runtimeProjectWork,
-                              sidebarStateDeviceId
-                            )
-                            if (!request) throw new Error('Runtime project ordering is unavailable')
-                            await onReorderRuntimeProjects(request)
-                          }}
-                          renderItem={({ project, runtimeProjectWork }) => (
-                            <ProjectItem
-                              nowMs={nowMs}
-                              project={project}
-                              expanded={displayedExpandedProjectIds.has(project.id)}
-                              localHarnessSessions={
-                                localHarnessSessionsByProjectId.get(project.id) ?? []
-                              }
-                              activeLocalHarnessSessionId={activeLocalHarnessSessionId}
-                              devices={devices}
-                              runtimeProjectWork={runtimeProjectWork}
-                              runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
-                              currentRuntimeTask={currentRuntimeTask}
-                              splitGroupMemberships={splitGroupMemberships}
-                              unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                              collapsedReadTaskKeys={collapsedReadTaskKeys}
-                              imNotificationSettings={imNotificationSettings}
-                              showDeviceMarker={false}
-                              sidebarStateDeviceId={sidebarStateDeviceId}
-                              onToggleProject={handleToggleProject}
-                              onStartNewProjectChat={onStartNewProjectChat}
-                              onRemoveProject={onRemoveProject}
-                              onCreatePermanentWorktree={onCreatePermanentWorktree}
-                              onReorderRuntimeProjects={onReorderRuntimeProjects}
-                              onSetRuntimeProjectPinned={onSetRuntimeProjectPinned}
-                              onSetRuntimeProjectAppearance={onSetRuntimeProjectAppearance}
-                              onReorderRuntimeProjectTasks={onReorderRuntimeProjectTasks}
-                              onSetRuntimeTaskPinned={
-                                onSetRuntimeTaskPinned
-                                  ? setRuntimeTaskPinnedOptimistically
-                                  : undefined
-                              }
-                              onRenameProject={openProjectEditor}
-                              onOpenRuntimeTask={onOpenRuntimeTask}
-                              onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                              onRenameRuntimeTask={onRenameRuntimeTask}
-                              onArchiveRuntimeTask={onArchiveRuntimeTask}
-                              onArchiveProjectConversations={onArchiveProjectConversations}
-                              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
-                              onOpenLocalHarnessSession={onOpenLocalHarnessSession}
-                              onCloseLocalHarnessSession={onCloseLocalHarnessSession}
-                              delegationGroups={projectDelegationGroupsById.get(project.id)}
-                              expandedDelegationKeys={expandedDelegationKeys}
-                              onToggleDelegationParent={onToggleDelegationParent}
-                              onActivateDelegationParent={onActivateDelegationParent}
-                              onActivateDelegationChild={onActivateDelegationChild}
-                            />
-                          )}
+                        <DesktopSidebarProjectList
+                          projects={regularSortableProjects}
+                          groups={projectGroups}
+                          devices={devices}
+                          registeredDeviceNames={props.registeredDeviceNames}
+                          groupByDevice={groupProjectsByDevice}
+                          sidebarStateDeviceId={sidebarStateDeviceId}
+                          onReorder={onReorderRuntimeProjects}
+                          renderProject={renderProject}
                         />
                       )}
                     </>
                   )}
                 </section>
 
-                <section data-testid="runtime-chat-section" className="mt-8">
+                <section data-testid="runtime-chat-section" className="mt-6">
                   <DesktopSidebarSectionHeader
                     title={t('workbench.tasks')}
                     expanded={displayedChatsExpanded}
@@ -776,54 +685,53 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     iconTestId="runtime-chat-section-chevron-right"
                     onToggle={handleToggleChats}
                   >
-                    <div className="flex items-center">
-                      <ActionMenu
-                        ariaLabel={t('workbench.chat_list_actions', '对话列表操作')}
-                        testId="runtime-chat-section-menu"
-                        items={[
-                          {
-                            label: t('workbench.archive_all_chats', '归档所有聊天'),
-                            icon: Archive,
-                            testId: 'runtime-chat-section-archive-all-chats',
-                            disabled:
-                              !onArchiveChatConversations ||
-                              chatSectionArchiveCount === 0 ||
-                              isArchivingChatSection,
-                            onSelect: () => setArchiveSectionMode('chats'),
-                          },
-                        ]}
-                        density="compact"
-                        triggerClassName="flex items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]"
-                      />
-                      <Tooltip
-                        label={t('workbench.new_task')}
-                        testId="runtime-chat-section-new-chat-tooltip"
+                    <ActionMenu
+                      ariaLabel={t('workbench.chat_list_actions', '对话列表操作')}
+                      testId="runtime-chat-section-menu"
+                      items={[
+                        {
+                          label: t('workbench.archive_all_chats', '归档所有聊天'),
+                          icon: Archive,
+                          testId: 'runtime-chat-section-archive-all-chats',
+                          disabled:
+                            !onArchiveChatConversations ||
+                            chatSectionArchiveCount === 0 ||
+                            isArchivingChatSection,
+                          onSelect: () => setArchiveSectionMode('chats'),
+                        },
+                      ]}
+                      density="dense"
+                      unstyledTrigger
+                      triggerClassName="sidebar-icon-action"
+                    />
+                    <Tooltip
+                      label={t('workbench.new_task')}
+                      testId="runtime-chat-section-new-chat-tooltip"
+                    >
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        aria-label={t('workbench.new_task')}
+                        data-testid="runtime-chat-section-new-chat-button"
+                        onClick={event => {
+                          event.stopPropagation()
+                          onStartStandaloneChat()
+                        }}
+                        className="sidebar-icon-action"
                       >
-                        <ControlButton
-                          variant="unstyled"
-                          type="button"
-                          aria-label={t('workbench.new_task')}
-                          data-testid="runtime-chat-section-new-chat-button"
-                          onClick={event => {
-                            event.stopPropagation()
-                            onStartStandaloneChat()
-                          }}
-                          className="flex h-8 w-8 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]"
-                        >
-                          <MessageSquarePlus className="h-4 w-4" />
-                        </ControlButton>
-                      </Tooltip>
-                    </div>
+                        <MessageSquarePlus className="h-4 w-4" />
+                      </ControlButton>
+                    </Tooltip>
                   </DesktopSidebarSectionHeader>
                   {runtimeWorkLoadStatus}
                   {displayedChatsExpanded && (
-                    <div className="space-y-0.5 pb-2">
+                    <div className="pb-2">
                       {standaloneLocalHarnessSessions.length === 0 &&
                       regularChatTaskItems.length === 0 ? (
                         runtimeWorkLoad && props.runtimeWork == null ? null : (
                           <div
                             data-testid="runtime-chat-empty"
-                            className="ml-2 rounded-md px-3 py-1.5 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
+                            className="sidebar-row flex items-center rounded-md px-2 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
                           >
                             {chatTaskItemsWithPinState.some(({ task }) => !task.pinned)
                               ? t('workbench.read_conversations_collapsed', '已读会话已收起')
@@ -834,7 +742,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                         <SidebarSortableList
                           testId="runtime-chat-task-sortable-list"
                           accessibleLabel={t('workbench.chats')}
-                          className="space-y-0.5"
                           items={regularChatDelegationGroups}
                           getId={group => group.key}
                           getLabel={group => group.parent.task.title}
@@ -890,12 +797,8 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                   currentRuntimeTask={currentRuntimeTask}
                                   splitGroupMemberships={splitGroupMemberships}
                                   unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                                  imNotificationSettings={imNotificationSettings}
                                   showDeviceMarker={false}
-                                  parentIndentClassName="pl-0.5"
-                                  parentFallbackIndentClassName={
-                                    hasDelegatedChatGroups ? 'pl-7' : 'pl-2.5'
-                                  }
+                                  plainRowIndentClassName={hasDelegatedChatGroups ? 'pl-8' : 'pl-2'}
                                   onOpenRuntimeTask={onOpenRuntimeTask}
                                   onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
                                   onRenameRuntimeTask={onRenameRuntimeTask}
@@ -905,7 +808,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                       ? setRuntimeTaskPinnedOptimistically
                                       : undefined
                                   }
-                                  onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                                 />
                               )
                             }
@@ -930,8 +832,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                 unread={visibleUnreadRuntimeTaskKeys.has(
                                   getRuntimeTaskReminderItemKey(workspace, task)
                                 )}
-                                indentClassName={hasDelegatedChatGroups ? 'pl-7' : 'pl-2.5'}
-                                imNotificationSettings={imNotificationSettings}
+                                indentClassName={hasDelegatedChatGroups ? 'pl-8' : 'pl-2'}
                                 showDeviceMarker={false}
                                 stateDeviceId={workspace.deviceId}
                                 onOpenRuntimeTask={onOpenRuntimeTask}
@@ -943,7 +844,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                     ? setRuntimeTaskPinnedOptimistically
                                     : undefined
                                 }
-                                onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                               />
                             )
                           }}

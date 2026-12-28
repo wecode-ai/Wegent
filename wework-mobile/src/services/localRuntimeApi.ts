@@ -64,10 +64,10 @@ export class LocalRuntimeApi {
   }
 
   async listModels(): Promise<{ models: RunnerModel[]; catalog_error?: string | null }> {
-    await this.models?.sync(this.runtime)
+    await this.models?.sync(this.runtime, undefined, true)
     const [catalog, accounts] = await Promise.all([
       this.runtime.request<{ models: RunnerModel[]; errors: string[] }>('runtime.runner.catalog'),
-      this.runtime.request<{ activeAccountId: string | null }>('runtime.codex.accounts.list'),
+      this.runtime.readAccounts(),
     ])
     if (!Array.isArray(catalog.models)) throw new Error('本机返回了无效的模型目录')
     return {
@@ -136,16 +136,22 @@ export class LocalRuntimeApi {
       },
       context
     )
-    return this.runtime.requestUserWork(address.taskId, 'Wework 正在执行', 'runtime.tasks.send', {
-      address,
-      taskId: address.taskId,
-      message,
-      clientUserMessageId,
-      modelSelection: selection,
-      ...(queueIfBusy ? { queueIfBusy } : {}),
-      ...(initialGoal ? { initialGoal } : {}),
-      executionRequest,
-    })
+    return this.runtime.requestUserWork(
+      address.taskId,
+      'Wework 正在执行',
+      options.interrupt ? 'runtime.tasks.interrupt_and_send' : 'runtime.tasks.send',
+      {
+        address,
+        taskId: address.taskId,
+        message,
+        clientUserMessageId,
+        modelSelection: selection,
+        ...(options.guidanceCorrection ? { guidanceCorrection: options.guidanceCorrection } : {}),
+        ...(queueIfBusy ? { queueIfBusy } : {}),
+        ...(initialGoal ? { initialGoal } : {}),
+        executionRequest,
+      }
+    )
   }
 
   respondToUserInput(

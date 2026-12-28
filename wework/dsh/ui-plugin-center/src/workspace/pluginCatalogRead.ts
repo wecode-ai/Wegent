@@ -21,9 +21,10 @@ import {
 import { logPluginRefreshPhase } from '@/features/plugins/pluginRefreshDiagnostics'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 import { holdBackInFlightMarketplaceInstalls } from '../holdBackInFlightMarketplaceInstalls'
-import { hasLocalCodexMaterialization } from '@/components/plugins/installedPluginMerge'
 import { retainMarketplaceInstalledState } from '../retainMarketplaceInstallHints'
 import {
+  hasLocalCodexMaterialization,
+  isCloudManagedInstalledPlugin,
   mergeInstalledPlugins,
   resolveProgressiveLocalInstalledRaw,
 } from '@/components/plugins/installedPluginMerge'
@@ -234,15 +235,17 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
       response.items.forEach(marketplaceComponentCount)
       return response
     })
-  const readCloudInstalled = (deviceId?: string) =>
-    ctx.input.pluginApi.listInstalledPlugins(deviceId).then(response => {
-      if (!Array.isArray(response.items)) throw new Error('Invalid installed plugins')
-      mergeInstalledPlugins(response.items, [], deviceId).map(toInstalledPluginItem)
-      return response
-    })
+  const accountAvailable = ctx.input.cloudMarketplaceAvailable && Boolean(ctx.input.cloudToken)
+  const readCloudInstalled = async (deviceId?: string) => {
+    if (!accountAvailable) return null
+    const response = await ctx.input.pluginApi.listInstalledPlugins(deviceId)
+    if (!Array.isArray(response.items)) throw new Error('Invalid installed plugins')
+    mergeInstalledPlugins(response.items, [], deviceId).map(toInstalledPluginItem)
+    return response
+  }
   const cloudPromise = ctx.input.cloudMarketplaceAvailable
     ? readCloudCatalog(deviceIdHint || peekedLocalState?.deviceId)
-    : Promise.resolve({ items: [] as PluginMarketplaceItem[] })
+    : Promise.resolve(null)
   let installedReadFailed = false
   const installedPromise = readCloudInstalled(deviceIdHint || peekedLocalState?.deviceId).catch(
     error => {
@@ -286,12 +289,10 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
     const nextInstalledRaw = mergeInstalledPlugins(
       cloudInstalled ??
         cloudInstalledForMerge ??
-        (currentCache()?.installedPlugins ?? []).filter(
-          plugin => typeof plugin.spec.pluginId === 'number'
-        ),
+        (currentCache()?.installedPlugins ?? []).filter(isCloudManagedInstalledPlugin),
       preferredLocal,
       localState?.deviceId || deviceIdHint || ctx.state.currentDeviceId || '',
-      ctx.input.cloudMarketplaceAvailable && !installedReadFailed
+      cloudInstalled !== null && !installedReadFailed
     ).map(toInstalledPluginItem)
     const cachedMarketplaceItems = currentCache()?.marketplaceItems ?? []
     const previousMarketplaceItems =
@@ -502,11 +503,6 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
         )
       )
     )
-    // Never reuse the prior account's React state. A same-device local snapshot may
-    // still contribute packages that are physically installed on this device.
-    const previousInstalledRaw = hasCachedSnapshot
-      ? cachedInstalledRaw
-      : (localStateForMerge?.installedPlugins ?? [])
     const localInstalledForMerge =
       liveLocalInstalledForMerge ??
       resolveProgressiveLocalInstalledRaw({
@@ -523,10 +519,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
     // Local-first paint must not blank cloud installs for THIS account. Never keep
     // prior-account strip rows when the current key has no warm snapshot.
     const cloudInstalled =
-      cloudInstalledForMerge ??
-      (ctx.input.cloudMarketplaceAvailable && hasCachedSnapshot
-        ? previousInstalledRaw.filter(plugin => typeof plugin.spec.pluginId === 'number')
-        : [])
+      cloudInstalledForMerge ?? cachedInstalledRaw.filter(isCloudManagedInstalledPlugin)
     const nextInstalledRaw = mergeInstalledPlugins(
       cloudInstalled,
       localInstalledForMerge,
@@ -677,10 +670,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
             localDeviceId: localStateForMerge?.deviceId,
           })
         const nextInstalledRaw = mergeInstalledPlugins(
-          cloudInstalledForMerge ??
-            (ctx.input.cloudMarketplaceAvailable && cached != null
-              ? cachedInstalledRaw.filter(plugin => typeof plugin.spec.pluginId === 'number')
-              : []),
+          cloudInstalledForMerge ?? cachedInstalledRaw.filter(isCloudManagedInstalledPlugin),
           localInstalledForMerge,
           localStateForMerge?.deviceId || deviceIdHint || ctx.state.currentDeviceId || '',
           ctx.input.cloudMarketplaceAvailable &&
@@ -758,7 +748,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
   // icons flash in after OpenAI/local peeks.
   void installedPromise
     .then(installed => {
-      if (!isCurrent || ctx.epoch !== owner || catalogSettled) return
+      if (!installed || !isCurrent || ctx.epoch !== owner || catalogSettled) return
       paintPartialCatalog({
         cloudInstalled: installed.items,
         localState: localStateForMerge,
@@ -789,7 +779,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
     .catch(reportReadFailure)
   void cloudPromise
     .then(cloud => {
-      if (!isCurrent || catalogSettled) return
+      if (!cloud || !isCurrent || catalogSettled) return
       paintPartialCatalog({
         cloudItems: cloud.items,
         localState: localStateForMerge,
@@ -826,6 +816,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
         if (
           !installedReadFailed &&
           installedResult.status === 'fulfilled' &&
+          installedResult.value !== null &&
           membershipResult.status === 'fulfilled' &&
           !membershipResult.value.partial
         ) {
@@ -883,9 +874,10 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
     if (diskResult.status === 'fulfilled' && diskResult.value !== null) {
       diskPersonalItemsForMerge = diskResult.value
     }
-    const cloudItems = cloudResult.status === 'fulfilled' ? cloudResult.value.items : null
+    const cloudItems =
+      cloudResult.status === 'fulfilled' ? (cloudResult.value?.items ?? null) : null
     const cloudInstalled =
-      installedResult.status === 'fulfilled' ? installedResult.value.items : null
+      installedResult.status === 'fulfilled' ? (installedResult.value?.items ?? null) : null
     if (localState) {
       ctx.publish({ currentDeviceId: localState.deviceId })
       ctx.applyLocalMarketplaceState(localState)
@@ -894,9 +886,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
     }
     const initialCloudDeviceId = deviceIdHint || peekedLocalState?.deviceId || ''
     const needsDeviceScopedCloudPass =
-      ctx.input.cloudMarketplaceAvailable &&
-      Boolean(resolvedDeviceId) &&
-      resolvedDeviceId !== initialCloudDeviceId
+      accountAvailable && Boolean(resolvedDeviceId) && resolvedDeviceId !== initialCloudDeviceId
     ctx.publish({
       inventoryComplete:
         cloudResult.status === 'fulfilled' &&

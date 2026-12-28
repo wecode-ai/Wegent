@@ -8,7 +8,10 @@ import {
 const SOURCE_LISTENER_RETRY_INITIAL_DELAY_MS = 250
 const SOURCE_LISTENER_RETRY_MAX_DELAY_MS = 2000
 
-type DownloadEventHandler = (event: EmbeddedBrowserDownloadChange) => void
+type DownloadUpdate =
+  | Exclude<EmbeddedBrowserDownloadChange, { cleared: true }>
+  | { cleared: true; revision: number; retained: ReadonlySet<string> }
+type DownloadEventHandler = (event: DownloadUpdate) => void
 
 class EmbeddedBrowserDownloadStore {
   private readonly active = new Map<string, EmbeddedBrowserDownloadEvent>()
@@ -38,7 +41,10 @@ let sourceRetryTimer: ReturnType<typeof setTimeout> | null = null
 
 function dispatchDownloadEvent(event: EmbeddedBrowserDownloadChange): void {
   downloadStore.record(event)
-  downloadEventHandlers.forEach(handler => handler(event))
+  // Share the index across tabs instead of enumerating concurrent completions per session.
+  const update =
+    'cleared' in event ? { ...event, retained: new Set(Object.keys(event.retained)) } : event
+  downloadEventHandlers.forEach(handler => handler(update))
 }
 
 function scheduleSourceListenerRetry(): void {

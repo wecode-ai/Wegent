@@ -353,6 +353,10 @@ export function consumePluginTrialInput(): string | null {
   return consumePluginTrial()?.input ?? null
 }
 
+export function devicePluginSkillsChangedEvent(deviceId: string) {
+  return 'wework:device-plugin-skills-changed:' + deviceId
+}
+
 export function notifyLocalPluginSkillsChanged() {
   window.dispatchEvent(new Event(LOCAL_PLUGIN_SKILLS_CHANGED_EVENT))
 }

@@ -1,3 +1,8 @@
+import {
+  hasRuntimeGuidanceTarget,
+  isOtherRuntimeTurn,
+  runtimeSnapshotTurnPhase,
+} from '../../../packages/chat-core/src/conversation-queue'
 import type {
   RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
@@ -44,6 +49,7 @@ export interface RuntimeTranscriptObservation {
 }
 
 export class RuntimeTaskLifecycleProjection {
+  private readonly activeTurns = new Map<string, string | null>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
@@ -52,8 +58,33 @@ export class RuntimeTaskLifecycleProjection {
     return new Map(this.runningByTask)
   }
 
-  executorStarted(address: RuntimeTaskAddress): boolean {
+  canGuideTurn(key: string, running: boolean, task?: RuntimeTaskSummary): boolean {
+    const execution = task?.executionState
+    const active =
+      this.activeTurns.has(key) ||
+      (execution != null && runtimeSnapshotTurnPhase(execution) !== 'idle')
+    return (
+      running &&
+      hasRuntimeGuidanceTarget({
+        turn: { active },
+        execution: { running },
+        task: { executionState: execution, running },
+        goalStatus: task?.goalStatus,
+      })
+    )
+  }
+
+  activeSubtaskId(address: RuntimeTaskAddress) {
+    return this.activeTurns.get(runtimeTaskKey(address)) ?? undefined
+  }
+
+  isOtherTurn(address: RuntimeTaskAddress, turnId?: string): boolean {
+    return isOtherRuntimeTurn(this.activeSubtaskId(address), turnId)
+  }
+
+  executorStarted(address: RuntimeTaskAddress, turn: { id?: string } | null = {}): boolean {
     const key = runtimeTaskKey(address)
+    if (turn) this.activeTurns.set(key, turn.id ?? this.activeTurns.get(key) ?? null)
     const changed = this.runningByTask.get(key) !== true
     this.advanceRevision(key)
     this.runningByTask.set(key, true)
@@ -62,6 +93,7 @@ export class RuntimeTaskLifecycleProjection {
 
   executorStopped(address: RuntimeTaskAddress): boolean {
     const key = runtimeTaskKey(address)
+    this.activeTurns.delete(key)
     const changed = this.runningByTask.get(key) !== false
     this.advanceRevision(key)
     this.runningByTask.set(key, false)
@@ -104,6 +136,8 @@ export class RuntimeTaskLifecycleProjection {
     const currentRunning = this.runningByTask.get(transition.key)
     const hasCurrentRunning = this.runningByTask.has(transition.key)
     this.runningByTask.delete(transition.key)
+    const turnId = this.activeTurns.get(transition.key)
+    if (this.activeTurns.delete(transition.key)) this.activeTurns.set(nextKey, turnId ?? null)
     this.revisionByTask.delete(transition.key)
     this.transcriptRequestByTask.delete(transition.key)
 
@@ -135,6 +169,7 @@ export class RuntimeTaskLifecycleProjection {
     if (this.transcriptRequestByTask.get(observation.key) !== observation.requestId) return false
 
     const changed = this.runningByTask.get(observation.key) !== running
+    if (!running) this.activeTurns.delete(observation.key)
     this.runningByTask.set(observation.key, running)
     this.advanceRevision(observation.key)
     return changed
@@ -156,6 +191,8 @@ export class RuntimeTaskLifecycleProjection {
     for (const task of workspace.tasks) {
       if (typeof task.running !== 'boolean') continue
       const key = runtimeTaskKey({ deviceId: workspace.deviceId, taskId: task.taskId })
+      if (task.running === false && this.runningByTask.get(key) !== true)
+        this.activeTurns.delete(key)
       if (this.runningByTask.get(key) !== task.running) continue
       changed = this.runningByTask.delete(key) || changed
     }

@@ -321,6 +321,26 @@ pub(super) async fn visible_external(
     user_name: Option<&str>,
 ) -> Result<wegent_project_coordination::loop_tasks::item_response::LoopItemResponse, FastApiError>
 {
+    visible_external_on(
+        query, state, http, project_id, item_id, user_id, user_name, &mut None,
+    )
+    .await
+}
+
+// A comment can have multiple recipients. Share the provider's raw response
+// only within that comment and project it independently for every reader.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn visible_external_on(
+    query: &mut impl MysqlExecutor,
+    state: &AppState,
+    http: &brz_http::RequestHttp<'_>,
+    project_id: &str,
+    item_id: &str,
+    user_id: i32,
+    user_name: Option<&str>,
+    provider_issue: &mut Option<wegent_project_coordination::loop_item_pages::PageIssue>,
+) -> Result<wegent_project_coordination::loop_tasks::item_response::LoopItemResponse, FastApiError>
+{
     let (_, number) = split_external_item_id(item_id).ok_or_else(todo_not_found)?;
     let provider_project = find_external_project_on(query, item_id)
         .await
@@ -338,9 +358,13 @@ pub(super) async fn visible_external(
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
     let role = viewer_role(access.priority)?;
-    let issue =
-        crate::loop_item_pages::get_issue(http, &state.auth.jwt_key, &provider_project, number)
-            .await?;
+    let issue = match provider_issue {
+        Some(issue) => issue,
+        None => provider_issue.insert(
+            crate::loop_item_pages::get_issue(http, &state.auth.jwt_key, &provider_project, number)
+                .await?,
+        ),
+    };
     if issue.number() != number {
         return Err(todo_not_found());
     }
@@ -349,7 +373,7 @@ pub(super) async fn visible_external(
         &provider_project,
         role,
         user_id,
-        &issue,
+        issue,
         true,
         true,
         user_name.map(|name| (user_id, name)),

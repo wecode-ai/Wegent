@@ -6,8 +6,11 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
+import { MobileWorkbenchTabs } from './MobileWorkbenchTabs'
 import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
+import { WorkspaceContext } from './workspaceContext'
 import { WorkbenchAppsScreen } from './WorkbenchTabPages'
+import { AssistantSessionProvider } from './AssistantSession'
 import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
 import { AssistantProfileForm } from './AssistantProfileForm'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
@@ -25,6 +28,7 @@ const authState = vi.hoisted(() => ({
   },
 }))
 const runtime = vi.hoisted(() => ({
+  api: undefined as { assistantAccount: () => Promise<unknown> } | undefined,
   work: { projects: [], chats: [] },
   taskRunningByKey: new Map<string, boolean>(),
   messages: [],
@@ -43,6 +47,8 @@ const runtime = vi.hoisted(() => ({
 }))
 const navigation = vi.hoisted(() => ({
   currentRouteKey: 'conversation-1',
+  assistantActive: false,
+  setOptions: vi.fn(),
   conversationRouteKey: 'conversation-1',
   goBack: vi.fn(),
   navigate: vi.fn(),
@@ -64,6 +70,7 @@ vi.mock('@/components/LocalRuntimeSettings', () => ({
   LocalRuntimeSettings: 'LocalRuntimeSettings',
 }))
 vi.mock('@/services/phoneLocalModels', () => ({ phoneLocalModels: {} }))
+vi.mock('@/components/PhoneToolsScreen', () => ({ PhoneToolsScreen: 'PhoneToolsScreen' }))
 vi.mock('@/components/SettingsScreen', () => ({
   SettingsScreen: 'SettingsScreen',
   LocalExecutionScreen: 'LocalExecutionScreen',
@@ -104,6 +111,7 @@ vi.mock('@/components/TelemetryConsentDialog', () => ({
 vi.mock('@/theme', () => ({ lightTheme: {}, darkTheme: {} }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-test-id' }))
 vi.mock('expo-secure-store', () => ({}))
+vi.mock('@/services/assistantAvatars', () => ({ readAssistantAvatar: async () => 1 }))
 vi.mock('@/components/AssistantConversationScreen', () => ({
   AssistantConversationScreen: 'AssistantConversationScreen',
 }))
@@ -150,7 +158,28 @@ vi.mock('@react-navigation/native', () => ({
 }))
 vi.mock('@react-navigation/native-stack', () => ({
   createNativeStackNavigator: () => ({
-    Navigator: 'Navigator',
+    Navigator: ({
+      children,
+      layout,
+      screenOptions,
+    }: {
+      children: React.ReactNode
+      screenOptions: object
+      layout: (props: object) => React.ReactNode
+    }) =>
+      React.createElement(
+        'Navigator',
+        { screenOptions },
+        layout({
+          children,
+          state: {
+            routes: [
+              { name: navigation.assistantActive ? 'assistantConversation' : 'conversationList' },
+            ],
+            index: 0,
+          },
+        })
+      ),
     Screen: ({
       children,
       name,
@@ -158,14 +187,22 @@ vi.mock('@react-navigation/native-stack', () => ({
       children: (value: object) => React.ReactNode
       name: string
     }) => {
+      if (name === 'assistantConversation' && !navigation.assistantActive) return null
       const routeKey = name === 'conversation' ? navigation.conversationRouteKey : name
       return children({
         route: {
           params:
-            name === 'provider' || name === 'modelEditor' ? { providerId: 'service' } : undefined,
+            name === 'localTools'
+              ? { section: 'mcp' }
+              : name === 'assistantConversation'
+                ? { entry: 'assistant-test-id' }
+                : name === 'provider' || name === 'modelEditor'
+                  ? { providerId: 'service' }
+                  : undefined,
         },
         navigation: {
           goBack: navigation.goBack,
+          setOptions: navigation.setOptions,
           navigate: navigation.navigate,
           replace: navigation.navigate,
           isFocused: () => navigation.currentRouteKey === routeKey,
@@ -204,7 +241,7 @@ vi.mock('@/components/LiquidGlass', () => ({
   LiquidGlassButton: 'LiquidGlassButton',
   LiquidGlassSurface: 'LiquidGlassSurface',
 }))
-vi.mock('@/components/WorkbenchSidebar', () => ({ WorkbenchSidebar: 'WorkbenchSidebar' }))
+vi.mock('@/components/WorkbenchDrawer', () => ({ WorkbenchDrawer: 'WorkbenchDrawer' }))
 vi.mock('@/components/ModelPickerDialog', () => ({ ModelPickerScreen: 'ModelPickerScreen' }))
 vi.mock('@/components/ProjectDialog', () => ({ ProjectDialog: 'ProjectDialog' }))
 vi.mock('@/components/files/FilePreviewProvider', () => ({
@@ -231,6 +268,61 @@ describe('local-first settings navigation', () => {
     await act(() => renderer.unmount())
   })
 
+  it('retains the list under the native assistant chat and protects nested profile back', async () => {
+    const assistantAccount = vi.fn(async () => ({
+      definitions: [
+        {
+          roleId: '@primary',
+          bot: {
+            metadata: { displayName: '小助理' },
+            spec: { execution_policy: { environment_id: 'desktop' } },
+          },
+          ghost: { spec: { systemPrompt: 'test' } },
+        },
+      ],
+    }))
+    runtime.api = { assistantAccount }
+    const find = (testID: string) => renderer.root.findByProps({ testID })
+    const chat = () => renderer.root.findByType('AssistantConversationScreen' as never)
+    try {
+      await act(() => renderer.update(<App />))
+      expect(assistantAccount).not.toHaveBeenCalled()
+      await act(() => find('workbench-tab-assistant').props.onPress())
+      const list = find('workbench-assistant')
+      const bar = find('workbench-tab-bar')
+      await act(() => find('assistant-primary-conversation').props.onPress())
+      expect(navigation.navigate).toHaveBeenCalledWith('assistantConversation', {
+        entry: 'assistant-test-id',
+      })
+      navigation.assistantActive = true
+      await act(() => renderer.update(<App />))
+      expect(chat().props.assistant.name).toBe('小助理')
+      expect(find('workbench-assistant')).toBe(list)
+      expect(find('workbench-tab-bar')).toBe(bar)
+      const acceptBeforeRebind = chat().props.onAccepted
+      await act(() => chat().props.onSettings())
+      expect(navigation.setOptions).toHaveBeenLastCalledWith({ gestureEnabled: false })
+      await act(() => find('assistant-profile-back').props.onPress())
+      expect(navigation.setOptions).toHaveBeenLastCalledWith({ gestureEnabled: true })
+      expect(navigation.goBack).not.toHaveBeenCalled()
+      const rebound = { ...chat().props.assistant, deviceId: 'another-device' }
+      await act(() => chat().props.onSettings())
+      await act(() => renderer.root.findByType(AssistantProfileForm).props.onBack(rebound))
+      await act(() => acceptBeforeRebind({ address: { deviceId: 'desktop', taskId: 'old' } }))
+      expect(chat().props.assistant.deviceId).toBe('another-device')
+      expect(chat().props.item).toBeUndefined()
+      await act(() => chat().props.onBack())
+      expect(navigation.goBack).toHaveBeenCalledOnce()
+      navigation.assistantActive = false
+      await act(() => renderer.update(<App />))
+      expect(find('workbench-assistant')).toBe(list)
+      expect(assistantAccount).toHaveBeenCalledOnce()
+    } finally {
+      runtime.api = undefined
+      navigation.assistantActive = false
+    }
+  })
+
   it('opens the full-screen settings from the unchanged conversation menu', async () => {
     const conversation = renderer.root.findByType('ConversationScreen' as never)
     await act(() => conversation.props.conversationActions.onSettings())
@@ -239,6 +331,8 @@ describe('local-first settings navigation', () => {
     expect(settings.props.auth.user.full_name).toBe('Test account')
     await act(() => settings.props.onModels())
     expect(navigation.navigate).toHaveBeenLastCalledWith('localModels')
+    await act(() => settings.props.onLocalSettings('mcp'))
+    expect(navigation.navigate).toHaveBeenLastCalledWith('localTools', { section: 'mcp' })
     await act(() => settings.props.onClose())
     expect(navigation.goBack).toHaveBeenCalledOnce()
   })
@@ -325,7 +419,9 @@ describe('local-first settings navigation', () => {
     await act(() => renderer.update(<App />))
     const list = renderer.root.findByType('ConversationListScreen' as never)
     expect(list.props.failures).toBe(runtime.failures)
-    expect(list.props.onRetryFailure).toBe(runtime.retryFailure)
+    const drawer = renderer.root.findByType('WorkbenchDrawer' as never)
+    expect(drawer.props.failures).toBe(runtime.failures)
+    expect(drawer.props.onRetryFailure).toBe(runtime.retryFailure)
     expect(list.props.onRefresh).toBe(runtime.refresh)
     expect(renderer.root.findAll(node => node.props.error === 'Network unavailable')).toHaveLength(
       0
@@ -557,6 +653,47 @@ it('keeps the home screen mounted and exposes the same tabs on assistant and app
   await act(() => renderer.unmount())
 })
 
+it('pauses Android assistant directory reads while collaboration covers the tab', async () => {
+  const assistantAccount = vi.fn(async () => ({ definitions: [] }))
+  const render = (collaboration: boolean) => (
+    <WorkspaceContext.Provider
+      value={{ collaboration, select: vi.fn(), count: '', setCount: vi.fn() }}
+    >
+      <AssistantSessionProvider scope="account" directoryVisible>
+        <MobileWorkbenchTabs
+          renderHome={() => null}
+          renderApps={() => null}
+          renderAssistant={() => (
+            <MobileAssistantWorkspace
+              userId={1}
+              navigation={navigation}
+              onOpenTask={() => {}}
+              runtime={{ devices: [], api: { assistantAccount } } as unknown as MobileRuntimeState}
+            />
+          )}
+        />
+      </AssistantSessionProvider>
+    </WorkspaceContext.Provider>
+  )
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(render(false))
+  })
+  const find = (testID: string) => renderer.root.findByProps({ testID })
+  try {
+    await act(() => find('workbench-tab-assistant').props.onPress())
+    const list = find('workbench-assistant')
+    expect(assistantAccount).toHaveBeenCalledOnce()
+    await act(() => renderer.update(render(true)))
+    expect(assistantAccount).toHaveBeenCalledOnce()
+    await act(() => renderer.update(render(false)))
+    expect(find('workbench-assistant')).toBe(list)
+    expect(assistantAccount).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
 it('keeps one iOS tab bar mounted and gives the three docks the same screen offset', async () => {
   let renderer!: ReactTestRenderer
   const renderHome = vi.fn<React.ComponentProps<typeof IosWorkbenchTabs>['renderHome']>(() => null)
@@ -564,27 +701,22 @@ it('keeps one iOS tab bar mounted and gives the three docks the same screen offs
     <MobileAssistantWorkspace
       onOpenTask={() => {}}
       userId={0}
-      accountScope="local"
+      navigation={navigation}
       runtime={{ devices: [] } as unknown as MobileRuntimeState}
       bottomDockOffset={offset}
-      onModelPicker={vi.fn()}
     />
   ))
   const renderApps = vi.fn((offset?: number) => (
-    <WorkbenchAppsScreen
-      bottomDockOffset={offset}
-      failures={[]}
-      onRetryFailure={vi.fn()}
-      onSettings={vi.fn()}
-      userLabel="Demo"
-    />
+    <WorkbenchAppsScreen bottomDockOffset={offset} onSettings={vi.fn()} />
   ))
   const render = () => (
-    <IosWorkbenchTabs
-      renderHome={renderHome}
-      renderAssistant={renderAssistant}
-      renderApps={renderApps}
-    />
+    <AssistantSessionProvider scope="local" directoryVisible>
+      <IosWorkbenchTabs
+        renderHome={renderHome}
+        renderAssistant={renderAssistant}
+        renderApps={renderApps}
+      />
+    </AssistantSessionProvider>
   )
   try {
     await act(() => {

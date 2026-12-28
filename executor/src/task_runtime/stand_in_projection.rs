@@ -8,6 +8,10 @@ use serde_json::{json, Value};
 
 use super::personal_stand_in::{matches_delegation_account, source_work_title};
 
+/// Caller-supplied identity fields can constrain a live connection, never select a new one.
+pub(crate) const SOURCE_IDENTITY_FIELDS: [&str; 5] =
+    ["providerId", "profile", "kind", "id", "transport"];
+
 /// A work and its messages after removing records owned by another DingTalk account.
 pub(crate) struct VisibleWork {
     pub work: Value,
@@ -68,10 +72,24 @@ pub(crate) fn project_visible_work(
     })
 }
 
+/// Collect deduplicated provider IDs from visible messages, preserving first-seen order.
+pub(crate) fn visible_source_providers(messages: &[Value]) -> Vec<String> {
+    let mut providers = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for message in messages {
+        let provider = super::personal_stand_in::source_provider(&message["source"]);
+        if seen.insert(provider) {
+            providers.push(provider.to_owned());
+        }
+    }
+    providers
+}
+
 /// Keep only task fields safe to show beside an account-filtered work.
 pub(crate) fn sanitize_task_summary(
     task: Value,
     work: &Value,
+    visible_messages: &[Value],
     hidden_messages_removed: bool,
 ) -> Value {
     let origin = task["runtimeHandle"]["origin"].clone();
@@ -98,6 +116,21 @@ pub(crate) fn sanitize_task_summary(
         "sourceProvider".into(),
         json!(super::personal_stand_in::source_provider(&work["source"])),
     );
+    if hidden_messages_removed {
+        if !visible_messages.is_empty() {
+            safe_origin.insert(
+                "sourceProviders".into(),
+                json!(visible_source_providers(visible_messages)),
+            );
+        } else if !origin["sourceProviders"].is_null() {
+            safe_origin.insert(
+                "sourceProviders".into(),
+                json!([super::personal_stand_in::source_provider(&work["source"])]),
+            );
+        }
+    } else if !origin["sourceProviders"].is_null() {
+        safe_origin.insert("sourceProviders".into(), origin["sourceProviders"].clone());
+    }
     let mut runtime_handle = json!({"origin":safe_origin});
     if !hidden_messages_removed {
         for key in [
@@ -408,8 +441,8 @@ mod tests {
             "completedAt":4
         });
 
-        let visible = sanitize_task_summary(task.clone(), &work, false);
-        let task = sanitize_task_summary(task, &work, true);
+        let visible = sanitize_task_summary(task.clone(), &work, &[], false);
+        let task = sanitize_task_summary(task, &work, &[], true);
         for key in ["standInTiming", "standInLastRun", "standInPreviousAt"] {
             assert!(task["runtimeHandle"].get(key).is_none());
             assert!(visible["runtimeHandle"].get(key).is_some());
@@ -458,7 +491,7 @@ mod tests {
             "runtimeHandle":{"origin":{"type":"connection_work","workId":"visible"}}
         });
 
-        let task = sanitize_task_summary(task, &work, false);
+        let task = sanitize_task_summary(task, &work, &[], false);
 
         assert_eq!(task["status"], "archived");
         assert_eq!(task["interactionStatus"], "waitingForApproval");
@@ -533,5 +566,74 @@ mod tests {
         let second = project_visible_work(&settings(), work, vec![hidden, visible]).unwrap();
 
         assert_eq!(first.work["refreshVersion"], second.work["refreshVersion"]);
+    }
+
+    #[test]
+    fn task_summary_recomputes_source_providers_from_visible_messages_when_hidden_removed() {
+        let git_message = json!({
+            "recordId": "git-record",
+            "roleId": "@primary",
+            "text": "visible git notification",
+            "at": "2026-01-03T00:00:00Z",
+            "dispatchStatus": "sent",
+            "source": {"providerId": "connection/git", "profile": "repo", "name": "Repo"}
+        });
+        let email_dup = json!({
+            "recordId": "mail-record-2",
+            "roleId": "@primary",
+            "text": "second visible email",
+            "at": "2026-01-04T00:00:00Z",
+            "dispatchStatus": "sent",
+            "source": {"providerId": "connection/email", "profile": "mailbox", "name": "Mailbox"}
+        });
+        let work = json!({
+            "id": "mixed-providers",
+            "roleId": "@primary",
+            "source": old_account_message()["source"],
+            "createdAt": "2026-01-01T00:00:00Z"
+        });
+        let visible = project_visible_work(
+            &settings(),
+            work,
+            vec![
+                old_account_message(),
+                email_message(),
+                git_message,
+                email_dup,
+            ],
+        )
+        .unwrap();
+        assert!(visible.hidden_messages_removed);
+
+        let task = json!({
+            "taskId": "mixed-providers",
+            "status": "done",
+            "runtimeHandle": {
+                "origin": {
+                    "type": "connection_work",
+                    "workId": "mixed-providers",
+                    "sourceProvider": crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+                    "sourceProviders": [
+                        crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+                        "connection/email",
+                        "connection/git"
+                    ]
+                }
+            }
+        });
+        let sanitized = sanitize_task_summary(
+            task,
+            &visible.work,
+            &visible.messages,
+            visible.hidden_messages_removed,
+        );
+        assert_eq!(
+            sanitized["runtimeHandle"]["origin"]["sourceProviders"],
+            json!(["connection/email", "connection/git"])
+        );
+        assert_eq!(
+            sanitized["runtimeHandle"]["origin"]["sourceProvider"],
+            "connection/email"
+        );
     }
 }

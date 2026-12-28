@@ -1223,9 +1223,11 @@ function requestPluginInstalled(scope: AccountInstalledCatalogScope, reuseRecent
 
 async function codexAppServerRequest<T>(
   method: string,
-  params: Record<string, unknown> = {}
+  params: Record<string, unknown> = {},
+  assertCurrent?: () => void
 ): Promise<T> {
   await ensureLocalExecutorStarted()
+  assertCurrent?.()
   const startedAt = Date.now()
   try {
     const result = await requestLocalExecutor<T>('codex.app_server_request', {
@@ -1302,22 +1304,27 @@ function matchesInstalledPluginTrialLookup(
 
 export async function writeCodexPluginEnabled(
   id: string | number,
-  enabled: boolean
+  enabled: boolean,
+  assertCurrent?: () => void
 ): Promise<void> {
-  await writeCodexPluginEnabledConfig(id, enabled)
+  await writeCodexPluginEnabledConfig(id, enabled, assertCurrent)
   clearLocalCodexPluginsReadStateCache()
 }
 
-async function writeCodexPluginEnabledConfig(id: string | number, enabled: boolean): Promise<void> {
-  await codexAppServerRequest('config/value/write', {
-    keyPath: pluginEnabledConfigKeyPath(id),
-    value: enabled,
-    mergeStrategy: 'upsert',
-  })
+async function writeCodexPluginEnabledConfig(
+  id: string | number,
+  enabled: boolean,
+  assertCurrent?: () => void
+): Promise<void> {
+  await codexAppServerRequest('config/value/write', pluginEnabledConfig(id, enabled), assertCurrent)
 }
 
-export function pluginEnabledConfigKeyPath(id: string | number): string {
-  return `plugins.${JSON.stringify(String(id))}.enabled`
+export function pluginEnabledConfig(id: string | number, enabled: boolean) {
+  return {
+    keyPath: `plugins.${JSON.stringify(String(id))}.enabled`,
+    value: enabled,
+    mergeStrategy: 'upsert',
+  }
 }
 
 export function installedPluginConfigId(

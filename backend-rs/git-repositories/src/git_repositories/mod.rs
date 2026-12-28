@@ -41,6 +41,26 @@ use crate::GitState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 
+#[derive(Serialize)]
+struct RefreshResponse {
+    success: bool,
+    message: &'static str,
+    cleared_domains: Vec<String>,
+}
+
+#[brz_http_server::post("/api/git/repositories/refresh")]
+async fn refresh_repositories(
+    #[inject(state)] state: &GitState,
+    #[auth] user: SessionUser,
+) -> Result<RefreshResponse, FastApiError> {
+    let cleared_domains = state.git_repositories.clear_user_cache(&user.0).await;
+    Ok(RefreshResponse {
+        success: true,
+        message: "Repository cache cleared successfully",
+        cleared_domains,
+    })
+}
+
 /// The serializable `app.schemas.github.RepositoryResult` model in its
 /// declaration order. `response_model=List[RepositoryResult]` renders as
 /// `application/json`.

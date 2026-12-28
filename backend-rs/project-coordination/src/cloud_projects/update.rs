@@ -28,6 +28,7 @@
 //!
 //! The post-commit `users` reload reproduces SQLAlchemy's `expire_on_commit`:
 //! the response path re-reads the caller by primary key before its first read.
+mod archive_project;
 mod create;
 pub use create::create_for_user;
 mod fields;
@@ -56,6 +57,17 @@ use super::{
     project_access_point_statement, role_for_priority,
 };
 use request::CloudProjectUpdate;
+
+pub fn prepare_workspace_environment(
+    input: &Value,
+    previous: Option<&Value>,
+) -> Result<Value, FastApiError> {
+    let definition = fields::execution_environment_value(input)?;
+    Ok(metadata::preparing_execution_environment(
+        &definition,
+        previous,
+    ))
+}
 
 /// `ROLE_HIERARCHY`: lower number is the higher privilege.
 fn role_level(role: &str) -> i32 {
@@ -156,10 +168,7 @@ pub async fn update_project(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    let role = role_for_priority(target.priority).unwrap_or("RestrictedAnalyst");
-    if !has_permission(role, "Maintainer") {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
+    require_maintainer(target.priority)?;
 
     let jwt_key = provider::jwt_key();
     let (pending, project) = state
@@ -207,6 +216,14 @@ pub async fn update_project(
     .await
     .map_err(internal_error)?
     .ok_or_else(cloud_project_not_found)
+}
+
+fn require_maintainer(priority: i64) -> Result<(), FastApiError> {
+    let role = role_for_priority(priority).unwrap_or("RestrictedAnalyst");
+    if !has_permission(role, "Maintainer") {
+        return Err(FastApiError::forbidden("Insufficient permission"));
+    }
+    Ok(())
 }
 
 /// `require_cloud_project_role`'s row: the requested project id, its stored

@@ -118,6 +118,7 @@ export type WorkbenchAction =
   | {
       type: 'devices_refreshed'
       authoritative?: boolean
+      registeredDeviceNames?: WorkbenchState['registeredDeviceNames']
       devices: DeviceInfo[]
       user?: User
       standaloneDeviceId?: string | null
@@ -166,6 +167,7 @@ export type WorkbenchAction =
       deviceId: string
       workspacePath: string
       label?: string | null
+      startFreshChat: boolean
     }
   | {
       type: 'project_workspace_selected'
@@ -258,6 +260,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         user: null,
         projects: [],
         devices: [],
+        registeredDeviceNames: undefined,
         runtimeWork: null,
         runtimeWorkLoad: { phase: 'loading', error: null },
         currentProject: null,
@@ -373,6 +376,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         user: userForNavigationRefresh(state.user, action.user),
         isBootstrapping: action.user ? false : state.isBootstrapping,
         devices,
+        registeredDeviceNames: action.registeredDeviceNames ?? state.registeredDeviceNames,
         currentRuntimeTask: reconcileCurrentRuntimeTaskAddress(
           state.currentRuntimeTask,
           devices,
@@ -544,7 +548,9 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         standaloneDeviceId: action.deviceId,
         standaloneWorkspacePath: normalizeRuntimeWorkspacePath(action.workspacePath),
         currentRuntimeTask: null,
-        standaloneChatKey: state.standaloneChatKey + 1,
+        standaloneChatKey: action.startFreshChat
+          ? state.standaloneChatKey + 1
+          : state.standaloneChatKey,
       }
     }
     case 'project_workspace_selected': {

@@ -9,6 +9,7 @@ import {
   useEscapeKey,
   useIntersectionEvent,
   useMutationEvent,
+  useCommitFocusRequest,
   useFocusRequest,
   useOwnedFocusTarget,
   useAutoResizeTextarea,
@@ -270,6 +271,19 @@ test("visibility sessions resolve mounted root refs and release old observers on
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("commit focus requests focus the attached target only when enabled", () => {
+  function Target({ enabled }: { enabled: boolean }) {
+    const button = useRef<HTMLButtonElement>(null);
+    useCommitFocusRequest(button, undefined, { enabled });
+    return <button ref={button}>Target</button>;
+  }
+  act(() => root.render(<Target enabled={false} />));
+  const button = container.querySelector("button")!;
+  expect(document.activeElement).not.toBe(button);
+  act(() => root.render(<Target enabled={true} />));
+  expect(document.activeElement).toBe(button);
 });
 
 test("focus requests select input text, replace pending frames and cancel on unmount", () => {

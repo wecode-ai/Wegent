@@ -230,13 +230,38 @@ async fn list_cloud_projects(
     query: brz_http_server::Query<CloudProjectListQuery>,
 ) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
     let workspace_id = query.validated()?;
-    let projects = current_catalog(&state.mysql, current_user.id, workspace_id)
+    project_list(
+        state,
+        current_user.id,
+        &current_user.user_name,
+        workspace_id,
+    )
+    .await
+}
+
+#[brz_http_server::get("/api/v1/workspaces/:workspace_id/projects", group = project_coordination)]
+async fn list_workspace_projects(
+    #[inject(state)] state: &ProjectState,
+    #[auth] current_user: RuntimeAccount,
+    workspace_id: &str,
+) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
+    let id = parse_path_id("workspace_id", workspace_id)?;
+    project_list(state, current_user.id, &current_user.user_name, Some(id)).await
+}
+
+async fn project_list(
+    state: &ProjectState,
+    user_id: i32,
+    username: &str,
+    workspace_id: Option<i64>,
+) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
+    let projects = current_catalog(&state.mysql, user_id, workspace_id)
         .await
         .map_err(internal_error)?;
 
     let items = projects
         .iter()
-        .map(|project| project.response(current_user.id, &current_user.user_name))
+        .map(|project| project.response(user_id, username))
         .collect();
 
     Ok(collaboration_access::CollaborativeProjectList { items })
@@ -244,6 +269,21 @@ async fn list_cloud_projects(
 
 /// GET /api/v1/cloud-projects/{project_id}: the single-cloud-project free
 /// function, injecting the process-lifetime application state.
+#[brz_http_server::get("/api/v1/projects/:project_id", group = project_coordination)]
+async fn get_cloud_project_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    #[auth] current_user: crate::auth::SessionUser,
+) -> Result<collaboration_access::CollaborativeProject, FastApiError> {
+    cloud_project(
+        &state.mysql,
+        project_id,
+        current_user.id,
+        &current_user.user_name,
+    )
+    .await
+}
+
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id", group = project_coordination)]
 async fn get_cloud_project(
     #[inject(state)] state: &ProjectState,
@@ -262,12 +302,16 @@ async fn get_cloud_project(
 /// `project_id: int` path parameter: FastAPI parses it as an integer and
 /// raises a 422 `int_parsing` validation error for any other text.
 pub fn parse_project_id(project_id: &str) -> Result<i64, FastApiError> {
-    project_id.parse::<i64>().map_err(|_| {
+    parse_path_id("project_id", project_id)
+}
+
+pub(super) fn parse_path_id(field: &str, value: &str) -> Result<i64, FastApiError> {
+    value.parse::<i64>().map_err(|_| {
         FastApiError::validation(json!([{
             "type": "int_parsing",
-            "loc": ["path", "project_id"],
+            "loc": ["path", field],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
-            "input": project_id,
+            "input": value,
         }]))
     })
 }
@@ -282,7 +326,7 @@ pub fn cloud_project_not_found() -> FastApiError {
 ///
 /// Reuse the list policy and response so inherited roles and permission
 /// sources remain identical when opening a project or authorizing a Stand-in.
-async fn cloud_project<M: Mysql>(
+pub async fn cloud_project<M: Mysql>(
     mysql: &M,
     project_id: &str,
     user_id: i32,

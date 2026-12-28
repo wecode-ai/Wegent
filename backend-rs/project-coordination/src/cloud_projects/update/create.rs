@@ -218,6 +218,22 @@ async fn create_cloud_project(
     project_created(state, user, body).await
 }
 
+#[brz_http_server::post("/api/v1/workspaces/:workspace_id/projects", group = project_coordination)]
+async fn create_workspace_project(
+    #[inject(state)] state: &ProjectState,
+    #[auth] user: FlexibleUser,
+    workspace_id: &str,
+    body: Value,
+) -> Result<Response, Error> {
+    let workspace_id = crate::cloud_projects::read::parse_path_id("workspace_id", workspace_id)?;
+    let mut input = body;
+    let fields = input
+        .as_object_mut()
+        .ok_or_else(|| request::value_error("Invalid project"))?;
+    fields.insert("workspace_id".into(), json!(workspace_id));
+    project_created(state, user, input).await
+}
+
 async fn project_created(
     state: &ProjectState,
     user: FlexibleUser,
@@ -253,11 +269,9 @@ pub async fn create_for_user(
         }
         internal_error(e)
     })?;
-    let project = collaboration_access::authorized_projects(&state.mysql, owner, Some(id), None)
+    let project = collaboration_access::authorized_project_on(&mut &state.mysql, owner, id)
         .await
         .map_err(internal_error)?
-        .into_iter()
-        .next()
         .ok_or_else(cloud_project_not_found)?;
     let result = project.response(owner, &user.user_name);
     serde_json::to_value(result).map_err(|_| Error::internal())
@@ -286,6 +300,16 @@ async fn create_in_db(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_projects_routes_are_registered() {
+        let routes = crate::registered_routes();
+        for method in [1 << 1, 1 << 5] {
+            assert!(routes.iter().any(|(path, methods)| *path
+                == "/api/v1/workspaces/:workspace_id/projects"
+                && methods & method != 0));
+        }
+    }
+
     #[test]
     fn validate_project_create() {
         assert!(parse(&json!({}), "").is_err());

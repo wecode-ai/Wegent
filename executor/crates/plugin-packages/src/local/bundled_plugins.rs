@@ -21,7 +21,7 @@ use super::personal_marketplace_lock::acquire_personal_marketplace_lock;
 
 pub const BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV: &str = "WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR";
 const CODEX_HOME_ENV: &str = "WEGENT_CODEX_HOME";
-const MARKETPLACE_ID: &str = "wework-personal";
+pub const MARKETPLACE_ID: &str = "wework-personal";
 const IMAGE_PLUGIN_NAME: &str = "wework-image-generation-builtin";
 const CONTENT_HASH_FILE: &str = ".wework-content-sha256";
 pub const RUNTIME_SKILL_REVISION_FILE: &str = ".wework-runtime-skill-sha256";
@@ -103,6 +103,24 @@ pub(super) fn is_bundled_plugin_path(
         }
     }
     Ok(false)
+}
+
+pub fn desktop_runtime_source() -> Option<PathBuf> {
+    let root =
+        non_empty_path(BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV)?.join("plugins/wework-runtime");
+    (root.is_absolute() && root.join(RUNTIME_SKILL_REVISION_FILE).is_file()).then_some(root)
+}
+
+pub fn runtime_skill_revision(root: &Path) -> Option<String> {
+    let marker = root.join(RUNTIME_SKILL_REVISION_FILE);
+    let metadata = fs::symlink_metadata(&marker).ok()?;
+    if !metadata.is_file() || metadata.len() > 65 {
+        return None;
+    }
+    let value = fs::read_to_string(marker).ok()?;
+    let revision = value.trim();
+    (revision.len() == 64 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| revision.to_owned())
 }
 
 pub fn initialize_bundled_plugin_marketplace() -> Result<BundledPluginMarketplace, String> {
@@ -195,7 +213,9 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         {
             let root = local_plugin_source(&staging, entry)
                 .ok_or("Invalid bundled Wework runtime plugin source")?;
-            publish_runtime_skill_revision(&root)?;
+            if runtime_skill_revision(&root).is_none() {
+                publish_runtime_skill_revision(&root)?;
+            }
         }
         let content_hash = directory_content_hash(&staging)?;
         if destination.is_dir() {

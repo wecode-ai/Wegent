@@ -189,25 +189,7 @@ pub(super) async fn bind_task(
     values: &LoopItemTaskBind,
 ) -> Result<BindingResponse, FastApiError> {
     values.validate()?;
-    // Local items are checked under lock on the writer, even immediately after creation.
-    if LoopItemRepository::new(&state.mysql)
-        .find_external_project(item_id)
-        .await
-        .map_err(internal)?
-        .is_some()
-    {
-        let shadow: Option<brz_mysql::MysqlRow> = state
-            .mysql
-            .fetch_optional(
-                "SELECT 1 FROM loop_items WHERE id = ? AND resource_type = 'task'",
-                (item_id,),
-            )
-            .await
-            .map_err(internal)?;
-        if shadow.is_none() {
-            ensure_shadow(state, item_id, user_id).await?;
-        }
-    }
+    ensure_binding_shadow(state, item_id, user_id).await?;
     let metadata = binding_metadata(values);
     let input = TaskBindingInput {
         device_id: &values.device_id,
@@ -493,3 +475,30 @@ mod tests {
         assert!(values.validate().is_ok());
     }
 }
+async fn ensure_binding_shadow(
+    state: &AppState,
+    item_id: &str,
+    user_id: i32,
+) -> Result<(), FastApiError> {
+    // Local items are checked under lock on the writer, even immediately after creation.
+    if LoopItemRepository::new(&state.mysql)
+        .find_external_project(item_id)
+        .await
+        .map_err(internal)?
+        .is_some()
+    {
+        let shadow: Option<brz_mysql::MysqlRow> = state
+            .mysql
+            .fetch_optional(
+                "SELECT 1 FROM loop_items WHERE id = ? AND resource_type = 'task'",
+                (item_id,),
+            )
+            .await
+            .map_err(internal)?;
+        if shadow.is_none() {
+            ensure_shadow(state, item_id, user_id).await?;
+        }
+    }
+    Ok(())
+}
+mod context;

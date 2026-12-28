@@ -1,4 +1,4 @@
-import { activityOutcome, reportGroup } from './standInReportModel'
+import { activityLabel, activityOutcome, reportGroup } from './standInReportModel'
 import type { StandInInboxWork, StandInSourceError } from '@/api/standIn'
 import { standInState } from '@/features/notifications/standInNotifications'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
@@ -342,7 +342,7 @@ export function StandInDetailsPopover({
               const outcome = activityOutcome(item, state)
               const status = inboxStatus ?? (outcome ? reportGroup(outcome) : state.status)
               const StatusIcon =
-                outcome && !inboxStatus
+                outcome && outcome !== 'delegated' && !inboxStatus
                   ? status === 'running'
                     ? Clock
                     : CircleAlert
@@ -350,7 +350,7 @@ export function StandInDetailsPopover({
               const statusLabel = inboxStatus
                 ? t(`standIn.workspace.inbox_${inboxStatus}`)
                 : outcome
-                  ? t(`standIn.report.${outcome}`)
+                  ? activityLabel(t, item, outcome)
                   : t(`standIn.personal.activity_${state.status}`)
               const projectName =
                 item.projectName !== item.task.title && item.projectName !== item.task.taskId

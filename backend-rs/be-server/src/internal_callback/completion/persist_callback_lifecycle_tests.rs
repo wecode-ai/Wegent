@@ -713,6 +713,7 @@ async fn cancel_as(
         user_id,
         user_name: String::new(),
         auth_type: "jwt",
+        personal_key_id: None,
         email: None,
     };
     let claims =

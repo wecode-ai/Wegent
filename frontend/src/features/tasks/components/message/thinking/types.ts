@@ -490,17 +490,6 @@ export interface ErrorDisplayProps {
 }
 
 /**
- * Props for CollapsibleContent component
- */
-export interface CollapsibleContentProps {
-  content: string
-  maxLines?: number
-  maxLength?: number
-  uniqueId: string
-  colorClass?: string
-}
-
-/**
  * Props for ScrollToBottom component
  */
 export interface ScrollToBottomProps {

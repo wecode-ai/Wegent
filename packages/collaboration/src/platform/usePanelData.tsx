@@ -11,10 +11,14 @@ import {
 import type { CollaborationTranslate } from '../i18n'
 
 // Each mounted panel owns its requests; the settings shell never awaits them.
-export function usePanelData<T>(load: (() => Promise<T>) | undefined, enabled = true, version?: unknown) {
+export function usePanelData<T>(
+  load: ((signal: AbortSignal) => Promise<T>) | undefined,
+  enabled = true,
+  version?: unknown
+) {
   const resource = useMemo(
     () =>
-      createAsyncResource<T>('panel', () => load!(), {
+      createAsyncResource<T>('panel', signal => load!(signal), {
         refreshOnSubscribe: true,
       }),
     [load]

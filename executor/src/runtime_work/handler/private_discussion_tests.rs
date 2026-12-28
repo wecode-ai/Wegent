@@ -469,3 +469,35 @@ async fn guidance_rejects_cross_context_before_steering_the_existing_native_turn
         assert!(store.list_comments(&project, &issue, 0).unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn cancelled_resume_only_projects_its_own_public_admission() {
+    use crate::runtime_work::lifecycle::begin_native_request;
+    for (private, replaced, expected) in [
+        (false, true, "in_progress"),
+        (false, false, "in_review"),
+        (true, false, "in_progress"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (handler, store, project, issue) = fixture(root.path());
+        handler.store.update_task(TASK, |link| {
+            link.runtime = "codex".into();
+            begin_native_request(link);
+        });
+        handler.project_runtime_link_status_now(&handler.local_task_link(TASK).unwrap());
+        admit(&handler, &request(&handler, private));
+        let projection = handler.settle_unlaunched_resume(TASK).unwrap().unwrap();
+        let projection = handler.project_cancelled_resume(TASK, projection);
+        tokio::pin!(projection);
+        if replaced {
+            let _admission = handler.turn_queue_operation.lock().await;
+            assert!(futures_util::poll!(projection.as_mut()).is_pending());
+            handler.store.update_task(TASK, begin_native_request);
+        }
+        projection.await;
+        assert_eq!(
+            store.get_task(&project, &issue).unwrap().status.as_deref(),
+            Some(expected)
+        );
+    }
+}

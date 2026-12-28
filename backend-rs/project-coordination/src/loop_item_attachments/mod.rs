@@ -19,6 +19,7 @@
 //!   ordered by `created_at DESC`.
 
 mod content;
+pub(crate) use content::content_disposition;
 pub mod handler;
 mod import;
 
@@ -34,4 +35,4 @@ pub(crate) mod response;
 mod upload;
 
 pub use response::AttachmentResponse;
-pub use upload::{AttachmentUpload, store_attachment};
+pub use upload::{AttachmentUpload, StagedAttachment, stage_attachment, store_attachment};

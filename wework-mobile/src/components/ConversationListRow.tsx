@@ -1,6 +1,7 @@
 import { memo, type Dispatch, type SetStateAction } from 'react'
-import { Keyboard, Pressable, StyleSheet, View } from 'react-native'
-import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { ActivityIndicator, Keyboard, Pressable, StyleSheet, View } from 'react-native'
+import { Text, useTheme } from 'react-native-paper'
+import { conversationListLayout as layout } from '@/domain/drawerLayout'
 import type { ConversationItem } from '@/types/runtime'
 import { ConversationMenu, type ConversationMenuActions } from './ConversationMenu'
 import { SwipeArchiveRow } from './SwipeArchiveRow'
@@ -24,22 +25,8 @@ export const ConversationListRow = memo(function ConversationListRow({
 }) {
   const actions = conversationActions?.(conversation)
   const onClose = () => setOpenSwipeKey(current => (current === swipeKey ? null : current))
-  const theme = useTheme()
-  const styles = StyleSheet.create({
-    row: { minHeight: 48, marginHorizontal: 20, borderRadius: 12, overflow: 'hidden' },
-    projectRow: { marginLeft: 52 },
-    content: {
-      minHeight: 48,
-      width: '100%',
-      paddingHorizontal: 4,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-    },
-    title: { flex: 1, color: theme.colors.onBackground, fontSize: 17, fontWeight: '400' },
-    selected: { backgroundColor: theme.colors.surfaceVariant },
-    pressed: { backgroundColor: theme.colors.surfaceVariant },
-  })
+  const { colors } = useTheme()
+  const highlight = { backgroundColor: colors.surfaceVariant }
   const openConversation = () => onSelect(conversation)
   const renderPressable = (
     onPress: () => void,
@@ -51,6 +38,7 @@ export const ConversationListRow = memo(function ConversationListRow({
       accessibilityRole="button"
       accessibilityLabel={conversation.title}
       accessibilityState={{ selected, disabled }}
+      accessibilityValue={conversation.running ? { text: '运行中' } : undefined}
       accessibilityActions={onArchive ? [{ name: 'archive', label: '归档' }] : undefined}
       onAccessibilityAction={event => {
         if (event.nativeEvent.actionName === 'archive' && !disabled) onArchive?.()
@@ -58,25 +46,27 @@ export const ConversationListRow = memo(function ConversationListRow({
       disabled={disabled}
       onPress={onPress}
       onLongPress={onLongPress}
-      style={({ pressed }) => [pressed && styles.pressed]}
+      style={({ pressed }) => [styles.content, pressed && highlight]}
       testID={`conversation-${conversation.address.taskId}`}
     >
-      <View style={styles.content}>
-        <Text numberOfLines={1} style={styles.title} variant="titleMedium">
-          {conversation.title}
-        </Text>
-        {conversation.running ? (
-          <ActivityIndicator color={theme.colors.onSurfaceVariant} size={22} />
-        ) : null}
-      </View>
+      <Text
+        numberOfLines={1}
+        style={[styles.title, { color: colors.onBackground }]}
+        variant="bodyMedium"
+      >
+        {conversation.title}
+      </Text>
+      {conversation.running ? (
+        <ActivityIndicator color={colors.onSurfaceVariant} size="small" />
+      ) : null}
     </Pressable>
   )
   return (
     <View
       style={[
         styles.row,
-        conversation.projectName && styles.projectRow,
-        selected && styles.selected,
+        !conversation.pinned && conversation.projectName !== null && styles.projectRow,
+        selected && highlight,
       ]}
     >
       {actions ? (
@@ -111,4 +101,19 @@ export const ConversationListRow = memo(function ConversationListRow({
       )}
     </View>
   )
+})
+
+const styles = StyleSheet.create({
+  row: { marginHorizontal: layout.gutter, borderRadius: 10, overflow: 'hidden' },
+  projectRow: { marginLeft: layout.nestedGutter },
+  content: {
+    minHeight: layout.rowHeight,
+    width: '100%',
+    paddingHorizontal: layout.horizontalPadding,
+    paddingVertical: layout.verticalPadding,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: layout.iconGap,
+  },
+  title: { flex: 1, lineHeight: layout.titleLineHeight },
 })

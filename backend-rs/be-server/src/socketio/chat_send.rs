@@ -204,8 +204,10 @@ impl ChatSendPayload {
         task: &Value,
         team: &str,
         echo_task: Option<i64>,
+        validated_form_answer: bool,
     ) -> Result<bool, Value> {
-        let trigger = should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
+        let trigger = validated_form_answer
+            || should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
         // A handoff is displayed by the assistant turn. Reject before writing
         // a silent group message that cannot produce that turn.
         if !trigger && self.echoes_user_message(echo_task) {
@@ -311,6 +313,7 @@ struct ResolvedScope {
     team: KindRow,
     task_json: Value,
     task_owner_user_id: i64,
+    task_route: RouteKey,
     is_subscription: bool,
 }
 
@@ -328,7 +331,7 @@ async fn resolve_scope_on(
     // The deployment's physical `tasks` table template (`tasks` for the base
     // store, `{{tasks}}` for a sharded one). The routing layer expands it to
     // the task id's shard (`tasks_0357`), and the projection aliases follow.
-    tasks_table: &str,
+    store: &dyn crate::task_store::TaskStore,
 ) -> Result<Result<ResolvedScope, Value>, anyhow::Error> {
     // qs148: `db.query(User).filter(User.id == user_id).first()`. The Source
     // reads the ORM row directly, so the deployment `userReader` cache (its
@@ -353,6 +356,7 @@ async fn resolve_scope_on(
             team,
             task_json: Value::Object(Map::new()),
             task_owner_user_id: viewer_user_id,
+            task_route: RouteKey::None,
             is_subscription: false,
         }));
     };
@@ -362,10 +366,11 @@ async fn resolve_scope_on(
     // projection (`tasks_0357.id AS tasks_0357_id, ...`) and no JSON-delete
     // predicate. The physical table and every alias come from the deployment's
     // template, which the routing layer expands to the task id's shard.
+    let route = store.task_write_route_on(sql, task_id).await?;
     let task = sql
         .fetch_optional_row(
-            RouteKey::Task(task_id as u64),
-            &active_task_projection_statement(tasks_table),
+            route,
+            &active_task_projection_statement(store.table_templates().tasks),
             vec![StatementArg::Int(task_id)],
         )
         .await?;
@@ -375,10 +380,38 @@ async fn resolve_scope_on(
     if task_column::<String>(&task, "namespace").as_deref() == Some("system") {
         return Ok(Err(error_ack("Task not found")));
     }
-    let task_json = task_column::<Json<Value>>(&task, "json").map_or(Value::Null, |json| json.0);
-    let task_owner_user_id = task_column::<i64>(&task, "user_id").unwrap_or(0);
-    let is_subscription = task_column::<i64>(&task, "is_active") == Some(2)
+    let mut task_json =
+        task_column::<Json<Value>>(&task, "json").map_or(Value::Null, |json| json.0);
+    if task_column::<i64>(&task, "is_group_chat") == Some(1)
+        && let Some(spec) = task_json.get_mut("spec").and_then(Value::as_object_mut)
+    {
+        spec.insert("is_group_chat".into(), Value::Bool(true));
+    }
+    let Some(task_owner_user_id) = task_column::<i64>(&task, "user_id") else {
+        return Ok(Err(error_ack("Task not found")));
+    };
+    let active_state = task_column::<i64>(&task, "is_active");
+    let is_subscription = active_state == Some(2)
         || crate::responses::create::subscription_window::is_subscription(&task_json);
+    if task_owner_user_id != viewer_user_id {
+        let is_group_chat = task_json
+            .pointer("/spec/is_group_chat")
+            .and_then(Value::as_bool)
+            == Some(true);
+        if active_state != Some(1)
+            || !is_group_chat
+            || wegent_resource_store::crd::json_status_is_delete(&task_json)
+            || !wegent_access::task_membership::is_approved_member_on(
+                sql,
+                task_id,
+                viewer_user_id,
+                false,
+            )
+            .await?
+        {
+            return Ok(Err(error_ack("Task not found")));
+        }
+    }
     let team = match bound_team_on(
         sql,
         task_id,
@@ -396,6 +429,7 @@ async fn resolve_scope_on(
         team,
         task_json,
         task_owner_user_id,
+        task_route: route,
         is_subscription,
     }))
 }
@@ -739,20 +773,21 @@ fn answer_text(answer: &Map<String, Value>, key: &str) -> String {
 async fn validate_interactive_form_answer_on(
     sql: &mut dyn RequestSql,
     subtasks_table: &str,
+    route: RouteKey,
     task_id: i64,
     answer: Option<&Map<String, Value>>,
-    is_subscription: bool,
-) -> Result<Result<(), Value>, anyhow::Error> {
-    let mut pending = if is_subscription {
-        super::subscription_forms::pending_form_on(sql, subtasks_table, task_id).await?
+    use_candidate_query: bool,
+) -> Result<Result<bool, Value>, anyhow::Error> {
+    let mut pending = if use_candidate_query {
+        super::subscription_forms::pending_form_on(sql, subtasks_table, route, task_id).await?
     } else {
         None
     };
-    let rows = if is_subscription {
+    let rows = if use_candidate_query {
         Vec::new()
     } else {
         sql.fetch_all_rows(
-            RouteKey::Task(task_id as u64),
+            route,
             &crate::task_store_statements::subtasks_by_task_desc_statement(subtasks_table),
             vec![StatementArg::Int(task_id)],
         )
@@ -795,7 +830,7 @@ async fn validate_interactive_form_answer_on(
                 "No pending interactive form is waiting for an answer.",
             )));
         }
-        return Ok(Ok(()));
+        return Ok(Ok(false));
     };
     let Some(answer) = answer.filter(|answer| !answer.is_empty()) else {
         return Ok(Err(error_ack_with_message(
@@ -823,7 +858,7 @@ async fn validate_interactive_form_answer_on(
             "Interactive form answer does not match the pending tool call.",
         )));
     }
-    Ok(Ok(()))
+    Ok(Ok(true))
 }
 
 /// `_apply_artifact_node_scope`: the artifact-node source scope.
@@ -987,11 +1022,17 @@ pub fn task_room(task_id: i64, wework: bool) -> String {
 
 /// `on_chat_send`'s success ACK.
 #[must_use]
-pub fn success_ack(task_id: i64, subtask_id: i64, message_id: i64) -> Value {
+pub fn success_ack(
+    task_id: i64,
+    subtask_id: i64,
+    message_id: i64,
+    assistant_scheduled: bool,
+) -> Value {
     json!({
         "task_id": task_id,
         "subtask_id": subtask_id,
         "message_id": message_id,
+        "assistant_scheduled": assistant_scheduled,
     })
 }
 

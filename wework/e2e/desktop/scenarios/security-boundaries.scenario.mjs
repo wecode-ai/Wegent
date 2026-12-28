@@ -49,6 +49,8 @@ export function createDesktopScenario({
     requiresCloudEnvironment: true,
     backendEnv: { WEGENT_MANAGED_PLUGIN_DIR: join(resultDir, 'managed-releases') },
     requiresRemoteExecutor: false,
+    // Login and plugin grants use the real backend. Model probes use the local provider.
+    requiresCloudModels: false,
     appEnvironment,
     setCloudEnvironment(environment) {
       cloud = environment
@@ -119,7 +121,7 @@ export function createDesktopScenario({
         [],
         'Default accounts cannot fetch plugin sources directly'
       )
-      await verifyManagedPluginGrants(cloud, join(resultDir, 'managed-releases'))
+      await verifyManagedPluginGrants(cloud, join(resultDir, 'managed-releases'), control, proxy)
       await verifyNativePluginAdmission({
         control,
         electronUserDataDirectory,
@@ -252,6 +254,7 @@ export function createDesktopScenario({
             sourceSha: process.env.GITHUB_SHA ?? null,
             checks: [
               'real-cloud-login-restart-refresh-authentication-and-logout-marker',
+              'managed-plugin-activation-recovery-and-revocation',
               'native-plugin-install-update-and-development-cancel-and-allow',
               'docx-unsafe-links-inert-and-https-preserved',
               'renderer-secure-storage-denied',

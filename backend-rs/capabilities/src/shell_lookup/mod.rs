@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlService};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlRow};
 use brz_redis::Redis;
 
 use crate::permissions::{EntityResolvers, active_namespace_names, user_groups_for_names};
@@ -68,7 +68,7 @@ pub async fn resolve_default_shell(
 /// Resolve by owner, approved reference, authorized group, then public Shell.
 /// Keys retain the requested namespace even when a reference points elsewhere.
 pub async fn resolve_shells<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     refs: &[ShellKey],
@@ -143,7 +143,7 @@ fn scoped_shells_statement(refs: &[ShellKey], owner_only: bool) -> String {
 
 /// Resolve direct Shells with SQL collation matching and first-row precedence.
 async fn scoped_shells(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     refs: &[ShellKey],
     owner_only: bool,
 ) -> MysqlResult<ResolvedShells> {
@@ -170,7 +170,7 @@ async fn scoped_shells(
 /// Namespace targets are shared across owners. Keep the requested namespace
 /// in this SQL relation as well, rather than matching its stored name in Rust.
 async fn reference_namespace_targets(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     refs: &[ShellKey],
 ) -> MysqlResult<BTreeMap<String, Vec<String>>> {
     let names: BTreeSet<_> = refs
@@ -204,7 +204,7 @@ async fn reference_namespace_targets(
 
 /// Attach approved personal/group references without replacing direct matches.
 async fn resolve_references(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     refs: &[ShellKey],
     resolved: &mut ResolvedShells,
 ) -> MysqlResult<()> {
@@ -270,7 +270,7 @@ async fn resolve_references(
 
 /// Authorize unresolved owners against one shared active-namespace snapshot.
 async fn resolve_groups<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     refs: &[ShellKey],

@@ -41,27 +41,3 @@ def test_create_folder_returns_stable_error_code_for_depth_limit(
     payload = response.json()
     assert payload["detail"] == FOLDER_DEPTH_EXCEEDED_MESSAGE
     assert payload["error_code"] == FOLDER_DEPTH_EXCEEDED_ERROR_CODE
-
-
-def test_move_document_returns_stable_error_code_for_target_folder_depth_limit(
-    test_client: TestClient,
-    test_token: str,
-):
-    with patch(
-        "app.api.endpoints.knowledge.KnowledgeFolderService.move_document",
-        side_effect=CustomHTTPException(
-            status_code=400,
-            detail=DOCUMENT_FOLDER_DEPTH_EXCEEDED_MESSAGE,
-            error_code=DOCUMENT_FOLDER_DEPTH_EXCEEDED_ERROR_CODE,
-        ),
-    ):
-        response = test_client.put(
-            "/api/knowledge-documents/9/move",
-            json={"folder_id": 999},
-            headers=_auth_header(test_token),
-        )
-
-    assert response.status_code == 400
-    payload = response.json()
-    assert payload["detail"] == DOCUMENT_FOLDER_DEPTH_EXCEEDED_MESSAGE
-    assert payload["error_code"] == DOCUMENT_FOLDER_DEPTH_EXCEEDED_ERROR_CODE

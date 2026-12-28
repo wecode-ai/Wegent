@@ -105,6 +105,18 @@ export function createSourcePage(raw: string, site: boolean) {
   }
   return {
     resolve,
+    // Invalidate reusable action pages if another tab changes the site's login.
+    trackSession() {
+      let changed = false
+      const update = (_event: Electron.Event, cookie: Electron.Cookie) => {
+        const domain = cookie.domain?.replace(/^\./, '')
+        if (!domain || url.hostname === domain || url.hostname.endsWith('.' + domain))
+          changed = true
+      }
+      partition.cookies.on('changed', update)
+      page.once('closed', () => partition.cookies.removeListener('changed', update))
+      return () => !changed && !blocked && !contents.isDestroyed() && contents.getURL() === url.href
+    },
     async watch(path: string) {
       if (watch) throw new PageError('browserTarget')
       const address = new URL(resolve(path))

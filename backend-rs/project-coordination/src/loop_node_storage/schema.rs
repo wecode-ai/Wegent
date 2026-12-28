@@ -66,6 +66,21 @@ impl LoopNodeSchema {
         Ok(())
     }
 
+    pub async fn insert_missing(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        rows: Vec<BTreeMap<&str, String>>,
+    ) -> MysqlResult<()> {
+        if !rows.is_empty() {
+            tx.execute(
+                format!("{} ON DUPLICATE KEY UPDATE id=id", self.insert_sql(rows)),
+                (),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     fn insert_sql(&self, rows: Vec<BTreeMap<&str, String>>) -> String {
         let columns: Vec<_> = LOOP_ITEMS_UNLABELED
             .split(", ")

@@ -15,8 +15,6 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'go',
   'h',
   'hpp',
-  'htm',
-  'html',
   'java',
   'js',
   'json',
@@ -25,8 +23,6 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'jsx',
   'kt',
   'log',
-  'md',
-  'markdown',
   'mjs',
   'py',
   'rb',
@@ -45,12 +41,25 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'zsh',
 ])
 
+const MEDIA_TYPES = {
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  oga: 'audio/ogg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  mp4: 'video/mp4',
+  ogv: 'video/ogg',
+  webm: 'video/webm',
+}
+
 const BINARY_FILE_EXTENSIONS = new Set([
   'avif',
   'xlsm',
-  'mp4',
-  'ogv',
-  'webm',
+  ...Object.keys(MEDIA_TYPES),
   'bmp',
   'doc',
   'docx',
@@ -102,7 +111,7 @@ export function workspaceFilePreviewKind(path: string, contentType = ''): Worksp
 
   const dotIndex = name.lastIndexOf('.')
   const extension = dotIndex >= 0 ? name.slice(dotIndex + 1) : ''
-  if (TEXT_FILE_EXTENSIONS.has(extension)) return 'text'
+  if (isPreviewableTextFile(name) || TEXT_FILE_EXTENSIONS.has(extension)) return 'text'
   if (BINARY_FILE_EXTENSIONS.has(extension)) return 'binary'
 
   const normalizedContentType = contentType.toLowerCase()
@@ -116,6 +125,8 @@ export function workspaceFilePreviewKind(path: string, contentType = ''): Worksp
     return 'text'
   }
   if (
+    normalizedContentType.startsWith('audio/') ||
+    normalizedContentType.startsWith('video/') ||
     normalizedContentType.startsWith('image/') ||
     normalizedContentType === 'application/pdf' ||
     normalizedContentType === 'application/zip' ||
@@ -171,8 +182,7 @@ export function mimeTypeForFileName(name: string): string {
     ico: 'image/x-icon',
     jpeg: 'image/jpeg',
     jpg: 'image/jpeg',
-    mp4: 'video/mp4',
-    ogv: 'video/ogg',
+    ...MEDIA_TYPES,
     pdf: 'application/pdf',
     png: 'image/png',
     svg: 'image/svg+xml',
@@ -181,7 +191,6 @@ export function mimeTypeForFileName(name: string): string {
     ppt: 'application/vnd.ms-powerpoint',
     pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     webp: 'image/webp',
-    webm: 'video/webm',
     xls: 'application/vnd.ms-excel',
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   }

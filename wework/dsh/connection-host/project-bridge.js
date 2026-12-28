@@ -87,7 +87,7 @@ async function updateBinding(root, store, body, vault) {
   return result
 }
 
-export async function projectOperation(root, body, signal, vault) {
+export async function projectOperation(root, body, signal, vault, browserPost) {
   signal.throwIfAborted()
   const store = projectStorage(root, body.scope, signal)
   switch (body.op) {
@@ -118,6 +118,8 @@ export async function projectOperation(root, body, signal, vault) {
       return store.checkpoint(body)
     case 'finish':
       return store.finish(body)
+    case 'postResult':
+      return store.postResult(body)
     case 'receipt':
       return store.receiptStatus(body)
     case 'links':
@@ -125,12 +127,12 @@ export async function projectOperation(root, body, signal, vault) {
     case 'receipts':
       return store.receipts(body)
     case 'deliver':
-      return store.deliver(body, (url, event) => sendEvent(url, event, signal))
+      return store.deliver(body, (url, event) => sendEvent(url, event, signal), browserPost)
     default:
       check(false)
   }
 }
-export async function serveProject(req, res, root, vault) {
+export async function serveProject(req, res, root, vault, browserPost) {
   const cancel = new AbortController()
   res.once('close', () => cancel.abort())
   const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(60000)])
@@ -140,7 +142,13 @@ export async function serveProject(req, res, root, vault) {
       req.method === 'POST' && req.headers['content-type']?.split(';')[0] === 'application/json',
       'permission'
     )
-    const result = await projectOperation(root, JSON.parse(await readText(req)), signal, vault)
+    const result = await projectOperation(
+      root,
+      JSON.parse(await readText(req)),
+      signal,
+      vault,
+      browserPost
+    )
     const payload = JSON.stringify({ result })
     check(Buffer.byteLength(payload) <= limit, 'limit')
     res.writeHead(200, headers).end(payload)

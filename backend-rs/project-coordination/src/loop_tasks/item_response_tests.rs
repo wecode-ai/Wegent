@@ -835,3 +835,102 @@ async fn personal_detail_reads_context_then_relatives_and_participants_without_a
     assert_eq!(error.status(), StatusCode::NOT_FOUND);
     assert_eq!(server.queries().len(), 7);
 }
+
+#[tokio::test]
+async fn cross_project_hierarchy_uses_the_relative_own_access_in_bounded_batches() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let server = MysqlRows::start_results(|sql| {
+        if sql.contains("anon_1_priority") {
+            let project = |id: &str, priority| {
+                vec![
+                    ("id", Cell::Text(id.into())),
+                    ("name", Cell::Text(format!("Project {id}"))),
+                    ("priority", Cell::I64(priority)),
+                    ("default_security", Cell::Text("related".into())),
+                ]
+            };
+            (
+                project("", 0),
+                vec![project("2", 4), project("3", 2), project("4", 1)],
+            )
+        } else if sql.starts_with("SELECT issue.id") {
+            let row = vec![("id", Cell::Text("invited".into()))];
+            (row.clone(), vec![row])
+        } else {
+            let row = vec![("loop_items_id", Cell::Text("participant".into()))];
+            (row.clone(), vec![row])
+        }
+    })
+    .await;
+
+    for hidden_count in [1, 100] {
+        let mut parent = security_item("parent", "2", Some("open"));
+        parent.parent_id = Some("private-grandparent".into());
+        parent.description = Some("unrelated content".into());
+        let mut child = security_item("participant", "3", None);
+        child.parent_id = Some("source".into());
+        child.version = 12;
+        let mut rows = vec![
+            parent,
+            child,
+            security_item("maintained", "4", Some("related")),
+            security_item("invited", "5", Some("related")),
+            security_item("no-project-access", "5", Some("open")),
+        ];
+        rows.extend((0..hidden_count).map(|i| security_item(&format!("hidden-{i}"), "3", None)));
+        let before = server.queries().len();
+        let summaries = hierarchy::summaries(&server.mysql, 7, "source", rows)
+            .await
+            .unwrap();
+        assert_eq!(server.queries().len() - before, 3);
+        let values = serde_json::to_value(summaries).unwrap();
+        let ids = values
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["parent", "participant", "maintained", "invited"]);
+        assert_eq!(values[0]["can_edit"], false);
+        assert_eq!(values[0]["parent_id"], Value::Null);
+        assert!(values[0].get("description").is_none());
+        assert_eq!(values[1]["parent_id"], "source");
+        assert_eq!(values[1]["can_edit"], true);
+        assert_eq!(values[1]["version"], 12);
+        assert_eq!(values[1]["project_name"], "Project 3");
+        assert_eq!(values[1]["detail_loaded"], false);
+        assert_eq!(values[3]["can_edit"], true);
+        assert!(values[3].get("project_name").is_none());
+    }
+}
+
+#[test]
+fn only_a_new_question_after_the_last_manager_answer_is_visible() {
+    let mut root = json!({
+        "group":{"leader":{"kind":"agent","id":"7"}},
+        "manager_reply_execution_id":9,"manager_reply_comment_id":59,
+        "pending_reply":{
+            "thread":"thread","message_id":"question","question_id":60,
+            "recipients":[5],"recipient_names":{"5":"Lee"},
+            "waiting_since":"2026-11-08T02:00:00Z","execution_id":8
+        }
+    });
+    assert!(pending_reply(&root).is_some());
+    root["manager_reply_comment_id"] = json!(61);
+    assert!(pending_reply(&root).is_none());
+}
+
+#[test]
+fn round_assignee_and_owning_group_can_coexist_only_with_current_coordination() {
+    let mut item = user_id_item(0, 7);
+    let meta = metadata(json!({"collaboration_group":{"id":"2780179","name":"Team"}}));
+    let group = (Some("2780179".to_string()), Some("Team".to_string()));
+    assert_eq!(group_ownership(&item, &meta, false), group);
+    item.assignee_agent_id = Some("dev".into());
+    assert_eq!(group_ownership(&item, &meta, true), group);
+    assert_eq!(group_ownership(&item, &meta, false), (None, None));
+    let human = user_id_item(8, 7);
+    assert_eq!(group_ownership(&human, &meta, true), group);
+    assert_eq!(group_ownership(&human, &meta, false), (None, None));
+}

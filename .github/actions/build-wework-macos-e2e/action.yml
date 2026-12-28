@@ -255,7 +255,7 @@ runs:
           echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         fi
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
-          .github/scripts/build-macos-e2e-runtimes.sh \
+          WEWORK_DESKTOP_E2E=true .github/scripts/build-macos-e2e-runtimes.sh \
             "$runtime_root/wegent-executor" "$runtime_root/wegent-backend-rs" &
           children+=("$!")
         elif [[ ! -x "$runtime_root/wegent-executor" ]]; then
@@ -268,7 +268,7 @@ runs:
             fi
             CARGO_TARGET_DIR="$WEWORK_EXECUTOR_TARGET_DIR" cargo build --release --locked \
               --target aarch64-apple-darwin --manifest-path executor/Cargo.toml \
-              --bin wegent-executor --config "profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" || exit $?
+              --bin wegent-executor --features antigravity-desktop-e2e --config "profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" || exit $?
             mkdir -p "$runtime_root"
             cp "$WEWORK_EXECUTOR_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor" "$runtime_root/"
           ) &

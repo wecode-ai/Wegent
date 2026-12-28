@@ -569,6 +569,7 @@ pub(super) async fn reconcile_device_plugins(
     registration: &RegisteredDevice,
     trigger: PluginReconcileTrigger,
     sequence: &super::reconcile_diagnostics::Sequence,
+    applied: Option<u64>,
 ) -> Result<(), String> {
     let device_id = registration.route_id.as_str();
     let request_id = sequence.phase_started("account", 130_000);
@@ -578,6 +579,7 @@ pub(super) async fn reconcile_device_plugins(
         device_id,
         trigger,
         &request_id,
+        applied,
     )
     .await;
     sequence.phase_finished("account", result.is_ok());
@@ -597,6 +599,7 @@ async fn reconcile_account_plugins(
     device_id: &str,
     trigger: PluginReconcileTrigger,
     request_id: &str,
+    applied: Option<u64>,
 ) -> Result<(), String> {
     let base = backend_url.trim().trim_end_matches('/');
     let token = auth_token.trim();
@@ -610,6 +613,16 @@ async fn reconcile_account_plugins(
         .append_pair("device_id", device_id)
         .append_pair("reconcile", "true")
         .append_pair("trigger", trigger.as_str());
+    if trigger == PluginReconcileTrigger::Periodic {
+        let mut query = url.query_pairs_mut();
+        if let Some(revision) = applied {
+            query
+                .append_pair("healthy", "true")
+                .append_pair("applied_revision", &revision.to_string());
+        } else {
+            query.append_pair("healthy", "false");
+        }
+    }
     let response = crate::agents::backend_url::backend_http_client()?
         .post(url)
         .header("x-request-id", request_id)

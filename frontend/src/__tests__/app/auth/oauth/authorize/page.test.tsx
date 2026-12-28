@@ -7,10 +7,14 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 
 import Page from '@/app/auth/oauth/authorize/page'
 import { OAuthAuthorizationRequest, oauthAuthorizationApis } from '@/apis/oauthProvider'
+import zh from '@/i18n/locales/zh-CN/common.json'
+import en from '@/i18n/locales/en/common.json'
 import { POST_LOGIN_REDIRECT_KEY } from '@/features/login/constants'
 
 const mockReplace = jest.fn()
-const mockTranslate = (key: string) => key
+let mockCopy = zh.auth.oauth_authorize
+const mockTranslate = (key: string) =>
+  mockCopy[key.split('.').at(-1) as keyof typeof mockCopy] ?? key
 let mockRequestId = 'request-123'
 let mockUserState: {
   user: { user_name: string } | null
@@ -47,6 +51,7 @@ const mockedAuthorizationApis = oauthAuthorizationApis as jest.Mocked<typeof oau
 describe('OAuth authorization page', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockCopy = zh.auth.oauth_authorize
     sessionStorage.clear()
     window.history.replaceState({}, '', '/auth/oauth/authorize?request_id=request-123')
     mockRequestId = 'request-123'
@@ -63,17 +68,46 @@ describe('OAuth authorization page', () => {
     })
   })
 
-  it('shows the exact identity scope and return URL before consent', async () => {
+  it('discloses email only for identity-only authorization and shows the return URL', async () => {
     render(<Page />)
 
     expect(await screen.findByText('External App')).toBeInTheDocument()
     expect(screen.getByText('alice')).toBeInTheDocument()
-    expect(screen.getByText('userinfo.read')).toBeInTheDocument()
+    expect(screen.getByRole('listitem')).toHaveTextContent('读取你的用户 ID、用户名和邮箱')
     expect(screen.getByText('https://client.example/callback')).toBeInTheDocument()
-    expect(screen.getByText('auth.oauth_authorize.boundary')).toBeInTheDocument()
+    expect(screen.getByText(mockCopy.boundary)).toBeInTheDocument()
     expect(screen.getByTestId('oauth-authorize-approve')).toBeEnabled()
     expect(screen.getByTestId('oauth-authorize-deny')).toBeEnabled()
   })
+
+  it.each([
+    [zh.auth.oauth_authorize, '读取你的用户 ID 和用户名', '消耗你的模型额度'],
+    [en.auth.oauth_authorize, 'Read your user ID and username', 'use your model quota'],
+  ] as const)(
+    'explains identity and quota separately in the selected language (#%#)',
+    async (copy, identity, quota) => {
+      mockCopy = copy
+      mockRequestId = 'model_123'
+      mockedAuthorizationApis.getRequest.mockResolvedValueOnce({
+        request_id: mockRequestId,
+        client_name: 'Memory Capsule',
+        client_id: 'wgo_client',
+        scope: 'userinfo.read models.invoke',
+        redirect_uri: 'https://client.example/callback',
+      })
+
+      render(<Page />)
+
+      const items = await screen.findAllByRole('listitem')
+      expect(items).toHaveLength(2)
+      expect(items[0]).toHaveTextContent(identity)
+      expect(items[1]).toHaveTextContent(quota)
+      expect(screen.getByRole('main')).not.toHaveTextContent(
+        /userinfo\.read|models\.invoke|邮箱|email/i
+      )
+      expect(screen.getByText(copy.model_boundary)).toBeInTheDocument()
+    }
+  )
 
   it('preserves the authorization request when login is required', async () => {
     mockUserState = { user: null, isLoading: false }

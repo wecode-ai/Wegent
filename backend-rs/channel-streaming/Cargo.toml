@@ -28,6 +28,9 @@ wegent-identity.workspace = true
 wegent-python-compat.workspace = true
 yawc = { version = "=0.5.0", default-features = false, features = ["zlib"] }
 
+[features]
+test-support = []
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }
 wegent-backend-test-support.workspace = true

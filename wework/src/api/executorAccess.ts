@@ -219,6 +219,7 @@ export interface ExecutorClient {
 }
 
 interface ExecutorAccessApis {
+  isLocalDevice?: (deviceId: string) => boolean
   transportKind: ExecutorTransportKind
   deviceApi: Pick<
     ReturnType<typeof createDeviceApi>,
@@ -284,6 +285,7 @@ export function createInMemoryExecutorRegistry(
 
 export function createExecutorClientFromApis({
   transportKind,
+  isLocalDevice,
   deviceApi,
   runtimeWorkApi,
   reviewApi,
@@ -365,6 +367,14 @@ export function createExecutorClientFromApis({
 
   const writeWorkspaceTextFile = deviceApi.writeWorkspaceTextFile
   const files: WorkspaceFileApi = {
+    async resolvePreview(deviceId, path, root) {
+      await resolve(deviceId)
+      return {
+        local: isLocalDevice?.(deviceId) ?? transportKind === 'local-ipc',
+        readChunk: offset => deviceApi.readWorkspaceFileChunk(deviceId, path, offset, root),
+        readText: () => deviceApi.readWorkspaceTextFile(deviceId, path, root),
+      }
+    },
     async listWorkspaceEntries(
       deviceId: string,
       path: string,

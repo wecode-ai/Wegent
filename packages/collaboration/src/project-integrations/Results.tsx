@@ -4,8 +4,9 @@ import { projectStatuses } from '../board'
 import { collaborationMessages, createCollaborationTranslator } from '../i18n'
 import type { CollaborationProject } from '../types'
 import { Button } from '../markdown/Button'
-import type { Binding, ReviewedDelivery, IssueConflict } from './contract'
+import type { Binding, BrowserPost, ReviewedDelivery, IssueConflict } from './contract'
 import type { Summary, Outgoing } from './effects'
+import { actionTargets } from './browserPost'
 import { labels } from './messages'
 import { JsonText } from './PagedText'
 import { IssuePreview } from './IssuePreview'
@@ -187,10 +188,7 @@ export function Results({
   const [limit, setLimit] = useState(10)
   const [previewRecords, setPreviewRecords] = useState(false)
   const showRecords = summary.report.mode === 'preview' ? previewRecords : expandedRun
-  const destinations = useMemo(
-    () => new Map(binding.definition.actions?.map(action => [action.id, action.url])),
-    [binding.definition.actions]
-  )
+  const destinations = useMemo(() => actionTargets(binding.definition), [binding.definition])
   return (
     <div data-testid="integration-results" className="min-w-0 space-y-2 text-sm">
       {summary.report.mode === 'preview' && (
@@ -321,7 +319,7 @@ function ActionReview({
   confirm,
 }: {
   action: Outgoing
-  destination?: string
+  destination?: { url: string; post?: BrowserPost }
   index: number
   busy: boolean
   zh: boolean
@@ -336,10 +334,15 @@ function ActionReview({
       data-testid={'integration-action-' + index}
     >
       <div className="break-all font-medium">
-        {event.id} · {text[status]}
+        {event.id} ·{' '}
+        {destination?.post && status === 'sent'
+          ? zh
+            ? '已收到响应，业务结果需核对'
+            : 'Response received. Verify the outcome.'
+          : text[status]}
       </div>
       <p className="break-all text-xs text-text-secondary">
-        {destination} · {event.key}
+        {destination?.url} · {event.key}
       </p>
       <JsonText
         value={event.body}
@@ -348,8 +351,14 @@ function ActionReview({
       />
       {status === 'pending' && (
         <p className="break-all text-xs">
-          {zh ? '请先在目标系统核对事件编号' : 'Check the event ID with the destination first'} ·{' '}
-          {event.eventId}
+          {destination?.post
+            ? zh
+              ? '提交结果未知，已停止重发。请在来源系统核对业务记录。操作编号'
+              : 'Outcome unknown. Resending is blocked. Check the source record. Operation ID'
+            : zh
+              ? '请先在目标系统核对事件编号'
+              : 'Check the event ID with the destination first'}{' '}
+          · {event.eventId}
         </p>
       )}
       {confirm && status === 'ready' && declining ? (
@@ -385,7 +394,7 @@ function ActionReview({
         </div>
       ) : (
         confirm &&
-        (status === 'pending' || status === 'ready') && (
+        ((status === 'pending' && !destination?.post) || status === 'ready') && (
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"

@@ -118,7 +118,7 @@ async fn parent_matches(
             attachment_http: &http,
             jwt_key: &state.auth.jwt_key,
         };
-        let child = Box::pin(external_item(&reads, project, bound, user, true))
+        let child = Box::pin(external_item(&reads, project, bound, user, false))
             .await
             .map_err(|_| NOT_FOUND)?;
         return Ok(child.parent_id.as_deref() == Some(target));
@@ -229,7 +229,7 @@ pub(super) async fn execute(
             attachment_http: &http,
             jwt_key: &state.auth.jwt_key,
         };
-        Box::pin(external_item(&reads, &project.project, item, user, true))
+        Box::pin(external_item(&reads, &project.project, item, user, false))
             .await
             .map_err(|_| NOT_FOUND)?;
         if name == "list_deliveries" {

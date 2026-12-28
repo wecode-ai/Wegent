@@ -1,6 +1,36 @@
 //! Connection configuration validation and current intake membership.
 use super::*;
 
+pub(super) fn action_key(source: &Value) -> (&str, &str, &str) {
+    (
+        source_provider(source),
+        source["profile"].as_str().unwrap_or_default(),
+        source["kind"].as_str().unwrap_or_default(),
+    )
+}
+
+pub(super) fn source_key(source: &Value) -> ((&str, &str, &str), &str) {
+    (
+        action_key(source),
+        source["id"].as_str().unwrap_or_default(),
+    )
+}
+
+impl LocalTaskStore {
+    /// Personal watches are always saved by write_personal. Compare its
+    /// atomically projected version without loading the full settings document.
+    pub fn assistant_watch_version_matches(
+        &self,
+        user: i64,
+        version: i64,
+    ) -> Result<bool, TaskRuntimeError> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_items WHERE id=?1 AND resource_type='personal_stand_in' AND version=?2)",
+            params![personal_key(user),version], |row| row.get(0),
+        )?)
+    }
+}
+
 /// Validate source identities, handling policies and project scopes before persistence.
 pub(super) fn validate_connections(role: &Value) -> Result<(), TaskRuntimeError> {
     if role
@@ -33,6 +63,7 @@ pub(super) fn validate_connections(role: &Value) -> Result<(), TaskRuntimeError>
         && role.get("connections").is_none_or(|rows| {
             rows.as_array().is_some_and(|rows| {
                 let mut ids = HashSet::new();
+                let mut scopes = HashMap::new();
                 rows.len() <= 1000
                     && rows.iter().all(|row| {
                         let all = row["scope"] == "all";
@@ -63,23 +94,14 @@ pub(super) fn validate_connections(role: &Value) -> Result<(), TaskRuntimeError>
                             })
                             && (all || row.get("scope").is_none())
                             && (all == (row["id"] == "*"))
-                            && !rows.iter().any(|other| {
-                                other["providerId"] == row["providerId"]
-                                    && other["profile"] == row["profile"]
-                                    && other["kind"] == row["kind"]
-                                    && other["id"] != row["id"]
-                                    && (all || other["scope"] == "all")
-                            })
+                            && *scopes.entry(action_key(row)).or_insert(all) == all
                             && valid_exclusions(row)
                             && validate_policy(&row["policy"])
+                            && (source_provider(row) != CONNECTOR_MARKET_PROVIDER
+                                || valid_connector_watch(row))
                             && (!source_provider(row).starts_with("@wegent/dsh-connection-git/")
                                 || row["policy"]["askBeforeAct"] == true)
-                            && ids.insert((
-                                row["providerId"].to_string(),
-                                row["profile"].to_string(),
-                                row["kind"].to_string(),
-                                row["id"].to_string(),
-                            ))
+                            && ids.insert(source_key(row))
                     })
             })
         });
@@ -91,6 +113,46 @@ pub(super) fn validate_connections(role: &Value) -> Result<(), TaskRuntimeError>
     Ok(())
 }
 
+// A personal watch references an installed action, never an arbitrary target
+// or a credential. The backend additionally validates the exact input schema.
+fn valid_connector_watch(source: &Value) -> bool {
+    let identifier = |value: &str| {
+        (1..=80).contains(&value.len())
+            && !matches!(value, "__proto__" | "prototype" | "constructor")
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    };
+    source["policy"]["askBeforeAct"] == true
+        && source.get("scope").is_none()
+        && source.get("transport").is_none()
+        && source.get("collectionKey").is_none()
+        && source["id"]
+            .as_str()
+            .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+        && source["profile"]
+            .as_str()
+            .and_then(|slug| slug.strip_prefix("ap-self-"))
+            .is_some_and(|key| {
+                key.len() == 32
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+        && source["kind"].as_str().is_some_and(identifier)
+        && source["arguments"].as_object().is_some_and(|fields| {
+            fields.len() <= 128
+                && fields.iter().all(|(key, value)| {
+                    identifier(key)
+                        && match value {
+                            Value::Bool(_) | Value::Number(_) => true,
+                            Value::String(text) => text.len() <= 4096,
+                            _ => false,
+                        }
+                })
+        })
+}
+
 pub fn stand_in_connection<'a>(identity: &'a Value, source: &Value) -> Option<&'a Value> {
     identity["connections"].as_array()?.iter().find(|row| {
         (row["id"] == source["id"]
@@ -100,6 +162,8 @@ pub fn stand_in_connection<'a>(identity: &'a Value, source: &Value) -> Option<&'
                     .as_str()
                     .is_some_and(|id| !id.is_empty() && id != "*")))
             && source_provider(row) == source_provider(source)
+            && (source_provider(source) != CONNECTOR_MARKET_PROVIDER
+                || row.get("arguments") == source.get("arguments"))
             && row["profile"] == source["profile"]
             && row["kind"] == source["kind"]
             && row["transport"] == source["transport"]

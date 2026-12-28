@@ -11,6 +11,118 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, MysqlTransacti
 use serde_json::Value;
 use wegent_python_compat::json_compat::{python_str, python_truthy};
 
+/// The actor is authenticated by the users join in both activation reads.
+/// Private installations never match a system row, even with the same slug.
+fn activation_owner(app: &crate::ConnectorApp) -> std::borrow::Cow<'static, str> {
+    match crate::profiles::assistant_id(app) {
+        Some(id) => {
+            let namespace = crate::profiles::assistant_store::namespace(id);
+            format!("app.kind = 'AssistantConnectorApp' AND app.namespace = {} AND app.user_id = users.id",
+                quote_sql_literal(&namespace)).into()
+        }
+        None => "app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0".into(),
+    }
+}
+
+/// The immutable activation pins the endpoint, selected tools and roles.
+/// After a personal call, read only its generation alongside the activation.
+/// Both rows are addressed by primary key, without reloading schemas or secrets.
+pub(in crate::apps_installed) async fn visible_activation(
+    mysql: &impl Mysql,
+    app: &crate::ConnectorApp,
+    user_id: i64,
+    credential: Option<(i64, &str)>,
+) -> MysqlResult<bool> {
+    let owner = activation_owner(app);
+    let (projection, join) = match credential {
+        Some((id, _)) => (
+            ", CAST(c.json->>'$.spec.oauthDisconnectId' AS CHAR CHARACTER SET utf8mb4) AS generation",
+            format!(
+                "JOIN kinds c ON c.id = {id} AND c.user_id = users.id AND c.is_active = 1
+                 AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' AND BINARY c.name = app.name
+                 AND BINARY c.json->>'$.spec.status' = 'connected' AND BINARY c.json->>'$.spec.tokenType' = 'personal'
+                 AND JSON_TYPE(c.json->'$.spec.oauthDisconnectId') = 'STRING'"
+            ),
+        ),
+        None => ("", String::new()),
+    };
+    let sql = format!(
+        "SELECT users.`role` AS actor_role{projection} FROM kinds app
+        JOIN users ON users.id = ? AND users.is_active = 1 {join}
+        WHERE app.id = ? AND {owner} AND app.name = ? AND app.is_active = 1
+        AND JSON_EXTRACT(app.json, '$.spec.enabled') = TRUE
+        AND BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')) = ?"
+    );
+    let args = (user_id, app.id, app.slug.as_str(), app.oauth_epoch.as_str());
+    let row: Option<MysqlRow> = mysql
+        .with_transaction(async move |tx| tx.fetch_optional(sql, args).await)
+        .await?;
+    let Some(row) = row else { return Ok(false) };
+    if let Some((_, expected)) = credential {
+        let generation: String = row.get_required("generation")?;
+        if generation.is_empty()
+            || crate::personal_credentials::revision(app, user_id, Some(&generation)) != expected
+        {
+            return Ok(false);
+        }
+    }
+    let role: String = row.get_required("actor_role")?;
+    Ok(super::super::service::is_visible_for_role(app, &role))
+}
+
+/// Managed OAuth and personal grants must belong to the activation used for
+/// this call, even when the API read replica still has the previous catalog.
+/// Join the actor, grant and (for OAuth) registration in one writer snapshot.
+pub(in crate::apps_installed) async fn load_managed(
+    mysql: &impl Mysql,
+    app: &crate::ConnectorApp,
+    user_id: i64,
+) -> MysqlResult<Option<KindRow>> {
+    if crate::profiles::binding(app).is_none() {
+        return Ok(None);
+    }
+    let registration = match app.auth_type.as_str() {
+        "oauth2" => format!(
+            "JOIN kinds registration ON registration.id = CASE WHEN \
+             JSON_TYPE(JSON_EXTRACT(c.json, '$.spec.oauthRegistrationId')) = 'INTEGER' \
+             THEN CAST(JSON_EXTRACT(c.json, '$.spec.oauthRegistrationId') AS SIGNED) END \
+             AND {}",
+            super::REGISTRATION_OWNER
+        ),
+        "bearer" => String::new(),
+        _ => return Ok(None),
+    };
+    let columns = KIND_COLUMNS.replace("kinds.", "app.");
+    let owner = activation_owner(app);
+    let statement = format!(
+        "SELECT c.id, c.user_id, c.kind, c.name, c.namespace, c.json, c.is_active, c.created_at, c.updated_at, \
+         {columns}, users.`role` AS actor_role FROM kinds app JOIN users ON users.id = ? AND users.is_active = 1 \
+         JOIN kinds c ON c.kind = 'ConnectorConnection' AND c.namespace = 'system' \
+         AND c.name = app.name AND c.user_id = users.id AND c.is_active = 1 {registration} \
+         WHERE {owner} \
+         AND app.name = ? AND app.id = ? AND app.is_active = 1 LIMIT 1"
+    );
+    let args = (user_id, app.slug.as_str(), app.id);
+    let row: Option<MysqlRow> = mysql
+        .with_transaction(async move |tx| tx.fetch_optional(statement, args).await)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let grant = crate::oauth::grant::decode_committed_row(&row)?;
+    let role: String = row.get_required("actor_role")?;
+    let current = super::super::service::row_to_app(&KindRow::from_mysql_row(row)?);
+    Ok((grant.kinds_name == app.slug
+        && grant.kinds_user_id == user_id
+        && current.slug == app.slug
+        && current.id == app.id
+        && current.oauth_epoch == app.oauth_epoch
+        && current.mcp_url == app.mcp_url
+        && current.auth_type == app.auth_type
+        && super::super::service::is_visible_for_role(&current, &role))
+    .then_some(grant))
+}
+
 fn statement(slug: &str, user_id: i64, app_id: i64) -> String {
     let slug = quote_sql_literal(slug);
     let field = |table: &str, key: &str| {
@@ -31,7 +143,7 @@ fn statement(slug: &str, user_id: i64, app_id: i64) -> String {
          WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {slug} \
          AND kinds.user_id = {user_id} AND kinds.is_active = 1 AND kinds_1.kind = 'ConnectorOAuthRegistration' \
          AND kinds_1.namespace = 'system' AND kinds_1.user_id = 0 AND kinds_1.is_active = 1 \
-         AND kinds_2.kind = 'ConnectorApp' AND kinds_2.namespace = 'system' AND kinds_2.user_id = 0 \
+         AND (kinds_2.kind = 'ConnectorApp' OR kinds_2.kind = 'PersonalConnectorApp') AND kinds_2.namespace = 'system' AND kinds_2.user_id = 0 \
          AND kinds_2.name = {slug} AND kinds_2.is_active = 1 AND CASE {auth} WHEN 'null' THEN NULL \
          ELSE JSON_UNQUOTE({auth}) END = 'oauth2' \n LIMIT 1"
     )

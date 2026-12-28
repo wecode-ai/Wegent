@@ -40,12 +40,35 @@ export function newestIssue<I extends CollaborationIssue>(
   current: I | null | undefined,
   incoming: I,
 ): I {
-  return current?.id === incoming.id &&
+  return current && isNewerIssue(current, incoming) ? current : incoming
+}
+
+export function isNewerIssue(current: CollaborationIssue, incoming: CollaborationIssue) {
+  return (
+    current.id === incoming.id &&
     (current.version > incoming.version ||
       (current.version === incoming.version &&
         (current.content_revision ?? 0) > (incoming.content_revision ?? 0)))
-    ? current
-    : incoming
+  )
+}
+
+// Board, mutation and read responses omit the detail-only relationship projection.
+// An explicit list, including an empty one, always replaces a previous projection.
+export function mergeIssueRelations<I extends CollaborationIssue>(
+  current: I | null | undefined,
+  incoming: I,
+): I {
+  if (
+    current?.related_issues === undefined ||
+    incoming.related_issues !== undefined ||
+    incoming.id !== current.id ||
+    incoming.cloud_project_id !== current.cloud_project_id ||
+    incoming.can_view_detail === false ||
+    incoming.invited_only
+  ) {
+    return incoming
+  }
+  return { ...incoming, related_issues: current.related_issues }
 }
 
 export function mergeIssueReadConfirmation<I extends CollaborationIssue>(
@@ -54,7 +77,7 @@ export function mergeIssueReadConfirmation<I extends CollaborationIssue>(
   confirmed?: ConfirmedIssueRead,
 ): I {
   return mergeIssueReadCursor(
-    newestIssue(current, confirmation),
+    mergeIssueRelations(current, newestIssue(current, confirmation)),
     updatedReadCursor(confirmed, confirmation),
   )
 }
@@ -146,7 +169,8 @@ export function mergeIssueBatch<T extends IssueReadProjection>(
       const old = offset === undefined ? undefined : next[offset]
       const cursor = state.confirmedIssueReads[issue.id]
       if (selectedIssue?.cloud_project_id === projectId && selectedIssue.id === issue.id) {
-        selectedIssue = mergeIssueReadCursor(newestIssue(selectedIssue, issue), cursor)
+        const updated = mergeIssueRelations(selectedIssue, newestIssue(selectedIssue, issue))
+        selectedIssue = mergeIssueReadCursor(updated, cursor)
       }
       const item = mergeIssueReadCursor(newestIssue(old, issue), cursor)
       if (old === item) continue

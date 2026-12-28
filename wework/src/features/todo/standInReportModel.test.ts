@@ -144,6 +144,40 @@ test('automatic runs count the business outcome separately from successful execu
   expect(buildReport([failed], 'today', now + 86400000).carried).toHaveLength(1)
 })
 
+test('ongoing work carries its own target and only AI runs expose a delegated task', () => {
+  const address = { taskId: 'specialist', deviceId: 'remote' }
+  const items = ['delegated', 'waiting_person', 'waiting_event'].map((status, index) => ({
+    ...runtimeItem,
+    key: status,
+    task: {
+      ...runtimeItem.task,
+      running: false,
+      status: 'done',
+      completedAt: now,
+      runtimeHandle: {
+        origin,
+        standInLastRun: [
+          day,
+          now,
+          0,
+          status,
+          { name: ['Reviewer', 'sifang', 'CI'][index], ...address },
+        ],
+      },
+    },
+  }))
+  const report = buildReport(items, 'today', now)
+  expect(report.counts).toMatchObject({ running: 3, waiting: 0, completed: 0 })
+  expect(report.rows.map(row => [row.latest.target, row.latest.delegation])).toEqual([
+    ['Reviewer', address],
+    ['sifang', undefined],
+    ['CI', undefined],
+  ])
+  expect(items.some(item => handoffState(item).pending)).toBe(false)
+  items[0].task.runtimeHandle.standInLastRun = [day, now, 0, 'done']
+  expect(buildReport(items, 'today', now).rows[0].latest.delegation).toBeUndefined()
+})
+
 test('only bounded standalone drafts are offered and a credential-bearing PR URL cannot become a shortcut', () => {
   const proposal = '【建议操作】核对提交 | 核对最新提交'
   const cut = '【建议操作】批准 | 仅批准 CI'

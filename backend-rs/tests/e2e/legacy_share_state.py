@@ -224,6 +224,38 @@ def main() -> None:
                     )
                     db.add(member)
                 member.status = operation
+        elif operation == "owner-row":
+            # Historical direct additions could persist the implicit owner.
+            db.add(
+                ResourceMember(
+                    resource_type="Task",
+                    resource_id=task.id,
+                    entity_type="user",
+                    entity_id=str(owner.id),
+                    user_id=owner.id,
+                    role="Reporter",
+                    copied_resource_id=0,
+                    status="approved",
+                )
+            )
+        elif operation == "copied":
+            member = (
+                db.query(ResourceMember)
+                .filter_by(
+                    resource_type="Task",
+                    resource_id=task.id,
+                    entity_type="user",
+                    entity_id=str(viewer.id),
+                    status="approved",
+                )
+                .one()
+            )
+            member.copied_resource_id = task.id
+        elif operation == "personal":
+            # The seeded task has no spec flag. Keep the original invite active.
+            if task.json["spec"].get("is_group_chat"):
+                raise RuntimeError("Unexpected group flag in legacy task spec")
+            task.is_group_chat = False
         elif operation in ("expired", "revoked"):
             for link in links:
                 if operation == "expired":
@@ -241,7 +273,7 @@ def main() -> None:
                         for resource in [task, *resources]
                     ]
                 ),
-                ResourceMember.entity_id == str(viewer.id),
+                ResourceMember.entity_id.in_([str(viewer.id), str(owner.id)]),
             ).delete(synchronize_session=False)
             subtasks = db.query(Subtask).filter_by(task_id=task.id).all()
             db.query(SubtaskContext).filter(

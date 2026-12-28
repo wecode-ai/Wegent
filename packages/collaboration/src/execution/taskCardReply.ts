@@ -59,6 +59,12 @@ export function cardSessionActive(
   const live = currentAddress ? busy(currentAddress) : undefined;
   if (live !== undefined) return live;
   const current = messages.at(-1);
+  if (
+    current?.metadata.externalInvocation === true &&
+    (current.metadata.run_status === "input_required" ||
+      current.metadata.run_status === "auth_required")
+  )
+    return false;
   return current?.status === "pending" || current?.status === "streaming";
 }
 export interface TaskCardReplyInput<
@@ -88,6 +94,7 @@ export async function dispatchTaskCommentReply(input: {
   projectId: string;
   taskId: string;
   rootMessageId: string;
+  externalAgentId?: string;
   reply: RuntimePaneQueuedMessage;
   humanRequestId?: string;
   prepareComment?: TaskCardReplyInput<
@@ -113,7 +120,9 @@ export async function dispatchTaskCommentReply(input: {
       clientMessageId: input.reply.id,
       text,
       mentions: (input.reply.mentions ?? []).filter(
-        (mention) => mention.type === "user",
+        (mention) =>
+          mention.type === "user" ||
+          (mention.type === "agent" && mention.id === input.externalAgentId),
       ),
       replyToMessageId: input.rootMessageId,
       model: null,
@@ -121,7 +130,7 @@ export async function dispatchTaskCommentReply(input: {
     persisted = true;
     input.onPersisted?.(message);
     input.onMessages([message]);
-    if (isCommentOnly(message)) return { ok: true, persisted }
+    if (isCommentOnly(message)) return { ok: true, persisted };
     input.onMessages(
       await input.client.executeTaskComment({
         ...(input.humanRequestId
@@ -156,12 +165,19 @@ export async function dispatchTaskCardReply<
     startFailedText,
     sendFailedText,
   } = input;
-  if (client.executeTaskComment)
+  if (client.executeTaskComment) {
+    const latest = card.replies.at(-1);
+    const last = latest?.sender.type === "agent" ? latest : card.root;
+    const external =
+      last.metadata.externalInvocation === true && last.metadata.a2a
+        ? last
+        : undefined;
     return dispatchTaskCommentReply({
       client,
       projectId: project.id,
       taskId: task.id,
-      rootMessageId: card.root.messageId,
+      rootMessageId: external?.messageId ?? card.root.messageId,
+      externalAgentId: external?.sender.id,
       humanRequestId: input.humanRequestId,
       reply,
       prepareComment: input.prepareComment,
@@ -170,6 +186,7 @@ export async function dispatchTaskCardReply<
       onError: input.onError,
       sendFailedText,
     });
+  }
   const previousAgent = [card.root, ...card.replies]
     .filter((message) => message.sender.type === "agent")
     .at(-1);

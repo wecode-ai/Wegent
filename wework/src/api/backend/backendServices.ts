@@ -167,18 +167,6 @@ export function createBackendWorkbenchServices(
     return api
   }
   const listAllRuntimeWork = runtimeWorkApi.listRuntimeWork
-  runtimeWorkApi.openPlatformTask = (
-    deviceId,
-    platformTaskId,
-    expectedApiBaseUrl,
-    expectedUserId
-  ) =>
-    ownerRuntimeApi(deviceId).openPlatformTask(
-      deviceId,
-      platformTaskId,
-      expectedApiBaseUrl,
-      expectedUserId
-    )
   runtimeWorkApi.getRuntimeTask = (address, requestOptions) =>
     ownerRuntimeApi(address.deviceId).getRuntimeTask(address, requestOptions)
   runtimeWorkApi.listRuntimeWork = options =>
@@ -276,6 +264,13 @@ export function createBackendWorkbenchServices(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),
       cloudPluginApi
     ),
+    tailRemoteDeviceLogs: (deviceId, requestOptions) =>
+      composerRuntimeIpc.request(
+        'runtime.diagnostics.tail_logs',
+        { maxBytes: requestOptions?.maxBytes ?? 512 * 1024 },
+        deviceId,
+        requestOptions?.timeoutMs ?? 6000
+      ),
     composerCatalogApi: createRuntimeComposerApi(composerRuntimeIpc, deviceId =>
       cloudPluginApi.listInstalledPlugins(deviceId).then(response => response.items)
     ),

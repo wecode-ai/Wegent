@@ -59,6 +59,7 @@ import { resolveRendererSingleTaskHotspots } from './renderer-profile-turns.mjs'
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import {
   concurrentPercent,
+  buildCpuSampler,
   cpuPercent,
   cpuSnapshot,
   peakTenSecondCpuWindow,
@@ -140,6 +141,7 @@ const rendererTimingEvents = new Set([
 const rendererTimingMarkers = new Set([
   'wework-profile:idle-start',
   'wework-profile:idle-end',
+  'wework-profile:single-task-input',
   'wework-profile:single-task-start',
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
@@ -201,7 +203,11 @@ export function formatRendererThreadTiming(
   )
   const start = markers.find(({ name }) => name === 'wework-profile:single-task-start')?.ts
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
-  const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
+  // Preserve activity between input and the first turn update without extending the CPU window.
+  const turnStart = markers.find(
+    ({ name }) =>
+      name === 'wework-profile:single-task-input' || name === 'wework-profile:turn-started'
+  )?.ts
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
   const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
   const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
@@ -816,6 +822,10 @@ export function readTurnDeliveryTimings(log, updates) {
         startedAt,
         endedAt,
         sliceStartedAt,
+        ...(Number.isFinite(entry.eventsEndedAt) && { eventsEndedAt: entry.eventsEndedAt }),
+        ...(Number.isFinite(entry.diagnosticsEndedAt) && {
+          diagnosticsEndedAt: entry.diagnosticsEndedAt,
+        }),
         sliceEndedAt,
         microtaskAt,
       })
@@ -863,6 +873,9 @@ export function installTurnUpdateProbe() {
       settled.add(payload.taskId)
       onSettled?.(payload.taskId)
     }
+    // Keep the trace marker inside the measured task, but distinguish observer
+    // time from subscriber delivery when the renderer is descheduled.
+    update.probeEndedAt = performance.now()
   }
   listeners.add(listener)
   window.__weworkProfileTurnUpdates = {
@@ -893,7 +906,7 @@ export function installTurnUpdateProbe() {
       let index = 0
       return updates
         .filter(update => update.taskId === taskId)
-        .map(({ turnId, sequence, status, observedAt, afterDeliveryAt }) => {
+        .map(({ turnId, sequence, status, observedAt, probeEndedAt, afterDeliveryAt }) => {
           while (
             longTasks[index] &&
             longTasks[index].startTime + longTasks[index].duration <= observedAt
@@ -912,7 +925,7 @@ export function installTurnUpdateProbe() {
             observedAt,
             afterDeliveryAt,
             longTaskMs: longTask?.duration ?? 0,
-            ...(longTask && { longTaskStartMs: longTask.startTime }),
+            ...(longTask && { longTaskStartMs: longTask.startTime, probeEndedAt }),
             ...(frame && {
               frame: {
                 startMs: frame.startTime,
@@ -1848,6 +1861,12 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        const prepareRendererHeap = async () => {
+          await command('HeapProfiler.collectGarbage')
+          await evaluate(
+            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+          )
+        }
         const readAnimations = () =>
           evaluate(`(${readRendererAnimations.toString()})()`).catch(() => ({ unavailable: true }))
         if (capture && threadTiming)
@@ -1860,10 +1879,7 @@ export function createDesktopScenario({
         try {
           // Finish trace setup before collecting warmup garbage. Its variable startup cost
           // otherwise shifts the idle window into V8's delayed memory-reduction cycle.
-          await command('HeapProfiler.collectGarbage')
-          await evaluate(
-            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
-          )
+          await prepareRendererHeap()
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
           idleStart = await sampleCpu()
@@ -2011,8 +2027,12 @@ export function createDesktopScenario({
           )
           readSingleTaskRendererMetrics = readRendererMetrics
           markSingleTask = mark
+          // Isolate the turn from the preceding idle profile's delayed V8 collection.
+          // Finish setup before tracing input, delivery and settlement, including all in-turn GC.
+          await prepareRendererHeap()
         }
         await singleTaskTrace?.start()
+        if (enforceBudgets) await mark('single-task-input')
 
         const controller = new AbortController()
         const collect = async () => {
@@ -2268,6 +2288,17 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+          for (const update of turnUpdates) {
+            if (update.longTaskMs < limits.maxTurnUpdateLongTaskMs) continue
+            const { sequence, observedAt, probeEndedAt, afterDeliveryAt } = update
+            console.warn('[renderer-profile] Slow turn phases', {
+              sequence,
+              beforeProbeMs: observedAt - update.longTaskStartMs,
+              probeMs: probeEndedAt - observedAt,
+              toMicrotaskMs: afterDeliveryAt - probeEndedAt,
+              longTaskMs: update.longTaskMs,
+            })
+          }
           // Surface wall time and thread CPU together without changing the wall-time gate.
           for (const { status, task, timing } of singleTaskTrace?.result?.turnTasks ?? []) {
             if (!task || task.dur < limits.maxTurnUpdateLongTaskMs * 1000) continue
@@ -2455,6 +2486,7 @@ async function main() {
     stdio: 'inherit',
     env: {
       ...process.env,
+      WEWORK_PROFILE_CPU_SAMPLER: await buildCpuSampler(),
       WEWORK_E2E_APP_BIN: app,
       WEWORK_E2E_EXECUTOR_BIN: executor,
       WEWORK_E2E_DESKTOP_SCENARIO_ONLY: 'true',

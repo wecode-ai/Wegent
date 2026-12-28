@@ -90,7 +90,7 @@ async fn resolve_external_project(
 /// `_resolve_project`, the Viewer role check, the provider issue fetch, the
 /// full `_response` projection (execution overlay and badges), and the
 /// `can_view_detail` 404 gate.
-async fn require_external_access(
+pub(super) async fn require_external_access(
     state: &ProjectState,
     item_id: &str,
     user: &UserRow,

@@ -135,6 +135,12 @@ impl CodexAppServerChild {
             .is_some_and(|catalog| catalog.has_catalog_inputs_revision(revision))
     }
 
+    pub(super) fn supports_hosted_tools(&self, model: &str) -> bool {
+        self.catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.supports_hosted_tools(model))
+    }
+
     pub(super) fn track_exit(&self, pending: &Arc<PendingProcessExits>) {
         self.exit_proof.track(pending);
     }

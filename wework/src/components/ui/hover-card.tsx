@@ -5,7 +5,7 @@ import {
   HoverCard as UiHoverCard,
 } from '@wegent/collaboration/controls/HoverCard'
 import { X } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Button } from './button'
 
 interface HoverCardProps {
@@ -44,6 +44,7 @@ export function HoverCard({
   cardClassName,
   estimatedWidth = 310,
 }: HoverCardProps) {
+  const trigger = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   if (disabled && open) setOpen(false)
   const [internalPinned, setInternalPinned] = useState(false)
@@ -64,7 +65,12 @@ export function HoverCard({
       delay={450}
       closeDelay={120}
       onOpenChange={(next, details) => {
-        if (next && details.reason === 'trigger-focus' && !openOnFocus) {
+        // A modal can make the trigger inert during the hover delay.
+        if (
+          next &&
+          (trigger.current?.closest('[inert]') ||
+            (details.reason === 'trigger-focus' && !openOnFocus))
+        ) {
           details.cancel()
           return
         }
@@ -77,7 +83,7 @@ export function HoverCard({
         onOpenChange?.(next)
       }}
     >
-      <HoverCardTrigger render={<div />} data-testid={`${testId}-trigger`}>
+      <HoverCardTrigger render={<div ref={trigger} />} data-testid={`${testId}-trigger`}>
         {children}
       </HoverCardTrigger>
       <HoverCardContent

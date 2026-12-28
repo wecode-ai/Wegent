@@ -2,6 +2,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { imapSession, smtpTransport, mailError } from './email-client.js'
 import { createOrderedBTree } from './email-ordered-btree.js'
 
+const { isValidEmail } = await import('@wegent/dsh-plugin-runtime/email-helpers').catch(error => {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+  return import('../plugin-runtime/email-helpers.js')
+})
+
 export const DEFAULT_ACCOUNT_PAGE_LIMIT = 50
 export const MAX_ACCOUNT_PAGE_LIMIT = 100
 export const MAX_STORED_EMAIL_LENGTH = 1024
@@ -292,7 +297,7 @@ export function validateAccount(input) {
     return { host: value.host, port: value.port, secure: value.secure }
   }
   const email = text('email').trim()
-  if (!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(email)) throw mailError()
+  if (!isValidEmail(email)) throw mailError()
   return {
     email,
     username: text('username').trim(),

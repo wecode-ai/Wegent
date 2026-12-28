@@ -6,7 +6,6 @@ import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeIntera
 import { BrowserAgentApprovalNotice } from '@/features/notifications/BrowserAgentApprovalNotice'
 import { PluginPythonRuntimeNotice } from '@/components/plugins/PluginPythonRuntimeNotice'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
-import { COLLABORATION_EXP_PATH, isCollaborationExpPath } from '../dsh/ui-collaboration-exp/routing'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
@@ -46,7 +45,6 @@ import { AppRoutes } from './AppWorkspaceRoutes'
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 import { useCurrentLocation } from './appLocation'
 import { WeworkDevInstanceBadge } from './WeworkDevInstanceBadge'
-const COLLABORATION_EXP_TAB_PATHS = [COLLABORATION_EXP_PATH] as const
 const BROWSER_WORKSPACE_SCOPE_PREFIX = 'wework-workspace-'
 
 function browserWorkspaceTabStorageScope(): string {
@@ -80,7 +78,6 @@ function AppShellContent() {
     : null
   const hasWorkbenchBackground = Boolean(workbenchBackground?.imagePath)
   const registeredRoutes = useAvailableDshRoutes()
-  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const appPreferences = useAppPreferencesState()
   const telemetryEnabled = useTelemetryEnabled()
   const sessionConsent = useSessionTelemetryConsent()
@@ -221,14 +218,11 @@ function AppShellContent() {
   )
   const startupWorkspaceTabId = useMemo(() => {
     if (!isMainWindow || !appPreferences?.loaded) return undefined
-    const visibleFixedTabs = fixedWorkspaceTabs.filter(
-      tab => experienceAvailable || !isCollaborationExpPath(tab.contentRoute)
-    )
     const preferredId = appPreferences.preferences.startupWorkspaceTabId
-    return visibleFixedTabs.some(tab => tab.id === preferredId)
+    return fixedWorkspaceTabs.some(tab => tab.id === preferredId)
       ? preferredId
-      : visibleFixedTabs[0]?.id
-  }, [appPreferences, experienceAvailable, fixedWorkspaceTabs, isMainWindow])
+      : fixedWorkspaceTabs[0]?.id
+  }, [appPreferences, fixedWorkspaceTabs, isMainWindow])
   const updateImNotificationPresence = useMemo(() => {
     if (!cloudApiBaseUrl || !cloudToken) return undefined
     return createRuntimeWorkApi(
@@ -394,8 +388,6 @@ function AppShellContent() {
         fixedTabs={fixedWorkspaceTabs}
         startupTabId={startupWorkspaceTabId}
         restoreSessionTabs={!isMainWindow}
-        retainedTabPaths={isMainWindow ? COLLABORATION_EXP_TAB_PATHS : undefined}
-        hiddenTabPaths={experienceAvailable ? undefined : COLLABORATION_EXP_TAB_PATHS}
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
           <div

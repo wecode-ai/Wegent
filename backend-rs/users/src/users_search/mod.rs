@@ -7,6 +7,7 @@
 //! Mirrors `app.api.endpoints.users.search_users`: case-insensitive
 //! `LIKE %q%` over `user_name` and `email`, restricted to active users,
 //! excluding the current user, limited (default 20, 1..=100).
+//! With exact=true, look up a single account name without exposing its email.
 use serde::Deserialize;
 use serde_json::json;
 
@@ -99,6 +100,8 @@ impl brz_http_server::Authenticator<UsersSearchUser> for crate::auth::AppAuthent
 pub struct SearchParams {
     q: Option<String>,
     limit: Option<String>,
+    #[serde(default)]
+    exact: bool,
 }
 
 impl SearchParams {
@@ -328,10 +331,23 @@ pub struct UserSearchItem {
     email: Option<String>,
 }
 
+#[derive(serde::Serialize, brz_mysql::FromMysqlRow)]
+struct AccountAddress {
+    id: i32,
+    user_name: String,
+}
+
 #[derive(serde::Serialize)]
-struct UserSearchResponse {
-    users: Vec<UserSearchItem>,
-    total: usize,
+#[serde(untagged)]
+enum UserSearchResponse {
+    Directory {
+        users: Vec<UserSearchItem>,
+        total: usize,
+    },
+    Exact {
+        users: Vec<AccountAddress>,
+        total: usize,
+    },
 }
 
 /// GET /api/users/search: the users-search free function, injecting the
@@ -344,7 +360,7 @@ async fn search_users(
     #[auth] current_user: crate::auth::ReadOnlyRuntimeAccount,
     query: brz_http_server::Query<SearchParams>,
 ) -> Result<UserSearchResponse, FastApiError> {
-    search(state, &current_user, &query).await
+    search(&state.mysql, current_user.id, query.0).await
 }
 
 /// The source `db.query(User).filter(...)` statement SQLAlchemy renders for
@@ -363,22 +379,35 @@ const USER_SEARCH_QUERY: &str = "SELECT users.id AS users_id, users.user_name AS
 
 /// Handler body for `GET /api/users/search`.
 async fn search(
-    state: &AppState,
-    current_user: &crate::auth::ReadOnlyRuntimeAccount,
-    params: &SearchParams,
+    mysql: &impl brz_mysql::Mysql,
+    actor_id: i32,
+    params: SearchParams,
 ) -> Result<UserSearchResponse, FastApiError> {
-    let (q, limit) = SearchParams {
-        q: params.q.clone(),
-        limit: params.limit.clone(),
+    let exact = params.exact;
+    let (q, limit) = params.validated()?;
+    if exact {
+        // The unique account index uses a case- and accent-insensitive collation.
+        // Require the exact spelling after the indexed seek to prevent misdelivery.
+        let row: Option<AccountAddress> = mysql
+            .fetch_optional(
+                "SELECT id, user_name FROM users WHERE user_name=? AND is_active IS TRUE AND id!=?",
+                (q.as_str(), actor_id),
+            )
+            .await
+            .map_err(auth_error::AuthError::dependency)?;
+        let users: Vec<_> = row.filter(|user| user.user_name == q).into_iter().collect();
+        return Ok(UserSearchResponse::Exact {
+            total: users.len(),
+            users,
+        });
     }
-    .validated()?;
-
-    let users = search_active_users(&state.mysql, current_user.id, &q, limit)
+    let users = search_active_users(mysql, actor_id, &q, limit)
         .await
         .map_err(auth_error::AuthError::dependency)?;
-    let total = users.len();
-
-    Ok(UserSearchResponse { users, total })
+    Ok(UserSearchResponse::Directory {
+        total: users.len(),
+        users,
+    })
 }
 
 /// Search active accounts other than the caller. Both the HTTP directory
@@ -411,9 +440,35 @@ mod tests {
     use super::*;
     use brz_http_server::StatusCode;
 
+    #[tokio::test]
+    async fn exact_lookup_returns_only_the_identified_account_and_rejects_collation_aliases() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+        let database = MysqlRows::start(|_| {
+            vec![
+                ("id", Value::I32(8)),
+                ("user_name", Value::Text("René".into())),
+            ]
+        })
+        .await;
+        for (name, users) in [
+            ("René", json!([{"id":8,"user_name":"René"}])),
+            ("Rene", json!([])),
+            ("rené", json!([])),
+        ] {
+            let query = format!("q={name}&limit=8&exact=true");
+            let brz_http_server::Query(params) =
+                brz_http_server::__private::query_object(Some(&query)).unwrap();
+            let result = search(&database.mysql, 7, params).await.unwrap();
+            let total = users.as_array().unwrap().len();
+            assert_eq!(json!(result), json!({"users":users, "total":total}));
+        }
+    }
+
     #[test]
     fn empty_q_is_rejected() {
         let params = SearchParams {
+            exact: false,
             q: Some(String::new()),
             limit: Some("20".to_string()),
         };
@@ -424,6 +479,7 @@ mod tests {
     #[test]
     fn query_validation_uses_the_application_422_body() {
         let missing = SearchParams {
+            exact: false,
             q: None,
             limit: None,
         }
@@ -437,6 +493,7 @@ mod tests {
         assert_eq!(body["errors"][0]["input"], serde_json::Value::Null);
 
         let unparsable = SearchParams {
+            exact: false,
             q: Some("jia".to_string()),
             limit: Some("abc".to_string()),
         }
@@ -449,6 +506,7 @@ mod tests {
         // Both fields are validated and reported together, in declaration
         // order.
         let both = SearchParams {
+            exact: false,
             q: Some(String::new()),
             limit: Some("0".to_string()),
         }
@@ -470,6 +528,7 @@ mod tests {
         for (raw, expected) in [(" 20 ", 20), ("5.0", 5), ("1_0", 10)] {
             assert_eq!(
                 SearchParams {
+                    exact: false,
                     q: Some("jia".to_string()),
                     limit: Some(raw.to_string()),
                 }
@@ -481,6 +540,7 @@ mod tests {
         // Integers past i128 still satisfy `le`/`ge` instead of failing to
         // parse.
         let huge = SearchParams {
+            exact: false,
             q: Some("jia".to_string()),
             limit: Some("9".repeat(400)),
         }
@@ -488,6 +548,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(huge.body_json()["errors"][0]["type"], "less_than_equal");
         let tiny = SearchParams {
+            exact: false,
             q: Some("jia".to_string()),
             limit: Some(format!("-{}", "9".repeat(400))),
         }
@@ -500,6 +561,7 @@ mod tests {
     fn limit_bounds_are_enforced() {
         for limit in ["0", "101"] {
             let params = SearchParams {
+                exact: false,
                 q: Some("jia".to_string()),
                 limit: Some(limit.to_string()),
             };
@@ -507,11 +569,13 @@ mod tests {
             assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
         }
         let params = SearchParams {
+            exact: false,
             q: Some("jia".to_string()),
             limit: Some("100".to_string()),
         };
         assert_eq!(params.validated().unwrap(), ("jia".to_string(), 100));
         let params = SearchParams {
+            exact: false,
             q: Some("jia".to_string()),
             limit: Some("1".to_string()),
         };
@@ -520,16 +584,16 @@ mod tests {
 
     #[test]
     fn default_limit_is_20() {
-        let params = SearchParams {
-            q: Some("jia xuan".to_string()),
-            limit: None,
-        };
+        let brz_http_server::Query(params) =
+            brz_http_server::__private::query_object::<SearchParams>(Some("q=jia+xuan")).unwrap();
+        assert!(!params.exact);
         assert_eq!(params.validated().unwrap(), ("jia xuan".to_string(), 20));
     }
 
     #[test]
     fn pattern_wraps_query() {
         let params = SearchParams {
+            exact: false,
             q: Some("jia xuan".to_string()),
             limit: None,
         };

@@ -37,6 +37,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConversationItem, DeviceInfo, RuntimeDeviceWorkspace } from '@/types/runtime'
 import { ConversationListScreen } from './ConversationListScreen'
+import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { WorkspaceContext } from './workspaceContext'
+import { CollaborationViewport } from './collaboration/CollaborationViewport'
 import { setDiagnosticRecording } from '@/services/mobileDiagnostics'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -59,6 +62,7 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: environment.safeAreaBottom, left: 0, right: 0 }),
 }))
 vi.mock('react-native', () => ({
+  ActivityIndicator: 'NativeActivityIndicator',
   Platform: {
     get OS() {
       return environment.platform
@@ -71,6 +75,27 @@ vi.mock('react-native', () => ({
     },
   },
   Keyboard: { dismiss: vi.fn() },
+  useWindowDimensions: () => ({ width: 390 }),
+  PanResponder: { create: (panHandlers: object) => ({ panHandlers }) },
+  Animated: {
+    View: 'AnimatedView',
+    Value: class {
+      value = 0
+      setValue(value: number) {
+        this.value = value
+      }
+      interpolate() {
+        return this
+      }
+    },
+    spring: (value: { value: number }, { toValue }: { toValue: number }) => ({
+      start: (end: (result: { finished: boolean }) => void) => {
+        value.value = toValue
+        end({ finished: true })
+      },
+      stop: vi.fn(),
+    }),
+  },
   StyleSheet: {
     create: (styles: unknown) => styles,
     absoluteFillObject: {},
@@ -129,6 +154,7 @@ vi.mock('react-native-paper', () => ({
     colors: { primary: 'blue', onSurfaceVariant: 'gray', elevation: { level2: 'white' } },
   }),
 }))
+vi.mock('./collaboration/controls', () => ({ styles: { page: {} } }))
 vi.mock('./WorkbenchSidebar', () => ({ WorkbenchSidebar: 'WorkbenchSidebar' }))
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
@@ -177,7 +203,6 @@ describe('new conversation controls', () => {
     const element = (
       <ConversationListScreen
         failures={[]}
-        onRetryFailure={vi.fn()}
         devicePinScope="user-a"
         devices={devices}
         conversations={conversations}
@@ -200,11 +225,22 @@ describe('new conversation controls', () => {
         {...overrides}
       />
     )
+    const page = (patch: Partial<React.ComponentProps<typeof ConversationListScreen>> = {}) => (
+      <WorkbenchDrawer
+        accountScope="user-a"
+        userLabel="Me"
+        onSettings={onSettings}
+        failures={[]}
+        onRetryFailure={vi.fn()}
+      >
+        {React.cloneElement(element, patch)}
+      </WorkbenchDrawer>
+    )
     await act(() => {
-      renderer = create(element)
+      renderer = create(page())
     })
     const rerender = (patch: Partial<React.ComponentProps<typeof ConversationListScreen>> = {}) =>
-      act(() => renderer.update(React.cloneElement(element, patch)))
+      act(() => renderer.update(page(patch)))
     const pressable = (testID: string) =>
       renderer.root.findAll(
         node => node.type === ('Pressable' as React.ElementType) && node.props.testID === testID
@@ -324,8 +360,8 @@ describe('new conversation controls', () => {
     expect(pressable('drawer-new-project').props.disabled).toBe(false)
   })
 
-  it('moves search into the header and restores the new-chat dock when dismissed', async () => {
-    const { onSearch, pressable } = await render([computer])
+  it('restores the quick chat prompt when header search is dismissed', async () => {
+    const { onSearch, onNewConversation, pressable } = await render([computer])
     expect(renderer.root.findAllByProps({ testID: 'conversation-search' })).toHaveLength(0)
     await act(() => pressable('drawer-search-toggle').props.onPress())
     const search = renderer.root.findByType('TextInput' as never)
@@ -335,7 +371,10 @@ describe('new conversation controls', () => {
     expect(onSearch).toHaveBeenLastCalledWith('project')
     await act(() => pressable('drawer-search-toggle').props.onPress())
     expect(onSearch).toHaveBeenLastCalledWith('')
-    expect(pressable('drawer-new-conversation')).toBeDefined()
+    const quickChat = pressable('drawer-new-conversation')
+    expect(quickChat.findByType('Text' as never).children).toEqual(['向 Wework 提问'])
+    await act(() => quickChat.props.onPress())
+    expect(onNewConversation).toHaveBeenCalledExactlyOnceWith()
     expect(Keyboard.dismiss).toHaveBeenCalledOnce()
   })
 
@@ -353,15 +392,63 @@ describe('new conversation controls', () => {
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
   })
 
+  it('switches by full name without refreshing devices and keeps offline entries disabled', async () => {
+    environment.platform = 'android'
+    const name = 'Studio MacBook Pro with a long name'
+    const onSelectAllDevices = vi.fn()
+    const { pressable, onSelectDevice, onRefreshDevices, onRefresh, rerender } = await render(
+      [
+        computer,
+        { ...computer, device_id: 'laptop', name },
+        { ...computer, device_id: 'offline', status: 'offline' },
+      ],
+      [],
+      [],
+      { onSelectAllDevices }
+    )
+    const expand = () => act(() => pressable('device-picker-toggle').props.onPress())
+    expect(pressable('device-pin-laptop')).toBeUndefined()
+    await expand()
+    await act(() => {
+      expect([...environment.backHandlers].at(-1)?.()).toBe(true)
+    })
+    expect(pressable('device-picker-option-laptop')).toBeUndefined()
+    expect(onSelectDevice).not.toHaveBeenCalled()
+    await expand()
+    expect(pressable('device-picker-option-offline')).toBeUndefined()
+    await act(() => pressable('device-option-all').props.onPress())
+    expect(onSelectAllDevices).toHaveBeenCalledExactlyOnceWith()
+    expect(pressable('device-picker-option-laptop')).toBeUndefined()
+    expect(pressable('device-option-offline')).toBeUndefined()
+    await expand()
+    expect(pressable('device-picker-option-laptop').props.accessibilityLabel).toBe(name)
+    await act(() => pressable('device-picker-option-laptop').props.onPress())
+    expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('laptop')
+    expect(pressable('device-picker-option-laptop')).toBeUndefined()
+    await act(() => pressable('drawer-actions').props.onPress())
+    await act(() => pressable('drawer-toggle-offline-devices').props.onPress())
+    await expand()
+    expect(pressable('device-picker-option-offline').props.disabled).toBe(true)
+    expect(pressable('device-option-offline').props.disabled).toBe(true)
+    expect(onSelectAllDevices).toHaveBeenCalledOnce()
+    await rerender({ active: false })
+    await rerender({ active: true })
+    expect(pressable('device-picker-option-laptop')).toBeUndefined()
+    expect(onRefreshDevices).not.toHaveBeenCalled()
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
   it('retains pending pins across a disconnect and serializes the next selection', async () => {
     const gate = Promise.withResolvers<void>()
     delayedWrite.mockReturnValueOnce(gate.promise)
     const { pressable, rerender } = await render([computer, { ...computer, device_id: 'b' }])
+    await act(() => pressable('device-picker-toggle').props.onPress())
     await act(async () => {
       pressable('device-pin-b').props.onPress()
     })
     await rerender({ showDeviceFilters: false })
     await rerender()
+    await act(() => pressable('device-picker-toggle').props.onPress())
     expect(pressable('device-pin-b').props.accessibilityState.selected).toBe(true)
     await act(async () => {
       pressable('device-pin-app-record-11').props.onPress()
@@ -384,6 +471,7 @@ describe('new conversation controls', () => {
       act(async () => {
         await pressable('device-pin-' + id).props.onPress()
       })
+    await act(() => pressable('device-picker-toggle').props.onPress())
     await act(async () => {
       pressable('device-pin-c').props.onPress()
       pressable('device-pin-b').props.onPress()
@@ -405,8 +493,10 @@ describe('new conversation controls', () => {
     expect(pressable('device-option-app-record-11').props.accessibilityState.selected).toBe(true)
     await rerender({ devicePinScope: 'user-b' })
     expect(order()).toEqual(initial)
+    expect(pressable('device-pin-c')).toBeUndefined()
     await rerender()
     expect(order()).toEqual(pinned)
+    await act(() => pressable('device-picker-toggle').props.onPress())
     await pin('c')
     expect(order()).toEqual([
       'device-option-all',
@@ -426,7 +516,6 @@ describe('new conversation controls', () => {
     const layout = (x: number, width: number) => ({ nativeEvent: { layout: { x, width } } })
     await act(() => {
       strip().props.onLayout(layout(0, 320))
-      pressable('device-option-all').props.onLayout(layout(16, 60))
       renderer.root
         .findByProps({ testID: 'device-pill-app-record-11' })
         .props.onLayout(layout(84, 260))
@@ -447,8 +536,9 @@ describe('new conversation controls', () => {
     await rerender({ active: true })
     expect(environment.scrollDeviceStrip).toHaveBeenLastCalledWith({ x: 176, animated: false })
 
+    expect(strip().findAllByProps({ testID: 'device-option-all' })).toHaveLength(0)
     await rerender({ allDevicesSelected: true })
-    expect(environment.scrollDeviceStrip).toHaveBeenLastCalledWith({ x: 16, animated: false })
+    expect(environment.scrollDeviceStrip).toHaveBeenCalledTimes(2)
     expect(pressable('device-option-all').props.accessibilityState.selected).toBe(true)
   })
 
@@ -474,33 +564,106 @@ describe('new conversation controls', () => {
       expect(renderer.root.findAllByType('KeyboardAvoidingView' as never)).toHaveLength(1)
 
       await act(() => pressable('drawer-search-toggle').props.onPress())
-      const dockBottom = () =>
-        StyleSheet.flatten(
-          renderer.root.find(
-            node =>
-              node.type === ('View' as never) &&
-              StyleSheet.flatten(node.props.style)?.bottom !== undefined
-          ).props.style
-        ).bottom
-      expect(dockBottom()).toBe(8)
+      const reservedBottom = () => StyleSheet.flatten(viewport.props.style).paddingBottom
+      expect(reservedBottom()).toBe(8)
       environment.keyboardVisible = false
       await rerender()
-      expect(dockBottom()).toBe(environment.safeAreaBottom)
+      expect(reservedBottom()).toBe(environment.safeAreaBottom)
+      const tabInset = platform === 'ios' ? 91 : 0
+      await rerender({ bottomDockOffset: tabInset })
+      expect(reservedBottom()).toBe(tabInset)
+      await act(() => pressable('drawer-search-toggle').props.onPress())
+      expect(reservedBottom()).toBe(tabInset)
     }
   )
 
   it('opens the Wework sidebar even before a conversation is selected', async () => {
     const { onSettings, pressable } = await render([computer])
     await act(() => pressable('drawer-close').props.onPress())
-    let sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
-    expect(sidebar.props.visible).toBe(true)
+    const sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
     await act(() => {
       sidebar.props.onDismiss()
       sidebar.props.onSettings()
     })
-    sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
-    expect(sidebar.props.visible).toBe(false)
+    expect(renderer.root.findAllByType('WorkbenchSidebar' as never)).toHaveLength(0)
     expect(onSettings).toHaveBeenCalledOnce()
+  })
+
+  const edge = () => renderer.root.findByType('KeyboardAvoidingView' as never).props
+  const sidebarOpen = () => renderer.root.findAllByType('WorkbenchSidebar' as never).length === 1
+  const touch = (pageX: number) => ({ nativeEvent: { pageX, touches: [{}] } })
+  async function dragFromEdge() {
+    const pan = edge()
+    expect(pan.onStartShouldSetPanResponderCapture(touch(10))).toBe(false)
+    expect(
+      pan.onMoveShouldSetPanResponderCapture(null, {
+        dx: 12,
+        dy: 2,
+        numberActiveTouches: 1,
+      })
+    ).toBe(true)
+    await act(() => pan.onPanResponderGrant(touch(22)))
+    await act(() => pan.onPanResponderMove(null, { moveX: 90, numberActiveTouches: 1 }))
+    const scrim = renderer.root.findByProps({ testID: 'workbench-sidebar-dismiss' }).parent!
+    expect(scrim.props.style[1].opacity.value).toBeCloseTo(80 / (390 * 0.78))
+    return pan
+  }
+
+  it('tracks an edge drag, cancels interruptions and opens the home sidebar on release', async () => {
+    const { rerender, pressable } = await render([computer])
+    const interrupted = await dragFromEdge()
+    await act(() => interrupted.onPanResponderTerminate())
+    expect(sidebarOpen()).toBe(false)
+    const short = await dragFromEdge()
+    await act(() => short.onPanResponderRelease(touch(60), { vx: 0 }))
+    expect(sidebarOpen()).toBe(false)
+    const multi = await dragFromEdge()
+    await act(() => multi.onPanResponderStart(null, { numberActiveTouches: 2 }))
+    await act(() => multi.onPanResponderRelease(touch(220), { vx: 0.7 }))
+    expect(sidebarOpen()).toBe(false)
+    const swipe = await dragFromEdge()
+    await act(() => swipe.onPanResponderRelease(touch(165), { vx: 0 }))
+    expect(sidebarOpen()).toBe(true)
+    await act(() => pressable('workbench-sidebar-dismiss').props.onPress())
+    expect(sidebarOpen()).toBe(false)
+    await act(() => pressable('drawer-actions').props.onPress())
+    expect(edge().onPanResponderGrant).toBeUndefined()
+    await act(() => pressable('drawer-actions-backdrop').props.onPress())
+    await rerender({ active: false })
+    expect(edge().onPanResponderGrant).toBeUndefined()
+  })
+
+  it('opens from collaboration overview, leaves detail navigation alone and handles Android back', async () => {
+    environment.platform = 'android'
+    const page = (screen: 'overview' | 'project', collaboration = true) => (
+      <WorkspaceContext.Provider
+        value={{ collaboration, count: '', select: vi.fn(), setCount: vi.fn() }}
+      >
+        <WorkbenchDrawer
+          accountScope="a"
+          userLabel="Me"
+          failures={[]}
+          onSettings={vi.fn()}
+          onRetryFailure={vi.fn()}
+        >
+          <CollaborationViewport screen={screen}>{null}</CollaborationViewport>
+        </WorkbenchDrawer>
+      </WorkspaceContext.Provider>
+    )
+    await act(() => {
+      renderer = create(page('overview'))
+    })
+    const swipe = await dragFromEdge()
+    await act(() => swipe.onPanResponderRelease(touch(92), { vx: 0.8 }))
+    expect(sidebarOpen()).toBe(true)
+    await act(() => {
+      expect([...environment.backHandlers].at(-1)?.()).toBe(true)
+    })
+    expect(sidebarOpen()).toBe(false)
+    await act(() => renderer.update(page('project')))
+    expect(edge().onPanResponderGrant).toBeUndefined()
+    await act(() => renderer.update(page('overview', false)))
+    expect(edge().onPanResponderGrant).toBeUndefined()
   })
 
   it('expands large sections without rereading offscreen tasks or rebuilding unchanged menus', async () => {
@@ -567,12 +730,42 @@ describe('new conversation controls', () => {
     expect(count()).toBe(10004)
     expect(pressable('conversation-1')).toBeDefined()
     expect(readTitle.mock.calls.length).toBeLessThan(100)
+
+    await rerender({ search: '', conversationActions: actions })
+    const projectKey = JSON.stringify([computer.device_id, workspace.workspacePath])
+    const more = 'project-show-more-' + projectKey
+    const less = 'project-show-less-' + projectKey
+    expect(count()).toBe(11)
+    expect(pressable('conversation-5')).toBeDefined()
+    expect(pressable('conversation-6')).toBeUndefined()
+    expect(pressable(less)).toBeUndefined()
+    readTitle.mockClear()
+    await toggle(more)
+    expect(count()).toBe(21)
+    expect(pressable('conversation-15')).toBeDefined()
+    expect(pressable('conversation-16')).toBeUndefined()
+    await toggle(more)
+    expect(count()).toBe(31)
+    expect(readTitle.mock.calls.length).toBeLessThan(100)
+
+    await rerender({ search: 'match' })
+    expect(count()).toBe(10004)
+    await rerender({ search: '', conversations: conversations.slice(0, 16) })
+    expect(count()).toBe(21)
+    expect(pressable(more)).toBeUndefined()
+    await toggle(less)
+    expect(count()).toBe(11)
+    expect(pressable('conversation-6')).toBeUndefined()
+    await rerender({ search: '', conversations: conversations.slice(0, 6) })
+    expect(count()).toBe(10)
+    expect(pressable(more)).toBeUndefined()
+    expect(pressable(less)).toBeUndefined()
     await rerender({ search: 'unmatched' })
     expect(count()).toBe(4)
     expect(pressable('conversation-0')).toBeUndefined()
   })
 
-  it('shows real pinned conversations only after expanding the pinned section', async () => {
+  it('shows pinned conversations after expansion and clears their running status on completion', async () => {
     const pinned: ConversationItem = {
       address: { deviceId: computer.device_id, taskId: 'pinned-task' },
       sourceWorkspacePath: '/chat',
@@ -580,14 +773,17 @@ describe('new conversation controls', () => {
       deviceName: computer.name,
       projectName: null,
       updatedAt: 10,
-      running: false,
+      running: true,
       pinned: true,
     }
-    const { pressable } = await render([computer], [], [pinned])
+    const { pressable, rerender } = await render([computer], [], [pinned])
     expect(renderer.root.findAllByProps({ testID: 'conversation-pinned-task' })).toHaveLength(0)
     await act(() => pressable('section-pinned-toggle').props.onPress())
     expect(pressable('conversation-pinned-task')).toBeDefined()
     expect(renderer.root.findAllByProps({ testID: 'conversation-pinned-task' })).toHaveLength(1)
+    expect(pressable('conversation-pinned-task').props.accessibilityValue.text).toBe('运行中')
+    await rerender({ conversations: [{ ...pinned, running: false }] })
+    expect(pressable('conversation-pinned-task').props.accessibilityValue).toBeUndefined()
   })
 
   it('closes transient home controls before Android handles system back', async () => {

@@ -348,14 +348,18 @@ async fn failed_intents_fence_old_commands_and_allow_same_generation_retry() {
 #[tokio::test]
 async fn failed_complete_snapshot_still_fences_delayed_delta() {
     let (_root, handler) = fixture();
+    handler
+        .bind_account_scope("https://example.org", 7)
+        .unwrap();
+    let mut snapshot = complete(10, vec![plugin("alpha", 1)]);
+    snapshot["desired_revision"] = json!(0);
+    snapshot["device_id"] = json!("route");
     handler.package_provider.fail.store(true, Ordering::SeqCst);
     assert_eq!(
-        handler
-            .apply_sync(complete(10, vec![plugin("alpha", 1)]))
-            .await
-            .unwrap()["success"],
+        handler.apply_sync(snapshot.clone()).await.unwrap()["success"],
         false
     );
+    assert_eq!(handler.healthy_plugin_revision("route"), None);
     assert_eq!(
         handler
             .apply_sync(delta(9, vec![plugin("beta", 2)], vec![]))
@@ -365,12 +369,18 @@ async fn failed_complete_snapshot_still_fences_delayed_delta() {
     );
     handler.package_provider.fail.store(false, Ordering::SeqCst);
     assert_eq!(
-        handler
-            .apply_sync(complete(10, vec![plugin("alpha", 1)]))
-            .await
-            .unwrap()["success"],
+        handler.apply_sync(snapshot.clone()).await.unwrap()["success"],
         true
     );
+    assert_eq!(handler.healthy_plugin_revision("route"), Some(0));
+    assert_eq!(handler.healthy_plugin_revision("other"), None);
+    handler
+        .apply_sync(delta(11, vec![plugin("beta", 2)], vec![]))
+        .await
+        .unwrap();
+    assert_eq!(handler.healthy_plugin_revision("route"), None);
+    handler.apply_sync(snapshot).await.unwrap();
+    assert_eq!(handler.healthy_plugin_revision("route"), None);
 }
 
 #[tokio::test]

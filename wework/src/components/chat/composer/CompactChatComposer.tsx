@@ -111,6 +111,7 @@ interface CompactChatComposerProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  externalMentionCandidates?: import('./composerTextareaTypes').ComposerExternalMentionSource
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
@@ -129,6 +130,7 @@ interface CompactChatComposerProps {
   models?: UnifiedModel[]
   selectedModel?: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions?: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   onSelectModel?: (model: UnifiedModel | null) => boolean | void
@@ -175,6 +177,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       workspaceFileApi,
       cloudMentionCandidates,
       getConversationMentionCandidates,
+      externalMentionCandidates,
       cloudProjectCandidates,
       cloudSpaceEnabled,
       onSelectCloudProject,
@@ -192,6 +195,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       models = [],
       selectedModel,
       activeModel,
+      hasConversationContext,
       selectedModelOptions = {},
       permissionControls,
       onSelectModel,
@@ -381,6 +385,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
 
     const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (
       <ModelSelector
+        hasConversationContext={hasConversationContext}
         openSignal={control.openSignal}
         onOpenChange={control.onOpenChange}
         models={models}
@@ -541,6 +546,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               workspaceFileApi={workspaceFileApi}
               cloudMentionCandidates={cloudMentionCandidates}
               getConversationMentionCandidates={getConversationMentionCandidates}
+              externalMentionCandidates={externalMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
               cloudSpaceEnabled={cloudSpaceEnabled}
               onSelectCloudProject={onSelectCloudProject}
@@ -807,6 +813,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 workspaceFileApi={workspaceFileApi}
                 cloudMentionCandidates={cloudMentionCandidates}
                 getConversationMentionCandidates={getConversationMentionCandidates}
+                externalMentionCandidates={externalMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}
                 cloudSpaceEnabled={cloudSpaceEnabled}
                 onSelectCloudProject={onSelectCloudProject}

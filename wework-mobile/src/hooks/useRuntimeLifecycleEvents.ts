@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from 'react'
+import { eventBase } from '../../../packages/chat-core/src/response-api-decoder'
 import { modelSelectionFromRuntimeHandle } from '../../../packages/chat-core/src/runtime-model-selection'
 import {
   isRunningRuntimeEvent,
@@ -22,6 +23,7 @@ const noListRefresh = () => {}
 const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
+  onIdle?: (address: RuntimeTaskAddress) => void
   stream: RuntimeStream
   lifecycle: RuntimeTaskLifecycleProjection
   currentAddressRef: RefObject<RuntimeTaskAddress | null>
@@ -33,6 +35,7 @@ interface RuntimeLifecycleEventsOptions {
 }
 
 export function useRuntimeLifecycleEvents({
+  onIdle,
   stream,
   lifecycle,
   currentAddressRef,
@@ -45,6 +48,9 @@ export function useRuntimeLifecycleEvents({
   useEffect(
     () =>
       stream.subscribeLifecycle((address, event) => {
+        const terminal = isTerminalRuntimeEvent(event.name)
+        if (terminal && lifecycle.isOtherTurn(address, eventBase(event.payload).subtaskId?.trim()))
+          return
         if (event.name === 'runtime.work.changed') {
           const data = event.payload.data as Record<string, unknown> | undefined
           const cleanup = data?.archiveCleanup as
@@ -78,25 +84,28 @@ export function useRuntimeLifecycleEvents({
           setCurrentAddress(next)
         }
         if (isRunningRuntimeEvent(event.name)) {
-          const started = lifecycle.executorStarted(address)
+          const turn =
+            event.name === 'response.created' || event.name === 'response.in_progress'
+              ? { id: eventBase(event.payload).subtaskId?.trim() || undefined }
+              : null
+          const started = lifecycle.executorStarted(address, turn)
           if (started) {
             clearMobileTaskOutcome(address)
             publishTaskLifecycle()
           }
         }
-        if (isTerminalRuntimeEvent(event.name)) {
+        if (terminal) {
           recordMobileTaskOutcome(address, event.name)
-          if (lifecycle.executorStopped(address)) publishTaskLifecycle()
-        }
-        if (
-          isTerminalRuntimeEvent(event.name) &&
-          current &&
-          runtimeTaskKey(current) === runtimeTaskKey(address)
-        ) {
-          void reloadTranscript(address).catch(readFailureRecorded)
+          const changed = lifecycle.executorStopped(address)
+          if (changed) publishTaskLifecycle()
+          // Capture the finished turn's observation before the queue starts another turn.
+          if (current && runtimeTaskKey(current) === runtimeTaskKey(address))
+            void reloadTranscript(address).catch(readFailureRecorded)
+          if (changed) onIdle?.(address)
         }
       }, noListRefresh),
     [
+      onIdle,
       commitDeviceWork,
       currentAddressRef,
       lifecycle,

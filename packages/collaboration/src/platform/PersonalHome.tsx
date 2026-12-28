@@ -4,6 +4,7 @@ import {
   ChevronsUpDown,
   CircleCheck,
   Inbox,
+  LayoutTemplate,
   Search,
   SquarePen,
 } from 'lucide-react'
@@ -23,6 +24,7 @@ import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
 import styles from './CollaborationSection.module.css'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import type { PersonalHomeActions } from './types'
 import { navigationMessages } from './navigationMessages'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
@@ -35,11 +37,66 @@ import type { PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 const homeScopes = ['assigned', 'participating'] as const
 const workbenchScopes = [...homeScopes, 'completed'] as const
 
+function HomeStartActions({
+  actions,
+  labels,
+}: {
+  actions: PersonalHomeActions
+  labels: (typeof navigationMessages)[keyof typeof navigationMessages]
+}) {
+  const id = useId()
+  const entries = [
+    {
+      action: actions.createIssue,
+      label: labels.newIssue,
+      hint: labels.issueHint,
+      Icon: SquarePen,
+      key: 'create-issue',
+      variant: 'primary',
+    },
+    {
+      action: actions.browseTemplates,
+      label: labels.browseTemplates,
+      hint: labels.workflowHint,
+      Icon: LayoutTemplate,
+      key: 'browse-templates',
+      variant: 'outline',
+    },
+  ] as const
+  return (
+    <div className={toolbar.start} data-testid="personal-home-start">
+      {entries.map(
+        ({ action, label, hint, Icon, key, variant }) =>
+          action && (
+            <div className={toolbar.entry} key={key}>
+              <ControlButton
+                type="button"
+                variant={variant}
+                size="sm"
+                data-testid={'personal-home-' + key}
+                aria-describedby={id + key}
+                onClick={action}
+              >
+                <Icon aria-hidden="true" />
+                {label}
+              </ControlButton>
+              <p id={id + key} className="text-sm leading-5 text-text-secondary">
+                {hint}
+              </p>
+            </div>
+          )
+      )}
+    </div>
+  )
+}
+
 function WorkbenchEmptyState({
   labels,
   scope,
   hasMore,
+  start,
 }: {
+  start: ReactNode
   labels: (typeof navigationMessages)[keyof typeof navigationMessages]
   scope: (typeof workbenchScopes)[number]
   hasMore: boolean
@@ -57,7 +114,9 @@ function WorkbenchEmptyState({
             <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
             {labels.noPending}
           </p>
-          <p className="mt-0.5 text-sm leading-5 text-text-secondary">{labels.noPendingHint}</p>
+          {start ?? (
+            <p className="mt-0.5 text-sm leading-5 text-text-secondary">{labels.noPendingHint}</p>
+          )}
         </>
       ) : scope === 'participating' ? (
         labels.noFollowing
@@ -79,7 +138,7 @@ export function PersonalHome({
   workbench = false,
   onSearchIssues,
   subtitle,
-  firstUse = false,
+  actions,
   hideOnMobile,
   scrollOnMobile,
   setAssignedOnly,
@@ -99,7 +158,7 @@ export function PersonalHome({
   workbench?: boolean
   onSearchIssues?(): void
   subtitle?: string
-  firstUse?: boolean
+  actions?: PersonalHomeActions
   hideOnMobile?: boolean
   scrollOnMobile?: boolean
   setAssignedOnly(value: boolean): void
@@ -226,7 +285,28 @@ export function PersonalHome({
     }
   }
 
-  const composer = (
+  const starterOnly = !list.projects.length && !list.unassignedUserId && Boolean(createIssue)
+  const start =
+    assignedOnly &&
+    !showCompleted &&
+    !state.hasMore &&
+    !(composerOpen && createIssue) &&
+    (actions?.createIssue || actions?.browseTemplates) ? (
+      <HomeStartActions actions={actions} labels={labels} />
+    ) : null
+  const newIssue = !createIssue && actions?.createIssue && (
+    <ControlButton
+      type="button"
+      variant="ghost"
+      size="icon"
+      data-testid="collaboration-first-issue-create"
+      aria-label={labels.newIssue}
+      onClick={actions.createIssue}
+    >
+      <SquarePen aria-hidden="true" />
+    </ControlButton>
+  )
+  const composer = createIssue && (
     <div
       ref={composerRegion}
       id={composerId}
@@ -268,28 +348,25 @@ export function PersonalHome({
                   <span>{labels.findIssues}</span>
                 </ControlButton>
               )}
+              {newIssue}
               {onToggleComposer && createIssue && (
                 <ControlButton
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="sm"
                   data-testid="personal-home-toggle-create"
-                  aria-label={
-                    composerOpen
-                      ? labels.closeComposer
-                      : list.projects.length
-                        ? labels.openComposer
-                        : t('personalHome.newIssue')
-                  }
+                  aria-label={composerOpen ? labels.closeComposer : labels.projectWork}
+                  tooltip={composerOpen ? labels.closeComposer : labels.openComposer}
                   aria-controls={composerId}
                   aria-expanded={Boolean(composerOpen)}
                   onClick={() => {
                     if (!composerOpen && region.current) setPersonalHomeScrollTop(region.current, 0)
                     onToggleComposer()
                   }}
-                  className="text-text-secondary aria-expanded:bg-muted aria-expanded:text-text-primary"
+                  className={`${toolbar.projectWork} gap-1.5 px-2 text-text-secondary aria-expanded:bg-muted aria-expanded:text-text-primary`}
                 >
                   <SquarePen aria-hidden="true" />
+                  <span>{composerOpen ? labels.closeComposer : labels.projectWork}</span>
                 </ControlButton>
               )}
               {headerAction}
@@ -310,14 +387,15 @@ export function PersonalHome({
                 {subtitle ?? t('personalHome.subtitle')}
               </p>
             </div>
+            {newIssue}
             {headerAction}
           </header>
         )}
         {!workbench && composer}
         <div
-          hidden={firstUse}
+          hidden={starterOnly}
           className={
-            firstUse
+            starterOnly
               ? 'hidden'
               : `flex flex-wrap items-center justify-between gap-2 ${workbench ? `${toolbar.filters} mb-4 border-b border-border` : 'mb-3'}`
           }
@@ -490,7 +568,7 @@ export function PersonalHome({
         <PersonalIssueErrors state={state} translate={t} />
         <div className={state.loading && !groups.length ? 'min-h-48' : undefined}>
           <PersonalIssueList
-            hideEmpty={firstUse}
+            hideEmpty={starterOnly}
             groups={groups}
             isGroupCollapsed={isGroupCollapsed}
             onToggleGroup={toggleGroup}
@@ -500,6 +578,7 @@ export function PersonalHome({
                   labels={labels}
                   scope={activeScopeKey}
                   hasMore={state.hasMore}
+                  start={start}
                 />
               ) : (
                 <div data-testid="personal-home-empty" className="py-6">
@@ -512,6 +591,7 @@ export function PersonalHome({
                           : 'personalHome.emptyUnfinished'
                     )}
                   </p>
+                  {start}
                   <ControlButton
                     variant="unstyled"
                     type="button"
@@ -521,9 +601,8 @@ export function PersonalHome({
                       if (assignedOnly || !showCompleted) {
                         setAssignedOnly(false)
                         setShowCompleted(true)
-                      } else {
-                        focusComposer()
-                      }
+                      } else if (createIssue) focusComposer()
+                      else actions?.createIssue?.()
                     }}
                   >
                     {t(

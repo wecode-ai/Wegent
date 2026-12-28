@@ -42,6 +42,7 @@ const CONVERSATION_CONTEXT: &str = "conversation";
 #[derive(Debug, Clone)]
 pub(crate) struct ChatTurn {
     pub task_id: i64,
+    pub task_owner_user_id: i64,
     pub is_subscription: bool,
     pub user_subtask_id: i64,
     pub assistant_subtask_id: i64,
@@ -505,6 +506,7 @@ async fn trigger_ai(
         state,
         &BuildExecutionRequestInput {
             user_id,
+            task_owner_user_id: turn.task_owner_user_id,
             user_name: &user.user_name,
             user_git_info: &user.git_info,
             user_preferences: Some(&user.preferences),
@@ -622,6 +624,7 @@ async fn trigger_ai(
         &request_id,
         created_task,
         turn.device_id.as_deref(),
+        turn.task_owner_user_id,
     )
     .await
     .inspect_err(|error| retry_error("dispatch_execution", error))

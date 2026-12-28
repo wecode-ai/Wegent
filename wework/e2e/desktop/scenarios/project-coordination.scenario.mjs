@@ -36,6 +36,46 @@ const OUTCOME_CALL = 'project-coordination-original-work-outcome'
 const TAKEOVER_PROMPT = 'PROJECT_COORDINATION_TAKEOVER_PRIVATE_CHECK'
 const TAKEOVER_REPLY = '接管设备已完成私有协调者请求。'
 
+const GOAL = '发布前补齐数据导出与兼容性验证。'
+const BACKLOG = '核对数据导出字段'
+const PROPOSAL = '验证导出文件兼容性'
+
+function planningResponse(input, backlogId) {
+  assert.equal(input.project.description, GOAL)
+  const { policy, reason } = input.planning
+  const suggest = policy.mode === 'suggest'
+  if (suggest) {
+    assert.equal(reason, 'backlog')
+    assert.equal(policy.includeExistingIssues, true)
+    assert.equal(input.events.length, 1, 'Completed work is not offered for a second dispatch')
+    assert.equal(input.events[0].kind, 'planning_candidate')
+    assert.equal(input.events[0].issueId, backlogId)
+    assert.equal(input.events[0].issue.title, BACKLOG)
+  } else {
+    assert.equal(policy.mode, 'autonomous')
+    assert.equal(policy.allowCreateIssue, true)
+    assert.equal(policy.includeExistingIssues, false)
+    assert.equal(input.events.length, 0, 'The project goal alone can trigger planning')
+  }
+  return {
+    decisions: input.events.map(event => ({
+      kind: 'ask',
+      issueId: event.issueId,
+      eventIds: [event.id],
+      reason: '是否优先核对数据导出字段？',
+      at: null,
+    })),
+    review: {
+      kind: suggest ? 'propose_issue' : 'create_issue',
+      title: PROPOSAL,
+      description: '用示例数据在两种表格应用中打开导出的文件。',
+      acceptance: '中文列名、日期和前导零均保持不变。',
+      reason: '发布前需要验证导出文件能在目标应用中正确打开。',
+      at: null,
+    },
+  }
+}
+
 function strings(value) {
   if (typeof value === 'string') return [value]
   if (Array.isArray(value)) return value.flatMap(strings)
@@ -55,6 +95,8 @@ export function createDesktopScenario({
   let assessments = 0
   let expectedModel
   let workRequests = 0
+  let backlogId
+  let reviews = 0
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   async function until(load, ready, label) {
     const deadline = Date.now() + uiTimeoutMs + modelResponseTimeoutMs
@@ -76,6 +118,105 @@ export function createDesktopScenario({
       await new Promise(resolve => setTimeout(resolve, 100))
     }
     assert.fail(`${label}: ${JSON.stringify(value)}`)
+  }
+  async function verifyPlanning(control, target) {
+    const params = { project_id: target.projectId }
+    const project = await rpc(control, 'projects.get', params)
+    await rpc(control, 'projects.update', {
+      ...params,
+      project: { version: project.version, description: GOAL },
+    })
+    const backlog = await rpc(control, 'todos.create', {
+      ...params,
+      todo: { title: BACKLOG, description: '与产品确认哪些字段需要导出。' },
+    })
+    backlogId = backlog.id
+    const executions = () => rpc(control, 'executions.list', { ...params, include_terminal: true })
+    const issues = () => rpc(control, 'todos.list', params)
+    const processing = () => rpc(control, 'runtime.project_coordinator.processing.get', target)
+    const selector = id => `[data-testid="${id}"]`
+    const click = id => control.command('clickWhenEnabled', selector(id))
+    const settings = 'project-coordination-settings'
+    const setSwitch = async (id, value) => {
+      const key = selector(id)
+      await control.command('waitFor', key)
+      if ((await control.command('getAttribute', key, { value: 'aria-checked' })) !== String(value))
+        await click(id)
+      await control.command('waitFor', `${key}[aria-checked="${value}"]`)
+    }
+    const review = selector('project-coordination-review')
+    await click(settings)
+    await click('project-initiative-mode-suggest')
+    await setSwitch('project-initiative-existing', true)
+    await control.command('scrollIntoView', selector('project-coordination-enable'))
+    await click('project-coordination-enable')
+    await control.command('waitFor', selector('project-coordination-check'))
+    const suggestion = await until(
+      processing,
+      state => !state.running && state.lastReview?.kind === 'propose_issue',
+      'The project lead finds pre-activation work without a manual check'
+    )
+    assert.equal(suggestion.error, null)
+    assert.ok(suggestion.questions[backlogId])
+    assert.equal(suggestion.lastReview.title, PROPOSAL)
+    assert.equal((await issues()).length, 2, 'Suggestion mode cannot create an Issue')
+    assert.equal((await executions()).length, 1, 'Suggestion mode cannot assign the backlog')
+    await control.command('waitFor', review, { text: PROPOSAL })
+    await control.command('scrollIntoView', review)
+    await captureScreenshot(control, 'project-coordination-10-backlog-suggestion.png')
+
+    await click(settings)
+    await click('project-initiative-mode-autonomous')
+    await setSwitch('project-initiative-existing', false)
+    await setSwitch('project-initiative-create', true)
+    await captureScreenshot(control, 'project-coordination-11-autonomous-scope.png')
+    await click('project-coordination-save')
+    await control.command('waitFor', selector('project-coordination-save'), { visible: false })
+    const created = await until(
+      processing,
+      state => !state.running && state.lastReview?.issueId,
+      'The goal review records the real Issue receipt without a user assignment'
+    )
+    assert.equal(created.error, null)
+    assert.equal(created.lastReview.kind, 'create_issue')
+    assert.ok(Date.parse(created.nextReviewAt) > Date.parse(created.lastReviewAt))
+    const proposals = (await issues()).filter(row => row.title === PROPOSAL)
+    assert.equal(proposals.length, 1)
+    const issueId = proposals[0].id
+    assert.equal(created.lastReview.issueId, issueId)
+    const queue = await until(
+      executions,
+      rows => rows.some(row => row.loop_item_id === issueId),
+      'The new Issue reaches the real group queue'
+    )
+    assert.equal(queue.length, 2, 'Only the newly created Issue is queued')
+    assert.equal(queue.find(row => row.loop_item_id === issueId).status, 'pending_approval')
+    assert.equal(reviews, 2)
+    const open = selector('project-coordination-open-issue')
+    await control.command('waitFor', open)
+    await control.command('scrollIntoView', open)
+    await captureScreenshot(control, 'project-coordination-12-goal-created-issue.png')
+    await click('project-coordination-open-issue')
+    const detail = `${CONTENT} [data-testid="collaboration-issue-detail"]`
+    await control.command('waitFor', detail, { text: PROPOSAL })
+    await control.command('waitFor', detail, { text: '等待审批' })
+    await captureScreenshot(control, 'project-coordination-12b-created-issue-approval.png')
+    await click('project-coordinator-open')
+    await control.command('waitFor', selector('project-coordination-stop'))
+    await control.command('scrollIntoView', selector('project-coordination-stop'))
+    await click('project-coordination-stop')
+    await control.command('waitFor', selector('project-coordination-enable'))
+    assert.equal(
+      (await rpc(control, 'runtime.project_coordinator.binding.get', target)).binding.enabled,
+      false
+    )
+    await until(
+      executions,
+      rows => rows.some(row => row.loop_item_id === issueId && row.status === 'cancelled'),
+      'Stopping the lead revokes the unapproved dispatch before execution'
+    )
+    await captureScreenshot(control, 'project-coordination-13-revoked.png')
+    return { backlogId, issueId, reviews }
   }
   return {
     prepareApp({ appEnvironment }) {
@@ -137,6 +278,19 @@ export function createDesktopScenario({
         `Assessment has no execution or private search tools, including incremental definitions; kind=${codexRequestKind(body)}`
       )
       const input = JSON.parse(prompt.slice(prompt.lastIndexOf('\n{') + 1))
+      if (input.planning) {
+        const reply = planningResponse(input, backlogId)
+        const id = `project-review-${++reviews}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([
+            responseCreated(id),
+            assistantMessage(JSON.stringify(reply)),
+            responseCompleted(id),
+          ])
+        )
+        return true
+      }
       assert.ok(input.events.length > 0)
       const confirmed = input.events.some(event => event.comment?.body === CONFIRMED)
       const decisions = [
@@ -228,10 +382,23 @@ export function createDesktopScenario({
         true
       )
       await captureScreenshot(control, 'project-coordination-01-explicit-enable-entry.png')
+      await control.command('clickWhenEnabled', '[data-testid="project-coordination-settings"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="project-initiative-mode-autonomous"][data-checked]'
+      )
+      await captureScreenshot(control, 'project-coordination-01b-first-activation-defaults.png')
+      // Preserve the event-only user story, including its private question and waiting state.
+      await control.command('clickWhenEnabled', '[data-testid="project-initiative-mode-reactive"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="project-initiative-mode-reactive"][data-checked]'
+      )
       await control.command('clickWhenEnabled', '[data-testid="project-coordination-enable"]')
       await control.command('waitFor', '[data-testid="project-coordination-check"]')
       const enabled = await rpc(control, 'runtime.project_coordinator.binding.get', target)
       assert.equal(enabled.binding.userId, USER)
+      assert.equal(enabled.binding.initiative.mode, 'reactive')
       const issue = await rpc(control, 'todos.create', {
         project_id: project.id,
         todo: { title: '验证共享项目权限隔离', description: '请先明确验收标准，再安排小组处理。' },
@@ -477,7 +644,14 @@ export function createDesktopScenario({
         false
       )
       await captureScreenshot(control, 'project-coordination-09-stopped.png')
-      return { assessments, originalIssueId: issue.id, bindings: bindings.length, workRequests }
+      const planning = await verifyPlanning(control, target)
+      return {
+        planning,
+        assessments,
+        originalIssueId: issue.id,
+        bindings: bindings.length,
+        workRequests,
+      }
     },
   }
 }

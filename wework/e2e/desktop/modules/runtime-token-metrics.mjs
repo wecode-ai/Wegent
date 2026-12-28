@@ -182,6 +182,11 @@ export function createRuntimeTokenMetricsChecks({
         'The runtime metrics popover did not open',
         uiTimeoutMs
       )
+      const overview = await control.command('getText', POPOVER)
+      assert.match(overview, /最近一次|Latest/, 'Missing most recent speed')
+      assert.match(overview, /任务平均|Task avg/, 'Missing weighted average')
+      assert.match(overview, /实测峰值|Measured peak/, 'Missing measured peak')
+      await control.command('click', '[data-testid="runtime-token-metrics-details"]')
       const popover = await waitForValue(
         () => control.command('getText', POPOVER),
         text => {

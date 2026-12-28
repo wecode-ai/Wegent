@@ -49,6 +49,7 @@ pub(crate) async fn mysql_contract() {
         let created = reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"ordinary-device-reconcile").await.unwrap();
         assert_eq!(created.created_count,1);
         assert_eq!(reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"ordinary-device-repeat").await.unwrap().created_count,0);
+        periodic_contract(&mysql,&binding,&desktop_binding).await;
         let (desktop,_) = super::super::super::desired_capabilities::build_local_plugins(&mut &mysql,7).await.unwrap();
         assert!(desktop["plugins"].as_array().unwrap().is_empty(),"cloud defaults do not create a second desktop installation");
         for count in [0,1,100] {
@@ -655,6 +656,9 @@ async fn registration_binding_change(
             "the original route receives its actual Socket frame and successful ACK"
         );
         observed.lock().unwrap().clear();
+        if versioned {
+            periodic_round_trip(&state, &observed).await;
+        }
         mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (8998,7,'Device','runtime-route','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','app')),true)",()).await.unwrap();
         let result = crate::plugins_installed::sync_device::sync_device_payload(
             &state,
@@ -812,4 +816,167 @@ async fn large_batch_documents_preserve_json_and_fences(mysql: &impl Mysql) {
             "One stale fence rolls back the entire batch"
         );
     }
+}
+
+async fn periodic_contract(
+    mysql: &brz_mysql::MysqlService,
+    cloud: &crate::device_identity::DeviceBinding,
+    desktop: &crate::device_identity::DeviceBinding,
+) {
+    use crate::plugins_installed::periodic_policy::stamp;
+    let revision: i64 = mysql.fetch_one("SELECT CAST(JSON_EXTRACT(json,'$.spec.desiredRevision') AS SIGNED) FROM kinds WHERE user_id=7 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'",()).await.unwrap();
+    assert_eq!(revision, 1, "one builtin creation and one no-op");
+    let before = stamp(&mut &*mysql, 7, cloud, true).await.unwrap().unwrap();
+    assert!(
+        stamp(&mut &*mysql, 7, cloud, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        stamp(&mut &*mysql, 7, desktop, false)
+            .await
+            .unwrap()
+            .is_some(),
+        "desktop skips hidden defaults"
+    );
+    // Keep fixture identities and grants unchanged for the remaining lifecycle checks.
+    let result: MysqlResult<()> = mysql.with_transaction(async |tx| {
+        let mut query=&mut *tx;
+        query.execute("INSERT INTO plugin_device_installations(installed_kind_id,user_id,device_id,desired_release_id,actual_release_id,state) SELECT id,7,?,9001,9001,'installed' FROM kinds WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND is_active=true",(cloud.canonical_id(),)).await?;
+        assert_eq!(stamp(&mut query,7,cloud,false).await?,Some(before));
+        query.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',CAST('false' AS JSON),'$.spec.revision',2) WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default'",()).await?;
+        query.execute("UPDATE plugins SET visibility='workspace' WHERE id=9001",()).await?;
+        let disabled=stamp(&mut query,7,cloud,false).await?.unwrap();
+        query.execute("INSERT INTO resource_members(id,resource_type,resource_id,status) VALUES (9123,'Plugin',9001,'approved')",()).await?;
+        assert!(stamp(&mut query,7,cloud,false).await?.is_none(),"dynamic membership requires reconciliation");
+        query.execute("UPDATE kinds SET is_active=false WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default'",()).await?;
+        let removed=stamp(&mut query,7,cloud,false).await?.unwrap();
+        assert_ne!(removed,disabled);
+        Err(coordination_error("rollback_periodic_fixture"))
+    }).await;
+    assert!(
+        matches!(result,Err(brz_mysql::MysqlError::InvalidQuery {reason}) if reason=="rollback_periodic_fixture")
+    );
+}
+
+async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Vec<Value>>) {
+    // The HTTP error intentionally hides backend failures. Keep their cause visible
+    // in this current-thread integration test without changing production logging.
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::ERROR)
+            .finish(),
+    );
+    use crate::plugins_installed::{
+        auth::SyncDeviceUser, plugin_sync_protocol::periodic::Report,
+        sync_device::reconcile_device_plugins,
+    };
+    use brz_redis::Redis;
+    state.mysql.execute("CREATE TABLE api_keys (id BIGINT PRIMARY KEY,user_id BIGINT,key_hash VARCHAR(64),key_prefix VARCHAR(10),name VARCHAR(255),key_type VARCHAR(32),description TEXT,expires_at DATETIME,last_used_at DATETIME,is_active BOOLEAN,created_at DATETIME,updated_at DATETIME)",()).await.unwrap();
+    state.mysql.execute("INSERT INTO api_keys (id,user_id,key_hash,key_type,is_active) VALUES (42,7,SHA2('wg-fixture',256),'personal',true),(43,7,SHA2('wg-other',256),'personal',true)",()).await.unwrap();
+    state.mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.runtimeInstanceId','pinned') WHERE id=9001 AND user_id=7 AND kind='Device' AND namespace='default'",()).await.unwrap();
+    state.redis.as_ref().unwrap().set("device:online:7:runtime-route",json!({
+        "socket_id":"builtin-registration-socket","runtime_instance_id":"pinned","personal_key_id":42,
+        "runtime_features":{"pluginSync":{"protocolVersion":2}}
+    }).to_string()).await.unwrap();
+    let actor = SyncDeviceUser {
+        user_name: "list-fixture".into(),
+        api_key: None,
+        legacy_candidate: false,
+    };
+    let run = async |step: &str, report: Option<&Report>| {
+        reconcile_device_plugins(state, &actor, Ok("runtime-route"), None, report)
+            .await
+            .unwrap_or_else(|error| panic!("{step}: {error:?}"))
+    };
+    let legacy = Report::default();
+    // The unrelated installations are intentionally untracked. Their presence
+    // must force a full snapshot before exercising the ordinary account.
+    run("untracked installations", Some(&legacy)).await;
+    assert_eq!(observed.lock().unwrap().len(), 1);
+    observed.lock().unwrap().clear();
+    let synthetic = "UPDATE kinds SET is_active=? WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND name LIKE 'unrelated-%'";
+    assert_eq!(
+        state
+            .mysql
+            .execute(synthetic, (false,))
+            .await
+            .unwrap()
+            .rows_affected,
+        101
+    );
+    run("initial full snapshot", None).await;
+    let revision = {
+        let mut frames = observed.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        frames.pop().unwrap()["data"][0]["desired_revision"]
+            .as_i64()
+            .unwrap()
+    };
+    let mut current = Report {
+        applied_revision: Some(revision.to_string()),
+        healthy: Some("true".into()),
+    };
+    let metadata = async || {
+        state.mysql.fetch_one::<_,_,String>("SELECT CAST(json AS CHAR CHARACTER SET utf8mb4) FROM kinds WHERE user_id=7 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'",()).await.unwrap()
+    };
+    let before = metadata().await;
+    let keyed = async |key: &str, bare: bool| {
+        let request_id = "1234abcd";
+        let legacy_candidate = crate::plugins_installed::auth::legacy_timer_request(
+            "device_id=runtime-route&reconcile=true",
+            |name| match name {
+                "accept" => Some(b"*/*"),
+                "x-request-id" => Some(request_id.as_bytes()),
+                "content-length" => Some(b"0"),
+                "content-type" if !bare => Some(b"application/json"),
+                _ => None,
+            },
+        );
+        let actor = SyncDeviceUser {
+            user_name: String::new(),
+            api_key: Some(key.into()),
+            legacy_candidate,
+        };
+        reconcile_device_plugins(state, &actor, Ok("runtime-route"), Some(request_id), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(keyed("wg-fixture", true).await["unchanged"], true);
+    for report in [&legacy, &current] {
+        let result = run("reuse complete ACK", Some(report)).await;
+        assert_eq!(
+            result["unchanged"], true,
+            "a fully applied cloud snapshot can skip RPC"
+        );
+        assert_eq!(result["deviceId"], "cloud-fixture");
+    }
+    assert_eq!(
+        metadata().await,
+        before,
+        "hits do not advance generation or metadata"
+    );
+    assert!(observed.lock().unwrap().is_empty());
+    for (key, bare) in [("wg-fixture", false), ("wg-other", true)] {
+        let result = keyed(key, bare).await;
+        assert_ne!(result["unchanged"], true);
+        assert_eq!(
+            observed.lock().unwrap().len(),
+            1,
+            "active calls and other keys still reach the socket"
+        );
+        observed.lock().unwrap().clear();
+    }
+    current.healthy = Some("false".into());
+    run("repair unhealthy device", Some(&current)).await;
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        1,
+        "a local anomaly forces repair"
+    );
+    observed.lock().unwrap().clear();
+    state.mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.runtimeInstanceId') WHERE id=9001 AND user_id=7 AND kind='Device' AND namespace='default'",()).await.unwrap();
+    state.mysql.execute(synthetic, (true,)).await.unwrap();
 }

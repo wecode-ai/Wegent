@@ -122,7 +122,7 @@ pub fn runtime_task_ids(task_id: &str, include_initial_manager: bool) -> Vec<Str
     task_ids
 }
 
-// An acknowledgement or revocation can win between lookup and lock.
+// An acknowledgement, revocation or public reply can win between lookup and lock.
 // Accept the same attempt's terminal observation against the locked row.
 // A revoked row can only settle as cancelled, irrespective of Runtime success.
 pub(super) fn can_finish_lookup(before: &ExecutionRow, locked: &ExecutionRow) -> bool {
@@ -132,16 +132,33 @@ pub(super) fn can_finish_lookup(before: &ExecutionRow, locked: &ExecutionRow) ->
     if locked.version == before.version {
         return locked.status == before.status;
     }
+    let Some((old, new)) = before.version.zip(locked.version) else {
+        return false;
+    };
+    if !same_attempt(before, locked) {
+        return false;
+    }
     let accepted = before.status_or_empty() == "claimed"
         && locked.status == before.status
         && locked.observed_state.as_deref() == Some("accepted");
-    let revoked = locked.status_or_empty() == "cancel_requested" && locked.authorization_revoked();
-    (accepted || revoked)
-        && before
-            .version
-            .zip(locked.version)
-            .is_some_and(|(old, new)| old.checked_add(1) == Some(new))
-        && locked.id == before.id
+    if locked.execution_payload == before.execution_payload {
+        let revoked =
+            locked.status_or_empty() == "cancel_requested" && locked.authorization_revoked();
+        return (accepted || revoked) && old.checked_add(1) == Some(new);
+    }
+    // The ACK may have created the member activity immediately before the reply.
+    let updates = if before.observed_state == locked.observed_state {
+        1
+    } else if accepted && before.observed_state.as_deref() == Some("unconfirmed") {
+        2
+    } else {
+        return false;
+    };
+    old.checked_add(updates) == Some(new) && recorded_member_output(before, locked)
+}
+
+fn same_attempt(before: &ExecutionRow, locked: &ExecutionRow) -> bool {
+    locked.id == before.id
         && locked.executor_owner_user_id == before.executor_owner_user_id
         && locked.runtime_device_id == before.runtime_device_id
         && locked.runtime_instance_id == before.runtime_instance_id
@@ -157,7 +174,24 @@ pub(super) fn can_finish_lookup(before: &ExecutionRow, locked: &ExecutionRow) ->
         && locked.automation_run_id == before.automation_run_id
         && locked.execution_device_id == before.execution_device_id
         && locked.execution_environment == before.execution_environment
-        && locked.execution_payload == before.execution_payload
+}
+
+// The first public reply advances the version to invalidate stale watchdog
+// cancellations. It must not invalidate the same turn's completion. Compare
+// the full intent with just that marker applied, including the dispatch scope.
+fn recorded_member_output(before: &ExecutionRow, locked: &ExecutionRow) -> bool {
+    if !matches!(before.status_or_empty(), "claimed" | "running") || before.status != locked.status
+    {
+        return false;
+    }
+    let mut expected = super::execution_intent(before);
+    if expected["origin_context"]["dispatch_role"] != "member"
+        || expected["origin_context"]["public_output_execution_id"] == before.id
+    {
+        return false;
+    }
+    expected["origin_context"]["public_output_execution_id"] = before.id.into();
+    expected == super::execution_intent(locked)
 }
 
 pub fn execution_matches_runtime_task(row: &ExecutionRow, runtime_task_id: &str) -> bool {

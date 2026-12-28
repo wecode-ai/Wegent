@@ -18,6 +18,7 @@ use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
 use brz_json::OpaqueJson;
 
+pub(crate) mod prepare;
 mod sync;
 
 /// `SUPPORTED_PROVIDERS`.

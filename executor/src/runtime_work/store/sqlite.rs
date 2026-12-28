@@ -564,11 +564,8 @@ impl TaskDatabase {
 
     pub(super) fn generation(&self) -> io::Result<u64> {
         self.connection
-            .query_row(
-                "SELECT generation FROM runtime_work_import WHERE version = ?1",
-                [INDEX_VERSION],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT generation FROM runtime_work_import WHERE version = ?1")
+            .and_then(|mut query| query.query_row([INDEX_VERSION], |row| row.get(0)))
             .map_err(io::Error::other)
     }
 

@@ -52,14 +52,12 @@ def verify_hybrid_gateway() -> None:
     )
     for process in ("rust", "python"):
         os.kill(int(state[process]), 0)
-    assert (
-        urlparse(os.environ["E2E_API_URL"]).port != int(state["python_port"])
+    assert urlparse(os.environ["E2E_API_URL"]).port != int(
+        state["python_port"]
     ), "E2E_API_URL must be served by the Rust hybrid gateway"
 
 
-def assert_rust_api_log(
-    method: str, path: str, status: int, request_id: str
-) -> None:
+def assert_rust_api_log(method: str, path: str, status: int, request_id: str) -> None:
     log = Path(os.environ["E2E_RUST_API_LOG"])
     assert log.is_file(), "Rust gateway API log is required"
     needle = f"[API] {method} {path} {status} "
@@ -68,18 +66,18 @@ def assert_rust_api_log(
         lines = log.read_text().splitlines()
         if any(needle in line and request_id in line for line in lines):
             return
-        assert time.monotonic() < deadline, (
-            f"Rust gateway did not log {method} {path} {status} ({request_id})"
-        )
+        assert (
+            time.monotonic() < deadline
+        ), f"Rust gateway did not log {method} {path} {status} ({request_id})"
         time.sleep(0.05)
 
 
 def assert_python_did_not_handle(request_id: str) -> None:
     log = Path(os.environ["E2E_PYTHON_LOG"])
     assert log.is_file(), "Python gateway log is required"
-    assert request_id not in log.read_text(), (
-        f"Access request {request_id} reached the Python fallback"
-    )
+    assert (
+        request_id not in log.read_text()
+    ), f"Access request {request_id} reached the Python fallback"
 
 
 class RecordingSitesServer:
@@ -88,9 +86,9 @@ class RecordingSitesServer:
     def __init__(self, base_url: str) -> None:
         parsed = urlparse(base_url)
         host, port = parsed.hostname, parsed.port
-        assert parsed.scheme == "http" and host == "127.0.0.1" and port, (
-            "SITES_API_BASE_URL must be a loopback HTTP endpoint"
-        )
+        assert (
+            parsed.scheme == "http" and host == "127.0.0.1" and port
+        ), "SITES_API_BASE_URL must be a loopback HTTP endpoint"
         self._host = host
         self._port = port
         self._lock = threading.Lock()
@@ -506,9 +504,9 @@ def verify_access_auth(
     assert response.status_code == 401, response.text
     assert response.json() == {"detail": "Could not validate credentials"}
     assert_python_did_not_handle(invalid_id)
-    assert len(server.requests) == before, (
-        "Unauthenticated updates must not reach Sites"
-    )
+    assert (
+        len(server.requests) == before
+    ), "Unauthenticated updates must not reach Sites"
 
 
 def verify_access_policy(client: httpx.Client, marker: str, owner: str) -> None:

@@ -265,7 +265,12 @@ export function InstalledProgram({
       </div>
       {showAccess && program && (
         <div className="space-y-3 rounded-xl bg-muted/40 p-4">
-          <Access binding={program} zh={zh} />
+          <Access
+            binding={program}
+            zh={zh}
+            busy={busy}
+            openBrowserSource={device.openBrowserSource}
+          />
           {removing ? (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <p>

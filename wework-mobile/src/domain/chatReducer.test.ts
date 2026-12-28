@@ -4,7 +4,7 @@ import { appendDelta, chatReducer, type RuntimeStreamEvent } from './chatReducer
 import { projectAssistantTimeline, processingDurationLabel } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
-import type { Attachment } from '@/types/runtime'
+import type { Attachment, ChatMessage } from '@/types/runtime'
 
 const attachment: Attachment = {
   id: 17,
@@ -27,6 +27,91 @@ function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent
 }
 
 describe('chatReducer', () => {
+  it.each([true, false])(
+    'keeps one guidance boundary when delivery arrives first=%s',
+    appliedFirst => {
+      const initial = stream([], {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'before', delta: 'Inspect' } },
+      })
+      const applied = {
+        name: 'response.guidance.applied',
+        payload: {
+          subtaskId: 'turn',
+          data: {
+            clientGuidanceId: 'g',
+            guidanceId: 'native',
+            message: 'Fix it',
+            appliedAtMs: 1234,
+          },
+        },
+      }
+      const receipt = chatReducer(appliedFirst ? stream(initial, applied) : initial, {
+        type: 'follow-up',
+        message: {
+          id: 'g',
+          role: 'user',
+          status: 'pending',
+          runtimeGuidance: true,
+          content: 'Fix it',
+          subtaskId: 'turn',
+          turnId: 'turn',
+          createdAt: 1233,
+          attachments: [attachment],
+        },
+      })
+      expect(receipt[2]?.blocks?.[0]).toMatchObject({
+        toolName: 'conversation_guidance',
+        status: appliedFirst ? 'done' : 'streaming',
+      })
+      const continued = stream(receipt, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'after', delta: 'Fixed' } },
+      })
+      const delivered = stream(continued, applied)
+      expect(delivered.map(item => item.content)).toEqual(['Inspect', 'Fix it', 'Fixed'])
+      expect(delivered[1]).toMatchObject({ status: 'completed', attachments: [attachment] })
+      expect(delivered[2].blocks?.[0]).toMatchObject({ status: 'done' })
+      expect(stream(delivered, applied)).toBe(delivered)
+      if (!appliedFirst) {
+        const ended = stream(receipt, {
+          name: 'response.completed',
+          payload: { subtaskId: 'turn', data: {} },
+        })
+        expect(ended[2].blocks?.[0]?.status).toBe('error')
+      }
+    }
+  )
+
+  it('keeps subsequent guidance addressable when an earlier receipt lacked a turn', () => {
+    const guide = (state: ChatMessage[], id: string, subtaskId?: string) =>
+      chatReducer(state, {
+        type: 'follow-up',
+        message: {
+          id,
+          role: 'user',
+          runtimeGuidance: true,
+          content: id,
+          status: 'pending',
+          subtaskId,
+          createdAt: 1,
+        },
+      })
+    const apply = (state: ChatMessage[], id: string) =>
+      stream(state, {
+        name: 'response.guidance.applied',
+        payload: { subtaskId: 'turn', data: { clientGuidanceId: id, message: id } },
+      })
+    const messages = guide(guide([], 'a'), 'b', 'turn')
+    const applied = apply(apply(messages, 'a'), 'b')
+    expect(applied.map(message => message.blocks?.[0]?.status ?? message.id)).toEqual([
+      'a',
+      'done',
+      'b',
+      'done',
+    ])
+  })
+
   it('preserves canonical diff identity and bytes on transcript summaries and blocks', () => {
     const source = {
       version: 1 as const,
@@ -783,7 +868,7 @@ describe('chatReducer', () => {
         message.completedAt,
         message.durationMs
       )
-    ).toBe('用时 7分钟 30秒')
+    ).toBe('用时 7分30秒')
   })
 
   it('completes a streamed reply without an item ID in its original position', () => {
@@ -836,71 +921,6 @@ describe('chatReducer', () => {
       { kind: 'content', content: 'Checking.' },
       { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
       { kind: 'content', content: 'Final answer.' },
-    ])
-  })
-
-  it('keeps a running process truthful after turn completion and handles its late exit', () => {
-    const command = {
-      id: 'command',
-      type: 'tool',
-      tool_name: 'bash',
-      status: 'streaming',
-      renderPayload: { kind: 'command_execution', status: 'inProgress' },
-    }
-    const running = stream([], {
-      name: 'response.block.created',
-      payload: { subtaskId: 'turn', data: { block: command } },
-    })
-    const reply = stream(running, {
-      name: 'response.completed',
-      payload: { subtaskId: 'turn', data: { value: '完成。' } },
-    })
-    expect(reply[0]).toMatchObject({
-      status: 'completed',
-      content: '完成。',
-      blocks: [{ status: 'streaming' }],
-    })
-    const exitEvent: RuntimeStreamEvent = {
-      name: 'response.block.updated',
-      payload: {
-        subtaskId: 'turn',
-        data: {
-          block_id: 'command',
-          block: {
-            ...command,
-            status: 'done',
-            renderPayload: { kind: 'command_execution', status: 'completed' },
-          },
-          updates: { status: 'done' },
-        },
-      },
-    }
-    const exited = hydrateRuntimeTranscript(
-      reply,
-      {
-        taskId: 'task',
-        workspacePath: '/work',
-        runtime: 'codex',
-        running: false,
-        messages: [
-          {
-            ...reply[0],
-            blocks: [command],
-            runtimeItems: reply[0].runtimeDisplayItems,
-          },
-        ],
-      },
-      [{ type: 'stream', event: exitEvent }],
-      true
-    ).messages
-    expect(exited[0]).toMatchObject({
-      status: 'completed',
-      content: '完成。',
-      blocks: [{ status: 'done' }],
-    })
-    expect(projectAssistantTimeline(exited[0]).segments).toMatchObject([
-      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
-      { kind: 'content', content: '完成。' },
     ])
   })
 

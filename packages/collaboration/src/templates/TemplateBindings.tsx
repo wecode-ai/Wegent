@@ -8,7 +8,9 @@ import { Button as ControlButton } from '../markdown/Button'
 
 import { useCallback, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import type { CollaborationGroupMember } from '../types'
+import type { CollaborationGroupMember, CollaborationProject } from '../types'
+import { isLocalExternalBoard } from '../project-manage/provider'
+import { platformMessages } from '../platform/platformMessages'
 import type { CollaborationLocale } from '../i18n'
 import type { ProjectCreateCollaborationGroupDraft } from '../project-create/types'
 import type { CollaborationTemplate } from './types'
@@ -105,6 +107,29 @@ export function TemplateBindings({
         const leader = bindings[group.key]?.[group.leaderRole]
         const agentName = leader?.kind === 'agent' ? agents.get(leader.id) : undefined
         const roles = templateRoles(group)
+        const showRoster =
+          group.roles.every(role => !!role.agentKey) &&
+          !customizing[group.key] &&
+          unboundRoles[group.key].size === 0
+        const inlineName = showRoster && agentName !== undefined
+        const nameField = (
+          <label className="collaboration-template-field">
+            <span>
+              {agentName !== undefined ? m.leaderName : m.groupName}
+              {inlineName && (
+                <span className={roles[0].name === agentName ? 'sr-only' : undefined}>
+                  {' · ' + roles[0].name}
+                </span>
+              )}
+            </span>
+            <ControlInput
+              disabled={disabled}
+              data-testid={`template-group-name-${group.key}`}
+              value={agentName ?? group.name}
+              onChange={event => source.rename(group.key, event.target.value)}
+            />
+          </label>
+        )
         return (
           <section key={group.key}>
             {leader?.kind === 'agent' && agentName === undefined && (
@@ -112,15 +137,7 @@ export function TemplateBindings({
                 {m.leader} · {leader.name}
               </strong>
             )}
-            <label className="collaboration-template-field">
-              <span>{agentName !== undefined ? m.leaderName : m.groupName}</span>
-              <ControlInput
-                disabled={disabled}
-                data-testid={`template-group-name-${group.key}`}
-                value={agentName ?? group.name}
-                onChange={event => source.rename(group.key, event.target.value)}
-              />
-            </label>
+            {!inlineName && nameField}
             {unboundRoles[group.key].size > 0 && (
               <p
                 id={`${bindingErrorId}-${group.key}`}
@@ -131,45 +148,42 @@ export function TemplateBindings({
                 {m.unbound}
               </p>
             )}
-            {group.roles.every(role => !!role.agentKey) &&
-              !customizing[group.key] &&
-              unboundRoles[group.key].size === 0 && (
-                <ul
-                  className="collaboration-template-agent-roster"
-                  data-testid={`template-roster-${group.key}`}
-                >
-                  {roles.map(role => (
-                    <li
-                      key={role.key}
-                      className={
-                        role.key === group.leaderRole
-                          ? 'collaboration-template-leader'
-                          : 'collaboration-template-assistant'
-                      }
-                    >
-                      <div className="collaboration-template-role-heading">
+            {showRoster && (
+              <ul
+                className="collaboration-template-agent-roster"
+                data-testid={`template-roster-${group.key}`}
+              >
+                {roles.map(role => (
+                  <li
+                    key={role.key}
+                    className={
+                      role.key === group.leaderRole
+                        ? 'collaboration-template-leader'
+                        : 'collaboration-template-assistant'
+                    }
+                  >
+                    <div className="collaboration-template-role-heading">
+                      {inlineName && role.key === group.leaderRole ? (
+                        nameField
+                      ) : (
                         <strong>
                           {role.key === group.leaderRole ? m.leader + ' · ' : ''}
                           {role.name}
                         </strong>
-                        {removeButton(
-                          group.key,
-                          role.key,
-                          role.name,
-                          role.key === group.leaderRole
-                        )}
-                      </div>
-                      <span>
-                        {role.key !== group.leaderRole &&
-                        bindings[group.key]?.[role.key]?.name !== role.name
-                          ? `${bindings[group.key]?.[role.key]?.name ?? m.choose} · `
-                          : ''}
-                        {role.responsibility}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+                      )}
+                      {removeButton(group.key, role.key, role.name, role.key === group.leaderRole)}
+                    </div>
+                    <span>
+                      {role.key !== group.leaderRole &&
+                      bindings[group.key]?.[role.key]?.name !== role.name
+                        ? `${bindings[group.key]?.[role.key]?.name ?? m.choose} · `
+                        : ''}
+                      {role.responsibility}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
             <CollapsibleRoot
               open={group.roles.every(role => !!role.agentKey) ? !!customizing[group.key] : true}
               onOpenChange={open => source.customize(group.key, open)}
@@ -273,10 +287,51 @@ export function TemplateBindings({
   )
 }
 
+function ProjectChanges({
+  project,
+  document,
+  locale,
+}: {
+  project: CollaborationProject
+  document: CollaborationTemplate
+  locale: CollaborationLocale
+}) {
+  const m = templateMessages[locale]
+  const labels = platformMessages[locale]
+  const { board, taskAssignment } = document.spec.resources.collaboration.project
+  const location = project.project_store === 'local' ? labels.localSource : labels.cloudSource
+  return (
+    <div className="mb-4 grid gap-1 break-words text-sm" data-testid="template-project-changes">
+      <p className="font-medium">
+        {[project.name, project.project_key, project.workspace_context?.name, location]
+          .filter(Boolean)
+          .join(' · ')}
+      </p>
+      {board && (
+        <p>
+          {locale === 'zh-CN'
+            ? `将新增看板「${board.name}」并设为项目默认看板。`
+            : `This adds “${board.name}” and makes it the default project board.`}
+        </p>
+      )}
+      {taskAssignment && (
+        <p role="status" className="collaboration-template-muted">
+          {isLocalExternalBoard(project)
+            ? m.externalBoardDraft
+            : taskAssignment.enabled
+              ? m.routingSetup
+              : m.routingDisabled}
+        </p>
+      )}
+      {project.leader_agent_id && <p className="collaboration-template-muted">{m.existingHint}</p>}
+    </div>
+  )
+}
+
 export function TemplateBindingsDialog({
   document,
   locale,
-  issueRuleDraftOnly,
+  project,
   candidates,
   currentUserId,
   existingNames = [],
@@ -287,7 +342,7 @@ export function TemplateBindingsDialog({
 }: {
   document: CollaborationTemplate
   locale: CollaborationLocale
-  issueRuleDraftOnly?: boolean
+  project?: CollaborationProject
   candidates: TemplateParticipant[]
   currentUserId?: number
   existingNames?: string[]
@@ -412,12 +467,7 @@ export function TemplateBindingsDialog({
         </>
       }
     >
-      <p className="collaboration-template-muted">{m.existingHint}</p>
-      {issueRuleDraftOnly && document.spec.resources.collaboration.project.taskAssignment && (
-        <p role="status" className="collaboration-template-muted">
-          {m.externalBoardDraft}
-        </p>
-      )}
+      {project && <ProjectChanges project={project} document={document} locale={locale} />}
       <TemplateBindings
         document={document}
         locale={locale}

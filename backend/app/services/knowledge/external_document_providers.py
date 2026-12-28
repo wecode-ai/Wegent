@@ -37,7 +37,10 @@ from app.core.config import settings
 from app.models.user import User
 from app.services.dingtalk_document_types import get_import_extension
 from app.services.knowledge.external_document_identity import WIKI_PROVIDER_ID
-from app.services.plugin_upstream_fetch import UpstreamFetchError, validate_upstream_url
+from app.services.knowledge.upstream_url import (
+    UpstreamFetchError,
+    validate_upstream_url,
+)
 from shared.telemetry.decorators import trace_async
 
 logger = logging.getLogger(__name__)

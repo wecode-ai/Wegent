@@ -45,7 +45,9 @@ describe('isolated database process handling', () => {
     expect(options.timeout).toBe(30_000)
     expect(options.env.UV_NO_SYNC).toBe('0')
     expect(options.env.UV_NO_EDITABLE).toBe('0')
+    expect(options.env.PYTHONSAFEPATH).toBe('1')
     expect(options.env.PYTHONPATH.split(delimiter)).toEqual([
+      join(repository, 'backend-rs/tests/.legacy'),
       join(repository, 'backend'),
       repository,
       '/existing/source',

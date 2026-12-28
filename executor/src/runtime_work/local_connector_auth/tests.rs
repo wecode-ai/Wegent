@@ -41,6 +41,8 @@ fn force_nonblocking_poll_args() {
 
 #[tokio::test]
 async fn blocked_authorization_preparation_does_not_hold_the_session_registry() {
+    // The blocking worker checks the process-wide broker scope before signaling readiness.
+    let _broker_lock = crate::plugin_account_auth::broker::test_lock().lock().await;
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let plugin = format!("preparing-{}", Uuid::new_v4());

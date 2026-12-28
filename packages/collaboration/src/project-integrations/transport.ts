@@ -24,6 +24,7 @@ type Store = Pick<
   | 'commit'
   | 'receipts'
   | 'receipt'
+  | 'postResult'
   | 'deliver'
   | 'approveMcp'
   | 'revokeMcp'
@@ -89,16 +90,27 @@ export function programStore(rpc: ProgramRequest): Store {
     finish: (binding, signal, report, state) => rpc('finish', signal, { report, state }, binding),
     receipt: (binding, id, key, signal) =>
       rpc('receipt', signal, { payload: { id, key } }, binding),
+    postResult: (binding, id, key, signal) =>
+      rpc('postResult', signal, { payload: { id, key } }, binding),
     commit: (binding, updates, signal) => rpc('commit', signal, { updates }, binding),
     receipts: (binding, events, signal) => lookup('receipts', binding, events, signal),
-    async deliver(binding, payload, signal, reviewed) {
+    async deliver(binding, payload, signal, reviewed, keepPage) {
       try {
-        await rpc('deliver', signal, { payload, reviewed }, binding)
+        await rpc('deliver', signal, { payload, reviewed, ...(keepPage && { keepPage }) }, binding)
       } catch (error) {
         signal.throwIfAborted()
         if (
           error instanceof IntegrationError &&
-          ['permission', 'conflict', 'changed'].includes(error.code)
+          [
+            'permission',
+            'conflict',
+            'changed',
+            'browserBlocked',
+            'browserAccount',
+            'deviceCapability',
+            'arguments',
+            'limit',
+          ].includes(error.code)
         )
           throw error
         if (reviewed === 'decline') throw new IntegrationError('commit')

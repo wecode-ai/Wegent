@@ -1,3 +1,4 @@
+import { hasRuntimeGuidanceTarget } from '@wegent/chat-core/conversation-queue'
 import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
@@ -84,6 +85,7 @@ import {
   rollbackRejectedRuntimeConversationTurn,
   isInterruptedGuidance,
   runtimeAddressDebug,
+  createQueuedMessageId,
   summarizeWorkbenchMessages,
   debugRuntimePaneMessageFlow,
   isEditableLastUserMessage,
@@ -696,13 +698,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
 
     setError(null)
     const lifecycle = lifecycleStore.getTask(currentRuntimeTask)
-    const hasGuidanceTarget =
-      lifecycle?.turn.active ||
-      (!lifecycle?.task?.executionState &&
-        lifecycle?.execution.running &&
-        lifecycle.task?.running &&
-        lifecycle.goalStatus !== 'active')
-    if (queuedMessage.requestUserInputResponse || !hasGuidanceTarget) {
+    if (queuedMessage.requestUserInputResponse || !hasRuntimeGuidanceTarget(lifecycle)) {
       return (await queueController?.send(queuedMessage, true)) ?? false
     }
 
@@ -869,7 +865,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       const answerIsUserMessage = options.appendUserMessage || asyncQuestion
       if (answerIsUserMessage) {
         const answerMessage: RuntimePaneQueuedMessage = {
-          id: `queued-runtime-pane-${crypto.randomUUID()}`,
+          id: createQueuedMessageId(),
           content: message,
           ...(attachments.length ? { attachments: persistAttachmentReferences(attachments) } : {}),
           status: 'queued',

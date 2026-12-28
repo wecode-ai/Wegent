@@ -182,11 +182,19 @@ export function createCachedHistoryTask(source) {
           renderPayload: {
             kind: 'request_user_input',
             delivery: 'async',
+            itemId: itemId(name, index),
+            interactionScope: turnId(name),
             questions: [{ id: `${name}-${index}`, question: title }],
           },
         },
       ],
     })
+  const reply = (name, index, answer) => ({
+    interactionScope: turnId(name),
+    questionItemId: itemId(name, index),
+    questionId: `${name}-${index}`,
+    answer,
+  })
   append('before', 0, 'Cached search earlier context')
   for (const [name, status, text] of [
     ['cancelled', 'cancelled', 'interrupted'],
@@ -270,13 +278,22 @@ export function createCachedHistoryTask(source) {
   append('plan', 0, USER_HISTORY_PROJECTION.plan.content, { role: 'user' })
   append('plan', 1, 'Implementation plan accepted', { status: 'done' })
   question('comment-question', 0, USER_HISTORY_PROJECTION.commentedReply.question)
-  append('comment-reply', 0, USER_HISTORY_PROJECTION.commentedReply.content, { role: 'user' })
+  append('comment-reply', 0, USER_HISTORY_PROJECTION.commentedReply.content, {
+    role: 'user',
+    questionReplies: [reply('comment-question', 0, 'yes')],
+  })
   append('comment-reply', 1, 'Commented reply completed', { status: 'done' })
   question('paired-group', 0, GROUP_QUESTIONS[0])
   // Both source messages must hydrate even when they span the normal cached context window.
   tools('paired-group', 60)
   question('paired-group', 61, GROUP_QUESTIONS[1])
-  append('group-reply', 0, GROUP_ANSWERS.join('\n'), { role: 'user' })
+  append('group-reply', 0, GROUP_ANSWERS.join('\n'), {
+    role: 'user',
+    questionReplies: [
+      reply('paired-group', 0, GROUP_ANSWERS[0]),
+      reply('paired-group', 61, GROUP_ANSWERS[1]),
+    ],
+  })
   append('group-reply', 1, 'Paired grouped reply completed', { status: 'done' })
   // Keep every edge case outside even the largest normal transcript page.
   for (let index = 0; index < 120; index += 1) {

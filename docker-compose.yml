@@ -89,7 +89,8 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./logs/backend:/app/logs
-    environment:
+    environment: &backend-environment
+      LEGACY_BACKEND_URL: http://backend-python-legacy:8000
       # Logging configuration
       LOG_FILE_ENABLED: ${LOG_FILE_ENABLED:-true}
       LOG_DIR: /app/logs
@@ -181,6 +182,36 @@ services:
     networks:
       - wegent-network
 
+  # Keep the Legacy image aligned with .github/scripts/legacy-image.txt.
+  # Rust owns initialization. Only the gateway exposes a host port.
+  backend-python-legacy:
+    image: ghcr.io/wecode-ai/wegent-be-legacy:2026122201@sha256:48a2a89f70e697a7da02e7135907b9dd80f9651d366a9fe08344958fb2ff63e4
+    pull_policy: missing
+    container_name: wegent-backend-python-legacy
+    restart: always
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "2400"]
+    volumes:
+      - ./logs/backend-python-legacy:/app/logs
+    environment:
+      <<: *backend-environment
+      LEGACY_BACKEND_URL: ""
+      ENVIRONMENT: production
+      DB_AUTO_MIGRATE: "false"
+      DB_INITIALIZATION_OWNER: rust
+      LEGACY_API_ONLY: "true"
+      SCHEDULED_TASKS_ENABLED: "false"
+      EMBEDDED_CELERY_ENABLED: "false"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - wegent-network
+
   frontend:
     # build:
     #   dockerfile: docker/frontend/Dockerfile
@@ -213,7 +244,8 @@ services:
       # - RUNTIME_OTEL_SERVICE_NAME=wegent-frontend
       # - RUNTIME_OTEL_COLLECTOR_ENDPOINT=http://localhost:4318
     depends_on:
-      - backend
+      backend-python-legacy:
+        condition: service_healthy
     networks:
       - wegent-network
 

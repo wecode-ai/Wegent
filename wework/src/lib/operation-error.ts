@@ -8,6 +8,7 @@ const reasonByCode = new Map([
   ['device_offline', 'device'],
   ['executor-offline', 'device'],
   ['executor-not-found', 'device_missing'],
+  ['remote-app-side-source-unsupported', 'remote_app_side_source'],
   ['ambiguous-executor-identity', 'device_missing'],
   ['device_disconnected', 'device'],
   ['executor_disconnected', 'device'],

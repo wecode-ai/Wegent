@@ -28,13 +28,26 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn set_task_supervisor(&self, payload: Value) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        if let Some(expected) = payload.get("expectedSupervisorTarget") {
+            self.validate_supervisor_target(&link, expected, false)?;
+        }
         let existing = link.supervisor.clone();
         let supervisor = configured_supervisor(&payload, existing)?;
-        self.configure_supervisor_model(&link.local_task_id, &supervisor, &payload)?;
-        self.store.update_task(&link.local_task_id, |task| {
-            task.supervisor = Some(supervisor);
-            task.updated_at = now_ms();
-        });
+        let mut result = Ok(());
+        self.store
+            .update_task_without_snapshot(&link.local_task_id, |task| {
+                result = (|| {
+                    if let Some(expected) = payload.get("expectedSupervisorTarget") {
+                        self.validate_supervisor_target(task, expected, false)?;
+                    }
+                    self.configure_supervisor_model(&task.local_task_id, &supervisor, &payload)?;
+                    task.supervisor = Some(supervisor);
+                    task.updated_at = now_ms();
+                    Ok::<_, AppIpcError>(())
+                })();
+            })
+            .ok_or_else(|| AppIpcError::new("not_found", "Supervisor target no longer exists"))?;
+        result?;
         self.emit_supervisor_updated(&link.local_task_id);
         self.schedule_supervisor_evaluation(link.local_task_id.clone(), None, false);
         Ok(supervisor_response(
@@ -47,6 +60,9 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        if let Some(expected) = payload.get("expectedSupervisorTarget") {
+            self.validate_supervisor_target(&link, expected, true)?;
+        }
         if link.supervisor.is_none() {
             return Err(AppIpcError::new("bad_request", "supervisor is disabled"));
         }
@@ -776,6 +792,7 @@ fn supervisor_correction_request(
     message: &str,
     subtask_id: String,
 ) -> ExecutionRequest {
+    turns::clear_previous_input(&mut request);
     request.task_id = local_task_id.to_owned();
     request.subtask_id = subtask_id;
     request.prompt = Value::String(message.to_owned());
@@ -1230,10 +1247,18 @@ mod tests {
             history: vec![json!({"role": "user", "content": "old history"})],
             mcp_servers: vec![json!({"name": "project-mcp"})],
             message_id: Some(42),
+            direct_owner_id: Some(7),
             auth_token: Some("task-token".to_owned()),
             runtime_auth_token: Some("runtime-token".to_owned()),
             skill_identity_token: Some("skill-token".to_owned()),
             extra: serde_json::Map::from_iter([
+                ("user_id".into(), json!(7)),
+                ("client_user_message_id".into(), json!("original-message")),
+                ("runtime_command_id".into(), json!("original-command")),
+                (
+                    "runtime_command_input".into(),
+                    json!({"recoveryId":"original-command"}),
+                ),
                 ("skill_names".to_owned(), json!(["project-skill"])),
                 (
                     "runtime_permission_profile".to_owned(),
@@ -1244,6 +1269,10 @@ mod tests {
         };
         let mut runtime_handle = json!({});
         store_runtime_execution_request(&mut runtime_handle, &source);
+        assert_eq!(
+            runtime_handle["executionRequest"]["runtime_command_id"],
+            "original-command"
+        );
         let link = RuntimeTaskLink {
             local_task_id: "task-current".to_owned(),
             workspace_path: "/workspace/project".to_owned(),
@@ -1269,6 +1298,11 @@ mod tests {
         assert_eq!(request.task_id, "task-current");
         assert_eq!(request.subtask_id, "supervisor-correction-1");
         assert_eq!(request.prompt, "SUPERVISOR_CORRECTION");
+        assert_eq!(request.extra["user_id"], 7);
+        assert_eq!(request.direct_owner_id, None);
+        assert!(!request.extra.contains_key("runtime_command_id"));
+        assert!(!request.extra.contains_key("runtime_command_input"));
+        assert!(!request.extra.contains_key("client_user_message_id"));
         assert!(request.history.is_empty());
         assert_eq!(request.message_id, None);
         assert!(!request.new_session);

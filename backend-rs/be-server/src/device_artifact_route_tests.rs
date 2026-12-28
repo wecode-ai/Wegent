@@ -17,7 +17,9 @@ fn api_routes_are_registered() {
                 .any(|(registered_path, methods)| *registered_path == path && methods & bit != 0)
         );
     }
-    let python = include_str!("../../../backend/app/api/endpoints/adapter/tasks.py");
-    assert!(!python.contains("def declare_remote_workspace_artifact("));
-    assert!(!python.contains("def download_remote_workspace_artifact("));
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../backend/app/api/endpoints/adapter/tasks.py")
+            .exists()
+    );
 }

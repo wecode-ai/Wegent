@@ -1,0 +1,5 @@
+catalog.json
+library/
+oauth-clients/
+directory/*.pending
+directory/private/

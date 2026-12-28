@@ -6,10 +6,13 @@ import {
 import { resolveWorkspaceFilePath } from '../../../packages/chat-core/src/workspace-file-paths'
 import type { MobileWorkspaceFileTarget } from './mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
+import type { Attachment } from '@/types/runtime'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
 export function isPhoneLocalFile(request: MobileFileRequest): boolean {
   switch (request.kind) {
+    case 'issue-attachment':
+      return false
     case 'local':
     case 'image':
       return true
@@ -21,6 +24,21 @@ export function isPhoneLocalFile(request: MobileFileRequest): boolean {
     case 'attachment':
       return isPhoneLocalDeviceId(request.attachment.workspace_file?.device_id)
   }
+}
+
+export function workspaceAttachmentRequest(
+  ref: NonNullable<Attachment['workspace_file']>,
+  deviceId: string,
+  owner?: MobileWorkspaceFileTarget | null
+): MobileFileRequest {
+  const target = {
+    ...(deviceId === owner?.deviceId && owner),
+    deviceId,
+    path: ref.workspace_path,
+  }
+  const path = resolveWorkspaceFilePath(target, ref.path)
+  if (!path) throw new Error('附件的设备文件路径无效')
+  return { kind: 'workspace', target, path }
 }
 
 export function mobileAttachmentRequest(
@@ -48,6 +66,8 @@ export function mobileAttachmentRequest(
 
 export function mobileFileKey(request: MobileFileRequest): string {
   switch (request.kind) {
+    case 'issue-attachment':
+      return JSON.stringify([request.kind, request.issueId, request.id])
     case 'workspace':
       return JSON.stringify([
         'workspace',
@@ -90,10 +110,14 @@ export function mobileFileKey(request: MobileFileRequest): string {
   }
 }
 
-export function resolveMobileFileLink(href: string, target: MobileWorkspaceFileTarget | null) {
+export function resolveMobileFileLink(
+  href: string,
+  target: MobileWorkspaceFileTarget | null,
+  purpose: 'reference' | 'open' = 'reference'
+) {
   const safeUrl = transformMarkdownUrl(href, 'href')
   if (!safeUrl) return { kind: 'none' } as const
-  const link = classifyMarkdownLink(safeUrl)
+  const link = classifyMarkdownLink(safeUrl, purpose)
   if (link.kind === 'external') return { kind: 'external', url: safeUrl } as const
   if (link.kind !== 'file') return { kind: 'none' } as const
   if (!target) throw new Error('当前会话尚无可访问的文件目录')
@@ -114,6 +138,7 @@ export function resolveMobileFileLink(href: string, target: MobileWorkspaceFileT
 }
 
 export function mobileFileName(request: MobileFileRequest): string {
+  if (request.kind === 'issue-attachment') return request.name
   if (request.kind === 'attachment') return request.attachment.filename
   if (request.kind === 'local' || request.kind === 'image') return request.name
   if (request.kind === 'diff' || request.kind === 'git-diff')

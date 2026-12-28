@@ -20,7 +20,7 @@ import {
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { DEFAULT_EMBEDDED_BROWSER_LABEL, setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
+import { setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
@@ -297,6 +297,7 @@ export function createDesktopPaneWorkspaceSession(
         ...snapshot,
         rightPanelView: 'launcher',
         rightPanelTabs: [],
+        closedBrowserTabs: [],
         rightPanelExpanded: false,
         selectedAssistantPlan: null,
         reviewState: { loading: false, diff: '' },
@@ -358,25 +359,21 @@ export function createDesktopPaneWorkspaceSession(
     }
     previousState = snapshot
     previousOwner = input
+    const foreground = input.paneActive && input.paneVisible && input.workbenchVisible
     const activeBrowser =
-      input.paneActive &&
-      input.paneVisible &&
-      input.workbenchVisible &&
-      snapshot.rightPanelOpen &&
-      isRightWorkspaceBrowserTab(snapshot.rightPanelView)
+      foreground && snapshot.rightPanelOpen && isRightWorkspaceBrowserTab(snapshot.rightPanelView)
         ? (snapshot.browserStates[snapshot.rightPanelView]?.label ?? null)
         : null
-    const activeBrowserKey = activeBrowser
+    const activeBrowserKey = foreground
       ? JSON.stringify([input.sourceBrowserLabel, activeBrowser])
       : null
     if (activeBrowserKey !== previousActiveBrowser) {
       previousActiveBrowser = activeBrowserKey
-      if (activeBrowser) {
-        const labels = new Set([input.sourceBrowserLabel, DEFAULT_EMBEDDED_BROWSER_LABEL])
-        for (const label of labels)
-          void setEmbeddedBrowserActiveTab(label, activeBrowser).catch(error =>
-            console.error('Failed to synchronize active embedded browser tab:', error)
-          )
+      if (foreground && isElectronRuntime()) {
+        // Keep the active task addressable even when its first tab is opened in the background.
+        void setEmbeddedBrowserActiveTab(input.sourceBrowserLabel, activeBrowser, true).catch(
+          error => console.error('Failed to synchronize the browser task and active tab:', error)
+        )
       }
     }
     if (
@@ -476,6 +473,15 @@ export function createDesktopPaneWorkspaceSession(
     closeWorkspaceTabs: browserService.closeWorkspaceTabs,
     removeRightPanelTab(tab: RightWorkspacePanelTab) {
       return state.removeRightPanelTab(tab, inputs().isRightPanelTabAvailable)
+    },
+    removeBrowserTabs(
+      anchor: RightWorkspaceBrowserTab,
+      scope: 'others' | 'right',
+      confirmDownload: () => Promise<boolean>
+    ) {
+      return state.removeBrowserTabs(anchor, scope, confirmDownload, tab =>
+        inputs().isRightPanelTabAvailable(tab)
+      )
     },
     isHeld,
     allocateBrowserTab(): RightWorkspaceBrowserTab {

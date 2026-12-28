@@ -82,16 +82,44 @@ pub(in crate::runtime_work::handler) fn coordination_is_current(
     actor: &RuntimeTaskLink,
     request: &Value,
 ) -> bool {
-    if let Some(action) = request.get("coordinatedResult") {
-        return action["receipt"].is_string()
-            && issue_coordination_scope(&actor.runtime_handle["origin"]).as_ref()
-                == Some(&action["scope"]);
+    IssueRoleCheck::Delegation.matches_coordination(actor, request)
+}
+
+impl IssueRoleCheck {
+    pub(super) fn matches_coordination(self, actor: &RuntimeTaskLink, request: &Value) -> bool {
+        let scope = if let Some(action) = request.get("coordinatedResult") {
+            if !action["receipt"].is_string() {
+                return false;
+            }
+            &action["scope"]
+        } else {
+            let plan = &request["preparedCoordination"];
+            if plan.is_null() {
+                return true;
+            }
+            if !plan["activatedReceipt"].is_string() {
+                return false;
+            }
+            &plan["scope"]
+        };
+        let origin = &actor.runtime_handle["origin"];
+        if !self.manual_project(origin) {
+            return issue_coordination_scope(origin).as_ref() == Some(scope);
+        }
+        // A direct message preserves the binding but does not exercise assignment authority.
+        supports_issue_role_delegation(origin)
+            && [
+                "userId",
+                "deviceId",
+                "runtimeTaskId",
+                "projectStore",
+                "cloudProjectId",
+                "loopItemId",
+                "standInId",
+            ]
+            .iter()
+            .all(|field| origin[*field] == scope[*field])
     }
-    let plan = &request["preparedCoordination"];
-    plan.is_null()
-        || (plan["activatedReceipt"].is_string()
-            && issue_coordination_scope(&actor.runtime_handle["origin"]).as_ref()
-                == Some(&plan["scope"]))
 }
 
 fn selectable_plan(record: &Value, expected_attempt: u64) -> Option<&Value> {
@@ -706,12 +734,15 @@ impl RuntimeWorkRpcHandler {
         if !replayed && intent["sourceRoute"].is_null() {
             self.local_role_dispatch_wakeup.notify_one();
         }
-        if let Some(admission) = row["preparedCoordination"].get("admission") {
+        let response = if let Some(admission) = row["preparedCoordination"].get("admission") {
             let mut response = admission.clone();
             response["alreadyAccepted"] = json!(replayed);
-            return Ok(response);
-        }
-        Ok(self.role_submission_response(user, id, &row, replayed))
+            response
+        } else {
+            self.role_submission_response(user, id, &row, replayed)
+        };
+        self.remember_issue_delegation(actor, caller_command, intent, id, &response);
+        Ok(response)
     }
 
     pub(super) async fn list_prepared_role_coordination(
@@ -834,6 +865,12 @@ mod tests {
         assert!(validate_coordination_assignment(&actor, &issue).is_ok());
         issue["metadata"]["assignment_history"] = json!([{}, {}]);
         assert!(validate_coordination_assignment(&actor, &issue).is_err());
+        let mut row = json!({"coordinatedResult":{"scope":scope,"receipt":"result"}});
+        row["coordinatedResult"]["scope"]["humanAssignmentId"] = json!("previous");
+        assert!(!coordination_is_current(&actor, &row));
+        assert!(IssueRoleCheck::OwnerContinuation.matches_coordination(&actor, &row));
+        row["coordinatedResult"]["scope"]["loopItemId"] = json!("unrelated");
+        assert!(!IssueRoleCheck::OwnerContinuation.matches_coordination(&actor, &row));
         let root = tempfile::tempdir().unwrap();
         let _guard = crate::test_env::lock();
         let _home = crate::runtime_work::handler::tests::ScalarEnv::set(

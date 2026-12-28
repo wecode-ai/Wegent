@@ -127,7 +127,8 @@ async fn verify_recipient(state: &AppState) -> anyhow::Result<()> {
 }
 
 async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
-    use crate::collaboration_agent_access::update_access;
+    use crate::collaboration_agent_access::{instance, update_access};
+    use wegent_identity::runtime_model_auth::IssueModelRun;
     state
         .mysql
         .execute(
@@ -167,7 +168,7 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
     let resolve = async || {
         state
             .mysql
-            .with_transaction(async |tx| personal_offer(tx, 3001, 8).await)
+            .with_transaction(async |tx| personal_offer(tx, 3001, 8, None).await)
             .await
     };
     let offer = resolve().await?.unwrap();
@@ -177,7 +178,7 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
 
     // A direct Model and a group Device must both remain valid for this
     // exact recipient and live Issue run. Revocation cannot switch Models.
-    let run = wegent_identity::runtime_model_auth::IssueModelRun {
+    let run = IssueModelRun {
         run: "issue-test-run".into(),
         issue: "issue-test".into(),
         team: 3001,
@@ -205,18 +206,53 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
             .await
         })
         .await?;
-    let allowed = async |principal, kind| {
+    let check = async |request: &IssueModelRun, principal, kind| {
         state
             .mysql
             .with_transaction(async |tx| {
-                crate::personal_issues::agent_runs::check_issue_grant(tx, &run, principal, kind)
+                crate::personal_issues::agent_runs::check_issue_grant(tx, request, principal, kind)
                     .await
             })
             .await
     };
+    let allowed = |principal, kind| check(&run, principal, kind);
     assert!(allowed(7, 3303).await?);
     assert!(!allowed(7, 3302).await?);
     assert!(!allowed(8, 3303).await?);
+
+    // A live grant cannot keep an addressed run authorized after retirement.
+    let publish = async |address, enabled| {
+        instance::set(
+            state,
+            session(state, "qa-owner").await,
+            run.team,
+            address,
+            enabled,
+        )
+        .await
+        .unwrap()
+    };
+    let address = publish(None, true).await.unwrap();
+    let addressed = IssueModelRun {
+        run: "issue-addressed-run".into(),
+        ..run.clone()
+    };
+    state
+        .mysql
+        .with_transaction(async |tx| {
+            wegent_project_coordination::project_store::insert(
+                tx,
+                "agent_run",
+                json!({"id":addressed.run,"loop_item_id":run.issue,"created_by_user_id":run.actor,
+                    "status":"running","assignee_team_id":run.team,"metadata":{"instance_id":address}}),
+            )
+            .await
+        })
+        .await?;
+    assert!(check(&addressed, 7, 3303).await?);
+    publish(Some(address), false).await;
+    assert!(!check(&addressed, 7, 3303).await?);
+    assert!(allowed(7, 3303).await?);
 
     // Losing the selected membership invalidates the running grant, even
     // though a second group still offers the same device to the same user.
@@ -295,15 +331,7 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
     let mut public_run = run.clone();
     public_run.device_grant = Some(public_device.grant);
     public_run.model_grant = Some(public_model.grant);
-    let public_allowed = async || {
-        state
-            .mysql
-            .with_transaction(async |tx| {
-                crate::personal_issues::agent_runs::check_issue_grant(tx, &public_run, 7, 3303)
-                    .await
-            })
-            .await
-    };
+    let public_allowed = || check(&public_run, 7, 3303);
     assert!(public_allowed().await?);
     assert_eq!(
         patch(state, "qa-owner", 3001, "everyone", "all", None).await,

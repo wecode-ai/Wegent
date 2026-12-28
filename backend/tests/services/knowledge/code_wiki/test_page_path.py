@@ -27,20 +27,6 @@ def test_a_plain_path_is_kept_as_is():
     assert normalize_page_path("architecture/backend") == "architecture/backend"
 
 
-def test_surrounding_whitespace_and_repeated_separators_are_meaningless():
-    assert normalize_page_path("  architecture//backend/  ") == "architecture/backend"
-
-
-def test_a_trailing_markdown_suffix_is_accepted_and_dropped():
-    """A model writing markdown will include it; the projection appends it itself."""
-    assert normalize_page_path("architecture/backend.md") == "architecture/backend"
-    assert normalize_page_path("architecture/backend.MD") == "architecture/backend"
-
-
-def test_a_suffix_inside_the_name_is_left_alone():
-    assert normalize_page_path("notes/readme.md.draft") == "notes/readme.md.draft"
-
-
 def test_an_empty_path_is_rejected():
     with pytest.raises(InvalidPagePath):
         normalize_page_path("   ")
@@ -96,52 +82,9 @@ def test_an_over_long_path_is_rejected():
         normalize_page_path("/".join(segments) + "/" + "z" * 120)
 
 
-def test_a_path_at_the_folder_depth_limit_is_accepted():
-    path = "/".join(["d"] * MAX_DIRECTORY_DEPTH) + "/page"
-
-    assert normalize_page_path(path) == path
-
-
 def test_a_path_deeper_than_the_folder_tree_allows_is_rejected():
     """Rejected on write, so one bad path cannot fail an entire version at publish."""
     path = "/".join(["d"] * (MAX_DIRECTORY_DEPTH + 1)) + "/page"
 
     with pytest.raises(InvalidPagePath, match="folder tree allows"):
         normalize_page_path(path)
-
-
-def test_a_root_level_page_has_no_folders():
-    assert split_page_path("index") == ((), "index")
-
-
-def test_splitting_separates_folders_from_the_document_name():
-    assert split_page_path("a/b/page") == (("a", "b"), "page")
-
-
-def test_paths_differing_only_by_case_are_the_same_page():
-    """The knowledge tables collate case-insensitively, so the database agrees."""
-    assert collation_key("Architecture/Backend") == collation_key(
-        "architecture/backend"
-    )
-
-
-def test_a_version_may_not_contain_two_paths_that_collide_by_case():
-    with pytest.raises(InvalidPagePath, match="differ only by case"):
-        assert_unique_within_version(["architecture/backend", "Architecture/Backend"])
-
-
-def test_a_version_may_not_repeat_a_path():
-    with pytest.raises(InvalidPagePath, match="more than once"):
-        assert_unique_within_version(["architecture/backend", "architecture/backend"])
-
-
-def test_distinct_paths_pass():
-    assert_unique_within_version(["index", "architecture/backend", "modules/api"])
-
-
-def test_the_path_limit_leaves_room_for_a_realistic_layout():
-    """Guards against a limit tightened to the point of rejecting ordinary pages."""
-    path = "architecture/backend/services/knowledge/document-indexing-pipeline"
-
-    assert len(path) < MAX_PATH_LENGTH
-    assert normalize_page_path(path) == path

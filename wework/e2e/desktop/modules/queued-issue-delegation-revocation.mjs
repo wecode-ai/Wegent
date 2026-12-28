@@ -12,10 +12,15 @@ import {
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { updateIssueAssistantDefinitions } from './stand-in-role-device-change.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
+import { runtimeTransportGates } from './runtime-transport-gates.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR } from './shared.mjs'
+import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 const fixture = `ISSUE_DELEGATION_REVOCATION_${process.pid}`
 const blocker = `${fixture}_HOLD_TARGET_SLOT`
 const child = `${fixture}_MUST_NOT_EXECUTE`
+const ownerFollowup = `${fixture}_OWNER_FOLLOWUP`
+const ownerReply = 'Owner follow-up completed.'
 const blockerCall = 'issue-revocation-occupy-target'
 const childCall = 'issue-revocation-queue-child'
 const sourceRoleId = 'issue-revocation-source'
@@ -63,6 +68,8 @@ async function createRevocableProject(request, userId, cloudRecordId) {
     project,
     createIssue: body => asOwner(`${projectPath}/loop-items`, body),
     revoke: () => asOwner(`${projectPath}/members/${userId}`, { role: 'Viewer' }, 'PATCH'),
+    restore: () => asOwner(`${projectPath}/members/${userId}`, { role: 'Developer' }, 'PATCH'),
+    unassign: (path, version) => asOwner(path, { version, assignee_user_id: null }, 'PATCH'),
   }
 }
 
@@ -116,6 +123,7 @@ export function createQueuedIssueDelegationRevocation() {
   const releaseSlot = Promise.withResolvers()
   const receipts = new Map()
   let childModelRequests = 0
+  let ownerModelRequests = 0
   let phase = 'prepare-project'
 
   return {
@@ -131,7 +139,10 @@ export function createQueuedIssueDelegationRevocation() {
       // A result turn can include the Issue title but belongs to the result handler.
       if (user.startsWith('Wework delegated task result:') || !user.includes(fixture)) return false
       const responseId = `issue-delegation-revocation-${Date.now()}`
-      if (user.includes(child)) {
+      if (user.includes(ownerFollowup)) {
+        ownerModelRequests += 1
+        reply(response, responseId, [assistantMessage(ownerReply)])
+      } else if (user.includes(child)) {
         childModelRequests += 1
         reply(response, responseId, [assistantMessage('The revoked task ran.')])
       } else if (user.includes(blocker)) {
@@ -158,8 +169,19 @@ export function createQueuedIssueDelegationRevocation() {
       return true
     },
 
-    async verify({ local, peer, request, userId, cloudRecordId, cloud, until, timeoutMs }) {
-      const { project, createIssue, revoke } = await createRevocableProject(
+    async verify({
+      control,
+      local,
+      peer,
+      request,
+      userId,
+      cloudRecordId,
+      cloud,
+      until,
+      timeoutMs,
+    }) {
+      const gates = runtimeTransportGates(control)
+      const { project, createIssue, revoke, restore, unassign } = await createRevocableProject(
         request,
         userId,
         cloudRecordId
@@ -254,6 +276,8 @@ export function createQueuedIssueDelegationRevocation() {
         assert.equal(before.permissions.execute, true)
         assert.equal(before.assignee_user_id, userId)
         assert.ok(before.human_task_binding?.humanAssignmentId)
+        // Keep the owner's pending send behind the original delegation assertions.
+        const followup = await queueOwnerFollowup(control, gates, peer.deviceId, blockerId)
         await revoke()
         const after = await request(path)
         assert.equal(after.permissions.execute, false)
@@ -320,6 +344,52 @@ export function createQueuedIssueDelegationRevocation() {
           'The source role must report the failed Issue before it is removed'
         )
         assert.equal(childModelRequests, 0)
+        phase = 'verify-owner-queue-failure'
+        const pending = await gates.wait(followup.gate)
+        assert.equal(pending.value.params.clientUserMessageId, followup.id)
+        await gates.release(followup.gate)
+        const retry = `[data-testid="queue-retry-button-${followup.id}"]`
+        await control.command('waitFor', retry, { visible: true })
+        const row = `[data-testid="conversation-queue-row-${followup.id}"]`
+        assert.match(await control.command('getText', row), /任务执行权限|Check task permissions/)
+        const failed = await readBlocker()
+        assert.equal(failed.runtimeHandle.startupFailure?.clientUserMessageId, followup.id)
+        assert.equal(failed.runtimeHandle.startupFailure?.code, 'permission_denied')
+        assert.equal(ownerModelRequests, 0)
+
+        phase = 'retry-after-unassignment'
+        await restore()
+        await unassign(path, (await request(path)).version)
+        const restored = await request(path)
+        assert.equal(restored.permissions.execute, true)
+        assert.equal(restored.assignee_user_id, null)
+        const draft = 'Keep this draft during retry'
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: draft })
+        const retryGate = 'restored-specialist-owner-retry'
+        await gates.arm({
+          id: retryGate,
+          kind: 'request',
+          name: 'runtime.tasks.send',
+          where: [{ path: 'params.taskId', equals: blockerId }],
+          hold: false,
+        })
+        await control.command('clickWhenEnabled', retry)
+        const { value: attempt } = await gates.wait(retryGate)
+        assert.ok(attempt.params.clientUserMessageId)
+        assert.notEqual(attempt.params.clientUserMessageId, followup.id)
+        assert.equal(attempt.params.message, pending.value.params.message)
+        await control.command('waitFor', '[data-testid="message-assistant"]', { text: ownerReply })
+        assert.equal(await control.command('getText', ACTIVE_COMPOSER_SELECTOR), draft)
+        assert.equal(Number(await control.command('getElementCount', row)), 0)
+        const retried = await until(
+          readBlocker,
+          task => task?.status === 'done' && !task.running,
+          timeoutMs,
+          'The owner retry must complete on the original specialist'
+        )
+        assert.equal(retried.threadId, failed.threadId)
+        assert.equal(ownerModelRequests, 1)
+        assert.equal(childModelRequests, 0)
         return {
           issueId: issue.id,
           sourceTaskId: binding.task_id,
@@ -333,6 +403,7 @@ export function createQueuedIssueDelegationRevocation() {
         }
       } finally {
         releaseSlot.resolve()
+        await gates.reset()
         await cloud.updateRuntimeSettings({
           max_concurrent_stand_in_tasks: previous.max_concurrent_stand_in_tasks,
         })
@@ -350,6 +421,39 @@ export function createQueuedIssueDelegationRevocation() {
       }
     },
   }
+}
+
+async function queueOwnerFollowup(control, gates, deviceId, taskId) {
+  const gate = 'revoked-specialist-owner-send'
+  await control.command('openWeworkScheme', 'body', {
+    value: 'wework://tasks/' + [deviceId, taskId].map(encodeURIComponent).join('/'),
+  })
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot => snapshot.pane?.currentRuntimeTask?.taskId === taskId && snapshot.pane.status.isBusy,
+    'The owner must open the active specialist before queueing a follow-up'
+  )
+  await gates.arm({
+    id: gate,
+    kind: 'request',
+    name: 'runtime.tasks.send',
+    where: [{ path: 'params.taskId', equals: taskId }],
+  })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: ownerFollowup })
+  await control.command(
+    'clickWhenEnabled',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-mode-menu-button"]`
+  )
+  await control.command('clickWhenEnabled', '[data-testid="send-after-turn-option"]')
+  const queued = await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.pane?.queuedMessages.some(
+        row => row.content === ownerFollowup && row.status === 'queued'
+      ),
+    'The desktop must keep the owner follow-up queued until the specialist finishes'
+  )
+  return { gate, id: queued.pane.queuedMessages.find(row => row.content === ownerFollowup).id }
 }
 
 async function removeRole(rpc, userId, roleId) {

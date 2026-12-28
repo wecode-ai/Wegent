@@ -1,3 +1,5 @@
+import { conversationMetaColor } from './conversationLayout'
+import { InlineBack } from './InlineBack'
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useMemo, useState } from 'react'
@@ -26,7 +28,6 @@ import {
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { ChatMessage, ChatSubagentBlock, RuntimeTaskAddress } from '@/types/runtime'
 import { AssistantMarkdown } from './AssistantMarkdown'
-import { LiquidGlassButton } from './LiquidGlass'
 import { ProcessingTimeline } from './ProcessingTimeline'
 
 const messages: Record<string, string> = {
@@ -48,6 +49,7 @@ interface ConversationAgentsPillProps {
 
 export function ConversationAgentsPill({ messages, address, api }: ConversationAgentsPillProps) {
   const theme = useTheme()
+  const labelColor = conversationMetaColor(theme)
   const agents = useMemo(() => collectMobileSubagents(messages), [messages])
   const scope = JSON.stringify(address)
   const [openedScope, setOpenedScope] = useState<string | null>(null)
@@ -55,98 +57,94 @@ export function ConversationAgentsPill({ messages, address, api }: ConversationA
   const open = openedScope === scope
   const selected = agents.find(block => mobileSubagentId(block) === selectedId)
   const active = agents.filter(mobileSubagentActive).length
+  const back = () => (selected ? setSelectedId(null) : setOpenedScope(null))
   if (!address || !agents.length) return null
   return (
     <>
-      <View style={styles.touchArea}>
-        <LiquidGlassButton
-          accessibilityLabel={`查看 ${agents.length} 个智能体，${active} 个进行中`}
-          colorScheme={theme.dark ? 'dark' : 'light'}
-          contentStyle={styles.pillContent}
-          fallbackStyle={{
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.outlineVariant,
-          }}
-          hitSlop={{ top: 7, bottom: 7 }}
-          style={styles.pill}
-          testID="conversation-agents"
-          onPress={() => {
-            setSelectedId(null)
-            setOpenedScope(scope)
-          }}
-        >
-          <Ionicons name="people-outline" size={14} color={theme.colors.onSurfaceVariant} />
-          <Text style={[styles.pillLabel, { color: theme.colors.onSurfaceVariant }]}>
-            {agents.length} 个智能体
-          </Text>
-          {active ? <View style={styles.activeDot} /> : null}
-        </LiquidGlassButton>
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`查看 ${agents.length} 个智能体，${active} 个进行中`}
+        style={({ pressed }) => [styles.pillContent, pressed && styles.pressed]}
+        testID="conversation-agents"
+        onPress={() => {
+          setSelectedId(null)
+          setOpenedScope(scope)
+        }}
+      >
+        <Ionicons name="people-outline" size={14} color={labelColor} />
+        <Text variant="bodySmall" style={{ color: labelColor }}>
+          {agents.length} 个智能体
+        </Text>
+        {active ? <View style={styles.activeDot} /> : null}
+      </Pressable>
       <Modal
         visible={open}
         presentationStyle="pageSheet"
+        allowSwipeDismissal
         animationType="slide"
-        onRequestClose={() => setOpenedScope(null)}
+        onRequestClose={Platform.OS === 'ios' ? () => setOpenedScope(null) : back}
       >
         <SafeAreaProvider>
-          <SafeAreaView
-            style={[styles.sheet, { backgroundColor: theme.colors.background }]}
-            edges={
-              Platform.OS === 'android'
-                ? ['top', 'left', 'right', 'bottom']
-                : ['left', 'right', 'bottom']
-            }
-          >
-            <View style={styles.header}>
-              <Pressable
-                testID="subagent-panel-back"
-                accessibilityRole="button"
-                accessibilityLabel={selected ? '返回智能体列表' : '关闭智能体'}
-                style={styles.action}
-                onPress={() => (selected ? setSelectedId(null) : setOpenedScope(null))}
-              >
-                <Ionicons
-                  name={selected ? 'chevron-back' : 'close'}
-                  size={22}
-                  color={theme.colors.onSurface}
+          <InlineBack onBack={back}>
+            <SafeAreaView
+              style={[styles.sheet, { backgroundColor: theme.colors.background }]}
+              edges={
+                Platform.OS === 'android'
+                  ? ['top', 'left', 'right', 'bottom']
+                  : ['left', 'right', 'bottom']
+              }
+            >
+              <View style={styles.header}>
+                <Pressable
+                  testID="subagent-panel-back"
+                  accessibilityRole="button"
+                  accessibilityLabel={selected ? '返回智能体列表' : '关闭智能体'}
+                  style={styles.action}
+                  onPress={back}
+                >
+                  <Ionicons
+                    name={selected ? 'chevron-back' : 'close'}
+                    size={22}
+                    color={theme.colors.onSurface}
+                  />
+                </Pressable>
+                <Text numberOfLines={1} style={styles.title}>
+                  {selected ? getSubagentName(selected, translate) : '智能体'}
+                </Text>
+                <View style={styles.action} />
+              </View>
+              {open && selected ? (
+                <SubagentConversation
+                  key={`${scope}:${selectedId}`}
+                  block={selected}
+                  address={address}
+                  api={api}
+                  onSelect={setSelectedId}
                 />
-              </Pressable>
-              <Text numberOfLines={1} style={styles.title}>
-                {selected ? getSubagentName(selected, translate) : '智能体'}
-              </Text>
-              <View style={styles.action} />
-            </View>
-            {open && selected ? (
-              <SubagentConversation
-                key={`${scope}:${selectedId}`}
-                block={selected}
-                address={address}
-                api={api}
-                onSelect={setSelectedId}
-              />
-            ) : (
-              <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
-                {[true, false].map(running => {
-                  const group = agents.filter(block => mobileSubagentActive(block) === running)
-                  if (!group.length) return null
-                  return (
-                    <View key={String(running)} style={styles.group}>
-                      <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
-                        {running ? '进行中' : '已结束'} · {group.length}
-                      </Text>
-                      {group.map(block => (
-                        <AgentRow
-                          key={mobileSubagentId(block)}
-                          block={block}
-                          onPress={() => setSelectedId(mobileSubagentId(block))}
-                        />
-                      ))}
-                    </View>
-                  )
-                })}
-              </ScrollView>
-            )}
-          </SafeAreaView>
+              ) : (
+                <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
+                  {[true, false].map(running => {
+                    const group = agents.filter(block => mobileSubagentActive(block) === running)
+                    if (!group.length) return null
+                    return (
+                      <View key={String(running)} style={styles.group}>
+                        <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
+                          {running ? '进行中' : '已结束'} · {group.length}
+                        </Text>
+                        {group.map(block => (
+                          <AgentRow
+                            key={mobileSubagentId(block)}
+                            block={block}
+                            onPress={() => setSelectedId(mobileSubagentId(block))}
+                          />
+                        ))}
+                      </View>
+                    )
+                  })}
+                </ScrollView>
+              )}
+            </SafeAreaView>
+          </InlineBack>
         </SafeAreaProvider>
       </Modal>
     </>
@@ -294,16 +292,13 @@ function SubagentConversation({
 }
 
 const styles = StyleSheet.create({
-  touchArea: { minHeight: 44, justifyContent: 'center' },
-  pill: { height: 30, borderRadius: 15, overflow: 'hidden' },
+  pressed: { opacity: 0.55 },
   pillContent: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    height: 30,
+    minHeight: 44,
   },
-  pillLabel: { fontSize: 12, lineHeight: 17 },
   activeDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#3b8c3c' },
   sheet: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: 60 },

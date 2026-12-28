@@ -176,10 +176,7 @@ fn desktop_cancellation_uses_current_connection_for_cloud_bound_task() {
                 "/api/v1/runtime-tasks/cloud-context",
                 axum::routing::get(
                     |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
-                        assert_eq!(
-                            uri.query(),
-                            Some("device_id=control-test-device&task_id=task")
-                        );
+                        assert_eq!(uri.query(), Some("device_id=app-record-83&task_id=task"));
                         match headers[axum::http::header::AUTHORIZATION].to_str().unwrap() {
                             "Bearer denied-session" => {
                                 (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({})))
@@ -200,7 +197,8 @@ fn desktop_cancellation_uses_current_connection_for_cloud_bound_task() {
                 &format!("http://{address}/stale-environment"),
             );
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
+                .with_backend_device_route(Arc::new(Mutex::new(Some("app-record-83".into()))));
             let mut link = seed(&handler, "task");
             link.runtime_handle["cloudProjectId"] = json!("project");
             link.runtime_handle["executionRequest"]["backend_url"] =
@@ -253,7 +251,7 @@ fn desktop_cancellation_uses_current_connection_for_cloud_bound_task() {
 }
 
 #[test]
-fn desktop_cancellation_rejects_delegated_task_origins() {
+fn desktop_cancellation_allows_scoped_delegated_task_subscriptions() {
     let _guard = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -263,19 +261,38 @@ fn desktop_cancellation_rejects_delegated_task_origins() {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
             let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            seed(&handler, "task");
+            let link = seed(&handler, "task");
             handler.store.update_task("task", |link| {
                 link.runtime_handle["executionRequest"]["origin"] =
                     json!({"dispatchRole":"executor"});
             });
-            let failure = handler
+            let id = handler.subscription_id("task", "watch");
+            handler
+                .save_event_subscription(
+                    &id,
+                    &json!({
+                        "subscription_key":"watch","task_id":"task","device_id":"control-test-device",
+                        "session":session::binding(&link).unwrap(),
+                        "source":{"providerId":"@wegent/dsh-connection-git/github","name":"org/repo"},
+                        "status":"armed","continuation":"Check PR"
+                    }),
+                )
+                .unwrap();
+            let cancelled = handler
                 .cancel_connection_subscription_from_ui(
                     json!({"taskId":"task","subscriptionKey":"watch"}),
                 )
                 .await
+                .unwrap();
+            assert_eq!(cancelled["subscription"]["status"], "cancelled");
+
+            let missing = handler
+                .cancel_connection_subscription_from_ui(
+                    json!({"taskId":"task","subscriptionKey":"missing"}),
+                )
+                .await
                 .unwrap_err();
-            assert!(failure
-                .message
-                .contains("no longer permits personal control"));
+            assert_eq!(missing.code, "invalid_event_subscription");
+            assert!(missing.message.contains("Subscription not found"));
         });
 }

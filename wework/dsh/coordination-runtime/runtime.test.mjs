@@ -271,3 +271,38 @@ test('discovery and other contexts continue while a slow context holds its worke
     runtime.stop()
   }
 })
+
+test('a due project review is committed once with its authenticated snapshot even on an empty board', async () => {
+  const context = { id: 'project:7', kind: 'project', revision: 'r', enabled: true }
+  const { runtime, calls } = fixture({
+    async request(method) {
+      if (method === 'runtime.coordination.contexts')
+        return { contexts: [{ ...context, needsProcessing: true }] }
+      if (method === 'runtime.coordination.snapshot') {
+        return {
+          id: 'snapshot',
+          context,
+          now: '2026-11-02T00:00:00Z',
+          planning: { id: 'review' },
+          events: [],
+        }
+      }
+      assert.equal(method, 'runtime.coordination.commit')
+      return { accepted: true }
+    },
+  })
+  try {
+    await runtime.start()
+    await runtime.running
+  } finally {
+    runtime.stop()
+  }
+  assert.deepEqual(calls.at(-1).params, {
+    contextId: context.id,
+    snapshotId: 'snapshot',
+    planningId: 'review',
+    actions: [],
+    nextWakeAt: null,
+    assessmentInstructions: PROJECT_ASSESSMENT_INSTRUCTIONS,
+  })
+})

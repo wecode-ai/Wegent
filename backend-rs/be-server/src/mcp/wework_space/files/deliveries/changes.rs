@@ -149,12 +149,24 @@ impl Board<'_> {
         binding: &Binding,
         results: &[Value],
     ) -> MysqlResult<()> {
+        self.store_changes(tx, binding, results, "delivery")
+            .await
+            .map(|_| ())
+    }
+
+    pub(super) async fn store_changes(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        binding: &Binding,
+        results: &[Value],
+        source: &str,
+    ) -> MysqlResult<Option<Value>> {
         let prs = results
             .iter()
             .filter(|r| r["kind"] == "pull_request")
             .collect::<Vec<_>>();
         if prs.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut meta = metadata(&binding.metadata);
         let mut entries = requests(&meta);
@@ -165,8 +177,10 @@ impl Board<'_> {
             "NULL"
         };
         let mut cached = Owners::default();
+        let mut last = None;
         for result in prs {
             let mut value = binding_value(result).map_err(denied)?;
+            value["source"] = json!(source);
             let key = identity(&value);
             if key[0] != "github" {
                 self.check_owners(tx, binding, &key, None, &mut cached)
@@ -186,6 +200,7 @@ impl Board<'_> {
             } else {
                 entries.push(value)
             }
+            last = Some(pos);
             let head = arg(result, "head_commit").to_lowercase();
             if result["provider"] == "github" {
                 let digest = index_key(self.project, &key);
@@ -298,9 +313,10 @@ impl Board<'_> {
                 tx.execute(format!("UPDATE loop_items SET version=version+1,description='',due_at={unset},metadata=?,status=IF(source='github' AND ?,'queued','received'),storage_prefix=IF(status='queued',CONCAT('evt:due:0:id:',id),CONCAT('evt:py:0:',COALESCE(NULLIF(public_id,''),id))) WHERE id=? AND resource_type='incoming_event' AND status='unresolved'"),(doc.to_string(),doc["collection_mode"]=="webhook",event.id)).await?;
             }
         }
+        let stored = last.and_then(|pos| entries.get(pos).cloned());
         meta["change_requests"] = Value::Array(entries);
         tx.execute("UPDATE loop_items SET metadata=?,version=version+1,updated_at=UTC_TIMESTAMP() WHERE resource_type='execution' AND id=?",(meta.to_string(),binding.id.as_str())).await?;
-        Ok(())
+        Ok(stored)
     }
 }
 #[cfg(test)]

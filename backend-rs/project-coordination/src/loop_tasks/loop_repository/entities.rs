@@ -60,19 +60,25 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
             .await
     }
 
-    /// `LoopItemService.detail_values`'s related read: the other side of the
-    /// parent/child relation inside the item's project. SQLAlchemy renders the
-    /// stored `parent_id` (an empty string for a root issue) into the second
-    /// `or_` branch, so a null parent filters `id IS NULL` and an empty parent
-    /// filters `id = ''`.
+    /// Read direct neighbors using the parent and primary keys. Session
+    /// callers must authorize other projects separately before projection.
     pub async fn related_task_items(
         &self,
         item: &TaskItemFullRow,
+        include_other_projects: bool,
     ) -> MysqlResult<Vec<TaskItemFullRow>> {
         // Legacy personal Issues use the empty sentinel. Nullable schemas
         // persist NULL for the same scope. Neither can cross into a project.
         let scope = if item.cloud_project_id.is_empty() {
             "(loop_items.cloud_project_id IS NULL OR loop_items.cloud_project_id = '')".to_owned()
+        } else if include_other_projects {
+            // An external provider's shadow cannot supply its Issue details.
+            format!(
+                "loop_items.cloud_project_id <> '' AND (loop_items.cloud_project_id = {} OR EXISTS (\
+                 SELECT 1 FROM loop_items p WHERE p.id = loop_items.cloud_project_id AND p.resource_type = 'project' \
+                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.metadata,'$.task_provider')),'local') NOT IN ('github','gitlab','dingtalk_aitable')))",
+                quote_literal(&item.cloud_project_id)
+            )
         } else {
             format!(
                 "loop_items.cloud_project_id = {}",
@@ -84,20 +90,26 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
             Some(parent) => format!("loop_items.id = {}", quote_literal(parent)),
             None => "loop_items.id IS NULL".to_string(),
         };
-        self.mysql
-            .fetch_all(
-                &format!(
-                    "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
-                     WHERE {scope} \
-                     AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
-                     ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-                     AND (loop_items.parent_id = {item_id} OR {parent_predicate}) \
-                     AND loop_items.resource_type IN ('task') \
-                     ORDER BY loop_items.created_at, loop_items.id",
-                ),
-                (),
-            )
-            .await
+        let columns = if include_other_projects {
+            crate::loop_tasks::loop_columns::HIERARCHY_COLUMNS
+        } else {
+            CLOUD_CONTEXT_COLUMNS
+        };
+        let sql = format!(
+            "SELECT {columns} \nFROM loop_items \n\
+             WHERE {scope} \
+             AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
+             ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+             AND (loop_items.parent_id = {item_id} OR {parent_predicate}) \
+             AND loop_items.resource_type IN ('task') \
+             ORDER BY loop_items.created_at, loop_items.id",
+        );
+        if include_other_projects {
+            let project = item.cloud_project_id.as_str();
+            self.mysql.fetch_all(sql, (project, project)).await
+        } else {
+            self.mysql.fetch_all(sql, ()).await
+        }
     }
 }
 

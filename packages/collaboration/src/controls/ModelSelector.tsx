@@ -1,13 +1,14 @@
+import { Listbox } from '@ui-sdk/react/listbox'
+import { Button as ControlButton } from '../markdown/Button'
 import { createModelSelectorPopover } from './modelSelectorPopover'
 import { controlOption } from './recipes'
 import { keepFocus } from '@ui-sdk/core'
 import { Popover, PopoverContent } from './Popover'
-import { Check, Cloud } from 'lucide-react'
+import { Check, Settings } from 'lucide-react'
 import {
   useCallback,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -18,7 +19,11 @@ import { useElementHeight } from '../dom-events'
 import { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
 import { ModelSelectorEmptyState } from './ModelSelectorEmptyState'
 import { ModelSelectorMobileControl } from './ModelSelectorMobileControl'
-import { Radio, RadioGroup } from './RadioGroup'
+import {
+  DesktopModelOption,
+  ModelPresetOptions,
+} from './ModelSelectorDesktopOptions'
+import { RadioGroup } from './RadioGroup'
 import {
   ParallelModelModeAction,
   ParallelModelOption,
@@ -40,8 +45,6 @@ import type {
 } from './model-selector-types'
 import {
   modelProviderId,
-  getModelPowerPresets,
-  isCloudModel,
   isSelectedPowerSetting,
   modelCompatibilityDisabledMessage,
   modelPowerOptions,
@@ -52,7 +55,6 @@ import {
   getDefaultModelOptions,
   getModelDisplayLabel,
   getSelectedModelDisplayLabel,
-  groupModelsByFamily,
   inferModelFamily,
   isSameModelSelection,
   modelSelectionKey,
@@ -63,7 +65,7 @@ import {
 import styles from './ModelSelector.module.css'
 import { ModelSelectorSimplePanel } from './ModelSelectorSimplePanel'
 import { ModelSelectorTrigger } from './ModelSelectorTrigger'
-import { defaultNewChatModel } from './runtimeModelSelection'
+import { useModelSelectorCatalog } from './useModelSelectorCatalog'
 import { useModelSelectorControls } from './useModelSelectorControls'
 import { useModelPresetSelection } from './useModelPresetSelection'
 
@@ -72,6 +74,7 @@ const MAIN_MENU_WIDTH = 320
 export type ModelSelectorHostProps = {
   translate: CollaborationTranslate
   isMobile: boolean
+  hideProviderWhenClosed?: boolean
   persistentModeEnabled?: boolean
   shortcut?: string | null
   onOpenCloudConnections?: () => void
@@ -101,8 +104,10 @@ export function ModelSelector({
   subscribeViewportRightBoundary,
 
   models,
+  field: receivedField,
   getModelOptionId,
   selectedModel,
+  hideProviderWhenClosed = false,
   selectedModelOptions: receivedOptions,
   parallelSelection,
   nextTurn = false,
@@ -122,6 +127,13 @@ export function ModelSelector({
   menuClassName = '',
   maxClosedWidth,
 }: ModelSelectorProps & ModelSelectorHostProps) {
+  const field = receivedField && {
+    ...receivedField,
+    value: selectedModel ? receivedField.getValue(selectedModel) : receivedField.value,
+    optionTestId: (model: UnifiedModel) =>
+      receivedField.optionTestId?.(model) ??
+      (buttonTestId ? buttonTestId + '-option-' + receivedField.getValue(model) : undefined),
+  }
   const selectedModelOptions = persistentModeEnabled
     ? receivedOptions
     : withoutPersistentMode(receivedOptions)
@@ -168,7 +180,8 @@ export function ModelSelector({
     popover.getSnapshot,
     popover.getSnapshot,
   )
-  const { open, mobileQuery, desktopView: desktopMenuView } = popoverState
+  const open = !disabled && popoverState.open
+  const { mobileQuery, desktopView: desktopMenuView } = popoverState
   const setMobileQuery = popover.setMobileQuery
   const setDesktopMenuView = popover.setDesktopView
   const [desktopMenuWidth, setDesktopMenuWidth] = useState(MAIN_MENU_WIDTH)
@@ -190,16 +203,14 @@ export function ModelSelector({
   }, [getViewportRightBoundary, isMobile, open, subscribeViewportRightBoundary])
 
   const [, setPowerSliderInteracting] = useState(false)
-  const familyGroups = useMemo(() => groupModelsByFamily(models), [models])
-  const defaultModel = useMemo(() => defaultNewChatModel(models), [models])
-  const desktopModels = useMemo(
-    () => familyGroups.flatMap((group) => group.models),
-    [familyGroups],
-  )
-  const powerPresets = useMemo(
-    () => getModelPowerPresets(desktopModels, defaultModel),
-    [defaultModel, desktopModels],
-  )
+  const {
+    familyGroups,
+    desktopModels,
+    defaultModel,
+    powerPresets,
+    choiceKey,
+    resolveChoice,
+  } = useModelSelectorCatalog(models, field, open)
   const {
     defaultPowerPreset,
     activePowerPreset,
@@ -273,20 +284,33 @@ export function ModelSelector({
   const desktopMenuWrapperRef = useRef<HTMLDivElement>(null)
 
   const emptyModelLabel = t('workbench.no_models', 'No models available')
-  const selectedModelLabel = selectedModel
-    ? getSelectedModelDisplayLabel(
-        selectedModel,
-        selectedModelOptions,
-        (key, fallback) => t(key, fallback),
-      )
-    : familyGroups.length === 0
-      ? (emptyTriggerLabel ?? emptyModelLabel)
-      : t('workbench.model_picker_title', 'Select model')
+  const hideProvider = hideProviderWhenClosed && !open
+  const defaultOption = field?.defaultOption
+  const defaultSelected = defaultOption && field?.value === defaultOption.value
+  const unselectedLabel = defaultSelected
+    ? defaultOption.label
+    : (field?.placeholder ??
+      (models.length === 0
+        ? (emptyTriggerLabel ?? emptyModelLabel)
+        : t('workbench.model_picker_title', 'Select model')))
+  const resolveControlLabel = useCallback(
+    (key: string, fallback: string) => t(key, fallback),
+    [t],
+  )
+  const getFieldLabel = field?.getLabel
   const selectedModelName = selectedModel
-    ? getModelDisplayLabel(selectedModel, {}, (key, fallback) =>
-        t(key, fallback),
-      )
-    : selectedModelLabel
+    ? (getFieldLabel?.(selectedModel) ??
+      getModelDisplayLabel(selectedModel, {}, resolveControlLabel))
+    : unselectedLabel
+  const selectedModelLabel =
+    selectedModel && !field
+      ? getSelectedModelDisplayLabel(
+          selectedModel,
+          selectedModelOptions,
+          (key, fallback) => t(key, fallback),
+          !hideProvider,
+        )
+      : selectedModelName
   const {
     controlsAboveFamilies,
     controlsBelowModels,
@@ -341,41 +365,17 @@ export function ModelSelector({
           model: selectedModelLabel,
         })
       : selectedModelLabel)
-  const buttonAriaLabel = [
+  const tooltipLabel = [
     buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
     selectedModel ? buttonLabel : null,
     fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
   ]
     .filter(Boolean)
     .join(', ')
-
-  const normalizedMobileQuery = mobileQuery.trim().toLowerCase()
-  const resolveControlLabel = useCallback(
-    (key: string, fallback: string) => t(key, fallback),
-    [t],
-  )
-  const mobileModels = useMemo(() => {
-    const modelsToFilter = activeGroup?.models ?? []
-    if (!normalizedMobileQuery) return modelsToFilter
-
-    return modelsToFilter.filter((model) => {
-      const searchableText = [
-        model.name,
-        model.displayName,
-        model.modelId,
-        getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel),
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return searchableText.includes(normalizedMobileQuery)
-    })
-  }, [
-    activeGroup,
-    normalizedMobileQuery,
-    resolveControlLabel,
-    selectedModelOptions,
-  ])
+  const buttonAriaLabel =
+    hideProvider && !parallelLabel && selectedModelSourceLabel
+      ? `${tooltipLabel}, ${selectedModelSourceLabel}`
+      : tooltipLabel
 
   const isVisibleParallelModel = (model: UnifiedModel) =>
     isSameModelSelection(model, selectedModel) ||
@@ -405,77 +405,22 @@ export function ModelSelector({
     return modelsToRender.map((model) => {
       const selected =
         modelSelectionMode === 'model' &&
-        isSameModelSelection(model, selectedModel)
-      const modelDisabled = Boolean(model.compatibilityDisabled)
-      const reasoningVariantCount = onSelectModelOption && model.config?.providerModelByReasoning
-        ? getControlsForModel(model).find((control) => control.id === 'reasoning')
-            ?.options.length ?? 0
-        : 0
-      const disabledMessage = modelDisabled
-        ? modelCompatibilityDisabledMessage(
-            model.compatibilityDisabledReason,
-            resolveControlLabel,
-          )
-        : undefined
+        selectedModel &&
+        choiceKey(model) === choiceKey(selectedModel)
       return (
-        <Radio
-          value={'model:' + modelSelectionKey(model)}
-          aria-disabled={modelDisabled || undefined}
-          key={modelSelectionKey(model)}
-          type="button"
-          data-testid={`model-option-${getModelOptionId?.(model) ?? model.name}`}
-          data-model-provider-id={modelProviderId(model)}
-          title={disabledMessage}
-          onClick={() => {
-            // Reapplying the current model can recover a session after its provider changed.
-            if (selected && modelDisabled)
-              onBlockedModelSelect?.(model, disabledMessage)
-            else if (selected) selectDesktopModel(model)
-          }}
-          className={[
-            controlOption,
-            'shrink-0',
-            modelDisabled
-              ? 'cursor-not-allowed text-text-muted hover:bg-transparent focus-visible:bg-transparent'
-              : 'text-text-primary hover:bg-muted focus-visible:bg-muted',
-          ].join(' ')}
-        >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-normal">
-            {disabledMessage ? (
-              <span className="min-w-0 flex-1 truncate">
-                {getModelDisplayLabel(
-                  model,
-                  selectedModelOptions,
-                  resolveControlLabel,
-                )}
-              </span>
-            ) : isCloudModel(model) ? (
-              <span className="min-w-0 flex-1 truncate">
-                {getModelDisplayLabel(model, {}, resolveControlLabel)}
-              </span>
-            ) : (
-              getModelDisplayLabel(model, {}, resolveControlLabel)
-            )}
-            {isCloudModel(model) && (
-              <Cloud
-                aria-label={t('workbench.environment_cloud', '云端')}
-                className="h-3.5 w-3.5 shrink-0 text-text-muted"
-              />
-            )}
-          </span>
-          {reasoningVariantCount > 1 ? (
-            <span className="shrink-0 text-xs text-text-secondary">
-              {t(
-                'workbench.model_reasoning_variant_count',
-                reasoningVariantCount + ' reasoning levels',
-                { count: reasoningVariantCount },
-              )}
-            </span>
-          ) : null}
-          {selected && (
-            <Check className="h-4 w-4 shrink-0 text-text-secondary" />
-          )}
-        </Radio>
+        <DesktopModelOption
+          key={choiceKey(model)}
+          model={model}
+          choiceKey={choiceKey(model)}
+          selected={Boolean(selected)}
+          field={field}
+          getModelOptionId={getModelOptionId}
+          translate={t}
+          selectedModelOptions={selectedModelOptions}
+          showVariants={Boolean(onSelectModelOption)}
+          onBlockedModelSelect={onBlockedModelSelect}
+          selectDesktopModel={selectDesktopModel}
+        />
       )
     })
   }
@@ -483,7 +428,7 @@ export function ModelSelector({
   function focusAdvancedChoice() {
     return (
       advancedPanelRef.current?.querySelector<HTMLElement>(
-        '[role="checkbox"]:not([disabled]), [role="radio"][aria-checked="true"]',
+        '[role="listbox"], [role="checkbox"]:not([disabled]), [role="radio"][aria-checked="true"]',
       ) ??
       advancedPanelRef.current?.querySelector<HTMLElement>(
         '[role="radio"]:not([disabled])',
@@ -506,58 +451,56 @@ export function ModelSelector({
   }
 
   function renderPowerPresetOptions(groupModels: UnifiedModel[]) {
-    return powerPresets
-      .filter((preset) =>
-        groupModels.some((model) => isSameModelSelection(model, preset.owner)),
-      )
-      .map((preset) => {
-        const isDefaultPreset = preset.key === defaultPowerPreset?.key
-        const selected =
-          defaultModelSelected && activePowerPreset?.key === preset.key
-        return (
-          <Radio
-            value={'preset:' + preset.key}
-            key={preset.key}
-            type="button"
-            data-testid={
-              isDefaultPreset
-                ? 'model-option-default'
-                : `model-option-preset-${preset.name}`
-            }
-            data-model-preset={preset.name}
-            onClick={() => {
-              // Reapplying a preset is a business action even when its radio value is unchanged.
-              if (selected) selectPowerPreset(preset)
-            }}
-            className={`${controlOption} shrink-0 transition-colors focus-visible:bg-muted`}
-          >
-            <span className="min-w-0 flex-1">
-              <span className={styles.defaultTitle}>
-                {isDefaultPreset
-                  ? t('workbench.default_model', '默认')
-                  : preset.label}
-              </span>
-              <span className={styles.defaultDescription}>
-                {preset.description ??
-                  (isDefaultPreset
-                    ? t('workbench.model_recommended_set', '推荐模型集')
-                    : t('workbench.model_set', '模型集'))}
-              </span>
-            </span>
-            {selected && (
-              <Check className="h-4 w-4 shrink-0 text-text-secondary" />
-            )}
-          </Radio>
-        )
-      })
+    return (
+      <ModelPresetOptions
+        models={groupModels}
+        presets={powerPresets}
+        defaultKey={defaultPowerPreset?.key}
+        selectedKey={defaultModelSelected ? activePowerPreset?.key : undefined}
+        translate={t}
+        onSelect={selectPowerPreset}
+      />
+    )
   }
 
-  const desktopSources = (
+  const defaultChoice = defaultOption && (
+    <ControlButton
+      variant="unstyled"
+      data-testid={
+        defaultOption.testId ??
+        (buttonTestId && buttonTestId + '-option-' + defaultOption.value) ??
+        'model-option-inherit'
+      }
+      data-value={defaultOption.value}
+      aria-pressed={defaultSelected}
+      className={cn(
+        controlOption,
+        'w-full shrink-0 hover:bg-muted focus-visible:bg-muted',
+      )}
+      onClick={() => {
+        if (onSelectModel(null) !== false) closeMenu('selection')
+      }}
+    >
+      <span className="min-w-0 flex-1 truncate text-left">
+        {defaultOption.label}
+      </span>
+      {defaultSelected && <Check className="size-4 shrink-0" />}
+    </ControlButton>
+  )
+
+  const ChoiceGroup = field ? Listbox<string> : RadioGroup
+  const desktopSources = isMobile ? null : field?.grouped === false ? (
+    renderDesktopModelOptions(desktopModels)
+  ) : (
     <ModelSelectorDesktopSources
       translate={t}
       familyGroups={familyGroups}
       isVisible={parallelActive ? isVisibleParallelModel : undefined}
-      renderPresets={parallelActive || !onSelectModelOption ? undefined : renderPowerPresetOptions}
+      renderPresets={
+        parallelActive || !onSelectModelOption
+          ? undefined
+          : renderPowerPresetOptions
+      }
       renderOptions={renderDesktopModelOptions}
     />
   )
@@ -576,7 +519,7 @@ export function ModelSelector({
   }
 
   function selectExplicitModel(model: UnifiedModel | null) {
-    if (!model) return handleSelectModel(null)
+    if (field || !model) return handleSelectModel(model)
     const baseOptions =
       selectedModel &&
       inferModelFamily(model) === inferModelFamily(selectedModel)
@@ -688,6 +631,8 @@ export function ModelSelector({
           <MobileModelSelector
             translate={t}
             buttonLabel={buttonLabel}
+            defaultChoice={defaultChoice}
+            field={field}
             mobileQuery={mobileQuery}
             setMobileQuery={setMobileQuery}
             controlsAboveFamilies={controlsAboveFamilies}
@@ -698,7 +643,7 @@ export function ModelSelector({
             familyGroups={familyGroups}
             activeGroup={activeGroup}
             activateMobileFamily={activateMobileFamily}
-            mobileModels={mobileModels}
+            models={field?.grouped === false ? desktopModels : activeGroup?.models}
             selectedModel={selectedModel}
             selectedModelOptions={selectedModelOptions}
             getModelOptionId={getModelOptionId}
@@ -740,6 +685,7 @@ export function ModelSelector({
             {...portalTheme}
             ref={desktopMenuWrapperRef}
             id={desktopMenuId}
+            data-testid={field && buttonTestId ? buttonTestId + '-menu' : undefined}
             aria-label={t('workbench.model_picker_title', '选择模型')}
             tabIndex={-1}
             style={{
@@ -767,10 +713,11 @@ export function ModelSelector({
                 transformOrigin: 'var(--transform-origin)',
               }}
               className={cn(
-                'w-full shrink-0 overflow-hidden rounded-2xl bg-popover',
+                'w-full shrink-0 overflow-y-auto rounded-2xl bg-popover',
                 styles.mainMenu,
               )}
             >
+              {defaultChoice}
               {desktopModels.length === 0 &&
                 (emptyState ?? (
                   <ModelSelectorEmptyState
@@ -901,20 +848,18 @@ export function ModelSelector({
                           )}
                         </div>
                       ) : (
-                        <RadioGroup
+                        <ChoiceGroup
                           value={
                             modelSelectionMode === 'model' && selectedModel
-                              ? 'model:' + modelSelectionKey(selectedModel)
+                              ? 'model:' + choiceKey(selectedModel)
                               : defaultModelSelected && activePowerPreset
                                 ? 'preset:' + activePowerPreset.key
                                 : null
                           }
                           onValueChange={(choice, details) => {
                             if (choice?.startsWith('model:')) {
-                              const model = models.find(
-                                (model) =>
-                                  'model:' + modelSelectionKey(model) ===
-                                  choice,
+                              const model = resolveChoice(
+                                choice.slice('model:'.length),
                               )
                               if (!model) return
                               if (model.compatibilityDisabled) {
@@ -936,13 +881,13 @@ export function ModelSelector({
                               if (preset) selectPowerPreset(preset)
                             }
                           }}
-                          aria-label={t(
-                            'workbench.model_picker_title',
-                            '选择模型',
-                          )}
+                          aria-label={
+                            buttonLabelOverride ??
+                            t('workbench.model_picker_title', '选择模型')
+                          }
                         >
                           {desktopSources}
-                        </RadioGroup>
+                        </ChoiceGroup>
                       )}
                     </div>
                   </div>
@@ -966,6 +911,18 @@ export function ModelSelector({
                     }}
                   />
                 )}
+              {desktopModels.length > 0 && onOpenModelSettings && (
+                <ControlButton
+                  type="button"
+                  variant="unstyled"
+                  data-testid="model-selector-manage"
+                  className={controlOption}
+                  onClick={openModelSettings}
+                >
+                  <Settings aria-hidden className="size-4" />
+                  {t('workbench.manage_models', 'Manage models')}
+                </ControlButton>
+              )}
             </div>
           </PopoverContent>
         )}
@@ -986,14 +943,19 @@ export function ModelSelector({
             ) : undefined
           }
           highlightedLabel={isMobile ? undefined : highlightedLabel}
-          shortcut={modelSelectorShortcut}
+          fieldValue={field?.value}
+          shortcut={field ? undefined : modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
-          tooltipLabel={buttonAriaLabel}
+          tooltipLabel={tooltipLabel}
           modelProviderId={modelProviderId(selectedModel)}
           buttonClassName={buttonClassName}
           buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
-          openWidth={open && !isMobile && menuAlign === 'end' ? openTriggerWidth : undefined}
+          openWidth={
+            open && !isMobile && menuAlign === 'end' && !hideProviderWhenClosed
+              ? openTriggerWidth
+              : undefined
+          }
           onToggle={() => {
             if (disabled) return
             if (open) {

@@ -181,6 +181,9 @@ pub use mcp::interactive_form_question::{
 };
 #[cfg(test)]
 mod app_test_support;
+#[cfg(test)]
+#[path = "../tests/support/assignments_fixture.rs"]
+pub mod assignments_fixture;
 mod external_connector_authorization;
 mod mcp_authorization;
 mod mcp_identity;
@@ -197,6 +200,7 @@ mod models_available;
 mod models_error_recommendations;
 use wegent_models as models_unified;
 pub use wegent_onboarding::new_user_resources;
+mod delegated_oauth;
 mod oauth_clients;
 pub use wegent_access::permissions;
 pub use wegent_oidc::oidc_callback;

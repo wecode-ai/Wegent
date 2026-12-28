@@ -33,6 +33,7 @@
     "wework-mobile/src/services/remoteMessages.ts",
     "wework-mobile/src/services/devicePinSession.ts",
     "wework-mobile/src/hooks/mobileFollowUp.ts",
+    "wework-mobile/src/domain/followUpQueue.ts",
     "wework/e2e/desktop/modules/stand-in-write-approval.mjs",
     "wework/e2e/desktop/support/assignment-history-query-plan.py"
   ],

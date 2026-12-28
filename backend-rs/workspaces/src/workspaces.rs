@@ -226,6 +226,9 @@ pub(super) struct WorkspaceBody {
     updated_at: String,
 }
 
+mod initialize;
+mod lifecycle;
+
 impl WorkspaceRow {
     /// List and detail responses use the same stored CRD and field defaults.
     pub(super) fn into_body(

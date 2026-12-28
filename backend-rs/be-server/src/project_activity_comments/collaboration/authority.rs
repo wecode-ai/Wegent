@@ -3,13 +3,25 @@
 //! Bind an Issue reply to its active dispatch, including renewed coordination grants.
 use super::super::{repository::mysql_literal as lit, write::WriteError};
 use super::{Identity, conflict};
-use crate::{http_compat::FastApiError, state::AppState};
-use brz_mysql::{Json, Mysql, MysqlTransactionService};
+use crate::{
+    http_compat::FastApiError,
+    issue_assignment::{Manager, board::Board},
+    state::AppState,
+};
+use brz_mysql::{Json, Mysql, MysqlTransaction, MysqlTransactionService};
 use serde_json::Value;
 use wegent_device_identity::{
     owned_device_identity_ids, resolve_owned_device_alias, runtime_device_id,
 };
-use wegent_project_coordination::loop_item_executions::{CommentExecution, TransactionView};
+use wegent_identity::{
+    auth::UserRow,
+    task_token::{extract_token_from_header, verify_mcp_task_token},
+};
+use wegent_project_coordination::{
+    loop_item_executions::{CommentExecution, TransactionView},
+    project_group_access::coordination_key,
+    project_store,
+};
 
 pub(super) async fn same_device(
     mysql: &impl Mysql,
@@ -125,42 +137,143 @@ pub(super) async fn authorized(
         .map_err(WriteError::from)
 }
 
+fn answer_identity(claims: &Value, user: i32) -> Option<Manager> {
+    let execution = claims["device_manager_execution_id"].as_i64()?;
+    (claims["user_id"] == user
+        && claims["project_group_execution"] == true
+        && execution > 0
+        && claims["task_id"] == 0
+        && claims["subtask_id"] == 0)
+        .then_some(Manager {
+            execution,
+            task: Some(0),
+            batch: Some(0),
+        })
+}
+
+// The signed execution and this root are already locked by decision_trigger
+// and the answer lookup. Reuse that result after the publication retry check.
+pub(super) struct VerifiedAnswer {
+    pub root: i64,
+    pub waiting: bool,
+}
+
+// A manager's question may be followed by another question in the
+// authenticated answer turn. The responder never inherits device ownership.
+async fn require_answer_turn(
+    tx: &mut MysqlTransactionService,
+    board: &Board<'_>,
+    dispatch: &CommentExecution,
+    who: &Identity,
+    header: Option<&str>,
+) -> Result<VerifiedAnswer, WriteError> {
+    let denied = || FastApiError::forbidden("The current manager answer is required");
+    let row = &dispatch.execution;
+    let token = header
+        .and_then(extract_token_from_header)
+        .ok_or_else(denied)?;
+    let (claims, _) = verify_mcp_task_token(&board.state.auth, token).map_err(|_| denied())?;
+    let signed = answer_identity(&claims, board.actor.id).ok_or_else(denied)?;
+    if !matches!(row.status.as_str(), "claimed" | "running")
+        || !who.wait_for_reply
+        || who.phase.is_some()
+    {
+        return Err(denied().into());
+    }
+    let issue = project_store::locked(tx, "task", &row.loop_item_id)
+        .await?
+        .ok_or_else(denied)?;
+    let comment = signed
+        .decision_trigger(
+            tx,
+            board,
+            row,
+            &issue,
+            (&who.device_id, &who.task_id),
+            who.turn_id.as_deref().ok_or_else(denied)?,
+        )
+        .await?;
+    let root = coordination_key(
+        "issue_coordination",
+        &[&row.cloud_project_id, &row.loop_item_id, &who.dispatch_id],
+    );
+    let answer: Option<(i64,i64)> = tx.fetch_optional(
+        "SELECT id, CAST(JSON_CONTAINS_PATH(metadata,'one','$.pending_reply') AS SIGNED) FROM project_chat_messages WHERE message_id=? AND message_type='coordination'
+         AND status='active' AND metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+         AND metadata->'$.manager_answer.comment_id'=CAST(? AS SIGNED)
+         AND metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+         AND metadata->'$.manager_reply_comment_id'=CAST(? AS SIGNED) FOR UPDATE",
+        (root,signed.execution,comment,signed.execution,comment),
+    ).await?;
+    let (root, waiting) = answer.ok_or_else(denied)?;
+    Ok(VerifiedAnswer {
+        root,
+        waiting: waiting != 0,
+    })
+}
+
 pub(super) async fn dispatch<'a>(
     state: &AppState,
     tx: &mut MysqlTransactionService,
     runs: &'a [CommentExecution],
-    who: &Identity,
-    viewer: i32,
+    (who, header): (&Identity, Option<&str>),
+    user: &UserRow,
     item: &Value,
-) -> Result<&'a CommentExecution, WriteError> {
+) -> Result<(&'a CommentExecution, Option<VerifiedAnswer>), WriteError> {
     let denied = || FastApiError::forbidden("Collaboration execution is not owned by the caller");
     let dispatch = runs
         .iter()
         .find(|r| r.is_dispatch() && r.origin()["dispatch_id"] == who.dispatch_id)
         .ok_or_else(denied)?;
     let row = &dispatch.execution;
-    if row.executor_owner_user_id != i64::from(viewer)
-        || !same_device(
-            &TransactionView::new(tx, &state.mysql),
-            row.executor_owner_user_id,
-            &row.runtime_device_id,
-            &who.device_id,
-        )
-        .await?
+    check_snapshot(dispatch.origin(), item)?;
+    let owner = i32::try_from(row.executor_owner_user_id).map_err(|_| denied())?;
+    let answer = if owner != user.id {
+        let project = row.cloud_project_id.parse().map_err(|_| denied())?;
+        let board = Board {
+            state,
+            actor: user,
+            project,
+        };
+        Some(Box::pin(require_answer_turn(tx, &board, dispatch, who, header)).await?)
+    } else if !same_device(
+        &TransactionView::new(tx, &state.mysql),
+        row.executor_owner_user_id,
+        &row.runtime_device_id,
+        &who.device_id,
+    )
+    .await?
     {
         return Err(denied().into());
-    }
-    check_snapshot(dispatch.origin(), item)?;
-    if !authorized(state, tx, dispatch, None, viewer).await? {
+    } else {
+        None
+    };
+    if !authorized(state, tx, dispatch, None, owner).await? {
         return Err(FastApiError::forbidden("Collaboration execution authority is revoked").into());
     }
-    Ok(dispatch)
+    Ok((dispatch, answer))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_the_reply_actor_and_a_device_turn_can_continue_a_question() {
+        let claims = json!({"user_id":7,"project_group_execution":true,"task_id":0,"subtask_id":0,"device_manager_execution_id":51});
+        assert_eq!(answer_identity(&claims, 7).unwrap().execution, 51);
+        assert!(answer_identity(&claims, 8).is_none());
+        for key in [
+            "project_group_execution",
+            "task_id",
+            "subtask_id",
+            "device_manager_execution_id",
+        ] {
+            let mut missing = claims.clone();
+            missing[key] = Value::Null;
+            assert!(answer_identity(&missing, 7).is_none());
+        }
+    }
     #[test]
     fn snapshot_checks_assignment_generation_and_legacy_run() {
         let mut origin = json!({

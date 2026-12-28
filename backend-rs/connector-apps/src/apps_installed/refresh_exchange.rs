@@ -22,16 +22,53 @@ pub(super) fn refresh_form<'a>(
     form
 }
 
-/// POST the form to the token endpoint.
-///
-/// Configuration errors and malformed responses do not revoke a grant.
+impl TokenRequest {
+    pub(super) async fn exchange(
+        self,
+        connector: &str,
+        config: &OAuthConfig,
+        refresh_token: &str,
+    ) -> Result<TokenGrant, RefreshError> {
+        let configured = match &self {
+            Self::Configured(client) => Some(client.as_ref()),
+            _ => None,
+        };
+        exchange(
+            connector,
+            self.endpoint(config),
+            &self.form(refresh_token),
+            configured,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
 pub(super) async fn request_tokens(
     connector: &str,
     endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenGrant, RefreshError> {
+    exchange(connector, endpoint, form, None).await
+}
+
+/// Configuration errors and malformed responses do not revoke a grant.
+async fn exchange(
+    connector: &str,
+    endpoint: &str,
+    form: &[(&str, &str)],
+    configured: Option<&OAuthClient>,
+) -> Result<TokenGrant, RefreshError> {
     let exchange = TokenExchangeLog::new(connector, endpoint, form);
-    let response = match send_token_request(endpoint, form, connector != GITHUB_SLUG).await {
+    let response = match send_token_request(
+        endpoint,
+        form,
+        connector != GITHUB_SLUG && configured.is_none(),
+        crate::oauth::personal::custom(connector),
+        configured,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(stage) => {
             exchange.failure(None, None, stage, None);
@@ -147,6 +184,8 @@ async fn send_token_request(
     endpoint: &str,
     form: &[(&str, &str)],
     dynamic: bool,
+    custom: bool,
+    configured: Option<&OAuthClient>,
 ) -> Result<Response, &'static str> {
     use brz_http::reqwest::redirect::Policy;
 
@@ -175,12 +214,25 @@ async fn send_token_request(
     } else {
         Policy::none()
     };
-    let client = HttpClient::builder()
-        .connect_timeout(REFRESH_TIMEOUT)
-        .read_timeout(REFRESH_TIMEOUT)
-        .configure(|builder| builder.redirect(policy))
-        .build()
-        .map_err(|_| "build_client")?;
+    let client = if custom {
+        crate::oauth::personal::client(endpoint)
+            .await
+            .map_err(|_| "build_client")?
+    } else {
+        HttpClient::builder()
+            .connect_timeout(REFRESH_TIMEOUT)
+            .read_timeout(REFRESH_TIMEOUT)
+            .configure(|builder| {
+                let builder = builder.redirect(policy);
+                if configured.is_some() {
+                    builder.no_proxy()
+                } else {
+                    builder
+                }
+            })
+            .build()
+            .map_err(|_| "build_client")?
+    };
     // Keep the grant out of slow logs while preserving the caller context.
     let request = client
         .with_context(&brz_ctx::Context::current())
@@ -190,8 +242,11 @@ async fn send_token_request(
         .header("accept-encoding", "identity")
         .header("connection", "keep-alive")
         .header("user-agent", crate::apps_installed::SOURCE_USER_AGENT)
-        .timeout(REFRESH_TIMEOUT)
-        .form(form);
+        .timeout(REFRESH_TIMEOUT);
+    let request = match configured {
+        Some(client) => client.authenticate(request, form)?,
+        None => request.form(&form),
+    };
     request
         .send_without_slow_log()
         .await
@@ -305,6 +360,77 @@ fn parse_scope(value: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn configured_refresh_uses_local_client_auth_and_accepts_rotated_grants() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let mut client: OAuthClient = serde_json::from_value(json!({
+            "client_id": "example",
+            "authorization_endpoint": "https://id.example/authorize",
+            "token_endpoint": endpoint,
+            "scope": "read",
+            "pkce": true,
+            "token_auth_method": "client_secret_post"
+        }))
+        .unwrap();
+        client.client_secret = "example+key".into();
+        let request = TokenRequest::Configured(Box::new(client));
+        let config = OAuthConfig {
+            github_client_id: String::new(),
+            github_client_key: String::new(),
+            github_token_endpoint: String::new(),
+        };
+        let server = verify_refresh(listener);
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(request.exchange("ap-example", &config, "old"), server)
+        })
+        .await
+        .unwrap();
+        let grant = result.unwrap();
+        assert_eq!(grant.access_token, "new");
+        assert_eq!(grant.refresh_token.as_deref(), Some("rotated"));
+        assert!(grant.expires_at.is_some());
+    }
+
+    async fn verify_refresh(listener: tokio::net::TcpListener) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            assert!(socket.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).await.unwrap();
+        let fields =
+            url::form_urlencoded::parse(&body).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(fields["grant_type"], "refresh_token");
+        assert_eq!(fields["refresh_token"], "old");
+        assert_eq!(fields["client_id"], "example");
+        assert_eq!(fields["client_secret"], "example+key");
+        assert!(!fields.contains_key("resource"));
+        let response = r#"{"access_token":"new","refresh_token":"rotated","expires_in":"3600"}"#;
+        socket
+            .get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn issued_time_retains_microseconds_across_day_boundary() {

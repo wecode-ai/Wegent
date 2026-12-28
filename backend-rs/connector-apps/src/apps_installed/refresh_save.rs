@@ -66,7 +66,7 @@ pub(super) async fn save<M: Mysql>(
             let mut enabled = true;
             if let Some((app_id, registration_id)) = registration {
                 let lock = format!(
-                    "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {app_id} AND kinds.kind = 'ConnectorApp' \
+                    "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {app_id} AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') \
                      AND kinds.namespace = 'system' AND kinds.name = {slug} AND kinds.user_id = 0 LIMIT 1 LOCK IN SHARE MODE"
                 );
                 let locked: Option<KindRow> = tx.fetch_optional(lock, ()).await.map_err(RefreshError::Database)?;

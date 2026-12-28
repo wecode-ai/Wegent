@@ -1,4 +1,4 @@
-//! Bounded per-work timing metadata. No prompts, messages or external content.
+//! Bounded per-work timing, status and display targets. No transcripts or prompts.
 use super::{response::RuntimeTaskLink, stand_in_result::has_result_recipient};
 use serde_json::{json, Value};
 
@@ -35,7 +35,7 @@ pub(super) fn interaction(link: &mut RuntimeTaskLink, at: i64, status: Option<&s
     }
 }
 
-pub(super) fn finish(link: &mut RuntimeTaskLink, status: &str, at: i64) {
+pub(super) fn finish(link: &mut RuntimeTaskLink, status: &str, at: i64, detail: Option<Value>) {
     interaction(link, at, None);
     let handle = &mut link.runtime_handle;
     let Some(timing) = handle
@@ -70,7 +70,9 @@ pub(super) fn finish(link: &mut RuntimeTaskLink, status: &str, at: i64) {
         runs.drain(..discard);
     }
     // The list projection exposes only the latest row and a history marker.
-    runs.push(json!([start, at, wait, status]));
+    let mut row = vec![json!(start), json!(at), json!(wait), json!(status)];
+    row.extend(detail);
+    runs.push(Value::Array(row));
     handle["standInRuns"] = Value::Array(runs);
 }
 
@@ -87,10 +89,10 @@ mod tests {
         interaction(&mut task, 110, Some("waitingForApproval"));
         interaction(&mut task, 150, None);
         interaction(&mut task, 160, Some("awaiting_user_reply"));
-        finish(&mut task, "done", 200);
-        finish(&mut task, "done", 201);
+        finish(&mut task, "done", 200, None);
+        finish(&mut task, "done", 201, None);
         start(&mut task, 500);
-        finish(&mut task, "failed", 600);
+        finish(&mut task, "failed", 600, None);
         assert_eq!(
             task.runtime_handle["standInRuns"],
             json!([[100, 200, 40, "done"], [500, 600, 0, "failed"]])
@@ -103,7 +105,7 @@ mod tests {
         );
         assert_eq!(summary.runtime_handle["standInPreviousAt"], 200);
         start(&mut task, WEEK_MS + 700);
-        finish(&mut task, "done", WEEK_MS + 800);
+        finish(&mut task, "done", WEEK_MS + 800, None);
         assert_eq!(
             task.runtime_handle["standInRuns"].as_array().unwrap().len(),
             1

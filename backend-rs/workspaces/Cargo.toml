@@ -7,6 +7,10 @@ license.workspace = true
 description = "Collaborative workspace views, memberships, and execution environments"
 
 [dependencies]
+base64.workspace = true
+getrandom.workspace = true
+sha2.workspace = true
+wegent-device-identity.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
 brz-collections.workspace = true
 wegent-resource-readiness.workspace = true

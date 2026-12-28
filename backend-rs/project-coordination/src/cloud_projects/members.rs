@@ -282,8 +282,10 @@ pub struct MemberResponse {
 
 #[path = "members/roster.rs"]
 mod roster;
-pub(crate) use roster::active_project_participant_ids;
-pub use roster::active_project_participant_ids_on;
+pub use roster::{
+    DispatchMember, active_project_participant_ids_on, dispatch_members_on, mention_members_on,
+};
+pub(crate) use roster::{active_participants_on, active_project_participant_ids};
 pub use roster::{edit_member, invite_member};
 pub use roster::{list_project_members, list_project_members_on};
 

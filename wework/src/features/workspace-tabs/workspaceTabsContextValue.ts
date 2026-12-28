@@ -6,6 +6,7 @@ export interface WorkspaceTabsContextValue {
   tabs: WorkspaceTab[]
   activeTabId: string
   activeTab: WorkspaceTab
+  focusedWindow?: { tab: WorkspaceTab; expand(): void }
   openTab: (kind: WorkspaceTabKind, overrides?: Partial<WorkspaceTab>) => WorkspaceTab
   selectTab: (
     tabId: string,

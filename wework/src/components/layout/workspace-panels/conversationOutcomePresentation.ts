@@ -1,3 +1,4 @@
+import { externalApprovalPresentation } from '@/features/todo/standInExternalApproval'
 import type { ProcessingBlock, RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
 import {
   projectRuntimeConversationTurns,
@@ -135,7 +136,8 @@ function visibleOutcomeTurn(turn: RuntimeConversationTurn): OutcomeTurn {
   const items = turn.items.flatMap<RuntimeConversationTurn['items'][number]>(item => {
     if (item.type === 'user_message') {
       hasReplySinceUser = false
-      return [item]
+      const message = externalApprovalPresentation(item.message)
+      return [message === item.message ? item : { ...item, message }]
     }
     if (item.type === 'assistant_text') {
       if (item.content.trim()) hasReplySinceUser = true
@@ -188,7 +190,10 @@ export function conversationOutcomePresentation(
   const projectedMessages = turns.length ? projectRuntimeConversationTurns(visibleTurns) : messages
   // Native projection synthesizes guidance blocks, so apply the outcome view afterward.
   const visibleMessages = projectedMessages.flatMap(message => {
-    if (message.role !== 'assistant') return [message]
+    if (message.role !== 'assistant')
+      return [
+        !turns.length && message.role === 'user' ? externalApprovalPresentation(message) : message,
+      ]
     const timestamps = timestampsByTurn.get(message.turnId ?? null) ?? emptyTimestamps
     const cached = outcomeMessages.get(message)
     if (cached?.timestamps === timestamps) return cached.replies

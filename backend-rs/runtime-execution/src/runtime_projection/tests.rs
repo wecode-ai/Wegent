@@ -443,6 +443,63 @@ fn execution_row(runtime_task_id: Option<&str>, payload: &str) -> ExecutionRow {
 }
 
 #[test]
+fn terminal_lookup_accepts_only_progress_for_the_same_member_attempt() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut intent = json!({"origin_context":{"dispatch_role":"member","dispatch_id":"group"}});
+    let before = execution_row(Some("task"), &intent.to_string());
+    let mut locked = before.clone();
+    locked.version = Some(2);
+    intent["origin_context"]["public_output_execution_id"] = json!(41);
+    locked.execution_payload = Some(intent.to_string());
+    assert!(can_finish_lookup(&before, &locked));
+    for changed in [
+        ExecutionRow {
+            attempt_no: Some(2),
+            ..locked.clone()
+        },
+        ExecutionRow {
+            last_event_seq: Some(7),
+            ..locked.clone()
+        },
+        ExecutionRow {
+            status: Some("cancel_requested".into()),
+            ..locked.clone()
+        },
+    ] {
+        assert!(!can_finish_lookup(&before, &changed));
+    }
+    intent["origin_context"]["public_output_execution_id"] = json!(42);
+    locked.execution_payload = Some(intent.to_string());
+    assert!(!can_finish_lookup(&before, &locked));
+    intent["origin_context"]["public_output_execution_id"] = json!(41);
+    intent["origin_context"]["dispatch_id"] = json!("other");
+    locked.execution_payload = Some(intent.to_string());
+    assert!(!can_finish_lookup(&before, &locked));
+}
+
+#[test]
+fn claim_ack_and_first_member_reply_each_account_for_one_version() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut intent = json!({"origin_context":{"dispatch_role":"member"}});
+    let mut before = execution_row(Some("task"), &intent.to_string());
+    before.status = Some("claimed".into());
+    before.observed_state = Some("unconfirmed".into());
+    let mut locked = before.clone();
+    locked.observed_state = Some("accepted".into());
+    intent["origin_context"]["public_output_execution_id"] = json!(before.id);
+    locked.execution_payload = Some(intent.to_string());
+    locked.version = Some(3);
+    assert!(can_finish_lookup(&before, &locked));
+    locked.version = Some(2);
+    assert!(!can_finish_lookup(&before, &locked));
+    locked.version = Some(3);
+    locked.observed_state = before.observed_state.clone();
+    assert!(!can_finish_lookup(&before, &locked));
+}
+
+#[test]
 fn only_the_same_execution_can_finish_a_reused_task() {
     let row = execution_row(Some("thread"), "{}");
     for (turn, request, expected) in [

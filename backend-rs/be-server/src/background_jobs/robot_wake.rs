@@ -496,6 +496,34 @@ struct CancelPayload<'a> {
 struct CancelAcknowledgement {
     #[serde(default)]
     accepted: bool,
+    reason: Option<String>,
+    #[serde(default)]
+    outcome_unknown: bool,
+}
+
+enum CancelOutcome {
+    Accepted,
+    Rejected { status: u16, reason: &'static str },
+}
+
+impl CancelAcknowledgement {
+    fn outcome(self) -> CancelOutcome {
+        if self.accepted {
+            return CancelOutcome::Accepted;
+        }
+        // Runtime error bodies may contain user content. Only expose known categories.
+        let reason = if self.reason.as_deref() == Some("device_offline") {
+            "device_offline"
+        } else if self.outcome_unknown {
+            "outcome_unknown"
+        } else {
+            "runtime_rejected"
+        };
+        CancelOutcome::Rejected {
+            status: 200,
+            reason,
+        }
+    }
 }
 
 pub(crate) async fn cancel_binding(
@@ -517,6 +545,7 @@ pub(crate) async fn cancel_binding(
         task_id,
     )
     .await
+    .map(|outcome| matches!(outcome, CancelOutcome::Accepted))
 }
 
 async fn cancel_rpc(
@@ -526,7 +555,7 @@ async fn cancel_rpc(
     device_id: &str,
     runtime_device_id: &str,
     task_id: &str,
-) -> Result<bool> {
+) -> Result<CancelOutcome> {
     let token = app
         .internal_chat
         .internal_service_token
@@ -550,14 +579,18 @@ async fn cancel_rpc(
         })
         .send()
         .await?;
-    if response.status().as_u16() != 200 {
-        return Ok(false);
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Ok(CancelOutcome::Rejected {
+            status,
+            reason: "http_error",
+        });
     }
     let ack: CancelAcknowledgement = response.json().await?;
-    Ok(ack.accepted)
+    Ok(ack.outcome())
 }
 
-pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
+pub(super) async fn cancels(app: &AppState, rows: &[Execution], source: &'static str) {
     if rows.is_empty() {
         return;
     }
@@ -566,6 +599,8 @@ pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
         .unwrap_or_else(|| "http://localhost:8000".into());
     let url = cancellation_url(&base);
     let mut seen = CancellationTargets::default();
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut requests = FuturesUnordered::new();
     for row in rows {
         let Some(target) = seen.insert(
             row.executor_owner_user_id,
@@ -575,39 +610,81 @@ pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
         ) else {
             continue;
         };
-        // The caller's deadline is shorter than the RPC acknowledgement window.
-        // A timeout leaves the durable cancellation request for the next sweep.
-        match cancel_rpc(
-            app,
-            &url,
-            row.executor_owner_user_id,
-            target,
-            &row.runtime_device_id,
-            &row.runtime_task_id,
-        )
-        .await
-        {
-            Ok(true) => {
-                // An ACK accepts the request; it is not proof the process ended.
-                tracing::info!(
-                    execution_id = row.id,
-                    "Robot cancellation request accepted by Runtime"
-                );
-            }
-            Ok(false) => tracing::warn!(
-                execution_id = row.id,
-                "Robot cancellation request was not accepted"
-            ),
-            Err(_) => tracing::warn!(
-                execution_id = row.id,
-                "Robot cancellation transport failed; durable intent retained"
-            ),
+        requests.push(send_cancel(app, &url, row, target, source));
+        if requests.len() == 6 {
+            requests.next().await;
         }
+    }
+    while requests.next().await.is_some() {}
+}
+
+async fn send_cancel(
+    app: &AppState,
+    url: &str,
+    row: &Execution,
+    target: &str,
+    source: &'static str,
+) {
+    // The caller's deadline is shorter than the RPC acknowledgement window.
+    // A timeout leaves the durable cancellation request for the next sweep.
+    match cancel_rpc(
+        app,
+        url,
+        row.executor_owner_user_id,
+        target,
+        &row.runtime_device_id,
+        &row.runtime_task_id,
+    )
+    .await
+    {
+        Ok(CancelOutcome::Accepted) => {
+            // An ACK accepts the request; it is not proof the process ended.
+            tracing::info!(
+                execution_id = row.id,
+                "Robot cancellation request accepted by Runtime"
+            );
+        }
+        Ok(CancelOutcome::Rejected { status, reason }) => tracing::warn!(
+            execution_id = row.id,
+            source,
+            status,
+            reason,
+            "Robot cancellation request was not accepted"
+        ),
+        Err(_) => tracing::warn!(
+            execution_id = row.id,
+            source,
+            "Robot cancellation transport failed; durable intent retained"
+        ),
     }
 }
 #[cfg(test)]
 mod cancellation_tests {
     use super::{CancelPayload, CancellationTargets, cancellation_url};
+
+    #[test]
+    fn cancellation_acknowledgement_classifies_failures_without_exposing_payloads() {
+        use super::{CancelAcknowledgement, CancelOutcome};
+        for (body, expected) in [
+            (
+                r#"{"emitted":false,"reason":"device_offline"}"#,
+                "device_offline",
+            ),
+            (
+                r#"{"accepted":false,"outcome_unknown":true,"error":"private"}"#,
+                "outcome_unknown",
+            ),
+            (
+                r#"{"accepted":false,"reason":"private"}"#,
+                "runtime_rejected",
+            ),
+        ] {
+            let ack: CancelAcknowledgement = serde_json::from_str(body).unwrap();
+            assert!(
+                matches!(ack.outcome(), CancelOutcome::Rejected {status: 200, reason} if reason == expected)
+            );
+        }
+    }
 
     #[test]
     fn internal_cancel_keeps_the_runtime_device_and_exact_api_prefix() {

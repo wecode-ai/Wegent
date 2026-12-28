@@ -165,6 +165,7 @@ pub async fn run_with_shell_environment(
     let config = load_device_config(args.config_path.as_deref())?;
     init_executor_logging(&config);
     let plan = startup_plan_for_config(&config)?;
+    crate::runtime_work::connection_host::ensure_channel_resolver_registered();
     crate::local::capabilities::initialize_default_manifest()
         .map_err(|error| AppError::Server(error.to_string()))?;
     let desktop_recovery = if plan

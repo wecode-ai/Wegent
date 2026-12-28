@@ -66,6 +66,24 @@ export function normalizeBrowserUrl(value: string): string | null {
   const trimmed = value.trim()
   if (!trimmed) return null
 
+  if (/^view-source:/i.test(trimmed)) {
+    const inner = trimmed.slice('view-source:'.length)
+    if (!/^https?:\/\//i.test(inner)) return null
+    try {
+      const innerUrl = new URL(inner)
+      if (
+        (innerUrl.protocol !== 'http:' && innerUrl.protocol !== 'https:') ||
+        innerUrl.username ||
+        innerUrl.password
+      ) {
+        return null
+      }
+      return `view-source:${innerUrl.toString()}`
+    } catch {
+      return null
+    }
+  }
+
   const localFile = localPathToFileUrl(trimmed)
   const scheme = trimmed.match(URL_SCHEME)?.[0]
   const afterScheme = scheme ? trimmed.slice(scheme.length) : ''

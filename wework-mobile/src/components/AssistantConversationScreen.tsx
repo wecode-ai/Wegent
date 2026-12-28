@@ -28,7 +28,6 @@ interface Props {
   active: boolean
   deviceAvailable: boolean
   runtime: MobileRuntimeState
-  bottomDockOffset?: number
   onBack(): void
   onProfile(): void
   onSettings(): void
@@ -108,13 +107,14 @@ export function AssistantConversationScreen(props: Props) {
     }
   }
 
-  const bottom = props.bottomDockOffset ?? Math.max(insets.bottom, 8)
+  const bottom = Math.max(insets.bottom, 8)
   const headerTop = Math.max(insets.top, 8)
   const topInset = headerTop + 62
   const model = runtime.selectedDeviceId === assistant.deviceId ? runtime.selectedModel : null
   return (
     <View style={[styles.page, { paddingBottom: bottom }]}>
       <MessageList
+        followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
         dataKey={item?.address.taskId ?? `assistant-new-${assistant.id}`}
         contentInsetEndAdjustment={contentInsetEndAdjustment}
         keyboardOffset={bottom}
@@ -126,20 +126,17 @@ export function AssistantConversationScreen(props: Props) {
         messages={activeTask ? runtime.messages : []}
         running={Boolean(activeTask && (runtime.running || runtime.sending))}
         onLoadMoreBefore={runtime.loadMoreMessagesBefore}
+        onRefresh={
+          active && activeTask && deviceAvailable ? runtime.refreshConversation : undefined
+        }
+        refreshing={Boolean(activeTask && runtime.refreshingConversation)}
         onRequestUserInputSubmit={deviceAvailable ? runtime.respondToUserInput : undefined}
         onRequestUserInputSkip={deviceAvailable ? runtime.skipUserInput : undefined}
         topInset={topInset}
       />
       <ConversationEdgeMask edge="top" height={topInset} />
       <View pointerEvents="box-none" style={[styles.header, { top: headerTop }]}>
-        <WorkbenchGlassButton
-          label="返回助理"
-          onPress={() => {
-            Keyboard.dismiss()
-            props.onBack()
-          }}
-          testID="assistant-chat-back"
-        >
+        <WorkbenchGlassButton label="返回助理" onPress={props.onBack} testID="assistant-chat-back">
           <Ionicons name="chevron-back" size={25} color={colors.onBackground} />
         </WorkbenchGlassButton>
         <WorkbenchGlassTitle

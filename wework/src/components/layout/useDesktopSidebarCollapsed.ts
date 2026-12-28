@@ -62,6 +62,14 @@ export function useDesktopSidebarCollapsed() {
   return { sidebarCollapsed, setSidebarCollapsed: storeSidebarCollapsed }
 }
 
+export function collapseDesktopSidebar() {
+  storeSidebarCollapsed(true)
+}
+
+export function expandDesktopSidebar() {
+  storeSidebarCollapsed(false)
+}
+
 export function requestDesktopSidebarToggle(): boolean {
   if (typeof window === 'undefined') return false
 

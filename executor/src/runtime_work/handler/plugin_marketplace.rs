@@ -478,7 +478,7 @@ fn marketplace_management_error(error: impl std::fmt::Display) -> AppIpcError {
     AppIpcError::new("marketplace_management_failed", error.to_string())
 }
 
-fn is_user_layer(layer: &Value) -> bool {
+pub(super) fn is_user_layer(layer: &Value) -> bool {
     layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
 }
 
