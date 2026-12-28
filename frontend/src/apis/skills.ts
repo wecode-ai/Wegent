@@ -578,36 +578,6 @@ export async function removeSkillFromMyDefault(skillId: number): Promise<void> {
   }
 }
 
-/**
- * Invoke a skill to get its prompt content
- */
-export async function invokeSkill(skillName: string): Promise<{ prompt: string }> {
-  const token = getToken()
-  if (!token) throw new Error('No authentication token')
-
-  const url = `${getApiUrl()}/v1/kinds/skills/invoke`
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ skill_name: skillName }),
-  })
-
-  if (!response.ok) {
-    const error = await response.text()
-    try {
-      const json = JSON.parse(error)
-      throw new Error(json.detail || 'Failed to invoke skill')
-    } catch {
-      throw new Error(error || 'Failed to invoke skill')
-    }
-  }
-
-  return response.json()
-}
-
 // ============================================================================
 // Public Skills Admin API (Admin only)
 // ============================================================================
@@ -1278,13 +1248,6 @@ export async function updatePublicSkillFromGit(skillId: number): Promise<UpdateF
 // ============================================================================
 // Git Skill Batch Update API
 // ============================================================================
-
-/**
- * Request to batch update skills from their Git repository sources
- */
-export interface GitBatchUpdateRequest {
-  skill_ids: number[]
-}
 
 /**
  * Successfully updated skill information

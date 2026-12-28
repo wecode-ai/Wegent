@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from 'react'
-
 // Picker open state lives outside the component tree so a pane remount
 // (workspace-tab transfer, restore churn) re-renders an open picker instead
 // of silently closing it. Keyed by binding target so distinct guides do not
@@ -31,21 +29,6 @@ export function subscribeWorkItemPickerOpen(listener: () => void): () => void {
   return () => {
     listeners.delete(listener)
   }
-}
-
-export function useWorkItemPickerOpen(
-  key: string | null
-): readonly [boolean, (open: boolean) => void] {
-  const open = useSyncExternalStore(
-    subscribeWorkItemPickerOpen,
-    () => key !== null && openKeys.has(key)
-  )
-  return [
-    open,
-    next => {
-      if (key !== null) setWorkItemPickerOpen(key, next)
-    },
-  ] as const
 }
 
 export function resetWorkItemPickerOpenStateForTests(): void {

@@ -239,13 +239,6 @@ export function subscribeProjectSpaceTaskBindingChanged(
   }
 }
 
-export async function loadDefaultWorkItemProject(
-  api: ProjectSpaceApi
-): Promise<CloudProject | null> {
-  const response = await api.listCloudProjects()
-  return response.items.find(isDefaultWorkItemProject) ?? null
-}
-
 export function projectSpaceRef(project: CloudProject): RuntimeProjectSpaceRef {
   return {
     projectStore: project.project_store,

@@ -129,14 +129,6 @@ function sortQueuedTasksWithinRecencyOrder<T>(
   })
 }
 
-export function sortRuntimeTasks(tasks: RuntimeTaskSummary[] = []) {
-  return sortQueuedTasksWithinRecencyOrder(
-    tasks,
-    task => task,
-    () => 'local'
-  )
-}
-
 export function getRuntimeTaskRuntimeLabel(runtime: string) {
   return getRuntimeProviderLabel(runtime)
 }

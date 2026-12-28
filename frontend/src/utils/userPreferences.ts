@@ -19,13 +19,6 @@ const STORAGE_KEYS = {
   SHOW_ADVANCED_KNOWLEDGE: 'wegent_show_advanced_knowledge',
 } as const
 
-/**
- * Execution target type for chat input
- * - 'cloud': Use cloud mode (no device)
- * - device_id string: Use specific device
- */
-export type ExecutionTargetPreference = 'cloud' | string
-
 export type TabType = 'chat' | 'code' | 'wiki' | 'devices'
 
 /**
@@ -48,108 +41,6 @@ export function getLastTab(): TabType | null {
     return tab === 'chat' || tab === 'code' || tab === 'wiki' || tab === 'devices' ? tab : null
   } catch (error) {
     console.warn('Failed to get last tab from localStorage:', error)
-    return null
-  }
-}
-
-/**
- * Save user's last selected team
- */
-export function saveLastTeam(teamId: number): void {
-  try {
-    if (!teamId || isNaN(teamId)) {
-      console.warn('[userPreferences] Invalid team ID, not saving:', teamId)
-      return
-    }
-    localStorage.setItem(STORAGE_KEYS.LAST_TEAM_ID, String(teamId))
-  } catch (error) {
-    console.warn('Failed to save last team to localStorage:', error)
-  }
-}
-
-/**
- * Get user's last selected team ID
- */
-export function getLastTeamId(): number | null {
-  try {
-    const teamId = localStorage.getItem(STORAGE_KEYS.LAST_TEAM_ID)
-    if (!teamId || teamId === 'undefined' || teamId === 'null' || teamId === 'NaN') {
-      return null
-    }
-    const result = parseInt(teamId, 10)
-    if (isNaN(result)) {
-      return null
-    }
-    return result
-  } catch (error) {
-    console.warn('Failed to get last team from localStorage:', error)
-    return null
-  }
-}
-
-/**
- * Save user's last selected team for a specific mode (chat/code/knowledge/task)
- */
-export function saveLastTeamByMode(
-  teamId: number,
-  mode: 'chat' | 'code' | 'knowledge' | 'task'
-): void {
-  try {
-    if (!teamId || isNaN(teamId)) {
-      console.warn('[userPreferences] Invalid team ID, not saving:', teamId)
-      return
-    }
-    let key: string
-    if (mode === 'chat') {
-      key = STORAGE_KEYS.LAST_TEAM_ID_CHAT
-    } else if (mode === 'code') {
-      key = STORAGE_KEYS.LAST_TEAM_ID_CODE
-    } else if (mode === 'knowledge') {
-      key = STORAGE_KEYS.LAST_TEAM_ID_KNOWLEDGE
-    } else {
-      // 'task' mode - use code key as fallback since task mode typically uses code teams
-      key = STORAGE_KEYS.LAST_TEAM_ID_CODE
-    }
-    localStorage.setItem(key, String(teamId))
-    // Also save to the generic key for backward compatibility
-    localStorage.setItem(STORAGE_KEYS.LAST_TEAM_ID, String(teamId))
-  } catch (error) {
-    console.warn('Failed to save last team to localStorage:', error)
-  }
-}
-
-/**
- * Get user's last selected team ID for a specific mode (chat/code/knowledge/task)
- */
-export function getLastTeamIdByMode(mode: 'chat' | 'code' | 'knowledge' | 'task'): number | null {
-  try {
-    let key: string
-    if (mode === 'chat') {
-      key = STORAGE_KEYS.LAST_TEAM_ID_CHAT
-    } else if (mode === 'code') {
-      key = STORAGE_KEYS.LAST_TEAM_ID_CODE
-    } else if (mode === 'knowledge') {
-      key = STORAGE_KEYS.LAST_TEAM_ID_KNOWLEDGE
-    } else {
-      // 'task' mode - use code key as fallback since task mode typically uses code teams
-      key = STORAGE_KEYS.LAST_TEAM_ID_CODE
-    }
-    const teamId = localStorage.getItem(key)
-    if (!teamId || teamId === 'undefined' || teamId === 'null' || teamId === 'NaN') {
-      // console.log(
-      //   `[userPreferences] Invalid or missing team ID in localStorage for ${mode} mode:`,
-      //   teamId
-      // );
-      // Fallback to generic key
-      return getLastTeamId()
-    }
-    const result = parseInt(teamId, 10)
-    if (isNaN(result)) {
-      return getLastTeamId()
-    }
-    return result
-  } catch (error) {
-    console.warn('Failed to get last team from localStorage:', error)
     return null
   }
 }

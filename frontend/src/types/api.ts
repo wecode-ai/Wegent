@@ -529,11 +529,6 @@ export interface GitBranch {
 }
 
 // Common API Response Types
-export interface APIError {
-  message: string
-  detail?: string
-}
-
 export interface SuccessMessage {
   message: string
 }
@@ -612,14 +607,6 @@ export interface InteractiveFormAnswerPayload {
   status?: 'answered' | 'cancelled'
   answers: Record<string, string | string[]>
   message?: string
-}
-
-export interface AskUserAnswer {
-  tool_use_id: string
-  /** Single-question answer */
-  answer?: string | string[]
-  /** Multi-question answers: {question_id: value_or_list} */
-  answers?: Record<string, string | string[]>
 }
 
 export interface FinalPromptData {
@@ -825,22 +812,7 @@ export interface DefaultTeamsResponse {
   task: DefaultTeamConfig | null
 }
 
-export interface SystemConfigResponse {
-  version: number
-  teams: number[]
-}
-
-export interface SystemConfigUpdate {
-  teams: number[]
-}
-
 // Knowledge Base / RAG Types
-export interface KnowledgeBaseRef {
-  knowledge_id: number // Knowledge base ID (database ID)
-  retriever_name: string
-  retriever_namespace: string
-}
-
 // Import KnowledgeBase types from knowledge.ts to avoid duplication
 export type {
   KnowledgeBase,
