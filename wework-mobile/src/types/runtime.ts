@@ -327,6 +327,7 @@ export interface ConversationItem {
   projectStateDeviceId?: string
   updatedAt: number
   running: boolean
+  queued?: boolean
   pinned?: boolean
   pinnedOrder?: number | null
 }

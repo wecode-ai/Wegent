@@ -25,7 +25,6 @@ vi.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: 'SafeAreaProvider',
   SafeAreaView: 'SafeAreaView',
 }))
-vi.mock('./LiquidGlass', () => ({ LiquidGlassButton: 'GlassButton' }))
 vi.mock('./AssistantMarkdown', () => ({ AssistantMarkdown: 'Markdown' }))
 vi.mock('./ProcessingTimeline', () => ({ ProcessingTimeline: 'Timeline' }))
 

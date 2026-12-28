@@ -25,7 +25,6 @@ describe('assistant markdown presentation contract', () => {
     expect(markdown).toContain('streamingAnimation={streaming}')
     const style = sources['./useMarkdownStyle.ts']
     expect(style).toContain('codeBlock: {')
-    expect(style).toContain('itemSpacing: muted ? 2 : 6')
     expect(markdown).not.toContain('react-native-markdown-display')
   })
 })

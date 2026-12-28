@@ -1,10 +1,10 @@
+import { conversationMetaColor } from './conversationLayout'
 import { useCallback, useState } from 'react'
 import { useFocusEffect } from '@react-navigation/native'
-import { AppState, StyleSheet, View } from 'react-native'
+import { AppState, Pressable, StyleSheet } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import type { MobileWorkspaceChanges } from '@/types/workspaceGit'
 import { WorkspaceNotGitRepositoryError } from '@/services/mobileWorkspaceGit'
-import { LiquidGlassButton } from './LiquidGlass'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
 
 type ChangesState = {
@@ -75,57 +75,49 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
   )
     return null
   return (
-    <View style={styles.touchArea}>
-      <LiquidGlassButton
-        accessibilityLabel={
-          current?.status === 'ready'
-            ? `${current.changes.fileCount} 个文件，新增 ${current.changes.additions} 行，删除 ${current.changes.deletions} 行`
-            : current?.status === 'error'
-              ? '更改加载失败，打开重试'
-              : '查看文件更改'
-        }
-        colorScheme={theme.dark ? 'dark' : 'light'}
-        contentStyle={styles.content}
-        fallbackStyle={{
-          backgroundColor: theme.colors.surface,
-          borderColor: theme.colors.outlineVariant,
-        }}
-        hitSlop={{ top: 7, bottom: 7 }}
-        onPress={() => preview.openChangesBrowser()}
-        style={styles.pill}
-        testID="conversation-changes"
-      >
-        <Text style={[styles.label, { color: theme.colors.onSurfaceVariant }]}>
-          {current?.status === 'ready'
-            ? `${current.changes.fileCount} 个文件`
-            : current?.status === 'error'
-              ? '更改 · 加载失败'
-              : '更改'}
-        </Text>
-        {current?.status === 'ready' ? (
-          <>
-            <Text style={[styles.label, { color: theme.dark ? '#72c879' : '#3b8c3c' }]}>
-              +{current.changes.additions}
-            </Text>
-            <Text style={[styles.label, { color: theme.dark ? '#ff858b' : '#cf4658' }]}>
-              −{current.changes.deletions}
-            </Text>
-          </>
-        ) : null}
-      </LiquidGlassButton>
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        current?.status === 'ready'
+          ? `分支变更，${current.changes.fileCount} 个文件，新增 ${current.changes.additions} 行，删除 ${current.changes.deletions} 行`
+          : current?.status === 'error'
+            ? '更改加载失败，打开重试'
+            : '查看文件更改'
+      }
+      onPress={() => preview.openChangesBrowser()}
+      style={({ pressed }) => [styles.content, pressed && styles.pressed]}
+      testID="conversation-changes"
+    >
+      <Text variant="bodySmall" style={{ color: conversationMetaColor(theme) }}>
+        {current?.status === 'ready'
+          ? `分支 ${current.changes.fileCount} 个文件`
+          : current?.status === 'error'
+            ? '更改 · 加载失败'
+            : '更改'}
+      </Text>
+      {current?.status === 'ready' ? (
+        <>
+          <Text variant="bodySmall" style={{ color: theme.dark ? '#72c879' : '#3b8c3c' }}>
+            +{current.changes.additions}
+          </Text>
+          <Text variant="bodySmall" style={{ color: theme.dark ? '#ff858b' : '#cf4658' }}>
+            −{current.changes.deletions}
+          </Text>
+        </>
+      ) : null}
+    </Pressable>
   )
 }
 
 const styles = StyleSheet.create({
-  touchArea: { minHeight: 44, justifyContent: 'center' },
-  pill: { height: 30, borderRadius: 15, overflow: 'hidden' },
+  pressed: { opacity: 0.55 },
   content: {
+    maxWidth: '100%',
+    flexWrap: 'wrap',
+    alignContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    height: 30,
+    minHeight: 44,
   },
-  label: { fontSize: 12, lineHeight: 17 },
 })

@@ -1,3 +1,4 @@
+import { conversationBody } from './conversationLayout'
 import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -87,8 +88,7 @@ const defaultTestIDs: ChatComposerTestIDs = {
 const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height: 56 }
 
 const COMPACT_COMPOSER_HEIGHT = 48
-const composerLineHeight = 24
-const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - composerLineHeight) / 2
+const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - conversationBody.lineHeight) / 2
 const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
 
 export function ChatComposer({
@@ -657,7 +657,7 @@ export function ChatComposer({
                   accessible={false}
                   numberOfLines={expanded ? 4 : 1}
                   style={[
-                    styles.prediction,
+                    conversationBody,
                     expanded ? styles.expandedPrediction : styles.compactPrediction,
                     { color: theme.colors.onSurfaceVariant },
                   ]}
@@ -841,9 +841,8 @@ const styles = StyleSheet.create({
   compactInputRow: { height: COMPACT_COMPOSER_HEIGHT },
   expandedInputRow: { minHeight: 44 },
   inputContainer: { flex: 1, justifyContent: 'center' },
-  input: { width: '100%', fontSize: 17, lineHeight: composerLineHeight },
+  input: { width: '100%', ...conversationBody },
   predictionInput: { position: 'absolute', top: 0, height: '100%' },
-  prediction: { fontSize: 17, lineHeight: composerLineHeight },
   compactPrediction: { position: 'absolute', left: 4, right: 4 },
   expandedPrediction: { marginHorizontal: 9, marginVertical: 6, minHeight: 32 },
   compactInput: {

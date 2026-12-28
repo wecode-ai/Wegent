@@ -1,6 +1,15 @@
+import { conversationMetaColor } from './conversationLayout'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useMemo, useRef, useState, type ComponentProps } from 'react'
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import {
+  ActivityIndicator,
+  FlatList,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
 import {
@@ -43,6 +52,7 @@ export function ProcessingTimeline({
   message: ChatMessage
   onOutputCopied?: ComponentProps<typeof AssistantMarkdown>['onOutputCopied']
 } & UserInputPresentation) {
+  const theme = useTheme()
   const cancelled = message.runtimeStatus === 'cancelled'
   const turnEnded =
     !message.runtimeGuidanceSplitBefore &&
@@ -97,12 +107,16 @@ export function ProcessingTimeline({
   return (
     <>
       {cancelled && message.stoppedNotice !== false ? (
-        <Text style={styles.completedLabel} variant="bodyMedium" testID="assistant-stopped-notice">
+        <Text
+          style={{ color: conversationMetaColor(theme) }}
+          variant="bodySmall"
+          testID="assistant-stopped-notice"
+        >
           已停止
         </Text>
       ) : null}
       {!cancelled && !collapsed && duration ? (
-        <Text style={styles.completedLabel} variant="bodyMedium">
+        <Text style={{ color: conversationMetaColor(theme) }} variant="bodySmall">
           {duration}
         </Text>
       ) : null}
@@ -111,6 +125,7 @@ export function ProcessingTimeline({
           return (
             <AssistantMarkdown
               key={segment.id}
+              muted={interleaved && index < segments.length - 1}
               fileChanges={message.fileChanges?.source}
               galleryPaths={galleryPaths}
               streaming={streaming}
@@ -133,13 +148,18 @@ export function ProcessingTimeline({
                 accessibilityRole="button"
                 accessibilityState={{ expanded }}
                 onPress={() => setExpanded(current => !current)}
+                hitSlop={8}
                 style={styles.completedHeader}
                 testID={`completed-processing-toggle-${message.id}`}
               >
-                <Text style={styles.completedLabel} variant="bodyMedium">
+                <Text style={{ color: conversationMetaColor(theme) }} variant="bodySmall">
                   {duration}
                 </Text>
-                <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={16} />
+                <Ionicons
+                  color={conversationMetaColor(theme)}
+                  name={expanded ? 'chevron-down' : 'chevron-forward'}
+                  size={13}
+                />
               </Pressable>
             ) : null}
             <View
@@ -183,7 +203,7 @@ const ProcessingSegment = memo(
         if (
           isRequestUserInputRow(row) ||
           !groups.length ||
-          groups.at(-1)?.some(isRequestUserInputRow)
+          isRequestUserInputRow(groups.at(-1)![0]!)
         )
           groups.push([row])
         else groups.at(-1)!.push(row)
@@ -245,7 +265,7 @@ function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): b
     return (
       previous.kind === next.kind &&
       previous.label === next.label &&
-      previous.failed === next.failed &&
+      previous.failures === next.failures &&
       previous.blocks.length === next.blocks.length &&
       previous.blocks.every((block, index) => block === next.blocks[index])
     )
@@ -259,11 +279,13 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
   const [previewCollapsed, setPreviewCollapsed] = useState(false)
   const scroll = useRef<ScrollView>(null)
   const following = useRef(true)
-  const stats = processingActivityStats(rows)
+  const stats = useMemo(() => processingActivityStats(rows), [rows])
   const running = rows.some(isProcessingRowRunning)
   const preview = !useAutomaticCollapse(!running && !live)
   const contentExpanded = running || expanded || (preview && !previewCollapsed)
-  const color = theme.colors.onSurfaceVariant
+  const directGroup =
+    expanded && rows.length === 1 && rows[0]?.type === 'tool-group' ? rows[0] : null
+  const color = conversationMetaColor(theme)
 
   return (
     <View style={styles.toolSegment} testID="processing-tool-segment">
@@ -276,6 +298,7 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
           setExpanded(!preview && !contentExpanded)
           if (!contentExpanded) following.current = true
         }}
+        hitSlop={6}
         style={styles.segmentHeader}
         testID="processing-segment-toggle"
       >
@@ -284,13 +307,34 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
           name={contentExpanded ? 'chevron-down' : 'chevron-forward'}
           size={15}
         />
-        <Text numberOfLines={1} style={[styles.segmentTitle, { color }]} variant="bodyMedium">
+        <Text style={[styles.segmentTitle, { color }]} variant="bodySmall">
           {processingSegmentTitle(stats)}
         </Text>
-        <ProcessingStats color={color} stats={stats} />
+        {stats.failures ? (
+          <Text variant="bodySmall" style={{ color: theme.colors.error }}>
+            {`· ${stats.failures} 项失败`}
+          </Text>
+        ) : null}
         {running ? <ActivityIndicator size={14} /> : null}
       </Pressable>
-      {contentExpanded ? (
+      {directGroup ? (
+        <View style={styles.toolPreview} testID="processing-segment-details">
+          <FlatList
+            data={directGroup.blocks}
+            keyExtractor={block => block.id}
+            renderItem={renderToolDetail}
+            contentContainerStyle={styles.activityDetails}
+            initialNumToRender={6}
+            maxToRenderPerBatch={6}
+            windowSize={3}
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+            style={styles.toolViewport}
+            testID="processing-segment-scroll"
+          />
+        </View>
+      ) : contentExpanded ? (
         <View style={styles.toolPreview}>
           <ScrollView
             ref={scroll}
@@ -325,45 +369,9 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
   )
 }
 
-function ProcessingStats({
-  color,
-  stats,
-}: {
-  color: string
-  stats: ReturnType<typeof processingActivityStats>
-}) {
-  const items: Array<{
-    count: number
-    icon: keyof typeof Ionicons.glyphMap
-    key: keyof typeof stats
-  }> = [
-    { key: 'command', count: stats.command, icon: 'terminal-outline' },
-    { key: 'file', count: stats.file, icon: 'document-text-outline' },
-    { key: 'search', count: stats.search, icon: 'search-outline' },
-    { key: 'edit', count: stats.edit, icon: 'pencil-outline' },
-    { key: 'other', count: stats.other, icon: 'construct-outline' },
-  ]
-  return (
-    <View style={styles.processingStats}>
-      {items
-        .filter(item => item.count > 0)
-        .map(item => (
-          <View key={item.key} style={styles.processingStat}>
-            <Ionicons color={color} name={item.icon} size={16} />
-            <Text style={{ color }} variant="bodySmall">
-              {item.count}
-            </Text>
-          </View>
-        ))}
-    </View>
-  )
-}
-
 function isProcessingRowRunning(row: MessageDisplayRow): boolean {
   if (row.type === 'tool' && row.background) return false
-  if (row.type === 'tool-group') {
-    return row.blocks.some(block => block.status !== 'done' && block.status !== 'error')
-  }
+  if (row.type === 'tool-group') return false
   return row.block.status !== 'done' && row.block.status !== 'error'
 }
 
@@ -384,7 +392,7 @@ function ProcessingRow({ row }: { row: MessageDisplayRow }) {
     return <ErrorNotice error={block.content} testID={`processing-error-${block.id}`} />
   }
   return (
-    <AssistantMarkdown muted={block.type === 'guidance'} streaming={block.status === 'streaming'}>
+    <AssistantMarkdown muted={block.type !== 'plan'} streaming={block.status === 'streaming'}>
       {block.content}
     </AssistantMarkdown>
   )
@@ -393,7 +401,7 @@ function ProcessingRow({ row }: { row: MessageDisplayRow }) {
 function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 'tool-group' }> }) {
   const theme = useTheme()
   const [expanded, setExpanded] = useState(false)
-  const color = row.failed ? theme.colors.error : theme.colors.onSurfaceVariant
+  const color = row.failures ? theme.colors.error : conversationMetaColor(theme)
   return (
     <View style={styles.activityGroup}>
       <Pressable
@@ -403,24 +411,25 @@ function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 't
         style={styles.activityRow}
         testID={`tool-group-toggle-${row.id}`}
       >
-        <Ionicons color={color} name={activityIcon(row.kind)} size={17} />
-        <Text numberOfLines={1} style={[styles.activityLabel, { color }]} variant="bodyMedium">
+        <Ionicons color={color} name={activityIcon(row.kind)} size={16} />
+        <Text numberOfLines={1} style={[styles.activityLabel, { color }]} variant="bodySmall">
           {row.label}
         </Text>
         {row.kind === 'guidance' ? null : (
           <Ionicons color={color} name={expanded ? 'chevron-down' : 'chevron-forward'} size={16} />
         )}
       </Pressable>
-      {expanded ? (
-        <View
-          style={[styles.activityDetails, { borderLeftColor: theme.colors.outlineVariant }]}
-          testID={`tool-group-details-${row.id}`}
-        >
-          {row.blocks.map(block => (
-            <ToolActivityDetail block={block} key={block.id} />
-          ))}
-        </View>
-      ) : null}
+      {expanded ? <ToolGroupDetails row={row} /> : null}
+    </View>
+  )
+}
+
+function ToolGroupDetails({ row }: { row: Extract<MessageDisplayRow, { type: 'tool-group' }> }) {
+  return (
+    <View style={styles.activityDetails} testID={`tool-group-details-${row.id}`}>
+      {row.blocks.map(block => (
+        <ToolActivityDetail block={block} key={block.id} />
+      ))}
     </View>
   )
 }
@@ -429,7 +438,7 @@ function ToolActivity({ row }: { row: Extract<MessageDisplayRow, { type: 'tool' 
   const theme = useTheme()
   const { block, kind, background } = row
   const running = isProcessingRowRunning(row)
-  const color = block.status === 'error' ? theme.colors.error : theme.colors.onSurfaceVariant
+  const color = block.status === 'error' ? theme.colors.error : conversationMetaColor(theme)
   if (isContextCompactionName(block.toolName)) return <ContextCompactionActivity block={block} />
   return (
     <View style={styles.standaloneTool} testID={`tool-block-${block.id}`}>
@@ -440,15 +449,15 @@ function ToolActivity({ row }: { row: Extract<MessageDisplayRow, { type: 'tool' 
           <Ionicons
             color={color}
             name={block.status === 'error' ? 'alert-circle-outline' : activityIcon(kind)}
-            size={18}
+            size={16}
           />
         )}
         <Text
           numberOfLines={background ? 2 : undefined}
           style={[styles.activityLabel, { color }]}
-          variant="bodyMedium"
+          variant="bodySmall"
         >
-          {background ? `后台运行中 · ${toolDetail(block)}` : toolStatusLabel(block, kind)}
+          {background ? `后台运行中 · ${backgroundSummary(block)}` : toolStatusLabel(block, kind)}
         </Text>
       </View>
     </View>
@@ -457,17 +466,21 @@ function ToolActivity({ row }: { row: Extract<MessageDisplayRow, { type: 'tool' 
 
 function ContextCompactionActivity({ block }: { block: ChatToolBlock }) {
   const theme = useTheme()
-  const color = block.status === 'error' ? theme.colors.error : theme.colors.onSurfaceVariant
+  const color = block.status === 'error' ? theme.colors.error : conversationMetaColor(theme)
   return (
     <View style={styles.contextCompaction} testID="context-compaction-indicator">
       <View style={[styles.contextDivider, { backgroundColor: theme.colors.outlineVariant }]} />
-      <Ionicons color={color} name="archive-outline" size={17} />
-      <Text style={[styles.contextLabel, { color }]} variant="bodyMedium">
+      <Ionicons color={color} name="archive-outline" size={16} />
+      <Text style={[styles.contextLabel, { color }]} variant="bodySmall">
         {toolStatusLabel(block, 'tool')}
       </Text>
       <View style={[styles.contextDivider, { backgroundColor: theme.colors.outlineVariant }]} />
     </View>
   )
+}
+
+function renderToolDetail({ item }: { item: ChatToolBlock }) {
+  return <ToolActivityDetail block={item} />
 }
 
 function ToolActivityDetail({ block }: { block: ChatToolBlock }) {
@@ -478,7 +491,7 @@ function ToolActivityDetail({ block }: { block: ChatToolBlock }) {
   return (
     <View style={styles.activityDetailRow}>
       <Ionicons
-        color={error ? theme.colors.error : theme.colors.onSurfaceVariant}
+        color={error ? theme.colors.error : conversationMetaColor(theme)}
         name={error ? 'alert-circle-outline' : 'checkmark-circle-outline'}
         size={16}
       />
@@ -493,7 +506,11 @@ function ToolActivityDetail({ block }: { block: ChatToolBlock }) {
               onPress={() => preview?.openWorkspaceFile(path)}
               testID={`tool-file-preview-${block.id}-${path}`}
             >
-              <Text numberOfLines={3} style={{ color: theme.colors.onSurfaceVariant }}>
+              <Text
+                variant="bodySmall"
+                numberOfLines={3}
+                style={{ color: conversationMetaColor(theme) }}
+              >
                 {path}
               </Text>
             </Pressable>
@@ -501,9 +518,9 @@ function ToolActivityDetail({ block }: { block: ChatToolBlock }) {
         </View>
       ) : (
         <Text
-          numberOfLines={3}
-          style={{ color: theme.colors.onSurfaceVariant }}
-          variant="bodyMedium"
+          selectable
+          style={{ flex: 1, color: error ? theme.colors.error : conversationMetaColor(theme) }}
+          variant="bodySmall"
         >
           {toolDetail(block)}
         </Text>
@@ -523,17 +540,18 @@ function FileChangesActivityGroup({ block }: { block: ChatFileChangesBlock }) {
         accessibilityRole="button"
         onPress={() => setExpanded(current => !current)}
         style={styles.activityRow}
+        accessibilityState={{ expanded }}
         testID={`file-changes-activity-toggle-${block.id}`}
       >
-        <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
+        <Ionicons name="git-compare-outline" color={conversationMetaColor(theme)} size={16} />
+        <Text
+          style={[styles.activityLabel, { color: conversationMetaColor(theme) }]}
+          variant="bodySmall"
+        >
           编辑 {block.fileChanges.fileCount} 个文件
         </Text>
-        <Ionicons color={theme.colors.onSurfaceVariant} name="pencil-outline" size={17} />
-        <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
-          {block.fileChanges.fileCount}
-        </Text>
         <Ionicons
-          color={theme.colors.onSurfaceVariant}
+          color={conversationMetaColor(theme)}
           name={expanded ? 'chevron-down' : 'chevron-forward'}
           size={16}
         />
@@ -554,14 +572,14 @@ function FileChangesActivityGroup({ block }: { block: ChatFileChangesBlock }) {
               testID={`process-file-preview-${block.id}-${file.path}`}
             >
               <Ionicons
-                color={theme.colors.onSurfaceVariant}
+                color={conversationMetaColor(theme)}
                 name="document-text-outline"
-                size={17}
+                size={16}
               />
               <Text
                 numberOfLines={1}
-                style={[styles.fileActivityLabel, { color: theme.colors.onSurfaceVariant }]}
-                variant="bodyMedium"
+                style={[styles.fileActivityLabel, { color: conversationMetaColor(theme) }]}
+                variant="bodySmall"
               >
                 {fileChangeLabel(file, running)}
               </Text>
@@ -615,6 +633,11 @@ function toolStatusLabel(block: ChatToolBlock, kind: ToolActivityKind): string {
   return failed ? `调用 ${name} 失败` : running ? `正在调用 ${name}` : `已调用 ${name}`
 }
 
+function backgroundSummary(block: ChatToolBlock): string {
+  const preview = toolDetail(block).slice(0, 121).split('\n', 1)[0]!
+  return preview.length > 120 ? `${preview.slice(0, 117)}...` : preview
+}
+
 function toolDetail(block: ChatToolBlock): string {
   const paths = toolFilePaths(block)
   if (paths.length) return paths.join('、')
@@ -630,7 +653,7 @@ function toolDetail(block: ChatToolBlock): string {
     'code',
   ]) {
     const value = block.toolInput?.[key]
-    if (typeof value === 'string' && value.trim()) return firstLine(value.trim())
+    if (typeof value === 'string' && value.trim()) return value
   }
   return readableToolName(block.toolName)
 }
@@ -670,11 +693,6 @@ function readableToolName(name: string): string {
   return (name.split(/\.|__/).filter(Boolean).at(-1) ?? name).replaceAll('_', ' ')
 }
 
-function firstLine(value: string): string {
-  const line = value.split('\n')[0] ?? value
-  return line.length > 120 ? `${line.slice(0, 117)}...` : line
-}
-
 function isContextCompactionName(name: string): boolean {
   const normalized = name.trim().toLowerCase()
   const suffix = normalized.split(/__|\./).at(-1)
@@ -682,11 +700,11 @@ function isContextCompactionName(name: string): boolean {
 }
 
 const styles = StyleSheet.create({
-  timeline: { marginBottom: 10 },
-  segments: { gap: 8 },
+  timeline: { marginBottom: 5 },
+  segments: { gap: 5 },
   hidden: { display: 'none' },
-  narrativeSegment: { gap: 8 },
-  toolSegment: { marginBottom: 2 },
+  narrativeSegment: { gap: 6 },
+  toolSegment: { marginTop: 3 },
   segmentHeader: {
     minHeight: 32,
     alignSelf: 'flex-start',
@@ -695,30 +713,22 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   segmentTitle: { flexShrink: 1 },
-  segmentDetails: { gap: 8, paddingTop: 3 },
+  segmentDetails: { gap: 4, paddingTop: 2 },
   toolViewport: { maxHeight: 112 },
   toolPreview: {
-    marginLeft: 7,
-    paddingLeft: 12,
+    marginLeft: 6,
+    paddingLeft: 9,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderLeftColor: 'rgba(128,128,128,0.38)',
   },
-  processingStats: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  processingStat: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  completedTimeline: {
-    marginBottom: 12,
-    paddingBottom: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(128,128,128,0.38)',
-  },
+  completedTimeline: { marginBottom: 2 },
   completedHeader: {
-    minHeight: 34,
+    minHeight: 26,
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
   },
-  completedLabel: { opacity: 0.62 },
   completedContent: { gap: 8, paddingTop: 2 },
   activityGroup: { marginBottom: 2 },
   activityRow: {
@@ -730,13 +740,10 @@ const styles = StyleSheet.create({
   },
   activityLabel: { flexShrink: 1 },
   activityDetails: {
-    marginLeft: 9,
-    paddingLeft: 14,
-    borderLeftWidth: StyleSheet.hairlineWidth,
     gap: 6,
     paddingVertical: 4,
   },
-  activityDetailRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  activityDetailRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   standaloneTool: { marginBottom: 2 },
   fileActivity: { gap: 4 },
   fileActivityRow: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 7 },

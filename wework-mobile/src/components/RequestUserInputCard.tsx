@@ -1,3 +1,4 @@
+import { conversationBody } from './conversationLayout'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -181,7 +182,7 @@ export function RequestUserInputCard({
           <View key={question.id} style={styles.summaryQuestion}>
             <Text style={styles.question}>{question.question}</Text>
             {response?.answers[question.id]?.answers.length ? (
-              <Text style={{ color: theme.colors.onSurfaceVariant }}>
+              <Text style={[conversationBody, { color: theme.colors.onSurfaceVariant }]}>
                 {response.answers[question.id]!.answers.map(
                   answer =>
                     question.options.find(option => option.value === answer)?.label ?? answer
@@ -340,7 +341,7 @@ export function RequestUserInputCard({
                               ) : null}
                             </View>
                             <View style={styles.optionText}>
-                              <Text style={styles.optionLabel}>{option.label}</Text>
+                              <Text style={conversationBody}>{option.label}</Text>
                               {option.description ? (
                                 <Text style={{ color: theme.colors.onSurfaceVariant }}>
                                   {option.description}
@@ -441,7 +442,7 @@ const styles = StyleSheet.create({
   heading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headingLabel: { fontSize: 16 },
   summaryQuestion: { gap: 8 },
-  question: { fontSize: 17, lineHeight: 25, fontWeight: '500' },
+  question: { ...conversationBody, fontWeight: '500' },
   answerButton: {
     minHeight: 44,
     borderRadius: 14,
@@ -472,7 +473,6 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   optionText: { flex: 1, gap: 4 },
-  optionLabel: { fontSize: 17, lineHeight: 24 },
   radio: {
     width: 24,
     height: 24,
@@ -488,7 +488,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 12,
-    fontSize: 17,
+    ...conversationBody,
     textAlignVertical: 'top',
   },
   actions: {
