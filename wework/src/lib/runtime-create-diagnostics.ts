@@ -9,6 +9,20 @@ export function runtimeSubscriberSources(registration: Error): string[] {
     .map(match => `${match[1]}:${match[2]}:${match[3]}`)
 }
 
+// Preserve the observation time without charging console IPC to event delivery.
+export function deferRuntimeDiagnostic(
+  stage: string,
+  details: Record<string, unknown> | (() => Record<string, unknown>)
+): void {
+  const timestamp = new Date().toISOString()
+  scheduleDeferredLoad(() => {
+    logRuntimeTaskCreateStage(stage, {
+      timestamp,
+      ...(typeof details === 'function' ? details() : details),
+    })
+  })
+}
+
 // Symbolicating the registration stack must not delay subsequent listeners.
 export function logSlowRuntimeSubscriber(
   stage: string,
@@ -17,15 +31,11 @@ export function logSlowRuntimeSubscriber(
   durationMs: number
 ): void {
   if (durationMs < 16) return
-  const timestamp = new Date().toISOString()
-  scheduleDeferredLoad(() => {
-    logRuntimeTaskCreateStage(stage, {
-      timestamp,
-      startedAt,
-      durationMs,
-      sources: runtimeSubscriberSources(registration),
-    })
-  })
+  deferRuntimeDiagnostic(stage, () => ({
+    startedAt,
+    durationMs,
+    sources: runtimeSubscriberSources(registration),
+  }))
 }
 
 function serializeDiagnostic(entry: Record<string, unknown>): string {
