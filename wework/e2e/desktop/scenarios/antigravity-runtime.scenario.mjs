@@ -1025,6 +1025,28 @@ export function createDesktopScenario({
       )
       assert.equal(issueTaskHandle.providerInstanceId, PROVIDER)
       assert.equal(issueTaskHandle.executorSession.modelId, model.model_id)
+      const boundIssueTaskPanel = inBoard(testId('work-item-task-chat-panel'))
+      await control.command('waitFor', `${boundIssueTaskPanel}[aria-busy="false"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const issueTaskFollowUpReply = `ANTIGRAVITY_ISSUE_TASK_FOLLOWUP_${nonce}`
+      await send(
+        control,
+        `${boundIssueTaskPanel} ${testId('chat-message-input')}[contenteditable="true"]`,
+        `${boundIssueTaskPanel} ${testId('send-message-button')}`,
+        replyPrompt(issueTaskFollowUpReply)
+      )
+      await control.command('waitFor', `${issueModal} ${ASSISTANT}`, {
+        text: issueTaskFollowUpReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', `${issueModal} ${STOP}`, { visible: false })
+      assert.equal(
+        readHandle(issueTaskBinding.task_id)?.executorSession?.sessionId,
+        issueTaskHandle.executorSession.sessionId,
+        'Immediate follow-up inside the Issue task modal must stay in the same Antigravity ACP session'
+      )
       await capture('antigravity-04b-issue-task.png')
 
       await control.command('clickWhenEnabled', inBoard(testId('ai-chat-modal-close')))
@@ -1036,7 +1058,6 @@ export function createDesktopScenario({
       await control.command('waitFor', boundTaskButton, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('scrollIntoView', boundTaskButton)
       await control.command('clickWhenEnabled', boundTaskButton)
-      const boundIssueTaskPanel = inBoard(testId('work-item-task-chat-panel'))
       await control.command('waitFor', `${boundIssueTaskPanel}[aria-busy="false"]`, {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -1098,6 +1119,7 @@ export function createDesktopScenario({
         assistantReply,
         issueReply,
         issueTaskReply,
+        issueTaskFollowUpReply,
       ]) {
         assert.ok(
           modelFixture.receivedModel(marker, model.model_id),

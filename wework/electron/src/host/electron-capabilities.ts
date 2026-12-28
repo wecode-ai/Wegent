@@ -417,6 +417,8 @@ export interface ElectronE2EHost {
   disconnectMcpAppSession?: (sessionId: string) => void
   capturePopout: () => Promise<string>
   captureTarget: (windowLabel: string) => WebContents | null
+  /** Resolves a workbench window by its renderer label; `null` once it is gone. */
+  labeledWindow: (windowLabel: string) => BrowserWindow | null
   cancelCloseToTray: () => Promise<void>
   closeToTray: () => Promise<void>
   closeStartupSplash: () => boolean
@@ -509,6 +511,7 @@ export function createElectronCapabilityRouter(
   e2eHost: ElectronE2EHost = {
     capturePopout: () => Promise.reject(new Error('Popout Window is unavailable')),
     captureTarget: () => null,
+    labeledWindow: () => null,
     cancelCloseToTray: () => Promise.reject(new Error('Close to tray is unavailable')),
     closeToTray: () => Promise.reject(new Error('Close to tray is unavailable')),
     closeStartupSplash: () => false,
@@ -1334,8 +1337,17 @@ export function createElectronCapabilityRouter(
   router.register('e2e.verifyEmbeddedBrowserDetachedInspector', params =>
     browser.verifyDetachedInspector(optionalStringParam(params, 'label') ?? 'workspace-browser')
   )
-  router.register('window.getState', () => {
-    const target = requiredWindow(window)
+  // Titlebar commands name the window they came from. A missing label keeps the
+  // main-window default for plugins; an unknown one fails instead of falling
+  // back, so a stale window can never close or hide the main window.
+  const callerWindow = (params: Record<string, unknown>) => {
+    const label = optionalStringParam(params, 'windowLabel')
+    return requiredWindow(
+      label === undefined || label === 'main' ? window : () => e2eHost.labeledWindow(label)
+    )
+  }
+  router.register('window.getState', params => {
+    const target = callerWindow(params)
     return {
       platform: process.platform,
       visible: target.isVisible(),
@@ -1407,13 +1419,13 @@ export function createElectronCapabilityRouter(
   router.register('window.closeWorkspace', params =>
     e2eHost.closeWorkspace(stringParam(params, 'label'))
   )
-  router.register('window.minimize', () => requiredWindow(window).minimize())
-  router.register('window.toggleMaximize', () => {
-    const target = requiredWindow(window)
+  router.register('window.minimize', params => callerWindow(params).minimize())
+  router.register('window.toggleMaximize', params => {
+    const target = callerWindow(params)
     if (target.isMaximized()) target.unmaximize()
     else target.maximize()
   })
-  router.register('window.close', () => requiredWindow(window).close())
+  router.register('window.close', params => callerWindow(params).close())
   router.register('dialog.open', params => {
     const override = e2eOpenDialogOverride()
     return override ?? dialog.showOpenDialog(requiredWindow(window), openDialogOptions(params))

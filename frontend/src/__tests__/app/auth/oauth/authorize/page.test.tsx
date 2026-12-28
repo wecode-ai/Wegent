@@ -68,6 +68,22 @@ describe('OAuth authorization page', () => {
     })
   })
 
+  it('returns to the app without asking again for an active grant', async () => {
+    mockRequestId = 'model_returning'
+    mockedAuthorizationApis.getRequest.mockResolvedValueOnce({
+      request_id: mockRequestId,
+      client_id: 'test',
+      client_name: 'Capsule',
+      scope: 'userinfo.read models.invoke',
+      redirect_uri: 'https://client.example/callback',
+      redirect_url: '#returned',
+    })
+    render(<Page />)
+    await waitFor(() => expect(window.location.hash).toBe('#returned'))
+    expect(screen.queryByTestId('oauth-authorize-approve')).not.toBeInTheDocument()
+    expect(mockedAuthorizationApis.approve).not.toHaveBeenCalled()
+  })
+
   it('discloses email only for identity-only authorization and shows the return URL', async () => {
     render(<Page />)
 

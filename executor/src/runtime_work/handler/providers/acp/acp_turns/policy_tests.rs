@@ -475,3 +475,220 @@ fn acp_approval_mode_routes_full_access_command_approval_choices() {
         .insert("runtime_command_approval".into(), json!("ai"));
     assert_eq!(acp_approval_mode(true, &request), ApprovalMode::AutoReview);
 }
+
+#[test]
+fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
+    let root = tempfile::tempdir().unwrap();
+    let (events, _receiver) = broadcast::channel(32);
+    let handler = {
+        let _lock = crate::test_env::lock();
+        let _home =
+            crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+        RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+            "device", "unused", events, None, None,
+        )
+    };
+    let (cancel, _cancel_rx) = oneshot::channel();
+    let (_stopped, stop) = oneshot::channel();
+    let generation = handler.start_local_task_execution("task".into(), cancel, stop);
+    let request = ExecutionRequest {
+        task_id: "task".into(),
+        subtask_id: "turn".into(),
+        ..Default::default()
+    };
+    let builder = ResponsesEventBuilder::new("task", "turn", "model");
+    let sink = ShellRuntimeEventSink::new(handler, "acp", "task".into(), generation, request);
+    let mut output = String::new();
+    let mut output_offset = 0;
+    let mut tool_calls = BTreeMap::new();
+
+    // Exact Antigravity ACP frames for search_web (no rawOutput/content on completion).
+    project_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "web-1",
+            "name": "search_web",
+            "kind": "search",
+            "status": "in_progress",
+            "title": "\"antigravity.google plans\" on Web",
+            "rawInput": {"domain": "antigravity.google", "query": "antigravity.google plans"}
+        }),
+        &builder,
+        &sink,
+        &mut output,
+        &mut output_offset,
+        &mut tool_calls,
+    );
+    project_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "web-1",
+            "name": "search_web",
+            "kind": "search",
+            "status": "completed",
+            "title": "\"antigravity.google plans\" on Web",
+            "rawInput": {"domain": "antigravity.google", "query": "antigravity.google plans"}
+        }),
+        &builder,
+        &sink,
+        &mut output,
+        &mut output_offset,
+        &mut tool_calls,
+    );
+
+    // Local search must keep its title rather than being misclassified as web_search.
+    project_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "local-search-1",
+            "name": "search_files",
+            "kind": "search",
+            "status": "completed",
+            "title": "Search workspace",
+            "rawInput": {"Path": "/workspace", "query": "token"},
+            "rawOutput": {"matches": ["a.rs", "b.rs"]}
+        }),
+        &builder,
+        &sink,
+        &mut output,
+        &mut output_offset,
+        &mut tool_calls,
+    );
+
+    // Multi-block content extracted while in_progress must survive a bare completed frame.
+    project_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "content-1",
+            "name": "custom_tool",
+            "status": "in_progress",
+            "title": "Custom Tool",
+            "rawInput": null,
+            "args": {"key": "val"},
+            "content": [
+                {"type": "diff", "path": "x.txt"},
+                {"type": "content", "content": {"type": "text", "text": "line 1"}},
+                {"type": "text", "text": "line 2"}
+            ]
+        }),
+        &builder,
+        &sink,
+        &mut output,
+        &mut output_offset,
+        &mut tool_calls,
+    );
+    project_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "content-1",
+            "status": "completed"
+        }),
+        &builder,
+        &sink,
+        &mut output,
+        &mut output_offset,
+        &mut tool_calls,
+    );
+
+    let blocks = sink.finish_transcript();
+    let web = blocks
+        .iter()
+        .find(|block| block["id"] == "web-1")
+        .expect("web search block");
+    assert_eq!(web["tool_name"], "web_search");
+    assert_eq!(web["status"], "done");
+    assert_eq!(
+        web["tool_input"],
+        json!({"domain": "antigravity.google", "query": "antigravity.google plans"})
+    );
+
+    let local = blocks
+        .iter()
+        .find(|block| block["id"] == "local-search-1")
+        .expect("local search block");
+    assert_eq!(local["tool_name"], "Search workspace");
+    assert_eq!(local["status"], "done");
+    assert_eq!(
+        serde_json::from_str::<Value>(local["tool_output"].as_str().unwrap()).unwrap(),
+        json!({"matches": ["a.rs", "b.rs"]})
+    );
+
+    let custom = blocks
+        .iter()
+        .find(|block| block["id"] == "content-1")
+        .expect("custom tool block");
+    assert_eq!(custom["tool_name"], "Custom Tool");
+    assert_eq!(custom["tool_input"], json!({"key": "val"}));
+    assert_eq!(custom["tool_output"], "line 1\nline 2");
+}
+
+#[test]
+fn acp_allows_personal_direct_human_issue_assignment_while_blocking_restricted_dispatches() {
+    let personal_origin = json!({
+        "type": "issue_dispatch",
+        "cloudProjectId": "project-1",
+        "loopItemId": "ISSUE-42",
+        "projectStore": "backend",
+        "dispatchId": "direct-human:1001",
+        "roundId": "direct",
+        "assignmentId": "1001",
+        "humanAssignmentId": "human-assignment-1",
+    });
+    let mut request = ExecutionRequest::default();
+    request
+        .extra
+        .insert("origin".into(), personal_origin.clone());
+    request.extra.insert(
+        "runtime_permission_profile".into(),
+        json!(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE),
+    );
+    assert!(validate_acp_execution_policy(&request, false, false).is_ok());
+    assert!(crate::agents::codex_has_full_access(&request));
+
+    for (key, value) in [
+        ("runtime_permission_profile", json!(":workspace")),
+        ("runtimePermissionProfile", json!(":read-only")),
+        ("enable_tools", json!(false)),
+        ("standInDelegation", json!({"sourceTaskId": "primary"})),
+        ("standInSchedule", json!({"continuation": true})),
+        ("standInAutomatic", json!(true)),
+        ("source", json!({"source": "im"})),
+        ("automation_info", json!({"ruleId": "rule-1"})),
+    ] {
+        let mut restricted = request.clone();
+        if key == "runtimePermissionProfile" {
+            restricted.extra.remove("runtime_permission_profile");
+        }
+        restricted.extra.insert(key.into(), value);
+        assert!(
+            validate_acp_execution_policy(&restricted, false, false).is_err(),
+            "{key}"
+        );
+    }
+
+    for (key, value) in [
+        ("initiatedBy", json!("stand_in")),
+        ("standInId", json!("review")),
+        ("dispatchRole", json!("executor")),
+        ("projectStore", json!("independent")),
+        ("publicConversation", json!(true)),
+        ("askBeforeAct", json!(true)),
+        ("project_coordination", json!({"batchId": "b1"})),
+        ("humanAssignmentId", json!(" ")),
+        ("loopItemId", Value::Null),
+        ("cloudProjectId", Value::Null),
+    ] {
+        let mut restricted = request.clone();
+        restricted.extra.get_mut("origin").unwrap()[key] = value;
+        assert!(
+            validate_acp_execution_policy(&restricted, false, false).is_err(),
+            "{key}"
+        );
+    }
+
+    let mut bare_dispatch = ExecutionRequest::default();
+    bare_dispatch
+        .extra
+        .insert("origin".into(), json!({"type": "issue_dispatch"}));
+    assert!(validate_acp_execution_policy(&bare_dispatch, false, false).is_err());
+}

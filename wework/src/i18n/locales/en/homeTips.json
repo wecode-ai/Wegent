@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "Open Plugins → Manage plugins → Manage by device, choose a device, then open App sign-in to check the account used there."
+      "text": "Select a device at the top of the plugin marketplace. Open Account plugin sync to check installations or App sign-in to see which accounts the device uses."
     },
     {
       "id": "issue",
@@ -1255,7 +1255,7 @@
     {
       "id": "groupProjectsByDevice",
       "module": "sidebar",
-      "text": "Open … next to Tasks or Project spaces in the sidebar to toggle “Group by device” separately for each list. The option appears when the list includes multiple devices."
+      "text": "Use + beside a device under Tasks to start a standalone task there. If you turn off Group by device under …, use + beside Tasks to choose the device."
     },
     {
       "id": "issueTeamQuestion",
@@ -1291,6 +1291,11 @@
       "id": "assistantCommandApproval",
       "module": "assistants",
       "text": "In Manage assistant → Execution environment → Default task permissions, choose Full access to select human or AI review. If you confirm automatic execution, external events can also trigger commands without review."
+    },
+    {
+      "id": "copySidebarTaskInfo",
+      "module": "sidebar",
+      "text": "Hover over a task in the left sidebar. When the preview shows a device name, copy the full ID from the separate ID row if it differs from the name, or copy the name if they match."
     },
     {
       "id": "pluginChatAuthorization",

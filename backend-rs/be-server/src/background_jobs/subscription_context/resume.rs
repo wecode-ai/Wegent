@@ -323,7 +323,7 @@ pub(super) async fn create(
         task,
         owner,
     };
-    let (mut setup, bots, bot, hidden) = transaction_outcome::run(
+    let (setup, bots, bot) = transaction_outcome::run(
         lookup.mysql,
         async |tx| {
             let row = turn.read_task(tx).await?;
@@ -428,17 +428,7 @@ pub(super) async fn create(
                 &executor,
             )
             .await?;
-            if let (Some(redis), Some(created)) = (lookup.redis, inserted.assistant_created_at)
-                && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
-                    redis,
-                    inserted.assistant_subtask_id,
-                    created,
-                )
-                .await
-            {
-                tracing::warn!(%error,"subscription task metrics publish failed");
-            }
-            let setup = session::ChatSessionSetup {
+            let mut setup = session::ChatSessionSetup {
                 task_id: task,
                 workspace_id: 0,
                 user_subtask_id: inserted.user_subtask_id,
@@ -455,18 +445,10 @@ pub(super) async fn create(
                 raw_project_id,
                 task_json: doc,
             };
-            Ok(Completion::Commit((setup, bots, bot, hidden)))
+            finish_creation(tx, lookup.redis, data, &mut setup, &turn.tables, hidden).await?;
+            Ok(Completion::Commit((setup, bots, bot)))
         },
         || anyhow::anyhow!("subscription continuation failed"),
-    )
-    .await?;
-    finish_creation(
-        lookup.mysql,
-        lookup.redis,
-        data,
-        &mut setup,
-        &turn.tables,
-        hidden,
     )
     .await?;
     Ok((setup, bots, bot))

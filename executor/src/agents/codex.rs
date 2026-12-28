@@ -147,6 +147,9 @@ mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
 mod command_approval;
+#[cfg(test)]
+pub(crate) mod stand_in_approval;
+#[cfg(not(test))]
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]
@@ -3254,6 +3257,10 @@ async fn drive_codex_turn(
                 let mut thread_fields = task_fields(&request.task_id, &request.subtask_id);
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
+                let expected_reviewer = params
+                    .get("approvalsReviewer")
+                    .cloned()
+                    .unwrap_or_else(|| json!(stand_in_approval::native_reviewer(request)));
                 log_executor_event("codex shared thread request started", &thread_fields);
                 let (mut response, restarted) = client
                     .request_for_launch_config_with_recovery_decision(
@@ -3286,11 +3293,8 @@ async fn drive_codex_turn(
                         ("reviewer", response["approvalsReviewer"].to_string()),
                         ("workspace_roots", response["runtimeWorkspaceRoots"].to_string()),
                     ]);
-                    if external_review
-                        && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                            || response["approvalsReviewer"] != json!(stand_in_approval::native_reviewer(request)))
-                    {
-                        return Err("Codex did not apply the required source permissions and reviewer".into());
+                    if external_review {
+                        validate_external_review_response(request, &expected_reviewer, &response)?;
                     }
                 }
                 launch_config.plugins.inherit(&mut response);
@@ -7803,6 +7807,19 @@ fn insert_codex_runtime_permissions(
         "permissions".to_owned(),
         Value::String(codex_runtime_permission_profile(request).to_owned()),
     );
+}
+
+fn validate_external_review_response(
+    request: &ExecutionRequest,
+    expected_reviewer: &Value,
+    response: &Value,
+) -> Result<(), String> {
+    if response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
+        || response["approvalsReviewer"] != *expected_reviewer
+    {
+        return Err("Codex did not apply the required source permissions and reviewer".into());
+    }
+    Ok(())
 }
 
 fn insert_runtime_workspace_roots(

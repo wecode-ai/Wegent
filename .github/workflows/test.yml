@@ -452,6 +452,15 @@ jobs:
           cargo test --locked --lib device_records::retention::mysql_tests -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/device-retention-mysql.log
 
+      - name: Verify subscription dispatch, cancellation and recovery with MySQL
+        working-directory: backend-rs
+        env:
+          SUBSCRIPTION_TEST_MYSQL_URL: mysql://root@127.0.0.1:3306/mysql
+        run: |
+          set -o pipefail
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs background_jobs::subscription::mysql_tests --nocapture \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/subscription-mysql.log
+
       - name: Verify project coordination binding ownership and revocation with MySQL
         working-directory: backend-rs
         run: |

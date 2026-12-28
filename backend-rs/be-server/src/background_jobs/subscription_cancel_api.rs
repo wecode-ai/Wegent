@@ -68,22 +68,37 @@ async fn cancel_owned(
         "{} AND background_executions.user_id = {uid} LIMIT 1",
         model::execution_by_id().replace('?', &execution_id.to_string())
     );
-    let current: model::Execution = mysql
-        .fetch_optional(query, ())
-        .await
-        .map_err(unavailable)?
-        .ok_or_else(|| FastApiError::not_found("Execution not found"))?;
-    validate(&current.status)?;
-    let now = chrono::Utc::now();
-    let timestamp = model::iso(now.naive_utc()).replace('T', " ");
-    mysql.with_transaction(async |tx|{
-        tx.execute(format!("UPDATE background_executions SET status='CANCELLED', error_message='Cancelled by user', completed_at='{timestamp}', updated_at='{timestamp}' WHERE background_executions.id = {execution_id}"),()).await?;
-        Ok(())
-    }).await.map_err(unavailable)?;
-
     let id = execution_id.to_string();
+    crate::transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let current: model::Execution = tx
+                .fetch_optional(format!("{query} FOR UPDATE"), ())
+                .await
+                .map_err(unavailable)?
+                .ok_or_else(|| FastApiError::not_found("Execution not found"))?;
+            validate(&current.status)?;
+            tx.execute(
+                format!(
+                    "UPDATE background_executions SET status='CANCELLED', \
+                         error_message='Cancelled by user', version=version+1, \
+                         completed_at=UTC_TIMESTAMP(), updated_at=UTC_TIMESTAMP() \
+                         WHERE background_executions.id = {execution_id}"
+                ),
+                (),
+            )
+            .await
+            .map_err(unavailable)?;
+            Ok(crate::transaction_outcome::Completion::Commit(()))
+        },
+        FastApiError::unhandled,
+    )
+    .await?;
     let mut row: MysqlRow = mysql
-        .fetch_one(model::execution_refresh().replace('?', &id), ())
+        .with_transaction(async |tx| {
+            tx.fetch_one(model::execution_refresh().replace('?', &id), ())
+                .await
+        })
         .await
         .map_err(unavailable)?;
     let task: i64 = row.get_required("task_id").map_err(unavailable)?;
@@ -92,7 +107,10 @@ async fn cancel_owned(
             // The task transaction expires the refreshed execution in the Source session.
             Ok(true) => {
                 row = mysql
-                    .fetch_one(model::execution_by_id().replace('?', &id), ())
+                    .with_transaction(async |tx| {
+                        tx.fetch_one(model::execution_by_id().replace('?', &id), ())
+                            .await
+                    })
                     .await
                     .map_err(unavailable)?
             }

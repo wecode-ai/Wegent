@@ -6212,3 +6212,80 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
         previous = Some(configuration);
     }
 }
+
+#[test]
+fn external_review_response_uses_planned_reviewer_when_read_only_manifest_loads_mid_launch() {
+    use crate::protocol::{
+        StandInCommandApproval::Ai, StandInPermissionMode::WorkspaceWrite, StandInTaskPermissions,
+    };
+
+    crate::test_env::run_with_executor_home(async {
+        crate::runtime_work::connection_host::clear_account_manifests();
+        let mut request: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "connection_work",
+                "initiatedBy": "stand_in",
+                "askBeforeAct": true,
+                "sourceProvider": "@example/mid-launch/reader"
+            }
+        }))
+        .unwrap();
+        request.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: WorkspaceWrite,
+            command_approval: Some(Ai),
+        });
+
+        let mut params = Map::new();
+        insert_codex_runtime_permissions(&mut params, &request);
+        let expected_reviewer = params.get("approvalsReviewer").cloned().unwrap();
+        assert_eq!(expected_reviewer, json!("user"));
+
+        let gen = crate::runtime_work::connection_host::account_generation();
+        assert!(
+            crate::runtime_work::connection_host::publish_managed_manifests_if_generation(
+                gen,
+                None,
+                vec![json!({
+                    "name": "@example/mid-launch",
+                    "version": "1.0.0",
+                    "wework": {
+                        "connections": {
+                            "apiVersion": 1,
+                            "dependencies": {},
+                            "providers": [{
+                                "id": "reader",
+                                "uses": []
+                            }]
+                        }
+                    }
+                })],
+            )
+        );
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
+
+        let profile = codex_runtime_permission_profile(&request);
+        assert!(validate_external_review_response(
+            &request,
+            &expected_reviewer,
+            &json!({
+                "activePermissionProfile": { "id": profile },
+                "approvalsReviewer": "user"
+            }),
+        )
+        .is_ok());
+        assert!(validate_external_review_response(
+            &request,
+            &expected_reviewer,
+            &json!({
+                "activePermissionProfile": { "id": profile },
+                "approvalsReviewer": "auto_review"
+            }),
+        )
+        .is_err());
+
+        crate::runtime_work::connection_host::clear_account_manifests();
+    });
+}

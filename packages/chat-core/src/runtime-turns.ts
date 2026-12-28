@@ -1,3 +1,4 @@
+import { findTurnItem, replaceTurnItem } from './runtime-turn-item-index'
 import { completeRuntimeTurnTiming } from "./runtime-turn-helpers";
 import { commandExecutionPayload } from "./command-execution";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
@@ -661,9 +662,7 @@ export function reduceRuntimeConversationTurns(
         const snapshot =
           previous.status === "cancelled" ? undefined : action.snapshotBlock;
         const turn = snapshot ? applyRuntimeBlockSnapshot(previous, snapshot, edits) : previous
-        const blockIndex = turn.items.findIndex(
-          (item) => item.type === "block" && item.id === action.blockId,
-        );
+        const blockIndex = findTurnItem(turn.items, action.blockId, true);
         const previousBlock = turn.items[blockIndex];
         const command =
           previousBlock?.type === "block" &&
@@ -681,7 +680,7 @@ export function reduceRuntimeConversationTurns(
             isRuntimeReconnectingBlock(previousBlock.block))
             ? turn.items
             : settleRuntimeReconnectingBlocks(turn.items);
-        const items = blockIndex < 0 ? currentItems : currentItems.slice();
+        let items = currentItems;
         // Settlement preserves positions. Start at the block already found for
         // the state transition, including any duplicate IDs in loaded history.
         for (let index = blockIndex; index >= 0 && index < items.length; index++) {
@@ -695,7 +694,11 @@ export function reduceRuntimeConversationTurns(
             },
             false,
           );
-          items[index] = nextItem;
+          if (items === currentItems) {
+            items = replaceTurnItem(items, index, nextItem)
+          } else {
+            items[index] = nextItem
+          }
           edits.record(item, nextItem);
         }
         const next: RuntimeConversationTurn = {
@@ -731,7 +734,7 @@ export function reduceRuntimeConversationTurns(
           !snapshot &&
           action.updates.parentToolUseId === undefined &&
           previousBlock?.type === "block" &&
-          previousBlock.block.type === "thinking" &&
+          (previousBlock.block.type === "thinking" || previousBlock.block.type === "text") &&
           blockIndex === turn.items.length - 1 &&
           currentItems === turn.items &&
           next.status === turn.status &&

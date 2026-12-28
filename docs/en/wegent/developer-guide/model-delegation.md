@@ -64,7 +64,7 @@ curl "$WEGENT/api/external/oauth/delegated/token" \
   --data-urlencode "code_verifier=$VERIFIER"
 ```
 
-Respect `expires_in`, at most one hour. Submit `grant_type=refresh_token`, `refresh_token` and the same client authentication to rotate. Both old tokens expire on rotation. Replace them atomically and request consent again 30 days after initial issuance. Store tokens separately per user and keep them out of logs. Call userinfo on the server and bind accounts to the Wegent site and `sub`. This flow issues no OIDC ID token.
+Respect `expires_in`, at most one hour. Submit `grant_type=refresh_token`, `refresh_token` and the same client authentication to rotate. Both old tokens expire on rotation. Replace them atomically. Token sessions last at most 30 days. Register with `long_lived: true` for consent until withdrawal or approval invalidation. Otherwise consent lasts 30 days. Returning with the same account and approved app version skips confirmation without extending consent. Store tokens separately per user and keep them out of logs. Call userinfo on the server and bind accounts to the Wegent site and `sub`. This flow issues no OIDC ID token.
 
 ```bash
 curl "$WEGENT/api/runtime-work/llm-responses-proxy/chat/completions" \

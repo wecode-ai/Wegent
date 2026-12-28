@@ -1281,31 +1281,40 @@ url = git@git.example:other/repo.git
         );
     });
     if interrupt_receipt {
-        let pending = event_store::read(
-            &handler.event_subscription_path(),
-            event_store::Scope::ActiveOperations,
-            |state| {
-                let journal = handler.command_journal.lock().unwrap();
-                Ok(state["operations"]
-                    .as_object()
-                    .unwrap()
-                    .values()
-                    .find(|record| {
-                        record["status"] == "pending"
-                            && record["operation_id"].as_str().is_some_and(|op| {
-                                journal
-                                    .get(&command_journal::key("caller", op))
-                                    .is_some_and(|command| {
-                                        command.state == command_journal::CommandState::Settled
+        let pending = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let found = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::ActiveOperations,
+                    |state| {
+                        let journal = handler.command_journal.lock().unwrap();
+                        Ok(state["operations"]
+                            .as_object()
+                            .unwrap()
+                            .values()
+                            .find(|record| {
+                                record["status"] == "pending"
+                                    && record["operation_id"].as_str().is_some_and(|op| {
+                                        journal
+                                            .get(&command_journal::key("caller", op))
+                                            .is_some_and(|command| {
+                                                command.state
+                                                    == command_journal::CommandState::Settled
+                                            })
                                     })
                             })
-                    })
-                    .expect("The completed command must still have a pending receipt")
-                    ["subscription_key"]
-                    .clone())
-            },
-        )
-        .unwrap();
+                            .map(|record| record["subscription_key"].clone()))
+                    },
+                )
+                .unwrap();
+                if let Some(subscription_key) = found {
+                    break subscription_key;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("The completed command must still have a pending receipt");
         let rejected = Box::pin(handler.cancel_connection_subscription_from_ui(
             json!({"taskId":"caller", "subscriptionKey":pending}),
         ))

@@ -147,6 +147,7 @@ export function renderInstalledPluginWorkspace({
     return (
       <>
         <PluginDetailView
+          listing={associatedListing ?? undefined}
           plugin={selectedPlugin}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
           actionError={pluginDetailActionErrorMessage(pluginDetailActionError, selectedPlugin.id)}

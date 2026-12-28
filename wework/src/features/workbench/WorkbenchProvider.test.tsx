@@ -1418,6 +1418,9 @@ function ProjectSendProbe({
       <button type="button" onClick={() => workbench.startNewProjectChat(7)}>
         start new project chat
       </button>
+      <button type="button" onClick={() => workbench.startStandaloneChat('device-cloud')}>
+        start cloud standalone chat
+      </button>
       <button type="button" onClick={() => workbench.startStandaloneChat()}>
         start standalone chat
       </button>
@@ -10090,6 +10093,30 @@ describe('WorkbenchProvider runtime tasks', () => {
         deviceId: 'device-real-local',
         runtimeProjectKey: '/workspace/cli-codex',
         message: '修复 CI',
+      })
+    )
+  })
+
+  test('sends an explicitly targeted standalone draft to the cloud after refresh', async () => {
+    const devices = [
+      createDevice({ device_id: 'device-local', device_type: 'local' }),
+      createDevice({ id: 21, device_id: 'device-cloud', device_type: 'cloud' }),
+    ]
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue(devices),
+      } as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    renderWorkbench(<ProjectSendProbe />, services)
+    await userEvent.click(await screen.findByText('start cloud standalone chat'))
+    await userEvent.click(screen.getByText('refresh work lists'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() =>
+      expect(runtimeWorkApi.createRuntimeTask.mock.calls[0]?.[0]).toMatchObject({
+        deviceId: 'device-cloud',
       })
     )
   })

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { sessionStore } from './session.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -15,7 +16,7 @@ const oauth = WEGENT_URL + '/api/external/oauth/delegated'
 const basic =
   'Basic ' + Buffer.from(WEGENT_CLIENT_ID + ':' + WEGENT_CLIENT_SECRET).toString('base64')
 const page = readFileSync(new URL('./index.html', import.meta.url))
-const sessions = new Map()
+const sessions = sessionStore(WEGENT_URL, WEGENT_CLIENT_ID, clientRequest)
 const random = () => randomBytes(32).toString('base64url')
 const json = (res, status, body) => {
   res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -29,7 +30,6 @@ const redirect = (res, location) => {
 function save(res, session, seconds) {
   const id = random()
   sessions.set(id, { ...session, until: Date.now() + seconds * 1000 })
-  setTimeout(() => sessions.delete(id), seconds * 1000).unref()
   res.setHeader('Set-Cookie', `capsule=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${seconds}`)
 }
 
@@ -82,7 +82,16 @@ async function finish(res, id, session, params) {
   if (!identity.ok) return redirect(res, '/?error=identity')
   const { sub, user_name } = await identity.json()
   if (!sub || !user_name) return redirect(res, '/?error=identity')
-  save(res, { sub, user_name, tokens }, tokens.expires_in)
+  save(
+    res,
+    {
+      sub,
+      user_name,
+      tokens,
+      accessUntil: Date.now() + tokens.expires_in * 1000,
+    },
+    30 * 86400,
+  )
   redirect(res, '/')
 }
 
@@ -161,9 +170,17 @@ async function handle(req, res) {
   if (req.method === 'POST' && req.headers.origin !== origin) return json(res, 403, {})
   const url = new URL(req.url, origin)
   const id = req.headers.cookie?.match(/(?:^|; *)capsule=([\w-]+)/)?.[1]
-  const saved = sessions.get(id)
-  const session = saved?.until > Date.now() ? saved : undefined
   const route = req.method + ' ' + url.pathname
+  if (route === 'POST /logout') {
+    sessions.delete(id)
+    res.setHeader('Set-Cookie', 'capsule=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax')
+    return redirect(res, '/')
+  }
+  const session = ['POST /draft', 'POST /login', 'GET /session'].includes(route)
+    ? await sessions.active(id)
+    : ['GET /callback', 'POST /revoke'].includes(route)
+      ? sessions.get(id)
+      : undefined
   if (route === 'GET /') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     return res.end(page)
@@ -179,7 +196,9 @@ async function handle(req, res) {
   if (route === 'POST /draft')
     return draft(req, res, id, session, url.searchParams.get('model') ?? 'capsule-draft')
   if (route === 'POST /revoke') {
-    const response = await clientRequest('/revoke', { token: session.tokens.refresh_token })
+    const response = await clientRequest('/revoke', {
+      token: session.tokens.refresh_token,
+    })
     if (!response.ok) return json(res, 502, {})
     sessions.delete(id)
     res.setHeader('Set-Cookie', 'capsule=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax')

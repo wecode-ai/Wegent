@@ -75,11 +75,7 @@ pub(super) fn register(
         },
         move |ctx, payload| {
             let state = execute_state.clone();
-            async move {
-                execution::execute(state, ctx, serde_json::from_value(payload)?)
-                    .await
-                    .map(super::Completion::Success)
-            }
+            async move { execution::execute(state, ctx, serde_json::from_value(payload)?).await }
         },
     )?;
     registry.max_failures(

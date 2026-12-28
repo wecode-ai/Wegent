@@ -14,16 +14,22 @@ export const InstalledPluginStrip = memo(function InstalledPluginStrip({
   plugins,
   hiddenPlugins,
   marketplaceItems,
+  remoteListings,
   sidebarCollapsed,
   onOpen,
 }: {
   plugins: InstalledPluginItem[]
   hiddenPlugins: InstalledPluginItem[]
   marketplaceItems: PluginMarketplaceItem[]
+  remoteListings?: (item: InstalledPluginItem['raw']) => PluginMarketplaceItem | undefined
   sidebarCollapsed: boolean
   onOpen: (plugin: InstalledPluginItem) => void
 }) {
   const { t } = useTranslation('common')
+  const listingFor = (plugin: InstalledPluginItem) =>
+    remoteListings
+      ? remoteListings(plugin.raw)
+      : findMarketplaceItemForInstalled(plugin, marketplaceItems)
   const appearanceMode = useOptionalAppearance()?.resolvedMode ?? 'light'
 
   return (
@@ -44,7 +50,7 @@ export const InstalledPluginStrip = memo(function InstalledPluginStrip({
         >
           <div className="plugin-installed-icons-track">
             {plugins.map(plugin => {
-              const marketplaceItem = findMarketplaceItemForInstalled(plugin, marketplaceItems)
+              const marketplaceItem = listingFor(plugin)
               const logo = resolvePreferredPluginLogo({
                 pluginKey: String(plugin.raw.spec.source?.pluginKey || plugin.id),
                 appearanceMode,
@@ -56,6 +62,7 @@ export const InstalledPluginStrip = memo(function InstalledPluginStrip({
                   key={plugin.id}
                   type="button"
                   data-testid={`plugins-installed-strip-item-${plugin.id}`}
+                  data-plugin-key={plugin.raw.spec.source.pluginKey}
                   aria-label={plugin.name}
                   className="plugin-installed-strip-item"
                   onClick={() => onOpen(plugin)}
@@ -89,10 +96,7 @@ export const InstalledPluginStrip = memo(function InstalledPluginStrip({
               >
                 <span className="plugin-installed-overflow-preview" aria-hidden="true">
                   {hiddenPlugins.slice(0, INSTALLED_STRIP_OVERFLOW_PREVIEW_COUNT).map(plugin => {
-                    const marketplaceItem = findMarketplaceItemForInstalled(
-                      plugin,
-                      marketplaceItems
-                    )
+                    const marketplaceItem = listingFor(plugin)
                     const logo = resolvePreferredPluginLogo({
                       pluginKey: String(plugin.raw.spec.source?.pluginKey || plugin.id),
                       appearanceMode,
