@@ -21,6 +21,7 @@ import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import { verifyCustomMcpManagement } from './plugin-custom-mcp.mjs'
+import { returnToPluginCatalog } from './plugin-regression-fixture.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
 import { verifyBundledPluginSourceDeletion } from './plugin-source-protection.mjs'
 import {
@@ -533,7 +534,7 @@ async function verifyComposerPluginNetworkIsolation({
     )
     // Return while the actual remote retry is still pending. Its deadline must
     // settle loading again, without removing installed local plugins.
-    await control.command('click', '[data-testid="plugins-button"]')
+    await returnToPluginCatalog(control)
     await control.command('click', '[data-testid="plugins-distribution-tab-official"]')
     await control.command(
       'waitFor',
