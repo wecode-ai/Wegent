@@ -423,14 +423,27 @@ async fn cancelled_deferred_worktree_is_removed_before_runtime_start() {
 
 #[tokio::test]
 async fn archive_waits_for_runtime_stopped_ack_before_marking_task_archived() {
+    use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
+
     let root = temp_runtime_work_index_path("archive-stopped-ack").with_extension("directory");
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    handler.upsert_local_task(RuntimeTaskLink::new_pending(
+    let mut link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
         "Task".to_owned(),
-    ));
+    );
+    link.runtime_handle["origin"] = json!({"type":"stand_in_task","sourceTaskId":"dispatcher"});
+    let mut sibling = link.clone();
+    sibling.local_task_id = "sibling".into();
+    handler.upsert_local_task(sibling);
+    let (sibling_cancel, _cancelled) = oneshot::channel();
+    let (_stopped, sibling_stop) = oneshot::channel();
+    handler.start_local_task_execution("sibling".into(), sibling_cancel, sibling_stop);
+
+    begin_native_request(&mut link);
+    link.execution_state.as_mut().unwrap().process_generation = Some(1);
+    handler.upsert_local_task(link);
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
     handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
@@ -458,13 +471,36 @@ async fn archive_waits_for_runtime_stopped_ack_before_marking_task_archived() {
     stopped_tx
         .send(())
         .expect("runtime stopped acknowledgement should be delivered");
-    let response = archive
+    // Local cancellation can finish before the native turn/completed notification.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while handler.is_active_local_task("task-1") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the local stop should be acknowledged");
+    assert!(handler.native_task_holds_capacity("task-1"));
+    assert!(
+        !archive.is_finished(),
+        "archive must wait for native completion"
+    );
+    assert_ne!(handler.store.get_task("task-1").unwrap().status, "archived");
+    handler
+        .store
+        .update_task("task-1", |link| settle_native_execution(link, "cancelled"));
+    handler.project_persisted_task_status_now("task-1");
+    let response = tokio::time::timeout(Duration::from_secs(1), archive)
         .await
+        .expect("native settlement should wake the archive within its stop deadline")
         .expect("archive task should finish")
         .expect("archive should succeed after stopped acknowledgement");
 
     assert_eq!(response["accepted"], true);
     assert_eq!(handler.store.get_task("task-1").unwrap().status, "archived");
+    let (visible, _) = handler.collect_cached_links(false, |_| true);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].local_task_id, "sibling");
+    assert!(visible[0].running);
     let _ = fs::remove_dir_all(root);
 }
 
