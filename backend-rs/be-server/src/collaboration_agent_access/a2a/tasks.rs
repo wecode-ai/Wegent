@@ -64,8 +64,13 @@ async fn load<T: serde::de::DeserializeOwned>(
     redis: Option<&RedisService>,
     key: &str,
 ) -> Result<Option<T>> {
+    // RESERVE and FINISH run on the primary. Keep receipts and continuation
+    // history on that same route so a lagging replica cannot hide a new task
+    // or make a canceled task look active.
+    let mut get = brz_redis::cmd("GET");
+    get.arg(key);
     let raw: Option<String> = require_redis(redis)?
-        .get(key)
+        .command(get)
         .await
         .map_err(|_| FastApiError::internal())?;
     raw.map(|s| serde_json::from_str(&s).map_err(|_| FastApiError::internal()))
