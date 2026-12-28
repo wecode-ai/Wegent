@@ -68,6 +68,10 @@ function CopyFieldButton({ taskId, field, value }: TaskFieldProps) {
         status === 'idle' && 'opacity-0 group-hover/field:opacity-100 focus-visible:opacity-100',
         status === 'failed' && 'text-destructive hover:text-destructive'
       )}
+      onMouseDown={event => {
+        // Pointer focus would keep the preview open when hovering another task.
+        if (event.button === 0) event.preventDefault()
+      }}
       onClick={() => copy(value).catch(() => false)}
     >
       <CopyIcon aria-hidden="true" />
