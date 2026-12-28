@@ -92,7 +92,7 @@ impl RegistrationIndex {
         } else {
             bucket.starts.remove_by_seq(seq);
             bucket.ends.remove_by_seq(seq);
-            if bucket.starts.len() == 0 {
+            if bucket.starts.is_empty() {
                 buckets.remove(&key);
             }
         }

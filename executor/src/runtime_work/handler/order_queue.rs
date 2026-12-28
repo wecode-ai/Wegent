@@ -260,7 +260,6 @@ impl<T> OrderQueue<T> {
         size(&self.root)
     }
 
-    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.root.is_none()
     }
