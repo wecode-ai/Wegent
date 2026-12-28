@@ -19,6 +19,7 @@ import {
 
 export type PendingProjectIssueWithAge = PendingProjectIssue & {
   waitingSince: string | null
+  timestamp: number
 }
 
 export const projectItemId = ({ item, store }: PendingProjectIssue) =>
@@ -93,22 +94,33 @@ export function usePendingProjectIssues(
   })
   const runningIssues = source?.runningProjectIssues ?? EMPTY_ISSUE_KEYS
   const { isDismissed, history } = interactions
-  const candidates = useMemo(() => {
+  const rankedIssues = useMemo(() => {
     const rows: PendingProjectIssueWithAge[] = []
     if (!snapshot.items.length) return rows
-    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
     for (const row of snapshot.items) {
       if (
         !issueAwaitsUser(row.item, row.userId) ||
         pendingIssueHumanRequests(row.item, row.userId).length
       )
         continue
-      const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
-      const id = projectDismissalId(candidate)
-      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
+      const waitingSince = issueWaitingSince(row.item, row.userId)
+      rows.push({
+        ...row,
+        waitingSince,
+        timestamp: Date.parse(waitingSince ?? row.item.updated_at) || 0,
+      })
     }
-    return rows
-  }, [snapshot.items, isDismissed, history])
+    // BTree positions follow this snapshot's stable time order across visibility updates.
+    return rows.sort((a, b) => b.timestamp - a.timestamp)
+  }, [snapshot.items])
+  const candidates = useMemo(() => {
+    if (!rankedIssues.length) return rankedIssues
+    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+    return rankedIssues.filter(row => {
+      const id = projectDismissalId(row)
+      return !dismissed.has(id) && !isDismissed?.(id)
+    })
+  }, [rankedIssues, isDismissed, history])
   const filterIssues = useMemo(() => createIssueFilter(candidates), [candidates])
   const visible = useMemo(
     () => filterIssues(questionIssues, runningIssues),
@@ -134,6 +146,7 @@ export function usePendingProjectIssues(
   return useMemo(
     () => ({
       count: visible.size,
+      first: visible.getPairOrNextHigher(0)?.[1],
       assignmentCount,
       get items() {
         return items()

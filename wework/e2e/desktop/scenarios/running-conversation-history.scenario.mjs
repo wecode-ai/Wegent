@@ -626,7 +626,7 @@ export function createDesktopScenario({
       await captureScreenshot(control, 'running-conversation-history-00-double-click.png', 'body')
       await captureScreenshot(conversationWindow, 'running-conversation-history-00-compact.png')
       await verifyConversationWindowExpansion(conversationWindow, taskId, captureScreenshot)
-      await control.command('waitFor', '[data-testid="workspace-tab-strip"]', { visible: true })
+      await control.command('waitFor', '[data-testid="desktop-views"]', { visible: true })
       await control.command('waitFor', taskRow, { visible: true })
 
       const moved = await verifyMoveToProject(control, {

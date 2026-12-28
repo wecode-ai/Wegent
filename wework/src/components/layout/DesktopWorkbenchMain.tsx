@@ -1,3 +1,4 @@
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
@@ -60,6 +61,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const hasMainBackground = Boolean(background.imagePath && background.inMain)
   const isDesktop = isDesktopRuntime()
+  const unified = useUnifiedWorkspace()
   const mainHeaderPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID)
   const mainHeaderPortalRef = usePortalTargetRef(mainHeaderPortalId)
   const splitGroups = props.splitGroups
@@ -421,7 +423,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       elevated={showWorkbenchChrome}
       testId={assistantVisible ? 'stand-in-workbench-frame' : undefined}
     >
-      {retainTaskPanes && !assistantVisible && !splitMode && showWorkbenchChrome ? (
+      {!unified && retainTaskPanes && !assistantVisible && !splitMode && showWorkbenchChrome ? (
         <header
           ref={mainHeaderPortalRef}
           id={mainHeaderPortalId}

@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, test, vi } from 'vitest'
+import { workspaceDisplayTabs } from './workspaceDisplayTabs'
 import {
   closeWorkspaceTab,
   createWorkspaceTab,
@@ -24,7 +25,8 @@ const labels = {
 }
 
 describe('workspaceTabs', () => {
-  test('uses the Applications title for the Smart apps application type', () => {
+  test('uses the registered route title independently of its hosting tab kind', () => {
+    expect(workspaceTabTitle('task', '/plugins', labels)).toBe('插件')
     expect(workspaceTabTitle('auxiliary', '/sites?app_type=smart_app', labels)).toBe('站点')
   })
 
@@ -63,6 +65,22 @@ describe('workspaceTabs', () => {
       tabId: 'board-1',
       tabTitle: '产品规划',
     })
+  })
+
+  test('keeps a rail destination when another tab opens, and replaces it after detach', () => {
+    const task = createWorkspaceTab('task', labels, { id: 'task', fixed: true })
+    const board = createWorkspaceTab('board', labels, { id: 'board', fixed: true })
+    const agent = createWorkspaceTab('agent', labels, { id: 'fixed-agent', fixed: true })
+    const pinned = createWorkspaceTab('task', labels, { id: 'pinned', fixed: true })
+    const app = createWorkspaceTab('auxiliary', labels, { id: 'app', contentRoute: '/sites' })
+    const tabs = [task, board, agent, pinned, app]
+    expect(workspaceDisplayTabs(tabs, app.id, board.id).tabs).toEqual([board, pinned, app])
+    expect(workspaceDisplayTabs([task, agent, pinned, app], app.id, board.id).tabs).toEqual([
+      task,
+      pinned,
+      app,
+    ])
+    expect(workspaceDisplayTabs(tabs, agent.id, board.id).tabs).toContain(agent)
   })
 
   test('moves tabs and selects the nearest survivor when closing the active tab', () => {

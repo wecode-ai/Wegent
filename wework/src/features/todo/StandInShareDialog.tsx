@@ -1,5 +1,5 @@
+import { standInRoleChoices } from './standInRoleChoices'
 import {
-  standInRoleName,
   type PersonalStandInSettings,
   type StandInRole,
   type StandInShareApi,
@@ -152,18 +152,10 @@ function ShareContents({
   const [revoking, setRevoking] = useState<StandInShareEntry | null>(null)
   const [updating, setUpdating] = useState<StandInShareEntry | null>(null)
   const { userId, executionDeviceId: device } = settings
-  const directory = new Map(
-    [...roles, ...settings.roles].map(role => [
-      JSON.stringify([role.id, role.executionDeviceId]),
-      role,
-    ])
+  const { directory, choices } = standInRoleChoices(
+    [...roles, ...settings.roles],
+    t('standIn.personal.unnamed_assistant')
   )
-  const repeatedIds = new Set<string>()
-  const seenIds = new Set<string>()
-  for (const role of directory.values()) {
-    if (seenIds.has(role.id)) repeatedIds.add(role.id)
-    seenIds.add(role.id)
-  }
 
   const shareKey = (entry: StandInShareEntry) =>
     `${entry.owner_user_id}:${entry.resource_kind}:${entry.source_id}`
@@ -227,13 +219,7 @@ function ShareContents({
               onChange={setSource}
               options={[
                 { value: 'assistant:@primary', label: t('standIn.personal.default_role') },
-                ...[...directory].map(([value, role], index) => {
-                  const name = standInRoleName(role, index, t('standIn.personal.unnamed_assistant'))
-                  return {
-                    value,
-                    label: repeatedIds.has(role.id) ? `${name} · ${role.executionDeviceId}` : name,
-                  }
-                }),
+                ...choices,
                 ...(settings.teams ?? []).map(team => ({
                   value: `team:${team.id}`,
                   label: team.name,

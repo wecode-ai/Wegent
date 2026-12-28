@@ -352,46 +352,39 @@ export function notifyLocalPluginSkillsChanged() {
   window.dispatchEvent(new Event(LOCAL_PLUGIN_SKILLS_CHANGED_EVENT))
 }
 
-const TRIAL_GUIDE_DISMISSED_KEY = 'wework:dismissed-trial-guide'
-function normalizePluginKey(pluginName: string): string {
-  return pluginName.trim().toLowerCase()
+// Blank chat IDs are local to a workspace draft store.
+function dismissedGuideKey(storageScope: string | undefined, scopeKey: string, pluginName: string) {
+  return (
+    'wework:dismissed-trial-guide:' +
+    JSON.stringify([storageScope, scopeKey, pluginName.trim().toLowerCase()])
+  )
 }
 
-function dismissedGuideKey(pluginName: string, scopeKey: string): string {
-  return `${scopeKey}:${normalizePluginKey(pluginName)}`
-}
-
-function readDismissedGuides(): Set<string> {
+export function dismissTrialGuide(
+  storageScope: string | undefined,
+  scopeKey: string,
+  pluginName: string
+): void {
   try {
-    const raw = window.sessionStorage.getItem(TRIAL_GUIDE_DISMISSED_KEY)
-    if (!raw) return new Set()
-    const parsed = JSON.parse(raw) as unknown
-    return new Set(Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string') : [])
+    window.sessionStorage.setItem(dismissedGuideKey(storageScope, scopeKey, pluginName), '1')
   } catch {
-    return new Set()
+    // The composer can still dismiss the guide without session storage.
   }
 }
 
-function writeDismissedGuides(keys: Set<string>): void {
-  window.sessionStorage.setItem(TRIAL_GUIDE_DISMISSED_KEY, JSON.stringify([...keys]))
-}
-
-export function isTrialGuideDismissed(pluginName: string, scopeKey: string): boolean {
-  return readDismissedGuides().has(dismissedGuideKey(pluginName, scopeKey))
-}
-
-export function dismissTrialGuide(pluginName: string, scopeKey: string): void {
-  const key = normalizePluginKey(pluginName)
-  if (!key) return
-  const next = readDismissedGuides()
-  next.add(dismissedGuideKey(pluginName, scopeKey))
-  writeDismissedGuides(next)
-}
-
-export function shouldShowPluginTrialGuide(pluginName: string, scopeKey: string): boolean {
-  const key = normalizePluginKey(pluginName)
-  if (!key) return false
-  return getPluginUseCount30d(pluginName) === 0 && !isTrialGuideDismissed(pluginName, scopeKey)
+export function shouldShowPluginTrialGuide(
+  storageScope: string | undefined,
+  scopeKey: string,
+  pluginName: string
+): boolean {
+  if (getPluginUseCount30d(pluginName) !== 0) return false
+  try {
+    return (
+      window.sessionStorage.getItem(dismissedGuideKey(storageScope, scopeKey, pluginName)) === null
+    )
+  } catch {
+    return true
+  }
 }
 
 export {

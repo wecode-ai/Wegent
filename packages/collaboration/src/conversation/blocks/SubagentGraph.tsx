@@ -1,3 +1,4 @@
+import { attachWhenConnected } from '../../attachWhenConnected'
 import Panzoom, { type PanzoomEventDetail, type PanzoomObject } from '@panzoom/panzoom'
 import { Check, CircleAlert, CirclePause, Mail, Minus, Plus, Users } from 'lucide-react'
 import {
@@ -66,35 +67,38 @@ function GraphCanvas({
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   const manualPosition = useRef(false)
   const camera = useRef<PanzoomObject | null>(null)
-  const attach = useCallback((layer: HTMLDivElement | null) => {
-    if (!layer) return
-    const instance = Panzoom(layer, {
-      canvas: true,
-      minScale,
-      maxScale: defaultMaxScale,
-      cursor: 'grab',
-      overflow: 'clip',
-      excludeClass: 'subagent-map-node',
-      touchAction: 'pan-y',
-    })
-    camera.current = instance
-    const change = (event: Event) => {
-      const { originalEvent } = (event as CustomEvent<PanzoomEventDetail>).detail
-      if (originalEvent) manualPosition.current = true
-      if (event.type === 'panzoomreset') manualPosition.current = false
-      if (event.type !== 'panzoompan') setZoom(instance.getScale())
-    }
-    layer.addEventListener('panzoompan', change)
-    layer.addEventListener('panzoomzoom', change)
-    layer.addEventListener('panzoomreset', change)
-    return () => {
-      layer.removeEventListener('panzoompan', change)
-      layer.removeEventListener('panzoomzoom', change)
-      layer.removeEventListener('panzoomreset', change)
-      instance.destroy()
-      camera.current = null
-    }
-  }, [])
+  const attach = useCallback(
+    (node: HTMLDivElement | null) =>
+      attachWhenConnected(node, layer => {
+        const instance = Panzoom(layer, {
+          canvas: true,
+          minScale,
+          maxScale: defaultMaxScale,
+          cursor: 'grab',
+          overflow: 'clip',
+          excludeClass: 'subagent-map-node',
+          touchAction: 'pan-y',
+        })
+        camera.current = instance
+        const change = (event: Event) => {
+          const { originalEvent } = (event as CustomEvent<PanzoomEventDetail>).detail
+          if (originalEvent) manualPosition.current = true
+          if (event.type === 'panzoomreset') manualPosition.current = false
+          if (event.type !== 'panzoompan') setZoom(instance.getScale())
+        }
+        layer.addEventListener('panzoompan', change)
+        layer.addEventListener('panzoomzoom', change)
+        layer.addEventListener('panzoomreset', change)
+        return () => {
+          layer.removeEventListener('panzoompan', change)
+          layer.removeEventListener('panzoomzoom', change)
+          layer.removeEventListener('panzoomreset', change)
+          instance.destroy()
+          camera.current = null
+        }
+      }),
+    []
+  )
   useDOMEvent<WheelEvent>(
     viewport,
     'wheel',
@@ -345,7 +349,10 @@ export const SubagentGraph = memo(
                 key={id}
                 aria-hidden="true"
                 className="subagent-map-delivery"
-                style={{ offsetPath: `path("${path}")`, animationDelay: -i * 0.55 + 's' }}
+                style={{
+                  offsetPath: `path("${path}")`,
+                  animationDelay: -i * 0.55 + 's',
+                }}
               >
                 <Mail className="size-3.5 bg-background" />
               </span>

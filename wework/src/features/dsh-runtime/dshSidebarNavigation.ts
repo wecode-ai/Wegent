@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkStatus } from '@/types/workbench'
@@ -7,6 +7,7 @@ import { getDshSlotEntries, WEWORK_DSH_SLOTS, type WeworkDshSlotEntry } from './
 
 interface WeworkDshSidebarNavigationItemBase extends WeworkDshSlotEntry {
   activeItem?: string
+  placement?: 'shortcut' | 'account' | 'menu'
   experimental?: boolean
   icon?: string
   label: string
@@ -44,6 +45,7 @@ export interface WeworkDshSidebarNavigationModuleProps {
   cloudWorkStatus?: CloudWorkStatus
   devices: DeviceInfo[]
   item: WeworkDshSidebarNavigationModuleItem
+  onOpenDialog: (render: (close: () => void) => ReactNode) => void
   onAddRemoteDevice: () => void
   onNavigate: (path: string) => void
   onOpenSettings: (page: string) => void

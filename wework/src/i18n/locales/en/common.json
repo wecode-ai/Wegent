@@ -1018,6 +1018,9 @@
     "workspace_tab_unpin": "Unpin tab",
     "workspace_tabs": "Workspace tabs",
     "workspace_window_expand": "Full workspace",
+    "assistant_view": "Assistants",
+    "pending_view": "Pending",
+    "more_tools": "More tools",
     "workspace_tab_task": "Task",
     "workspace_tab_board": "Collaboration",
     "back_to_collaboration": "Back to collaboration groups",
@@ -6196,6 +6199,16 @@
     "connect": "Connect to the cloud to view notifications"
   },
   "standIn": {
+    "assignment": {
+      "unavailable": "The execution device must be ready before you can delegate work",
+      "title": "Delegate work",
+      "recipient": "Delegate to",
+      "heading": "What would you like to delegate?",
+      "help": "Describe the outcome, deadline, and follow-up you need below. Track progress in the selected assistant’s conversation.",
+      "back": "Back to conversation",
+      "assistants": "Personal assistants",
+      "teams": "Assistant teams"
+    },
     "watch": {
       "open": "Trigger the assistant on updates",
       "targets": "Watch targets",
@@ -7463,7 +7476,7 @@
       "stand_in_proposal_partial_transfer": "Some device changes from this proposal have already taken effect. Resume to finish them, or choose \"Stop and keep changes\" to dismiss the rest.",
       "load_environment_failed": "Projects and working directories could not be loaded from the selected device. Check its connection, then choose Reload. Your settings have not changed.",
       "load_projects_failed": "Collaboration projects could not be loaded. Check the cloud connection, then choose Reload. Other Assistant settings remain available.",
-      "executor_unavailable": "The execution device cannot be reached. Check that Wework is running on that device, then choose Reload.",
+      "executor_unavailable": "The execution device cannot be reached. Check that Wework is running on that device, then retry.",
       "executor_restarted": "The execution device restarted and this page is out of date. Choose Reload to continue.",
       "executor_update_required": "Wework and the execution device use incompatible versions. If it is a cloud device, open Cloud work to restart it and check its version again.",
       "assignment_lookup_failed": "Could not read Stand-in history on device {{deviceId}}: {{error}}",
@@ -7824,6 +7837,9 @@
     "delivering": "Answer saved, awaiting AI acceptance"
   },
   "interactions": {
+    "return_to": "Back to {{name}}",
+    "close_preview": "Close preview",
+    "view_context": "View full context",
     "sources": {
       "task": "Tasks",
       "project": "Projects",

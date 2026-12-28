@@ -19,7 +19,10 @@ import {
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 import { fetchJson, selectE2EModel } from '../modules/shared.mjs'
-import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInSettings,
+  startTaskFromStandIn,
+} from '../modules/stand-in-profile-navigation.mjs'
 import {
   assertStandInAccountDevice,
   readStandInBinding,
@@ -191,9 +194,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       const activeTask = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
       const taskComposer =
         activeTask + ' [data-testid="chat-message-input"][contenteditable="true"]'
-      await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
-        timeoutMs: uiTimeoutMs,
-      })
+      await startTaskFromStandIn(control, uiTimeoutMs)
       await control.command('waitFor', taskComposer, { visible: true, timeoutMs: uiTimeoutMs })
       await selectE2EModel(control, undefined, undefined, activeTask)
       await sendPrompt(control, taskComposer, referenceSource)
