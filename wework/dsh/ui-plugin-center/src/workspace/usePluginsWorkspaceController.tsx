@@ -663,6 +663,7 @@ export function usePluginsWorkspaceController({
     installMarketplacePlugin,
     executeMarketplaceInstall,
   } = usePluginWorkspaceInstallation({
+    remote: deviceView.remote,
     syncPersonalPluginInBackground,
     requestConfirmation,
     selectedMarketplacePlugin,

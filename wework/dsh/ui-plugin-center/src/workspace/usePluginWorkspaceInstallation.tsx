@@ -1,4 +1,3 @@
-import { usePluginDeviceView } from '@/features/device-management/usePluginDeviceView'
 import { recordPluginInstallationAccepted } from '@/features/plugins/pluginInstallTelemetry'
 import type { LocalPluginInstallSource } from '@/providers'
 import { beginOperation, type OperationAttempt } from '@/telemetry/operationBus'
@@ -62,6 +61,7 @@ function connectionRelease(item: PluginMarketplaceItem) {
 }
 
 export function usePluginWorkspaceInstallation({
+  remote,
   selectedMarketplacePlugin,
   selectedMarketplacePluginDetail,
   localPluginApi,
@@ -103,10 +103,10 @@ export function usePluginWorkspaceInstallation({
   | 'rollbackInstalledPluginAfterAuthFailure'
   | 'ensureLocalConnectorsAfterInstall'
 > & {
+  remote: boolean
   requestConfirmation(message: string): Promise<boolean>
   syncPersonalPluginInBackground: PersonalPluginCloudInstall
 }) {
-  const { remote } = usePluginDeviceView()
   const isPersonalSourceInstall = (item: PluginMarketplaceItem) =>
     !item.connectionReleaseSha256 &&
     item.accessRole === 'owner' &&
