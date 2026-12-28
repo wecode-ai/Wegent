@@ -11,6 +11,7 @@ import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import {
@@ -69,7 +70,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       if (requestContainsToolOutput(body, callId())) {
         const result = readMcpToolOutput(body, callId())
         assert.doesNotThrow(() => JSON.parse(result), `${steps[stepIndex].name}: ${result}`)
-        steps[stepIndex].verify(JSON.parse(result))
+        await steps[stepIndex].verify(JSON.parse(result))
         stepIndex++
       }
       const responseId = followup ? 'space-followup' : 'space-discovery'
@@ -104,6 +105,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       project = target.project
       issue = target.issue
       let space
+      const runningIssue = Promise.withResolvers()
       steps = [
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
         {
@@ -125,6 +127,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           verify: value => {
             assert.equal(value.id, issue.id)
             assert.equal(value.description, PRIVATE_DESCRIPTION)
+            if (!cloudFollowup) assert.equal(value.status, issue.status)
           },
         },
         {
@@ -204,7 +207,19 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           {
             name: 'link_current_task',
             args: () => ({ space, item_id: issue.id }),
-            verify: value => assert.equal(value.state, 'linked'),
+            verify: value => {
+              assert.equal(value.state, 'linked')
+              // The scheduler projects the running task after the link transaction commits.
+              runningIssue.resolve(
+                waitForValue(
+                  target.readIssue,
+                  item => item.status === 'in_progress',
+                  'The linked Issue did not reflect the running task',
+                  uiTimeoutMs
+                )
+              )
+              return runningIssue.promise
+            },
           },
           {
             name: 'get_current_context',
@@ -212,7 +227,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
             verify: value => {
               assert.deepEqual(value.space_ref, space)
               assert.equal(value.item_id, issue.id)
-              assert.equal(value.item.status, issue.status)
+              assert.equal(value.item.status, 'in_progress')
             },
           }
         )
@@ -225,6 +240,14 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           { enabled: true, timeoutMs: uiTimeoutMs }
         )
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        if (!cloudFollowup) {
+          // Keep the renderer control channel free for the Issue read before waiting for the reply.
+          await withTimeout(
+            runningIssue.promise,
+            modelResponseTimeoutMs,
+            'Missing local Issue link'
+          )
+        }
         if (prompt === FOLLOWUP) {
           assert.ok(
             (
@@ -325,7 +348,11 @@ export function createDesktopScenario(options) {
             project_id: project.id,
             todo: { title: 'On-demand Issue', description: PRIVATE_DESCRIPTION },
           })
-          return { project, issue }
+          return {
+            project,
+            issue,
+            readIssue: () => local('todos.get', { project_id: project.id, task_id: issue.id }),
+          }
         },
         async openProject() {
           await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
