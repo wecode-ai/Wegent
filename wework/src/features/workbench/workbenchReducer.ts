@@ -180,6 +180,7 @@ export type WorkbenchAction =
   | { type: 'user_updated'; user: User }
   | {
       type: 'project_cleared'
+      standaloneDevicePinned?: boolean
       standaloneDeviceId?: string | null
       standaloneWorkspacePath?: string | null
       startFreshChat?: boolean
@@ -267,6 +268,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         currentRuntimeTask: null,
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
+        standaloneDevicePinned: false,
         standaloneDeviceId: null,
         standaloneWorkspacePath: null,
         isBootstrapping: true,
@@ -309,7 +311,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
             )
           : currentProject,
         standaloneDeviceId:
-          action.standaloneDeviceId === undefined
+          state.standaloneDevicePinned || action.standaloneDeviceId === undefined
             ? state.standaloneDeviceId
             : action.standaloneDeviceId,
         standaloneWorkspacePath:
@@ -348,7 +350,9 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
           )
         ),
         standaloneDeviceId:
-          state.standaloneWorkspacePath || action.standaloneDeviceId === undefined
+          state.standaloneDevicePinned ||
+          state.standaloneWorkspacePath ||
+          action.standaloneDeviceId === undefined
             ? state.standaloneDeviceId
             : action.standaloneDeviceId,
         standaloneWorkspacePath:
@@ -383,7 +387,9 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
           state.runtimeWork
         ),
         standaloneDeviceId:
-          state.standaloneWorkspacePath || action.standaloneDeviceId === undefined
+          state.standaloneDevicePinned ||
+          state.standaloneWorkspacePath ||
+          action.standaloneDeviceId === undefined
             ? state.standaloneDeviceId
             : action.standaloneDeviceId,
         standaloneWorkspacePath:
@@ -477,6 +483,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
         standaloneWorkspacePath: null,
+        standaloneDevicePinned: false,
         currentRuntimeTask: null,
       }
     case 'runtime_local_project_updated':
@@ -545,6 +552,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
           : state.currentProject,
         selectedDeviceWorkspaceId: selectedWorkspace?.id ?? null,
         pendingProjectWorkspaceProjectId: null,
+        standaloneDevicePinned: false,
         standaloneDeviceId: action.deviceId,
         standaloneWorkspacePath: normalizeRuntimeWorkspacePath(action.workspacePath),
         currentRuntimeTask: null,
@@ -564,6 +572,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         selectedDeviceWorkspaceId: deviceWorkspaceId,
         pendingProjectWorkspaceProjectId: deviceWorkspaceId === null ? action.project.id : null,
         standaloneWorkspacePath: null,
+        standaloneDevicePinned: false,
         currentRuntimeTask: null,
         standaloneChatKey: action.startFreshChat
           ? state.standaloneChatKey + 1
@@ -593,6 +602,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
     case 'project_cleared':
       return {
         ...state,
+        standaloneDevicePinned: Boolean(action.standaloneDevicePinned && action.standaloneDeviceId),
         currentProject: null,
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
@@ -625,6 +635,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       }
       return {
         ...state,
+        standaloneDevicePinned: false,
         standaloneChatKey: state.standaloneChatKey + 1,
       }
     case 'runtime_task_opened':

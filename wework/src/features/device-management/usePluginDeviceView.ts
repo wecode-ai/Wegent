@@ -162,7 +162,7 @@ export function useView(open: (section: Section) => void) {
       open,
       pending,
       receiptError: reports.status === 'error',
-      retryFailed: retryFailed === device?.device_id && !!retryFailed,
+      retryFailed: !resources && retryFailed === device?.device_id && !!retryFailed,
       refreshing: listing.status === 'loading' || reports.status === 'loading',
       refresh: () => {
         if (resources) {

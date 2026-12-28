@@ -78,6 +78,7 @@ export function resolveDeviceState(
 ) {
   const { plugin, report, localOnly, accountInstalled } = match
   if (unavailable) return unavailable
+  if (plugin?.status.state === 'recovery_required') return 'failed'
   const state = report?.state
   if (state && state !== 'unknown' && state !== 'installed' && state !== 'source') return state
   if (plugin) {

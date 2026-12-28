@@ -440,6 +440,23 @@ describe('workbenchReducer', () => {
     expect(updated.runtimeWork?.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(true)
   })
 
+  test('keeps an explicit draft target across device loss until that draft is sent', () => {
+    const draft = workbenchReducer(initialWorkbenchState, {
+      type: 'project_cleared',
+      standaloneDeviceId: 'cloud',
+      standaloneDevicePinned: true,
+      startFreshChat: true,
+    })
+    const refresh = { type: 'devices_refreshed' as const, devices: [], standaloneDeviceId: 'local' }
+    const offline = workbenchReducer(draft, refresh)
+    expect(offline.standaloneDeviceId).toBe('cloud')
+    const sent = workbenchReducer(offline, {
+      type: 'blank_chat_committed',
+      standaloneChatKey: draft.standaloneChatKey,
+    })
+    expect(workbenchReducer(sent, refresh).standaloneDeviceId).toBe('local')
+  })
+
   test('creates a fresh blank chat draft when requested explicitly', () => {
     const state = workbenchReducer(
       {

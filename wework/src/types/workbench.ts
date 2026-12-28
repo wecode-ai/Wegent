@@ -148,6 +148,7 @@ export interface WorkbenchState {
   currentProject: ProjectWithTasks | null
   currentRuntimeTask: RuntimeTaskAddress | null
   standaloneChatKey: number
+  standaloneDevicePinned?: boolean
   selectedDeviceWorkspaceId: number | null
   pendingProjectWorkspaceProjectId: number | null
   standaloneDeviceId: string | null

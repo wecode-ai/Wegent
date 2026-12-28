@@ -274,12 +274,13 @@ export function createPluginManagementSource({
     return () => observed() && version === generation && profileIsCurrent() && scope()
   }
   async function refreshPublishedMarketplace(deviceId: string) {
-    if (!cloudAvailable || !deviceId || state.activeTab !== 'codex') return
+    if (!localCodex || !cloudAvailable || !deviceId || state.activeTab !== 'codex') return
     const request = ++publishedRead
     const version = generation
     const isCurrent = () =>
       observed() &&
       version === generation &&
+      localCodex &&
       request === publishedRead &&
       profileIsCurrent() &&
       getSnapshot().currentDeviceId === deviceId
@@ -874,11 +875,15 @@ export function createPluginManagementSource({
     observe(nextTranslate: TFunction<'common'>, observeLocalCodex: boolean) {
       return {
         subscribe(listener: () => void) {
+          const returningToLocal = !localCodex && observeLocalCodex
+          if (localCodex && !observeLocalCodex) publishedRead += 1
           localCodex = observeLocalCodex
           translate = nextTranslate
           const version = ++observationGeneration
           listeners.add(listener)
-          observeInventory()
+          if (stopInventory && returningToLocal)
+            void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
+          else observeInventory()
           return () => {
             listeners.delete(listener)
             if (!listeners.size)

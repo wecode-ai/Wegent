@@ -296,6 +296,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
         writeLastProjectId(ownershipKey, null)
         dispatch({
           type: 'project_cleared',
+          standaloneDevicePinned: Boolean(trial.targetDeviceId),
           standaloneDeviceId:
             trial.targetDeviceId ??
             trial.targetWorkspace?.deviceId ??

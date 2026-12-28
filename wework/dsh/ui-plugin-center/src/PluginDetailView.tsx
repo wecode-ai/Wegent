@@ -169,8 +169,26 @@ export function PluginDetailView(props: PluginDetailViewProps) {
   return (
     <PluginDetailContent
       plugin={
-        actual ? { ...plugin, version: actual.spec.version, enabled: actual.spec.enabled } : plugin
+        actual
+          ? {
+              ...plugin,
+              version: actual.spec.version,
+              enabled: actual.spec.enabled,
+              raw: {
+                ...plugin.raw,
+                spec: {
+                  ...plugin.raw.spec,
+                  version: actual.spec.version,
+                  enabled: actual.spec.enabled,
+                  componentStates: actual.spec.componentStates,
+                },
+              },
+            }
+          : plugin
       }
+      detailLoading={props.detailLoading}
+      actionError={listing ? props.actionError : undefined}
+      onRetryAction={listing ? props.onRetryAction : undefined}
       onSkillRun={trial ? name => trial('/' + name) : undefined}
       builtin={props.builtin}
       isExternalSource={props.isExternalSource}
@@ -739,6 +757,23 @@ function PluginDetailContent({
               </div>
             )}
 
+            {!remote && (
+              <PluginConnectorSection
+                key={plugin.id}
+                connectors={plugin.raw.spec.components.connectors ?? []}
+                installed={isInstalled}
+                authBySlug={connectorAuthBySlug}
+                busySlug={connectorAuthBusySlug}
+                onManage={onManageConnector}
+              />
+            )}
+            {remote &&
+            (raw.spec.components.configuration || raw.spec.components.connectors?.length) ? (
+              <p className="mt-4 text-sm text-text-secondary">
+                {t('workbench.plugin_detail_account_local_hint')}
+              </p>
+            ) : null}
+
             {guideTemplateSection}
 
             {accessScopeSection}
@@ -756,23 +791,6 @@ function PluginDetailContent({
             ) : null}
 
             {autoUpdateSection}
-
-            {!remote && (
-              <PluginConnectorSection
-                key={plugin.id}
-                connectors={plugin.raw.spec.components.connectors ?? []}
-                installed={isInstalled}
-                authBySlug={connectorAuthBySlug}
-                busySlug={connectorAuthBusySlug}
-                onManage={onManageConnector}
-              />
-            )}
-            {remote &&
-            (raw.spec.components.configuration || raw.spec.components.connectors?.length) ? (
-              <p className="mt-4 text-sm text-text-secondary">
-                {t('workbench.plugin_detail_account_local_hint')}
-              </p>
-            ) : null}
 
             {!remote && raw.spec.components.configuration && (
               <section className="mt-7 space-y-3" data-testid="plugin-configuration-section">
@@ -963,6 +981,7 @@ function PluginDetailContent({
       </div>
       {selectedSkill && (
         <SkillDetailDialog
+          runDisabled={actionDisabled}
           skill={{
             name: selectedSkill.name,
             pluginName: plugin.name,
@@ -970,10 +989,7 @@ function PluginDetailContent({
             description: selectedSkill.description,
             invocation: `/${selectedSkill.name}`,
             installed: isInstalled,
-            enabled:
-              (componentStates[selectedSkill.componentKey] ?? true) &&
-              plugin.enabled &&
-              !actionDisabled,
+            enabled: (componentStates[selectedSkill.componentKey] ?? true) && plugin.enabled,
             canToggle: Boolean(onComponentToggle) && isInstalled && !shareRecipient,
           }}
           onClose={() => setSelectedSkill(null)}

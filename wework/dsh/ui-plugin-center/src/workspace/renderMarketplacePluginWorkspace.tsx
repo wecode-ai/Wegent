@@ -43,6 +43,7 @@ import {
 } from './personalPluginCloudInstall'
 
 export function renderMarketplacePluginWorkspace({
+  deviceView,
   selectedMarketplacePlugin,
   syncPersonalPluginInBackground,
   catalog,
@@ -333,17 +334,23 @@ export function renderMarketplacePluginWorkspace({
             marketplacePluginDistribution(selectedMarketplacePlugin) === 'public'
           }
           actionError={
-            marketplaceDetailLoadError ||
-            (deviceState === 'failed' &&
-              selectedMarketplacePlugin.currentDeviceInstallation?.errorMessage) ||
-            pluginDetailActionErrorMessage(pluginDetailActionError, selectedMarketplacePlugin.id)
+            deviceView.remote
+              ? marketplaceDetailLoadError
+              : marketplaceDetailLoadError ||
+                (deviceState === 'failed' &&
+                  selectedMarketplacePlugin.currentDeviceInstallation?.errorMessage) ||
+                pluginDetailActionErrorMessage(
+                  pluginDetailActionError,
+                  selectedMarketplacePlugin.id
+                )
           }
           onRetryAction={
-            pluginDetailActionError?.source === 'auth-health'
+            !deviceView.remote && pluginDetailActionError?.source === 'auth-health'
               ? retryConnectorHealth
               : marketplaceDetailLoadError ||
-                  detailPlugin.raw.spec.components.configuration?.errorCode ===
-                    'plugin_configuration_read_failed'
+                  (!deviceView.remote &&
+                    detailPlugin.raw.spec.components.configuration?.errorCode ===
+                      'plugin_configuration_read_failed')
                 ? () => setMarketplaceDetailRevision(revision => revision + 1)
                 : undefined
           }

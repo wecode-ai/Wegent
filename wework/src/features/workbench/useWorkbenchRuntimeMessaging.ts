@@ -1258,10 +1258,9 @@ export function useWorkbenchRuntimeMessaging({
           ? (selectedProjectDeviceId ?? selectedProjectWorkspace.deviceId)
           : getActiveWorkbenchDeviceId({
               currentProject: activeProject,
-              standaloneDeviceId: getPreferredStandaloneDeviceId(
-                state.devices,
-                state.standaloneDeviceId
-              ),
+              standaloneDeviceId: state.standaloneDevicePinned
+                ? state.standaloneDeviceId
+                : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
             }))
 
       const intent: PreparedRuntimeTaskIntent = {
@@ -1337,6 +1336,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
+      state.standaloneDevicePinned,
     ]
   )
 
