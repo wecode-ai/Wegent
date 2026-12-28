@@ -19,7 +19,7 @@ type List<T> = { items: T[]; partial?: boolean }
 
 // The local manager and the mounted device view share one read after a write.
 // Only expose it during the synchronous lease notification, never to later sessions.
-const readbacks = new WeakMap<ProjectDevicePluginApi, Promise<InstalledPlugin[]>>()
+const readbacks = new WeakMap<ProjectDevicePluginApi, Promise<List<InstalledPlugin>>>()
 
 export function createDeviceInventory(
   services: WorkbenchServices,
@@ -65,7 +65,7 @@ export function createDeviceInventory(
       }
       api ??= services.projectDevicePluginApi?.(deviceId)
       if (!api) throw new Error('Device plugin inventory unavailable')
-      return { items: await (readbacks.get(api) ?? api.readInstalledPlugins()) }
+      return readbacks.get(api) ?? api.readInstalledPlugins()
     },
     { refreshOnSubscribe: true }
   )
@@ -101,7 +101,7 @@ export function createDeviceInventory(
           cacheKey,
           deviceId,
           isCurrent: () => current() && getPluginDeviceSyncRevision(deviceId) === revision + 1,
-          readLocal: async () => ({ items: await items, deviceId }),
+          readLocal: async () => ({ items: (await items).items, deviceId }),
         }).catch(() => console.warn('[Wework] Local plugin inventory publication failed'))
       } finally {
         release()

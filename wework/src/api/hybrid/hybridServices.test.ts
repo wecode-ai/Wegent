@@ -379,10 +379,31 @@ test('binds plugin changes to the selected marketplace and observed device lifet
     ['beta', true],
     ['wegent', true],
   ])
-  remoteRequest.mockImplementation(async (_, { method, params }, deviceId) => {
+  remoteRequest.mockImplementation(async (rpc, { method, params, pluginsOnly }, deviceId) => {
     if (deviceId !== 'remote') throw new Error('Wrong device')
-    if (method === 'plugin/installed')
+    if (rpc === 'runtime.composer.catalog.read' && pluginsOnly)
       return {
+        scope: 'workspace',
+        runtime: 'codex',
+        taskId: null,
+        workspacePath: '',
+        projectPluginIds: [],
+        apps: [],
+        skills: [],
+        store: {
+          storePath: '/store',
+          plugins: [
+            {
+              name: 'extra',
+              marketplace: 'wegent',
+              enabled: true,
+              pluginPath: '/store/extra',
+              packageId: 'extra',
+              installedPluginId: 19,
+              cloudPluginId: 31,
+            },
+          ],
+        },
         marketplaces: Array.from(enabled, ([name, active]) => ({
           name,
           plugins: [{ name: 'search', enabled: active }],
@@ -397,11 +418,14 @@ test('binds plugin changes to the selected marketplace and observed device lifet
   const { cloudBackgroundApi, projectDevicePluginApi } = createServices()
   await cloudBackgroundApi!.listDevices!()
   const api = projectDevicePluginApi!('remote')
-  const [, beta, managed] = await api.readInstalledPlugins()
+  const [, beta, managed, store] = (await api.readInstalledPlugins()).items
+  expect(store?.spec.source.pluginKey).toBe('extra')
+  expect(store?.spec.sourcePayload?.cloudPluginId).toBe(31)
+  await expect(api.setPluginEnabled(store!, false)).rejects.toThrow()
   await expect(api.setPluginEnabled(managed!, false)).rejects.toThrow()
   await api.setPluginEnabled(beta!, false)
-  const refreshed = await api.readInstalledPlugins()
-  expect(refreshed.map(plugin => plugin.spec.enabled)).toEqual([true, false, true])
+  const refreshed = (await api.readInstalledPlugins()).items
+  expect(refreshed.map(plugin => plugin.spec.enabled)).toEqual([true, false, true, true])
   remote.runtime_instance_id = 'replacement'
   await cloudBackgroundApi!.listDevices!()
   await expect(api.setPluginEnabled(refreshed[0]!, false)).rejects.toThrow()

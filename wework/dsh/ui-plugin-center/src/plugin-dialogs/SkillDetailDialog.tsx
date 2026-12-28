@@ -19,6 +19,7 @@ export interface SkillDetailTarget {
 interface SkillDetailDialogProps {
   skill: SkillDetailTarget
   running?: boolean
+  runDisabled?: boolean
   onClose: () => void
   onRun: () => void
   onToggle?: (enabled: boolean) => void
@@ -27,6 +28,7 @@ interface SkillDetailDialogProps {
 export function SkillDetailDialog({
   skill,
   running = false,
+  runDisabled = false,
   onClose,
   onRun,
   onToggle,
@@ -125,7 +127,7 @@ export function SkillDetailDialog({
               size="sm"
               type="button"
               data-testid="skill-detail-run"
-              disabled={!skill.installed || !skill.enabled || running}
+              disabled={!skill.installed || !skill.enabled || runDisabled || running}
               className="flex h-9 items-center gap-2 rounded-lg bg-text-primary px-4 text-sm font-medium text-background hover:bg-text-primary/90 disabled:opacity-50"
               onClick={onRun}
             >

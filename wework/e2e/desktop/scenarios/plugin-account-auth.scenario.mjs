@@ -311,11 +311,17 @@ export async function createDesktopScenario({
       const local = await cloud.waitForConnectedAppDevice()
       assert.equal((await api('/plugin-connections/automation')).enabled, true)
       await rm(sourceAuth)
+      const version = '1.0.0'
       const release = await cloud.publishPluginRelease({
         slug,
-        version: '1.0.0',
+        version,
         packageRoot: fixtureRoot,
       })
+      const extraSlug = 'cloud-market-account-install'
+      const extraRelease =
+        checkpoint === 'plugin-account-auth-dws'
+          ? await cloud.publishPluginRelease({ slug: extraSlug, version })
+          : null
       if (checkpoint === 'plugin-account-auth-password') {
         await seedHistoricalAccountAuth(cloud, 'scan', release.releaseId)
       }
@@ -794,7 +800,18 @@ export async function createDesktopScenario({
             await verifyRemoteDeviceConnections(
               control,
               REMOTE_DOCKER_DEVICE_ID,
-              cloud.remoteDockerExecutorRuntimeLogPath
+              cloud.remoteDockerExecutorRuntimeLogPath,
+              {
+                slug,
+                pluginId: release.pluginId,
+                version,
+                local: local.app_device_id,
+                extraSlug,
+                extraRelease,
+                ordinaryMessage: ordinaryPrompt + ' #' + (ordinaryRequests + 1),
+                modelResponseTimeoutMs,
+                api,
+              }
             )
           },
         ],
