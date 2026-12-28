@@ -807,6 +807,7 @@ function DesktopWorkbenchConversationSurface({
           ) : rightPanelExpanded ? null : (
             <DesktopEmptyTaskLauncher
               visible={paneVisible && workbenchVisible}
+              searchEnabled
               searchShortcutsActive={paneActive}
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}

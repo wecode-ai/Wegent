@@ -69,7 +69,8 @@ interface DesktopEmptyTaskLauncherProps {
   /** Defaults to the workbench empty-state composer input. */
   composerInputTestId?: string
   compact?: boolean
-  visible: boolean
+  visible?: boolean
+  searchEnabled?: boolean
   searchShortcutsActive?: boolean
   /** Home contributions render translucent surfaces when the workbench background is visible. */
   showWorkbenchBackground?: boolean
@@ -83,7 +84,8 @@ export function DesktopEmptyTaskLauncher({
   connectorAuthCard,
   composerInputTestId = 'chat-message-input',
   compact = false,
-  visible,
+  visible = true,
+  searchEnabled = false,
   searchShortcutsActive,
   showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
@@ -91,7 +93,7 @@ export function DesktopEmptyTaskLauncher({
   const launcherRef = useRef<HTMLElement>(null)
   const find = useConversationFind(
     { ...EMPTY_CONVERSATION, findSurfaceRef: launcherRef, shortcutsActive: searchShortcutsActive },
-    visible
+    visible && searchEnabled
   )
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
