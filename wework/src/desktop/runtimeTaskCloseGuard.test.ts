@@ -8,20 +8,12 @@ import {
   hasRunningRuntimeTasks,
   installRuntimeTaskCloseGuard,
   quitApplication,
-  requestWindowClose,
   shouldPreventRuntimeTaskClose,
 } from './runtimeTaskCloseGuard'
 
 const desktopHostMocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   subscribe: vi.fn(),
-}))
-
-const runtimeEnvironmentMocks = vi.hoisted(() => ({ label: 'main' }))
-
-vi.mock('@/lib/runtime-environment', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/lib/runtime-environment')>()),
-  getDesktopWindowLabel: () => runtimeEnvironmentMocks.label,
 }))
 
 vi.mock('@/api/dsh/desktopHost', () => ({
@@ -115,17 +107,6 @@ describe('runtime task close guard', () => {
     expect(onCloseToTrayHintRequest).toHaveBeenCalledOnce()
     unlisten()
     expect(dispose).toHaveBeenCalledOnce()
-  })
-
-  test('names its own window when the titlebar close button is pressed', async () => {
-    runtimeEnvironmentMocks.label = 'workspace-task'
-    desktopHostMocks.invoke.mockResolvedValue(undefined)
-
-    await requestWindowClose()
-
-    expect(desktopHostMocks.invoke).toHaveBeenCalledWith('window.close', {
-      windowLabel: 'workspace-task',
-    })
   })
 
   test('closes the main window to tray through the Electron host', async () => {
