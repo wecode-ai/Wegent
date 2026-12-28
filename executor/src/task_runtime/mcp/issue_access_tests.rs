@@ -579,6 +579,10 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
     let linked = Arc::new(AtomicBool::new(false));
     let deleted = Arc::new(AtomicBool::new(false));
     let stale = deleted.clone();
+    let committed = Arc::new(tokio::sync::Notify::new());
+    let receipt = Arc::new(tokio::sync::Notify::new());
+    let notify = committed.clone();
+    let release = receipt.clone();
     let saved = json!({"id":"link-1","cloud_project_id":"42","loop_item_id":"DEV-8"});
     let read = linked.clone();
     let write = linked.clone();
@@ -627,6 +631,8 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
             })
             .delete(move |Json(body): Json<Value>| async move {
                 deleted.store(true, Ordering::SeqCst);
+                notify.notify_one();
+                release.notified().await;
                 assert_eq!(body["expectedBindingId"], "link-1");
                 // Leave the read replica stale after committing the deletion.
                 Json(json!({"current":null}))
@@ -701,7 +707,7 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
         "DEV-8"
     );
     assert_eq!(
-        result_value(invoke(task_link::NAME, target).await)["state"],
+        result_value(invoke(task_link::NAME, target.clone()).await)["state"],
         "linked"
     );
     let cloud = json!({"space":{"project_store":"backend","space_id":"42"},"item_id":"DEV-8"});
@@ -711,10 +717,22 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
     );
     // The replica has not seen the most recent bind. Only the writer knows what survives.
     linked.store(false, Ordering::SeqCst);
-    assert_eq!(
-        result_value(invoke(task_link::UNLINK, cloud.clone()).await)["state"],
-        "unlinked"
-    );
+    // A second session selecting the suspended Issue must wait until the
+    // deletion receipt has restored it, then observe an idempotent link.
+    let second = project_space_request_context(&request).unwrap();
+    let (removed, selected) = tokio::join!(invoke(task_link::UNLINK, cloud.clone()), async {
+        committed.notified().await;
+        let select = call_tool_with_context(&runtime, task_link::NAME, target, &second);
+        tokio::pin!(select);
+        tokio::select! {
+            biased;
+            _ = &mut select => panic!("selection overtook the pending unlink"),
+            _ = std::future::ready(()) => receipt.notify_one(),
+        }
+        select.await
+    });
+    assert_eq!(result_value(removed)["state"], "unlinked");
+    assert_eq!(result_value(selected)["state"], "already_linked");
     assert_eq!(
         result_value(invoke("get_current_context", json!({})).await)["item_id"],
         local["id"]

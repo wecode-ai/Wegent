@@ -1268,7 +1268,7 @@ impl TaskRuntime {
         device_id: &str,
         task_id: &str,
         item_id: Option<&str>,
-    ) -> Result<(), TaskRuntimeError> {
+    ) -> Result<Option<String>, TaskRuntimeError> {
         self.local_store.unbind_task(device_id, task_id, item_id)
     }
 

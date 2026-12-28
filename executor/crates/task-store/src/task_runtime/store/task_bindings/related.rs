@@ -110,29 +110,35 @@ pub(super) fn activate(tx: &Connection, id: &str, promote: bool) -> Result<(), T
 pub(super) fn remove_current(
     tx: &Connection,
     active: &TaskBinding,
-) -> Result<(), TaskRuntimeError> {
+) -> Result<Option<String>, TaskRuntimeError> {
     release(tx, active, false)?;
     resume_previous(tx, &active.device_id, &active.task_id)
 }
 
-fn resume_previous(tx: &Connection, device: &str, task: &str) -> Result<(), TaskRuntimeError> {
+fn resume_previous(
+    tx: &Connection,
+    device: &str,
+    task: &str,
+) -> Result<Option<String>, TaskRuntimeError> {
     let previous = tx.query_row(
-        "SELECT id FROM loop_items INDEXED BY ix_retained_task_link
-         WHERE resource_type='execution' AND device_id=?1 AND task_id=?2 AND is_default=0 AND unlinked_at IS NULL
-         AND EXISTS (SELECT 1 FROM loop_items project WHERE project.id=COALESCE(loop_items.cloud_project_id,
-               CASE WHEN json_valid(loop_items.metadata) THEN json_extract(loop_items.metadata,'$.project_id') END)
-               AND project.resource_type='project' AND project.deleted_at IS NULL
-               AND (loop_items.loop_item_id IS NULL OR EXISTS (
-                  SELECT 1 FROM loop_items issue WHERE issue.id=loop_items.loop_item_id
-                    AND issue.resource_type='task' AND issue.cloud_project_id=project.id AND issue.deleted_at IS NULL)))
-         ORDER BY linked_at DESC,rowid DESC LIMIT 1",
+        "SELECT link.id, project.id FROM loop_items AS link INDEXED BY ix_retained_task_link
+         JOIN loop_items AS project ON project.id=COALESCE(link.cloud_project_id,
+               CASE WHEN json_valid(link.metadata) THEN json_extract(link.metadata,'$.project_id') END)
+         WHERE link.resource_type='execution' AND link.device_id=?1 AND link.task_id=?2
+           AND link.is_default=0 AND link.unlinked_at IS NULL
+           AND project.resource_type='project' AND project.deleted_at IS NULL
+           AND (link.loop_item_id IS NULL OR EXISTS (
+              SELECT 1 FROM loop_items issue WHERE issue.id=link.loop_item_id
+                AND issue.resource_type='task' AND issue.cloud_project_id=project.id AND issue.deleted_at IS NULL))
+         ORDER BY link.linked_at DESC,link.rowid DESC LIMIT 1",
         params![device, task],
-        |row| row.get::<_,String>(0),
+        |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?)),
     ).optional()?;
-    if let Some(previous) = previous {
-        activate(tx, &previous, false)?;
-    }
-    Ok(())
+    let Some((id, project)) = previous else {
+        return Ok(None);
+    };
+    activate(tx, &id, false)?;
+    Ok(Some(project))
 }
 
 impl LocalTaskStore {

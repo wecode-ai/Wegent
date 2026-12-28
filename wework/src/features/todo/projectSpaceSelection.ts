@@ -8,8 +8,14 @@ import {
 import { canEditCollaborationIssue } from '@wegent/collaboration'
 import { ApiError } from '@/api/http'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
-import { ProjectSpaceTaskContextIncompleteError } from '@/features/workbench/projectTaskTracking'
-import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import {
+  ProjectSpaceTaskContextIncompleteError,
+  type ProjectTaskRuntimeApi,
+} from '@/features/workbench/projectTaskTracking'
+import type {
+  LocalProjectSpaceApi,
+  WorkbenchServices,
+} from '@/features/workbench/workbenchServices'
 import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
 
 export type ProjectSpaceApi = NonNullable<WorkbenchServices['deliveryApi']>
@@ -58,9 +64,12 @@ export interface ProjectSpaceTaskChange {
 export interface ProjectSpaceTaskBindingChange extends ProjectSpaceTaskChange {
   type: 'bound' | 'unbound'
   selectedProject?: RuntimeProjectSpaceRef
+  restorationFailed?: boolean
   itemId?: string | null
 }
 
+// Keep tokens only while a writer receipt or local restoration is in flight.
+const pendingUnlinks = new Map<string, symbol>()
 const projectSpaceByRuntimeTask = new Map<string, RuntimeProjectSpaceRef>()
 const projectSpaceTaskContextListeners = new Set<(change: ProjectSpaceTaskChange) => void>()
 const projectSpaceTaskBindingListeners = new Set<(change: ProjectSpaceTaskBindingChange) => void>()
@@ -75,6 +84,7 @@ export function rememberProjectSpaceTaskBinding(
 ): boolean {
   const key = runtimeTaskKey(task)
   if (sameProjectSpace(projectSpaceByRuntimeTask.get(key), project)) return false
+  pendingUnlinks.delete(key)
   projectSpaceByRuntimeTask.set(key, project)
   return true
 }
@@ -85,6 +95,7 @@ export function forgetProjectSpaceTaskBinding(
 ): boolean {
   const key = runtimeTaskKey(task)
   if (!sameProjectSpace(projectSpaceByRuntimeTask.get(key), project)) return false
+  pendingUnlinks.delete(key)
   return projectSpaceByRuntimeTask.delete(key)
 }
 
@@ -197,6 +208,7 @@ export function reconcileProjectSpaceTaskBindings(
 
   for (const [key, mappedProject] of projectSpaceByRuntimeTask) {
     if (!sameProjectSpace(mappedProject, project) || snapshotTaskKeys.has(key)) continue
+    pendingUnlinks.delete(key)
     projectSpaceByRuntimeTask.delete(key)
     changed = true
   }
@@ -209,6 +221,7 @@ export function reconcileProjectSpaceTaskBindings(
 }
 
 export function publishProjectSpaceTaskContextChanged(change: ProjectSpaceTaskChange) {
+  pendingUnlinks.delete(runtimeTaskKey(change.task))
   rememberProjectSpaceTaskBinding(change.task, change.project)
   for (const listener of projectSpaceTaskContextListeners) listener(change)
 }
@@ -222,7 +235,46 @@ export function subscribeProjectSpaceTaskContextChanged(
   }
 }
 
+export async function unlinkProjectTaskContext(
+  api: ProjectTaskRuntimeApi,
+  local: Pick<LocalProjectSpaceApi, 'resumeLocalIssue'> | undefined,
+  task: RuntimeTaskAddress,
+  project: RuntimeProjectSpaceRef,
+  itemId?: string
+) {
+  const key = runtimeTaskKey(task)
+  const token = Symbol()
+  pendingUnlinks.set(key, token)
+  const current = () => pendingUnlinks.get(key) === token
+  const change = { type: 'unbound', task, project, itemId } as const
+  try {
+    const issue = itemId ? { itemId, projectId: project.projectId } : undefined
+    const surviving = await api.unbindCloudContext(task, issue)
+    if (!current()) return
+    let selectedProject: RuntimeProjectSpaceRef | undefined
+    if (surviving) {
+      selectedProject = {
+        projectId: surviving,
+        projectStore: Object.is(api, local) ? 'local' : 'backend',
+      }
+    } else if (surviving === null) {
+      try {
+        const restored = await local?.resumeLocalIssue?.(task)
+        if (restored) selectedProject = { projectId: restored, projectStore: 'local' }
+      } catch {
+        // The writer already committed the deletion. Only local recovery can be retried.
+        if (current()) publishProjectSpaceTaskBindingChanged({ ...change, restorationFailed: true })
+        return
+      }
+    }
+    if (current()) publishProjectSpaceTaskBindingChanged({ ...change, selectedProject })
+  } finally {
+    if (current()) pendingUnlinks.delete(key)
+  }
+}
+
 export function publishProjectSpaceTaskBindingChanged(change: ProjectSpaceTaskBindingChange) {
+  pendingUnlinks.delete(runtimeTaskKey(change.task))
   if (change.type === 'unbound' && change.selectedProject) {
     rememberProjectSpaceTaskBinding(change.task, change.selectedProject)
   } else if (change.type === 'unbound') {
@@ -231,6 +283,29 @@ export function publishProjectSpaceTaskBindingChanged(change: ProjectSpaceTaskBi
     rememberProjectSpaceTaskBinding(change.task, change.project)
   }
   for (const listener of projectSpaceTaskBindingListeners) listener(change)
+}
+
+export function projectTaskBindingEffect(
+  change: ProjectSpaceTaskBindingChange,
+  {
+    boundCloudProject: project,
+    boundCloudItem: item,
+  }: {
+    boundCloudProject: CloudProject | null
+    boundCloudItem: CloudLoopItem | null
+  }
+): 'clear' | 'replace' | 'refresh' {
+  if (!project) return 'refresh'
+  const matches = sameProjectSpace(projectSpaceRef(project), change.project)
+  const itemChanged = change.itemId !== undefined && change.itemId !== (item?.id ?? null)
+  if (change.type === 'unbound') {
+    if (!matches) return 'refresh'
+    if (!change.itemId) return 'clear'
+    return itemChanged ? 'refresh' : 'replace'
+  }
+  return (matches ? itemChanged : change.project.projectId !== DEFAULT_WORK_ITEM_PROJECT_ID)
+    ? 'clear'
+    : 'refresh'
 }
 
 export function subscribeProjectSpaceTaskBindingChanged(

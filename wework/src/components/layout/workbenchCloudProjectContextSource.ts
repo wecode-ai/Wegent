@@ -16,7 +16,6 @@ import { hydrateLocalWorkItems, type LocalWorkItem } from '@/features/todo/todoM
 import {
   createCloudProjectTaskRuntimeApi,
   projectTaskRuntimeApiForProject,
-  unlinkProjectTaskContext,
   type ProjectTaskRuntimeApi,
 } from '@/features/workbench/projectTaskTracking'
 import {
@@ -31,8 +30,10 @@ import {
   projectSpaceRef,
   rememberProjectSpaceTaskBinding,
   sameProjectSpace,
+  projectTaskBindingEffect,
   subscribeProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskContextChanged,
+  unlinkProjectTaskContext,
   type ProjectSpaceTaskBindingChange,
 } from '@/features/todo/projectSpaceSelection'
 import {
@@ -143,6 +144,7 @@ export function createWorkbenchCloudProjectContextSource(
   let releases: Array<() => void> = []
 
   let lookupRevision = 0
+  let restoreLocal = false
   let mentionRevision = 0
   let dialogRevision = 0
   let lookupKeys: readonly unknown[] | undefined
@@ -239,8 +241,9 @@ export function createWorkbenchCloudProjectContextSource(
       ...(execution !== undefined ? { boundRuntimeTaskAddress: execution } : {}),
     })
   }
-  const clearBound = () =>
+  const clearBound = (contextAvailabilityError?: string) =>
     publish({
+      ...(contextAvailabilityError && { todoBindingError: null, contextAvailabilityError }),
       boundCloudProject: null,
       boundCloudItem: null,
       boundRuntimeTaskAddress: null,
@@ -253,6 +256,18 @@ export function createWorkbenchCloudProjectContextSource(
     const valid = () => current(scope) && revision === lookupRevision && input.active
     if (!address || !input.active || input.runtimeTaskCreationPending) return
     publish({ contextAvailabilityError: null })
+    if (restoreLocal) {
+      try {
+        const id = await input.services?.projectSpaceApis?.local?.resumeLocalIssue?.(address)
+        if (!valid()) return
+        restoreLocal = false
+        if (id) rememberProjectSpaceTaskBinding(address, { projectId: id, projectStore: 'local' })
+      } catch {
+        if (valid())
+          publish({ contextAvailabilityError: input.t('workbench.cloud_project_restore_failed') })
+        return
+      }
+    }
     if (!contextApis().length && !address.projectSession && !projectSpaceForRuntimeTask(address)) {
       try {
         const items = await hydrateLocalWorkItems(input.userId)
@@ -497,6 +512,7 @@ export function createWorkbenchCloudProjectContextSource(
     if (scope !== snapshot.taskScope) {
       lookupRevision++
       dialogRevision++
+      restoreLocal = false
       binding = null
       const pending = registry.get(task(), input.paneKey)
       publish({
@@ -817,6 +833,7 @@ export function createWorkbenchCloudProjectContextSource(
         return
       }
       lookupRevision++
+      restoreLocal = false
       publish({
         boundCloudProject: project,
         boundCloudItem: item,
@@ -906,19 +923,8 @@ export function createWorkbenchCloudProjectContextSource(
       // A delayed second click must not remove the next Issue.
       const itemId = snapshot.boundCloudItem?.id
       const local = input.services?.projectSpaceApis?.local
-      const issue = itemId ? { itemId, projectId: project.id } : undefined
-      void unlinkProjectTaskContext(api, local, address, issue)
-        .then(selectedProject => {
-          if (current(scope)) lookupRevision++
-          publishProjectSpaceTaskBindingChanged({
-            task: address,
-            project: projectSpaceRef(project),
-            type: 'unbound',
-            itemId,
-            selectedProject,
-          })
-        })
-        .catch(cause => {
+      void unlinkProjectTaskContext(api, local, address, projectSpaceRef(project), itemId).catch(
+        cause => {
           if (current(scope))
             publish({
               todoBindingError:
@@ -926,7 +932,8 @@ export function createWorkbenchCloudProjectContextSource(
                   ? cause.message
                   : input.t('workbench.cloud_project_unbind_failed', '从工作空间移除失败'),
             })
-        })
+        }
+      )
     },
     subscribe(next: CloudProjectContextObservation, listener: () => void) {
       input = next
@@ -935,6 +942,7 @@ export function createWorkbenchCloudProjectContextSource(
         releases.push(
           registry.subscribe(update => {
             if (!listeners.size || !matches(update.task)) return
+            restoreLocal = false
             registry.confirmBound(update)
 
             lookupRevision++
@@ -946,6 +954,7 @@ export function createWorkbenchCloudProjectContextSource(
         releases.push(
           subscribeProjectSpaceTaskContextChanged(({ task: address }) => {
             if (matches(address)) {
+              restoreLocal = false
               void resolve()
             }
           })
@@ -959,22 +968,15 @@ export function createWorkbenchCloudProjectContextSource(
             )
               return
 
-            const confirmed = snapshot.boundCloudProject
-            const matchesConfirmed =
-              confirmed && sameProjectSpace(projectSpaceRef(confirmed), change.project)
-            const itemChanged =
-              change.itemId !== undefined && change.itemId !== (snapshot.boundCloudItem?.id ?? null)
-            if (change.type === 'unbound' && matchesConfirmed && !change.itemId) clearBound()
-            if (
-              change.type === 'bound' &&
-              confirmed &&
-              (matchesConfirmed
-                ? itemChanged
-                : change.project.projectId !== DEFAULT_WORK_ITEM_PROJECT_ID)
-            )
-              clearBound()
-            // Replace the removed Issue directly with the surviving selection.
-            void resolve(change.type === 'unbound' && !!matchesConfirmed && !itemChanged)
+            restoreLocal = !!change.restorationFailed
+            if (restoreLocal) {
+              lookupRevision++
+              clearBound(input.t('workbench.cloud_project_restore_failed'))
+              return
+            }
+            const effect = projectTaskBindingEffect(change, snapshot)
+            if (effect === 'clear') clearBound()
+            void resolve(effect === 'replace')
           })
         )
       }

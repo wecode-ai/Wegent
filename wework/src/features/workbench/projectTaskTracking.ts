@@ -1,8 +1,8 @@
 import type { WeworkWorkspaceRuntimePort, WorkspaceRuntimeTaskAddress } from '@wegent/collaboration'
 import { modelSelectionFromRuntimeHandle } from '@wegent/chat-core/runtime-model-selection'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
-import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
-import type { LocalProjectSpaceApi, WorkbenchServices } from './workbenchServices'
+import type { RuntimeTaskAddress } from '@/types/api'
+import type { WorkbenchServices } from './workbenchServices'
 
 const cloudRuntimeApis = new WeakMap<WeworkWorkspaceRuntimePort, ProjectTaskRuntimeApi>()
 
@@ -109,19 +109,6 @@ export function createCloudProjectTaskRuntimeApi(
   }
   cloudRuntimeApis.set(port, api)
   return api
-}
-
-export async function unlinkProjectTaskContext(
-  api: ProjectTaskRuntimeApi,
-  local: Pick<LocalProjectSpaceApi, 'resumeLocalIssue'> | undefined,
-  task: RuntimeTaskAddress,
-  issue?: { projectId: string; itemId: string }
-): Promise<RuntimeProjectSpaceRef | undefined> {
-  const surviving = await api.unbindCloudContext(task, issue)
-  if (surviving) return { projectId: surviving, projectStore: 'backend' }
-  if (surviving !== null) return undefined
-  const restored = await local?.resumeLocalIssue?.(task)
-  return restored ? { projectId: restored, projectStore: 'local' } : undefined
 }
 
 function localProjectTaskRuntimeApi(

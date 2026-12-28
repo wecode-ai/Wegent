@@ -389,9 +389,10 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
         b
     );
     assert_eq!(observe(30), 1);
-    store
+    let restored = store
         .unbind_task("local-device", "task", Some(&second))
         .unwrap();
+    assert_eq!(restored.as_ref(), Some(&project.id));
     assert_eq!(status(&second), "pending");
     assert_eq!(
         store

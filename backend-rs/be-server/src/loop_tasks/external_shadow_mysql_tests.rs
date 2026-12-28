@@ -644,6 +644,30 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         })
         .await
         .unwrap();
+
+    // Even when no link is visible, the next selection must outrank a revoked link.
+    let conditional = serde_json::from_value(json!({
+        "deviceId":"device", "taskId":"session", "expectedBindingId":"", "expectedProjectId":"1001"
+    }))
+    .unwrap();
+    bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "EXT-1",
+        7,
+        &conditional,
+    )
+    .await
+    .unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status)
+        VALUES (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    let restored = repository
+        .find_cloud_context_binding(7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.loop_item_id.as_deref(), Some("EXT-1"));
     mysql.close().await;
     writer.close().await;
     reader.close().await;

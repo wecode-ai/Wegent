@@ -300,17 +300,31 @@ pub async fn bind_context_on(
         "loop_items.task_id = {} AND {LINKED} AND {LIVE} AND loop_items.task_user_id = {user} AND loop_items.device_id IN ({ids}) AND loop_items.resource_type IN ('execution')",
         q(input.task_id)
     );
-    let select = |filter: &str| {
+    let select = |extra: &str, filter: &str| {
         format!(
-            "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE {scope}{filter} ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC LIMIT 1 FOR UPDATE"
+            "SELECT {CLOUD_CONTEXT_COLUMNS}{extra} FROM loop_items WHERE {scope}{filter} ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC LIMIT 1 FOR UPDATE"
         )
     };
-    let visible = if expected_binding_id.is_some() && !project.is_empty() {
-        format!(" AND {}", project_access(user))
-    } else {
-        String::new()
+    // Rank above every live link, even if its project grant has been revoked.
+    // Only the expected-ID check and selection are scoped to readable projects.
+    let access =
+        (expected_binding_id.is_some() && !project.is_empty()).then(|| project_access(user));
+    let query = match &access {
+        Some(predicate) => select(&format!(", IF({predicate},1,0) AS readable"), ""),
+        None => select("", ""),
     };
-    let active: Option<MysqlRow> = tx.fetch_optional(select(&visible), ()).await?;
+    let newest: Option<MysqlRow> = tx.fetch_optional(query, ()).await?;
+    let link_order = match &newest {
+        Some(row) => i64::from(row.get_required::<i32>("loop_items_sort_order")?) + 1,
+        None => 0,
+    };
+    let active = match (&newest, access) {
+        (Some(row), Some(predicate)) if row.get_required::<i64>("readable")? == 0 => {
+            tx.fetch_optional(select("", &format!(" AND {predicate}")), ())
+                .await?
+        }
+        _ => newest,
+    };
     let current_id = active
         .as_ref()
         .map(|row| row.get_required::<String>("loop_items_id"))
@@ -346,12 +360,6 @@ pub async fn bind_context_on(
         ]
         .iter()
         .all(|key| input.metadata[*key].is_null());
-    // MySQL stores linked_at at second precision. Use the execution row's
-    // sort order so rapid links and reactivations do not depend on random IDs.
-    let link_order = match &active {
-        Some(row) if !same => i64::from(row.get_required::<i32>("loop_items_sort_order")?) + 1,
-        _ => 0,
-    };
     let existing: Option<MysqlRow> = if same {
         active
     } else {
@@ -362,11 +370,14 @@ pub async fn bind_context_on(
         }
         if additive && current_id.is_some() {
             tx.fetch_optional(
-                select(&format!(
-                    " AND loop_items.loop_item_id={} AND loop_items.cloud_project_id={}",
-                    q(item_id),
-                    q(project)
-                )),
+                select(
+                    "",
+                    &format!(
+                        " AND loop_items.loop_item_id={} AND loop_items.cloud_project_id={}",
+                        q(item_id),
+                        q(project)
+                    ),
+                ),
                 (),
             )
             .await?
@@ -573,7 +584,11 @@ mod tests {
             if sql.contains("FROM kinds") {
                 return (vec![("id", Cell::I32(0))], vec![]);
             }
-            let row = vec![("loop_items_id", Cell::Text("concurrent".into()))];
+            let row = vec![
+                ("loop_items_id", Cell::Text("concurrent".into())),
+                ("loop_items_sort_order", Cell::I32(2)),
+                ("readable", Cell::I32(1)),
+            ];
             (row.clone(), vec![row])
         })
         .await;

@@ -789,24 +789,29 @@ impl LocalTaskStore {
         device_id: &str,
         task_id: &str,
         item_id: Option<&str>,
-    ) -> Result<(), TaskRuntimeError> {
+    ) -> Result<Option<String>, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(active) = get_binding_by_kind(&tx, device_id, task_id, false)?
+        let active = get_binding_by_kind(&tx, device_id, task_id, false)?;
+        let selected = if let Some(row) = active
+            .as_ref()
             .filter(|row| item_id.is_none() || row.loop_item_id.as_deref() == item_id)
         {
-            related::remove_current(&tx, &active)?;
-        } else if let Some(item) = item_id {
-            tx.execute(
+            related::remove_current(&tx, row)?
+        } else {
+            if let Some(item) = item_id {
+                tx.execute(
                     "UPDATE loop_items INDEXED BY ix_issue_link_target SET unlinked_at=?1,updated_at=?1
                          WHERE resource_type='execution' AND device_id=?2 AND task_id=?3
                          AND is_default=0 AND unlinked_at IS NULL AND
                          COALESCE(loop_item_id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.external_item_id') END)=?4",
                     params![now(), device_id, task_id, item],
                 )?;
-        }
+            }
+            active.map(|row| row.cloud_project_id)
+        };
         tx.commit()?;
-        Ok(())
+        Ok(selected)
     }
 
     fn get_binding(&self, id: &str) -> Result<TaskBinding, TaskRuntimeError> {

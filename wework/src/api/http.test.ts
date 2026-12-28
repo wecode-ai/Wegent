@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { unlinkProjectTaskContext } from '@/features/workbench/projectTaskTracking'
+import {
+  forgetProjectSpaceTaskBinding,
+  projectSpaceForRuntimeTask,
+  publishProjectSpaceTaskBindingChanged,
+  unlinkProjectTaskContext,
+} from '@/features/todo/projectSpaceSelection'
+import { createLocalDeliveryApi } from './local/localDelivery'
 import { createDeliveryApi } from './deliveries'
 import { createProjectAutomationApi } from './projectAutomations'
 import { createDeviceApi } from './devices'
@@ -73,13 +79,14 @@ describe('createHttpClient', () => {
     const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
     const task = { deviceId: 'device', taskId: 'task' }
     const local = { resumeLocalIssue: vi.fn(async () => 'local-board') }
-    const unlink = () =>
-      unlinkProjectTaskContext(api, local, task, { projectId: '42', itemId: 'ITEM-2' })
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    const unlink = () => unlinkProjectTaskContext(api, local, task, project, 'ITEM-2')
     fetchMock
       .mockResolvedValueOnce(Response.json({ current: { cloud_project_id: '43' } }))
       .mockResolvedValueOnce(Response.json({}))
       .mockResolvedValueOnce(Response.json({ current: null }))
-    await expect(unlink()).resolves.toEqual({ projectId: '43', projectStore: 'backend' })
+    await unlink()
+    expect(projectSpaceForRuntimeTask(task)).toEqual({ projectId: '43', projectStore: 'backend' })
     expect(fetchMock.mock.calls[0][0]).toContain('/v1/loop-items/ITEM-2/tasks')
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
       ...task,
@@ -87,8 +94,39 @@ describe('createHttpClient', () => {
     })
     await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
     expect(local.resumeLocalIssue).not.toHaveBeenCalled()
-    await expect(unlink()).resolves.toEqual({ projectId: 'local-board', projectStore: 'local' })
+    await unlink()
+    const board = { projectId: 'local-board', projectStore: 'local' } as const
+    expect(projectSpaceForRuntimeTask(task)).toEqual(board)
+    forgetProjectSpaceTaskBinding(task, board)
     expect(local.resumeLocalIssue).toHaveBeenCalledExactlyOnceWith(task)
+  })
+
+  test('uses the local unlink receipt and ignores older cloud receipts after a new selection', async () => {
+    const task = { deviceId: 'device', taskId: 'pending-unlink' }
+    const request = vi.fn().mockResolvedValue({ projectId: 'restored' })
+    const local = createLocalDeliveryApi(request)
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const board = { projectStore: 'local', projectId: 'restored' } as const
+    const cloud = { projectStore: 'backend', projectId: '42' } as const
+    try {
+      await unlinkProjectTaskContext(local, local, task, { ...board, projectId: 'old' }, 'B')
+      expect(projectSpaceForRuntimeTask(task)).toEqual(board)
+      expect(request).toHaveBeenCalledWith('runtime_tasks.unbind', {
+        device_id: task.deviceId,
+        task_id: task.taskId,
+        item_id: 'B',
+      })
+      for (const current of [{ cloud_project_id: '43' }, null]) {
+        fetchMock.mockResolvedValueOnce(Response.json({ current }))
+        const pending = unlinkProjectTaskContext(api, local, task, cloud, 'C')
+        publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: board, itemId: 'D' })
+        await pending
+        expect(projectSpaceForRuntimeTask(task)).toEqual(board)
+      }
+      expect(request).toHaveBeenCalledOnce()
+    } finally {
+      forgetProjectSpaceTaskBinding(task, board)
+    }
   })
 
   test('reports an absent cloud task binding without warning or changing the error', async () => {

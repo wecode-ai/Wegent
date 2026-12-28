@@ -4,7 +4,8 @@
 use super::*;
 use crate::task_runtime::TaskRuntimeError;
 use crate::workbench_control::ControlContext;
-use std::sync::{LazyLock, Mutex};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, Weak};
 use wegent_local_task_store::store::DEFAULT_WORK_ITEM_PROJECT_ID;
 
 pub(super) const NAME: &str = "link_current_task";
@@ -16,6 +17,44 @@ pub(super) enum Change {
     Original,
     Linked(Binding),
     Cleared,
+}
+
+// Serialize the writer receipt, local restoration and publication together,
+// including overlapping MCP sessions for the same device and task.
+type TaskKey = (String, String);
+static CHANGES: LazyLock<Mutex<HashMap<TaskKey, Weak<TaskChanges>>>> =
+    LazyLock::new(Mutex::default);
+
+struct TaskChanges {
+    key: TaskKey,
+    gate: tokio::sync::Mutex<()>,
+}
+
+impl TaskChanges {
+    fn for_task(key: TaskKey) -> Result<Arc<Self>, String> {
+        let mut changes = CHANGES.lock().map_err(|_| "Task binding unavailable")?;
+        if let Some(active) = changes.get(&key).and_then(Weak::upgrade) {
+            return Ok(active);
+        }
+        let active = Arc::new(Self {
+            key: key.clone(),
+            gate: Default::default(),
+        });
+        changes.insert(key, Arc::downgrade(&active));
+        Ok(active)
+    }
+}
+
+impl Drop for TaskChanges {
+    fn drop(&mut self) {
+        let mut changes = CHANGES.lock().unwrap_or_else(|error| error.into_inner());
+        if changes
+            .get(&self.key)
+            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+        {
+            changes.remove(&self.key);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -322,6 +361,21 @@ pub(super) async fn change(
     name: &str,
     args: Value,
 ) -> Result<Value, String> {
+    // Include time queued behind another session in the project request budget.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        change_inner(runtime, context, name, args),
+    )
+    .await
+    .map_err(|_| "Issue link operation timed out. Check the current binding before retrying.")?
+}
+
+async fn change_inner(
+    runtime: &TaskRuntime,
+    context: &SpaceMcpRequestContext,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
     if !allowed(context) {
         return Err("scope_violation: linking requires a direct personal conversation".into());
     }
@@ -345,6 +399,8 @@ pub(super) async fn change(
     } else {
         Some(Cloud::new(context).await?)
     };
+    let changes = TaskChanges::for_task(task.identity())?;
+    let _change = changes.gate.lock().await;
     let previous_local = task.local(runtime)?;
     let current = if let Some(client) = &cloud {
         match updated_binding(context)? {
