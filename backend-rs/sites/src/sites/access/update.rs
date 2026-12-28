@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 const JSON_INTEGER: Rule = Rule::Check(json_integer);
 
 #[brz_http_server::put("/api/sites/:siteid/access")]
+#[allow(clippy::too_many_arguments)]
 async fn update_access_policy(
     #[inject(sites)] client: &SitesClient,
     #[inject(mysql)] mysql: &brz_mysql::MysqlService,

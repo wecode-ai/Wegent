@@ -8,6 +8,7 @@ use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
 use brz_mysql::FromMysqlRow;
 use brz_mysql::MysqlService;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -46,7 +47,7 @@ fn token_matches(expected: &[u8], provided: &[u8]) -> bool {
             == 0
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Purpose {
     Select,
@@ -56,11 +57,70 @@ enum Purpose {
 #[derive(Deserialize)]
 struct Lookup {
     username: String,
-    department_targets: Vec<Target>,
+    #[serde(default)]
+    department_ids: Option<Vec<String>>,
+    #[serde(default)]
+    department_targets: Option<Vec<Target>>,
     purpose: Purpose,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookupMode {
+    Legacy,
+    Typed,
+}
+
+impl Lookup {
+    fn into_request(self) -> Option<(String, LookupMode, Vec<Target>, Purpose)> {
+        let (mode, targets) = match (self.department_ids, self.department_targets) {
+            (Some(ids), None) => (
+                LookupMode::Legacy,
+                ids.into_iter()
+                    .map(|entity_id| Target {
+                        entity_type: "namespace".into(),
+                        entity_id,
+                        display_name: String::new(),
+                    })
+                    .collect(),
+            ),
+            (None, Some(targets)) => (LookupMode::Typed, targets),
+            _ => return None,
+        };
+        Some((self.username, mode, targets, self.purpose))
+    }
+}
+
+struct LookupResponse {
+    mode: LookupMode,
+    targets: Vec<Target>,
+}
+
+impl LookupResponse {
+    fn into_value(self) -> Value {
+        match self.mode {
+            LookupMode::Legacy => Value::Object(
+                self.targets
+                    .into_iter()
+                    .map(|target| (target.entity_id, Value::String(target.display_name)))
+                    .collect(),
+            ),
+            LookupMode::Typed => Value::Array(
+                self.targets
+                    .into_iter()
+                    .map(|target| {
+                        serde_json::json!({
+                            "entity_type": target.entity_type,
+                            "entity_id": target.entity_id,
+                            "display_name": target.display_name,
+                        })
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
     entity_type: String,
@@ -118,24 +178,40 @@ async fn lookup(
     #[inject(redis)] redis: &Option<brz_redis::RedisService>,
     #[auth] _service: SitesDirectoryService,
     body: Lookup,
-) -> Result<Vec<Target>, FastApiError> {
-    let (namespaces, external) = split_targets(
-        body.department_targets,
-        body.purpose,
-        resolvers.contains("org_department"),
-    )
-    .ok_or_else(|| {
+) -> Result<Value, FastApiError> {
+    let (username, mode, targets, purpose) = body.into_request().ok_or_else(|| {
         FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites department targets")
     })?;
+    let result =
+        lookup_targets(mysql, resolvers, redis.as_ref(), username, targets, purpose).await?;
+    Ok(LookupResponse {
+        mode,
+        targets: result,
+    }
+    .into_value())
+}
+
+async fn lookup_targets(
+    mysql: &MysqlService,
+    resolvers: &EntityResolvers,
+    redis: Option<&brz_redis::RedisService>,
+    username: String,
+    targets: Vec<Target>,
+    purpose: Purpose,
+) -> Result<Vec<Target>, FastApiError> {
+    let (namespaces, external) =
+        split_targets(targets, purpose, resolvers.contains("org_department")).ok_or_else(|| {
+            FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites department targets")
+        })?;
     let ids = parse_ids(&namespaces)
-        .filter(|_| !body.username.is_empty() && body.username.len() <= 255)
+        .filter(|_| !username.is_empty() && username.len() <= 255)
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites directory lookup")
         })?;
     let actor: Option<Actor> = mysql
         .fetch_optional(
             "SELECT id FROM users WHERE user_name = ? AND is_active = true LIMIT 1",
-            (body.username,),
+            (username,),
         )
         .await
         .map_err(directory_error)?;
@@ -143,7 +219,7 @@ async fn lookup(
         return Ok(Vec::new());
     };
     let departments = load_departments(mysql, ids).await?;
-    let matched = match body.purpose {
+    let matched = match purpose {
         Purpose::Select => selectable_departments(mysql, actor.id, departments).await?,
         Purpose::Visit => visit_departments(mysql, actor.id, departments).await?,
     };
@@ -155,8 +231,8 @@ async fn lookup(
             display_name,
         })
         .collect();
-    if !external.is_empty() && (matches!(body.purpose, Purpose::Select) || result.is_empty()) {
-        match body.purpose {
+    if !external.is_empty() && (matches!(purpose, Purpose::Select) || result.is_empty()) {
+        match purpose {
             Purpose::Select => result.extend(external),
             Purpose::Visit => {
                 let ids: Vec<_> = external
@@ -165,7 +241,7 @@ async fn lookup(
                     .collect();
                 let matched: BTreeSet<_> = resolvers
                     .match_bindings(
-                        redis.as_ref(),
+                        redis,
                         actor.id,
                         "org_department",
                         &ids,
@@ -367,5 +443,237 @@ mod tests {
         assert!(parse_ids(&ids(&["9223372036854775808"])).is_none());
         assert!(token_matches(b"directory", b"directory"));
         assert!(!token_matches(b"directory", b"different"));
+    }
+
+    #[test]
+    fn accepts_legacy_and_typed_lookup_shapes_without_mixing() {
+        let legacy: Lookup = serde_json::from_value(serde_json::json!({
+            "username": "member", "department_ids": ["7"], "purpose": "visit"
+        }))
+        .unwrap();
+        let (username, mode, targets, purpose) = legacy.into_request().unwrap();
+        assert_eq!(username, "member");
+        assert_eq!(mode, LookupMode::Legacy);
+        assert_eq!(purpose, Purpose::Visit);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].entity_type, "namespace");
+        assert_eq!(targets[0].entity_id, "7");
+
+        let typed: Lookup = serde_json::from_value(serde_json::json!({
+            "username": "member",
+            "department_targets": [{"entity_type":"org_department","entity_id":"eng","display_name":"Engineering"}],
+            "purpose": "select"
+        }))
+        .unwrap();
+        let (_, mode, targets, purpose) = typed.into_request().unwrap();
+        assert_eq!(mode, LookupMode::Typed);
+        assert_eq!(purpose, Purpose::Select);
+        assert_eq!(targets[0].entity_id, "eng");
+
+        for mixed in [
+            serde_json::json!({"username":"member","department_ids":["7"],"department_targets":[],"purpose":"visit"}),
+            serde_json::json!({"username":"member","purpose":"visit"}),
+        ] {
+            let lookup: Lookup = serde_json::from_value(mixed).unwrap();
+            assert!(lookup.into_request().is_none());
+        }
+    }
+
+    #[test]
+    fn legacy_lookups_return_an_id_label_map_and_typed_lookups_return_arrays() {
+        let target = Target {
+            entity_type: "namespace".into(),
+            entity_id: "7".into(),
+            display_name: "Engineering".into(),
+        };
+        assert_eq!(
+            LookupResponse {
+                mode: LookupMode::Legacy,
+                targets: vec![target.clone()],
+            }
+            .into_value(),
+            serde_json::json!({"7": "Engineering"})
+        );
+        assert_eq!(
+            LookupResponse {
+                mode: LookupMode::Typed,
+                targets: vec![target],
+            }
+            .into_value(),
+            serde_json::json!([{"entity_type":"namespace","entity_id":"7","display_name":"Engineering"}])
+        );
+    }
+}
+
+#[cfg(test)]
+mod mysql_tests {
+    use super::*;
+    use crate::migrations::mysql_tests as migration_tests;
+    use brz_mysql::MysqlResult;
+    use wegent_access::permissions::{EntityResolver, ResolutionPurpose};
+
+    struct TestOrgDepartment {
+        allowed_user: i64,
+        matched: BTreeSet<String>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl EntityResolver<brz_redis::RedisService> for TestOrgDepartment {
+        async fn match_bindings(
+            &self,
+            _registry: &EntityResolvers,
+            _redis: Option<&brz_redis::RedisService>,
+            user_id: i64,
+            entity_ids: &[String],
+            _purpose: ResolutionPurpose,
+        ) -> MysqlResult<Vec<String>> {
+            if self.fail {
+                return Err(brz_mysql::MysqlError::QueryTimedOut);
+            }
+            if user_id != self.allowed_user {
+                return Ok(Vec::new());
+            }
+            Ok(entity_ids
+                .iter()
+                .filter(|id| self.matched.contains(*id))
+                .cloned()
+                .collect())
+        }
+
+        async fn get_resource_ids_by_entity(
+            &self,
+            _registry: &EntityResolvers,
+            _mysql: &MysqlService,
+            _redis: Option<&brz_redis::RedisService>,
+            _user_id: i64,
+            _entity_type: &str,
+            _resource_type: &str,
+        ) -> MysqlResult<Vec<i64>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn org_target(id: &str) -> Target {
+        Target {
+            entity_type: "org_department".into(),
+            entity_id: id.into(),
+            display_name: "Engineering".into(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS"]
+    async fn org_department_resolver_grants_denies_and_fails_closed() -> anyhow::Result<()> {
+        migration_tests::isolated(verify).await
+    }
+
+    async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
+        crate::migrations::upgrade(mysql).await?;
+        for (id, name) in [(1_i64, "member"), (2_i64, "outsider")] {
+            mysql
+                .execute(
+                    "INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (?,?,'unused','',1,'user','password','{}','{}',NOW(),NOW())",
+                    (id, name),
+                )
+                .await?;
+        }
+
+        let mut resolvers = EntityResolvers::public(mysql.clone());
+        resolvers.register(
+            "org_department",
+            TestOrgDepartment {
+                allowed_user: 1,
+                matched: ["eng".to_string()].into_iter().collect(),
+                fail: false,
+            },
+        );
+
+        let selected = lookup_targets(
+            mysql,
+            &resolvers,
+            None,
+            "member".into(),
+            vec![org_target("eng")],
+            Purpose::Select,
+        )
+        .await
+        .expect("org_department selection should succeed");
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].entity_type, "org_department");
+        assert_eq!(selected[0].display_name, "Engineering");
+
+        let allowed = lookup_targets(
+            mysql,
+            &resolvers,
+            None,
+            "member".into(),
+            vec![org_target("eng")],
+            Purpose::Visit,
+        )
+        .await
+        .expect("org_department visit should succeed");
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].display_name, "eng");
+
+        let denied = lookup_targets(
+            mysql,
+            &resolvers,
+            None,
+            "outsider".into(),
+            vec![org_target("eng")],
+            Purpose::Visit,
+        )
+        .await
+        .expect("org_department denial should be an empty result");
+        assert!(denied.is_empty());
+
+        let unmatched = lookup_targets(
+            mysql,
+            &resolvers,
+            None,
+            "member".into(),
+            vec![org_target("other")],
+            Purpose::Visit,
+        )
+        .await
+        .expect("unmatched org_department should be an empty result");
+        assert!(unmatched.is_empty());
+
+        let unregistered = EntityResolvers::public(mysql.clone());
+        let err = lookup_targets(
+            mysql,
+            &unregistered,
+            None,
+            "member".into(),
+            vec![org_target("eng")],
+            Purpose::Select,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let mut failing = EntityResolvers::public(mysql.clone());
+        failing.register(
+            "org_department",
+            TestOrgDepartment {
+                allowed_user: 1,
+                matched: BTreeSet::new(),
+                fail: true,
+            },
+        );
+        let err = lookup_targets(
+            mysql,
+            &failing,
+            None,
+            "member".into(),
+            vec![org_target("eng")],
+            Purpose::Visit,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        Ok(())
     }
 }

@@ -98,36 +98,36 @@ fn validated<T: DeserializeOwned>(
 fn validated_policy(
     mut response: Result<Option<Value>, SitesError>,
 ) -> Result<AccessPolicy, FastApiError> {
-    if let Ok(Some(Value::Object(fields))) = &mut response {
-        if fields.contains_key("department_ids") || fields.contains_key("department_names") {
-            let invalid = || SitesError::UpstreamUnavailable.into_fastapi_error();
-            if fields.contains_key("department_targets") {
-                return Err(invalid());
-            }
-            let ids: Vec<String> =
-                serde_json::from_value(fields.remove("department_ids").unwrap_or(json!([])))
-                    .map_err(|_| invalid())?;
-            let names: std::collections::BTreeMap<String, String> =
-                serde_json::from_value(fields.remove("department_names").unwrap_or(json!({})))
-                    .map_err(|_| invalid())?;
-            if ids.len() > 100
-                || ids.iter().any(|id| !valid_namespace(id))
-                || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
-            {
-                return Err(invalid());
-            }
-            let targets = ids
-                .iter()
-                .map(|id| {
-                    let display_name = names
-                        .get(id)
-                        .filter(|name| !name.trim().is_empty())
-                        .map_or(id.as_str(), String::as_str);
-                    json!({"entity_type":"namespace","entity_id":id,"display_name":display_name})
-                })
-                .collect();
-            fields.insert("department_targets".into(), Value::Array(targets));
+    if let Ok(Some(Value::Object(fields))) = &mut response
+        && (fields.contains_key("department_ids") || fields.contains_key("department_names"))
+    {
+        let invalid = || SitesError::UpstreamUnavailable.into_fastapi_error();
+        if fields.contains_key("department_targets") {
+            return Err(invalid());
         }
+        let ids: Vec<String> =
+            serde_json::from_value(fields.remove("department_ids").unwrap_or(json!([])))
+                .map_err(|_| invalid())?;
+        let names: std::collections::BTreeMap<String, String> =
+            serde_json::from_value(fields.remove("department_names").unwrap_or(json!({})))
+                .map_err(|_| invalid())?;
+        if ids.len() > 100
+            || ids.iter().any(|id| !valid_namespace(id))
+            || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
+        {
+            return Err(invalid());
+        }
+        let targets = ids
+            .iter()
+            .map(|id| {
+                let display_name = names
+                    .get(id)
+                    .filter(|name| !name.trim().is_empty())
+                    .map_or(id.as_str(), String::as_str);
+                json!({"entity_type":"namespace","entity_id":id,"display_name":display_name})
+            })
+            .collect();
+        fields.insert("department_targets".into(), Value::Array(targets));
     }
     validated(response)
 }

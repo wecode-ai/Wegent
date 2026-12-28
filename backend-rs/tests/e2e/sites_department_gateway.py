@@ -291,6 +291,27 @@ def verify_membership(
         assert all(t["entity_type"] == "namespace" for t in result)
         return {t["entity_id"]: t["display_name"] for t in result}
 
+    def legacy_lookup(
+        name: str, departments: list[str], purpose: str = "visit"
+    ) -> dict[str, str]:
+        result = check(
+            client.post(
+                path,
+                headers=headers,
+                json={
+                    "username": name,
+                    "department_ids": departments,
+                    "purpose": purpose,
+                },
+            )
+        )
+        assert isinstance(result, dict)
+        assert all(
+            isinstance(key, str) and isinstance(value, str) and value
+            for key, value in result.items()
+        )
+        return result
+
     request = {
         "username": names[0],
         "department_targets": [department(parent)],
@@ -304,6 +325,26 @@ def verify_membership(
     assert lookup(names[1], [parent, child], "select") == {parent: marker}
     assert lookup(names[2], [parent, child], "select") == {child: f"{marker}/child"}
     assert lookup(names[3], [parent], "select") == {}
+    assert legacy_lookup(names[0], [parent, child], "select") == {
+        parent: marker,
+        child: f"{marker}/child",
+    }
+    assert legacy_lookup(names[1], [parent, child], "select") == {parent: marker}
+    assert legacy_lookup(names[3], [parent], "select") == {}
+    assert legacy_lookup(names[1], [parent, child]) == {parent: marker}
+    assert legacy_lookup(names[2], [parent]) == {parent: marker}
+    assert legacy_lookup(names[3], [parent]) == {}
+    mixed = client.post(
+        path,
+        headers=headers,
+        json={
+            "username": names[0],
+            "department_ids": [parent],
+            "department_targets": [department(parent)],
+            "purpose": "visit",
+        },
+    )
+    assert mixed.status_code == 400, mixed.text
     assert lookup(names[1], [parent, child]) == {parent: marker}
     assert lookup(names[2], [parent]) == {parent: marker}
     assert lookup(names[2], [child]) == {child: f"{marker}/child"}
