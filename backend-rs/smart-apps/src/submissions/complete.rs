@@ -237,10 +237,24 @@ async fn complete(
     )
     .await?;
     let lease = PublishLease::start(state.mysql.clone(), id);
-    let (app_id, key) = match publish(state, id, uid, &lease).await {
+    let mut attempt = PublishAttempt::default();
+    let (app_id, key) = match publish(state, id, uid, &lease, &mut attempt).await {
         Ok(result) => result,
         Err(error) => {
+            let unrecorded = if attempt.created.is_empty() {
+                Vec::new()
+            } else {
+                cleanup::discard_failed_publication(
+                    state,
+                    attempt.app_id,
+                    id,
+                    &attempt.version,
+                    &attempt.created,
+                )
+                .await
+            };
             let row = submission(state, id).await?;
+            let app_id: i64 = row.get_at(1).map_err(db)?;
             if row.get_at::<String>(4).map_err(db)? == "scanning" {
                 transaction_outcome::run(
                     &state.mysql,
@@ -263,7 +277,23 @@ async fn complete(
                 )
                 .await?;
             }
-            let app_id: i64 = row.get_at(1).map_err(db)?;
+            if !unrecorded.is_empty() {
+                let remaining = cleanup::discard_failed_publication(
+                    state,
+                    app_id,
+                    id,
+                    &attempt.version,
+                    &unrecorded,
+                )
+                .await;
+                if !remaining.is_empty() {
+                    tracing::warn!(
+                        submission_id = id,
+                        keys = ?remaining,
+                        "failed publication cleanup could not record created objects"
+                    );
+                }
+            }
             cleanup::flush_deferred_cleanup(state, app_id).await;
             return Err(error);
         }
@@ -305,15 +335,25 @@ fn from_refresh(row: &MysqlRow) -> Result<PublishedSmartAppRow, FastApiError> {
         published_at: row.get_at(18).map_err(db)?,
     })
 }
+#[derive(Default)]
+struct PublishAttempt {
+    app_id: i64,
+    version: String,
+    created: Vec<String>,
+}
+
 async fn publish(
     state: &SmartAppsState,
     id: i64,
     uid: i64,
     lease: &PublishLease,
+    attempt: &mut PublishAttempt,
 ) -> Result<(i64, String), FastApiError> {
     let row = submission(state, id).await?;
     let app_id: i64 = row.get_at(1).map_err(db)?;
     let version: String = row.get_at(3).map_err(db)?;
+    attempt.app_id = app_id;
+    attempt.version = version.clone();
     let key: String = row.get_at(5).map_err(db)?;
     let digest: String = row.get_at(6).map_err(db)?;
     let size: i64 = row.get_at(7).map_err(db)?;
@@ -340,7 +380,6 @@ async fn publish(
     init::newer(state, app_id, &version).await?;
 
     let release_key = format!("smart-apps/releases/{app_id}/{version}/{digest}.zip");
-    let mut created = Vec::new();
     let outcome: Result<(), FastApiError> = async {
         lease.ensure()?;
         if storage
@@ -348,9 +387,10 @@ async fn publish(
             .await
             .map_err(storage_error)?
         {
-            created.push(release_key.clone());
+            attempt.created.push(release_key.clone());
         }
-        let activated = assets::activate(&storage, &key, app_id, &meta, &mut created).await?;
+        let activated =
+            assets::activate(&storage, &key, app_id, &meta, &mut attempt.created).await?;
         lease.ensure()?;
         transaction_outcome::run(&state.mysql,async |tx|{
  let created=Local::now().naive_local();
@@ -366,9 +406,6 @@ async fn publish(
  },FastApiError::unhandled).await
     }
     .await;
-    if outcome.is_err() {
-        cleanup::discard_failed_publication(state, app_id, id, &version, &created).await;
-    }
     outcome?;
     Ok((app_id, key))
 }

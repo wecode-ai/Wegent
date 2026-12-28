@@ -102,17 +102,29 @@ pub(super) async fn discard_failed_publication(
     submission_id: i64,
     version: &str,
     keys: &[String],
-) {
+) -> Vec<String> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
     let storage = Storage::new().ok();
-    discard_failed_publication_with(
-        &state.mysql,
-        app_id,
-        submission_id,
-        version,
-        keys,
-        storage.as_ref(),
-    )
-    .await;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(100 * attempt as u64)).await;
+        }
+        if discard_failed_publication_with(
+            &state.mysql,
+            app_id,
+            submission_id,
+            version,
+            keys,
+            storage.as_ref(),
+        )
+        .await
+        {
+            return Vec::new();
+        }
+    }
+    keys.to_vec()
 }
 
 async fn discard_failed_publication_with(
@@ -122,11 +134,11 @@ async fn discard_failed_publication_with(
     version: &str,
     keys: &[String],
     storage: Option<&Storage>,
-) {
+) -> bool {
     if keys.is_empty() {
-        return;
+        return true;
     }
-    let _ = transaction_outcome::run(
+    transaction_outcome::run(
         mysql,
         async |tx| {
             let app: Option<MysqlRow> = tx
@@ -172,7 +184,8 @@ async fn discard_failed_publication_with(
         },
         FastApiError::unhandled,
     )
-    .await;
+    .await
+    .is_ok()
 }
 
 /// Delete deferred keys from earlier failed publications once the app has no
@@ -405,7 +418,12 @@ async fn failed_publication_defers_cleanup_until_the_retry_settles() {
     })
     .await;
 
-    discard_failed_publication_with(&db.mysql, 1, 9, "1.0.0", &keys, Some(&storage)).await;
+    let settled =
+        discard_failed_publication_with(&db.mysql, 1, 9, "1.0.0", &keys, Some(&storage)).await;
+    assert!(
+        settled,
+        "the cleanup transaction must record the deferred keys"
+    );
     assert!(
         deleted.lock().unwrap().is_empty(),
         "cleanup must wait while a retry is pending"
@@ -494,4 +512,16 @@ async fn deferred_cleanup_releases_old_objects_after_a_different_digest_retry() 
     assert!(deleted.iter().any(|path| path.ends_with("old.zip")));
     assert!(deleted.iter().any(|path| path.ends_with("icon-old.png")));
     server.abort();
+}
+
+#[tokio::test]
+async fn failed_publication_cleanup_reports_keys_when_the_database_is_down() {
+    let mysql =
+        brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap();
+    let keys = vec!["smart-apps/releases/1/1.0.0/abc.zip".to_owned()];
+    let recorded = discard_failed_publication_with(&mysql, 1, 9, "1.0.0", &keys, None).await;
+    assert!(
+        !recorded,
+        "a failed cleanup transaction must report the unrecorded keys to the caller"
+    );
 }
