@@ -7,28 +7,38 @@ import { storyUntil } from './stand-in-source-story-evidence.mjs'
 
 const reply = 'Recovered the new scheduled report.'
 
+// Codex restores a terminal outcome only when its persisted turn matches lastTurnId.
+function completeTurn(task) {
+  const turnId = randomUUID()
+  task.updated_at = Date.now()
+  task.local_execution = {
+    status: 'done',
+    turn_status: 'completed',
+    completed_at: task.updated_at,
+    turn_id: turnId,
+  }
+  task.runtime_handle.lastTurnId = turnId
+  task.runtime_handle.executionRequest.runtime_command_id = randomUUID()
+  return task
+}
+
 // Start from a completed schedule whose report was pending when the Executor stopped.
 // The real result scheduler owns all attempts, deadlines, and delivery receipts.
 function pendingReport(id, userId, parentTaskId, workspace) {
-  const now = Date.now()
-  return {
+  return completeTurn({
     local_task_id: id,
     workspace_path: workspace,
     title: 'Pending scheduled report',
     runtime: 'codex',
-    status: 'done',
-    created_at: now,
-    updated_at: now,
-    completed_at: now,
+    created_at: Date.now(),
     runtime_handle: {
       origin: { type: 'stand_in_schedule', userId },
       executionRequest: {
         user_id: userId,
-        runtime_command_id: randomUUID(),
         standInReportTo: { userId, taskId: parentTaskId },
       },
     },
-  }
+  })
 }
 
 export function createModelResultRetryStory() {
@@ -136,8 +146,7 @@ export function createModelResultRetryStory() {
         select(parent, originalModel)
         const child = tasks[taskId]
         assert.equal(child.runtime_handle.standInModelRetry.command, command)
-        child.completed_at = child.updated_at = Date.now()
-        child.runtime_handle.executionRequest.runtime_command_id = randomUUID()
+        completeTurn(child)
       })
       const receipt = await storyUntil(
         async () => (await handle()).standInResultReceipt,
