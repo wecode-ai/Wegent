@@ -7,17 +7,56 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use url::Url;
 
+async fn check_precreated_sessions(mysql: &brz_mysql::MysqlService) -> Result<()> {
+    let graph = super::graph::Graph::load()?;
+    let sessions = graph.get("c6286d1c45ab")?;
+    mysql
+        .with_transaction(async |tx| {
+            wegent_database_migrations::test_support::execute_revision(tx, sessions, false).await
+        })
+        .await?;
+    // Token rotation must never move the absolute refresh deadline.
+    mysql
+        .execute(
+            "ALTER TABLE oauth_model_sessions MODIFY refresh_until DATETIME NOT NULL
+         DEFAULT '1970-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP",
+            (),
+        )
+        .await?;
+    let error = super::upgrade(mysql).await.unwrap_err();
+    ensure!(error.to_string().contains("oauth_model_sessions"));
+    let count: i64 = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
+            (),
+        )
+        .await?;
+    ensure!(count == 1);
+    mysql
+        .execute(
+            "ALTER TABLE oauth_model_sessions MODIFY refresh_until DATETIME NOT NULL
+         DEFAULT '1970-01-01 00:00:00'",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL and Redis"]
 async fn delegated_oauth_permissions() -> Result<()> {
     wegent_identity::sensitive_data::use_test_key();
     super::isolated(async |mysql|{
+        check_precreated_sessions(mysql).await?;
         super::upgrade(mysql).await?;
         // Simulate manual provisioning before the versioned upgrade.
         mysql.execute("UPDATE alembic_version SET version_num='a48dce2fe173'",()).await?;
         mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id DROP DEFAULT",()).await?;
         ensure!(super::upgrade(mysql).await.is_err());
         mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id SET DEFAULT 0",()).await?;
+        mysql.execute("ALTER TABLE oauth_reviews CONVERT TO CHARACTER SET latin1",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("ALTER TABLE oauth_reviews CONVERT TO CHARACTER SET utf8mb4",()).await?;
         // Even an invisible unique index participates in duplicate-key updates.
         mysql.execute("CREATE UNIQUE INDEX uniq_review_only ON oauth_model_grants(review_version) INVISIBLE",()).await?;
         ensure!(super::upgrade(mysql).await.is_err());

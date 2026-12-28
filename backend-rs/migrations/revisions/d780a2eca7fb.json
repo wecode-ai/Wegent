@@ -11,7 +11,8 @@
       ],
       "when": {
         "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_usage' AND (NON_UNIQUE=0 OR INDEX_NAME IN ('idx_client_page','idx_grant_page')) HAVING n=0 OR (n=5 AND SUM(IS_VISIBLE='YES' AND SUB_PART IS NULL AND COLLATION='A' AND INDEX_TYPE='BTREE' AND ((INDEX_NAME='PRIMARY' AND NON_UNIQUE=0 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'id')) OR (INDEX_NAME='idx_client_page' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'client_kind_id','id')) OR (INDEX_NAME='idx_grant_page' AND NON_UNIQUE=1 AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'grant_id','id'))))=5 AND (SELECT COUNT(*)=5 AND SUM(IS_NULLABLE='NO' AND ((COLUMN_NAME='id' AND COLUMN_TYPE='bigint' AND EXTRA='auto_increment') OR (COLUMN_NAME,COLUMN_TYPE,COLUMN_DEFAULT) IN (('client_kind_id','int','0'),('grant_id','bigint','0'),('tokens','bigint','-1'),('completed_at','datetime','CURRENT_TIMESTAMP'))))=5 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='oauth_model_usage'))",
-        "nonzero": false
+        "nonzero": false,
+        "precreated_table": "oauth_model_usage"
       }
     },
     {
