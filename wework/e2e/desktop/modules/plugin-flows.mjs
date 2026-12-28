@@ -19,6 +19,7 @@ import {
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import { verifyCustomMcpManagement } from './plugin-custom-mcp.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
 import { verifyBundledPluginSourceDeletion } from './plugin-source-protection.mjs'
@@ -1472,14 +1473,19 @@ async function verifyMarketplacePluginLifecycle({
     'The installed plugin did not expose its chat action'
   )
   const manageSelector = `[data-testid="plugin-marketplace-manage-${pluginId}"]`
-  await control.command('waitFor', manageSelector, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await control.command('click', manageSelector)
-  await control.command('waitFor', '[data-testid="plugin-detail-back-button"]', {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  const manageOpenedDetail = JSON.parse(await control.command('snapshot', 'body'))
+  const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  await control.command('clickWhenEnabled', manageSelector, options)
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKSPACE} [data-testid="plugin-detail-back-button"]`,
+    options
+  )
+  // Other retained tabs can still contain the management list.
+  const manageOpenedDetail = JSON.parse(await control.command('snapshot', ACTIVE_WORKSPACE))
+  assert.ok(
+    manageOpenedDetail.testIds.includes('plugin-detail-info'),
+    'Plugin details did not open in the active workspace'
+  )
   assert.equal(
     manageOpenedDetail.testIds.includes('plugin-management-page-content'),
     false,

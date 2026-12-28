@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 
-const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
+export const ACTIVE_WORKSPACE = '[data-workspace-tab-content][aria-hidden="false"]'
 
 // Each retained workspace owns a switcher. Wait for the current one to mount,
 // then confirm the destination's switcher after the active workspace changes.
 export async function selectDesktopView(control, view, timeoutMs) {
-  const selector = `${ACTIVE} [data-testid="desktop-views"] [data-tab-kind="${view}"]`
+  const selector = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"] [data-tab-kind="${view}"]`
   const options = { visible: true, timeoutMs }
   const main = '[data-testid="workspace-tab-select-main-workspace"]'
   const inactiveMain = `${main}[aria-selected="false"]`
@@ -56,10 +56,10 @@ export async function verifyTaskNavigation(control, timeoutMs) {
 }
 
 export async function verifyPendingPreview(control, { question, context, draft, timeoutMs }) {
-  const preview = `${ACTIVE} [data-testid="pending-preview"]`
+  const preview = `${ACTIVE_WORKSPACE} [data-testid="pending-preview"]`
   const card = '[data-testid="pending-preview-card"]'
   const input = `${card} [data-testid="interaction-reply-input"]:enabled`
-  const page = `${ACTIVE} [data-testid="runtime-interactions-page"]`
+  const page = `${ACTIVE_WORKSPACE} [data-testid="runtime-interactions-page"]`
   const selected = `${page} [data-testid="interaction-list-item"][aria-pressed="true"]`
   const visible = { visible: true, timeoutMs }
   await control.command('waitFor', preview, { ...visible, text: question })
@@ -83,7 +83,7 @@ export async function verifyPendingPreview(control, { question, context, draft, 
   await control.command('click', `${page} [data-testid="interactions-return"]`, visible)
   await control.command(
     'waitFor',
-    `${ACTIVE} [data-testid="workspace-tab-select-fixed-board"][aria-selected="true"]`,
+    `${ACTIVE_WORKSPACE} [data-testid="workspace-tab-select-fixed-board"][aria-selected="true"]`,
     visible
   )
   await control.command('waitFor', preview, { ...visible, text: question })
