@@ -133,16 +133,28 @@ fn effects_unchanged() -> Value {
     })
 }
 
-fn bound_result(
-    project_store: &str,
+struct BoundOutcome<'a> {
+    project_store: &'a str,
     space_ref: Value,
-    space_id: &str,
-    item_id: &str,
+    space_id: &'a str,
+    item_id: &'a str,
     binding: Value,
     item: Value,
     already_bound: bool,
     replaced: bool,
-) -> Value {
+}
+
+fn bound_result(outcome: BoundOutcome<'_>) -> Value {
+    let BoundOutcome {
+        project_store,
+        space_ref,
+        space_id,
+        item_id,
+        binding,
+        item,
+        already_bound,
+        replaced,
+    } = outcome;
     json!({
         "bound": true,
         "verified": true,
@@ -192,10 +204,16 @@ async fn local_current_item(runtime: &TaskRuntime, binding: &TaskBinding) -> Opt
         .and_then(|item| serde_json::to_value(item).ok())
 }
 
+struct BackendConnection {
+    client: reqwest::Client,
+    base: String,
+    token: String,
+}
+
 async fn backend_client_access(
     backend_url: Option<&str>,
     auth_token: Option<&str>,
-) -> Result<Option<(reqwest::Client, String, String)>, String> {
+) -> Result<Option<BackendConnection>, String> {
     let (Some(backend_url), Some(auth_token)) = (backend_url, auth_token) else {
         return Ok(None);
     };
@@ -205,22 +223,25 @@ async fn backend_client_access(
         return Ok(None);
     }
     let base = crate::agents::runtime_capabilities::api_url(backend_url, "/api/v1")?;
-    Ok(Some((reqwest::Client::new(), base, auth_token.to_owned())))
+    Ok(Some(BackendConnection {
+        client: reqwest::Client::new(),
+        base,
+        token: auth_token.to_owned(),
+    }))
 }
 
 async fn fetch_cloud_context(
-    client: &reqwest::Client,
-    base: &str,
-    auth_token: &str,
+    backend: &BackendConnection,
     address: &ConversationAddress,
 ) -> Result<Option<Value>, String> {
-    let response = client
-        .get(format!("{base}/runtime-tasks/cloud-context"))
+    let response = backend
+        .client
+        .get(format!("{}/runtime-tasks/cloud-context", backend.base))
         .query(&[
             ("device_id", address.device_id.as_str()),
             ("task_id", address.task_id.as_str()),
         ])
-        .bearer_auth(auth_token)
+        .bearer_auth(&backend.token)
         .send()
         .await
         .map_err(|error| error.to_string())?;
@@ -316,13 +337,13 @@ pub(super) async fn current_context(
         }
     }
 
-    if let Some((client, base, auth_token)) = backend_client_access(
+    if let Some(backend) = backend_client_access(
         context.backend_url.as_deref(),
         context.auth_token.as_deref(),
     )
     .await?
     {
-        if let Some(binding) = fetch_cloud_context(&client, &base, &auth_token, &address).await? {
+        if let Some(binding) = fetch_cloud_context(&backend, &address).await? {
             let space_id = value_id(binding.get("cloud_project_id")).unwrap_or_default();
             if !is_system_binding(&space_id) {
                 let item_id = value_id(binding.get("loop_item_id"));
@@ -382,9 +403,7 @@ pub(super) async fn bind(
         )
         .await
     } else {
-        let Some((client, base, auth_token)) =
-            backend_client_access(backend_url, auth_token).await?
-        else {
+        let Some(backend) = backend_client_access(backend_url, auth_token).await? else {
             return Err(
                 "This project requires an authenticated Backend connection. Retry after the connection is restored; do not bypass it with git or provider APIs."
                     .to_owned(),
@@ -392,9 +411,7 @@ pub(super) async fn bind(
         };
         bind_backend(
             context,
-            &client,
-            &base,
-            &auth_token,
+            &backend,
             &address,
             space_id,
             item_id,
@@ -477,32 +494,35 @@ async fn bind_local(
         })?;
     let space_ref = local_space_ref(runtime, context, space_id)?;
     emit_binding_changed(context, "local", space_id, item_id);
-    Ok(bound_result(
-        "local",
+    Ok(bound_result(BoundOutcome {
+        project_store: "local",
         space_ref,
         space_id,
         item_id,
-        local_binding_summary(&readback),
+        binding: local_binding_summary(&readback),
         item,
         already_bound,
-        conflict.is_some(),
-    ))
+        replaced: conflict.is_some(),
+    }))
 }
 
 async fn bind_backend(
     context: &SpaceMcpRequestContext,
-    client: &reqwest::Client,
-    base: &str,
-    auth_token: &str,
+    backend: &BackendConnection,
     address: &ConversationAddress,
     space_id: &str,
     item_id: &str,
     confirm_replace: bool,
 ) -> Result<Value, String> {
     let item = backend_json(
-        client
-            .get(format!("{base}/loop-items/{}", encode_segment(item_id)))
-            .bearer_auth(auth_token)
+        backend
+            .client
+            .get(format!(
+                "{}/loop-items/{}",
+                backend.base,
+                encode_segment(item_id)
+            ))
+            .bearer_auth(&backend.token)
             .send()
             .await
             .map_err(|error| error.to_string())?,
@@ -514,7 +534,7 @@ async fn bind_backend(
         ));
     }
 
-    let current = fetch_cloud_context(client, base, auth_token, address)
+    let current = fetch_cloud_context(backend, address)
         .await?
         .filter(|binding| {
             value_id(binding.get("cloud_project_id"))
@@ -551,12 +571,14 @@ async fn bind_backend(
     }
 
     let _written = backend_json(
-        client
+        backend
+            .client
             .post(format!(
-                "{base}/loop-items/{}/tasks",
+                "{}/loop-items/{}/tasks",
+                backend.base,
                 encode_segment(item_id)
             ))
-            .bearer_auth(auth_token)
+            .bearer_auth(&backend.token)
             .json(&json!({
                 "deviceId": address.device_id,
                 "taskId": address.task_id,
@@ -567,7 +589,7 @@ async fn bind_backend(
     )
     .await?;
 
-    let readback = fetch_cloud_context(client, base, auth_token, address)
+    let readback = fetch_cloud_context(backend, address)
         .await?
         .ok_or_else(|| {
             "The binding was written but no active binding could be read back".to_owned()
@@ -582,14 +604,14 @@ async fn bind_backend(
         .filter(|item| !item.is_null())
         .unwrap_or(&item);
     emit_binding_changed(context, "backend", space_id, item_id);
-    Ok(bound_result(
-        "backend",
-        json!({"project_store":"backend","space_id":space_id}),
+    Ok(bound_result(BoundOutcome {
+        project_store: "backend",
+        space_ref: json!({"project_store":"backend","space_id":space_id}),
         space_id,
         item_id,
-        cloud_binding_summary(&readback),
-        readback_item.clone(),
+        binding: cloud_binding_summary(&readback),
+        item: readback_item.clone(),
         already_bound,
-        conflict.is_some(),
-    ))
+        replaced: conflict.is_some(),
+    }))
 }
