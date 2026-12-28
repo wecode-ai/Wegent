@@ -50,19 +50,30 @@ fn legacy_grants_and_explicit_department_removal_are_distinct() {
 }
 
 #[test]
+fn typed_targets_keep_matching_ids_distinct() {
+    let org = json!({"entity_type":"org_department","entity_id":"7","display_name":"Team"});
+    let input = json!({"audience":"custom","department_targets":[org,department("7")],"expected_revision_number":1});
+    let (_, payload) = prepare(KEY, input, "owner").unwrap();
+    assert_eq!(payload["department_targets"], json!([department("7"), org]));
+}
+
+#[test]
 fn mixed_grants_accept_both_limits() {
     let accounts: Vec<_> = (0..1000).rev().map(|i| format!(" member{i:03} ")).collect();
-    let departments: Vec<_> = (1..=20).rev().map(|i| department(&i.to_string())).collect();
+    let departments: Vec<_> = (1..=100)
+        .rev()
+        .map(|i| department(&i.to_string()))
+        .collect();
     let input = json!({"audience":"custom","subjects":accounts,"department_targets":departments,"expected_revision_number":1});
     let (_, payload) = prepare(KEY, input, "owner").unwrap();
     let subjects = payload["subjects"].as_str().unwrap();
     assert!(subjects.starts_with("member000,member001,"));
     assert_eq!(subjects.split(',').count(), 1000);
     let ids = payload["department_targets"].as_array().unwrap();
-    assert_eq!(ids.len(), 20);
+    assert_eq!(ids.len(), 100);
     assert_eq!(
         &ids[..3],
-        &[department("1"), department("10"), department("11")]
+        &[department("1"), department("10"), department("100")]
     );
 }
 
@@ -169,7 +180,7 @@ fn invalid_grants_report_the_original_input_and_location() {
             "value_error",
         ),
         (
-            json!({"audience":"custom","department_targets":vec![department("1");21]}),
+            json!({"audience":"custom","department_targets":vec![department("1");101]}),
             json!(["body", "department_targets"]),
             "too_long",
         ),
@@ -270,10 +281,11 @@ async fn department_only_write_and_conflict_preserve_the_sites_contract() {
         )
         .unwrap();
         let input = json!({"audience":"custom","department_targets":[department("7"),department("10")],"expected_revision_number":2});
+        let (key, input) = prepare(KEY, input, "owner").unwrap();
         let ((head, body), result) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 serve(listener, status, response.clone()),
-                replace(&client, "a/b", "owner", KEY, Some("req-site-access"), input)
+                replace(&client, "a/b", "owner", key, Some("req-site-access"), input)
             )
         })
         .await
@@ -281,7 +293,7 @@ async fn department_only_write_and_conflict_preserve_the_sites_contract() {
         assert!(head.starts_with("put /api/v1/projects/a%2fb/access http/1.1"));
         for header in [
             "x-wegent-username: owner",
-            "x-site-access-policy-version: 2",
+            "x-site-access-policy-version: 3",
             "idempotency-key: site-access-12345678",
             "x-request-id: req-site-access",
         ] {

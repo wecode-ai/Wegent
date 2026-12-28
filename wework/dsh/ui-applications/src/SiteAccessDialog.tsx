@@ -118,14 +118,13 @@ function SiteAccessDialogContent({
       }
       setSubjectsDraft([...subjects, target.displayName])
     } else {
-      if (target.entityType !== 'namespace') return
       if (
         departments.some(
           d => d.entity_type === target.entityType && d.entity_id === target.entityId
         )
       )
         return
-      if (departmentCount >= 20) {
+      if (departmentCount >= 100) {
         setError(t('access_departments_limit'))
         return
       }

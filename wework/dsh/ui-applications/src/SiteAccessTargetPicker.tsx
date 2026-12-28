@@ -64,7 +64,9 @@ export function SiteAccessTargetPicker({
               <Button
                 type="button"
                 variant="unstyled"
-                data-testid={`site-access-${type === 'user' ? 'member' : 'department'}-remove-${id}`}
+                data-testid={`site-access-${
+                  type === 'user' ? 'member' : type === 'namespace' ? 'department' : type
+                }-remove-${id}`}
                 aria-label={t(
                   type === 'user' ? 'access_remove_member' : 'access_remove_department',
                   {

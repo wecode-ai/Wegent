@@ -4,7 +4,7 @@
 //! Replace the inner policy in one conditional Sites write.
 
 use super::super::metadata::validate_length;
-use super::{ACCESS, AccessPolicy, SessionUser, SitesClient, WriteHeaders, quote, validated};
+use super::{ACCESS, AccessPolicy, SessionUser, SitesClient, WriteHeaders, quote};
 use crate::http_compat::{
     FastApiError,
     validation::{Issue, Rule, issues, lax_i64, optional, required},
@@ -19,6 +19,8 @@ const JSON_INTEGER: Rule = Rule::Check(json_integer);
 #[brz_http_server::put("/api/sites/:siteid/access")]
 async fn update_access_policy(
     #[inject(sites)] client: &SitesClient,
+    #[inject(mysql)] mysql: &brz_mysql::MysqlService,
+    #[inject(resolvers)] resolvers: &wegent_access::permissions::EntityResolvers,
     #[auth] user: SessionUser,
     siteid: &str,
     #[header("idempotency-key")] key: Option<&str>,
@@ -27,18 +29,63 @@ async fn update_access_policy(
     body: &[u8],
 ) -> Result<AccessPolicy, FastApiError> {
     let input = decode(body, content_type)?;
-    replace(client, siteid, &user.user_name, key, request_id, input).await
+    let (key, payload) = prepare(key, input, &user.user_name)?;
+    validate_grants(mysql, resolvers, &payload).await?;
+    replace(client, siteid, &user.user_name, key, request_id, payload).await
+}
+
+async fn validate_grants(
+    mysql: &brz_mysql::MysqlService,
+    resolvers: &wegent_access::permissions::EntityResolvers,
+    payload: &Value,
+) -> Result<(), FastApiError> {
+    use brz_http_server::StatusCode;
+    if payload["department_targets"]
+        .as_array()
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item["entity_type"] == "org_department")
+        })
+        && !resolvers.contains("org_department")
+    {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "Unsupported department type",
+        ));
+    }
+    let Some(subjects) = payload["subjects"].as_str() else {
+        return Ok(());
+    };
+    let names: Vec<_> = subjects.split(',').map(str::to_owned).collect();
+    let placeholders = vec!["?"; names.len()].join(",");
+    let rows: Vec<(String,)> = mysql
+        .fetch_all(
+            &format!(
+                "SELECT user_name FROM users WHERE is_active=true AND user_name IN ({placeholders})"
+            ),
+            names,
+        )
+        .await
+        .map_err(|_| FastApiError::unhandled())?;
+    let active: std::collections::HashSet<_> = rows.into_iter().map(|(name,)| name).collect();
+    if subjects.split(',').any(|name| !active.contains(name)) {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "Invalid site member",
+        ));
+    }
+    Ok(())
 }
 
 async fn replace(
     client: &SitesClient,
     siteid: &str,
     username: &str,
-    key: Option<&str>,
+    key: &str,
     request_id: Option<&str>,
-    input: Value,
+    payload: Value,
 ) -> Result<AccessPolicy, FastApiError> {
-    let (key, payload) = prepare(key, input, username)?;
     let headers = WriteHeaders {
         username,
         key,
@@ -58,7 +105,7 @@ async fn replace(
             return Err(super::SitesError::UpstreamUnavailable.into_fastapi_error());
         }
     }
-    validated(response)
+    super::validated_policy(response)
 }
 
 fn decode(body: &[u8], content_type: Option<&str>) -> Result<Value, FastApiError> {
@@ -200,7 +247,7 @@ fn validate_fields(input: &mut Value, username: &str, errors: &mut Vec<Value>) -
     ));
     let fields = input.as_object()?;
     let subjects = normalize(input, "subjects", 1000, errors);
-    let departments = normalize(input, "department_targets", 20, errors);
+    let departments = normalize(input, "department_targets", 100, errors);
     // Model-level validation errors must retain the uncoerced input.
     let mut revision = json!({"expected_revision_number":input["expected_revision_number"]});
     errors.extend(issues(
@@ -300,18 +347,23 @@ fn normalize(input: &Value, field: &str, limit: usize, errors: &mut Vec<Value>) 
                 return Value::Null;
             };
             let id = &target.entity_id;
-            if id.len() > 19
-                || id.starts_with('0')
-                || !id.bytes().all(|b| b.is_ascii_digit())
-                || id.parse::<i64>().is_err()
+            let valid = match target.entity_type {
+                super::DepartmentKind::Namespace => super::valid_namespace(id),
+                super::DepartmentKind::OrgDepartment => {
+                    !id.is_empty() && id.trim() == id && id.chars().count() <= 100
+                }
+            };
+            if !valid
                 || target.display_name.chars().nth(100).is_some()
                 || target.display_name.trim().is_empty()
-                || targets.insert(target.entity_id, item).is_some()
+                || targets
+                    .insert((target.entity_type, target.entity_id), item)
+                    .is_some()
             {
                 errors.push(value_error(
                     loc,
                     raw,
-                    "Expected unique positive namespace IDs and names",
+                    "Expected unique department targets with valid IDs and names",
                 ));
                 return Value::Null;
             }

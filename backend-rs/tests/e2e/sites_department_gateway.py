@@ -376,7 +376,7 @@ def assert_forwarded_access(
     assert headers["x-wegent-username"] == owner
     assert headers["idempotency-key"] == key
     assert headers["x-request-id"] == request_id
-    assert headers["x-site-access-policy-version"] == "2"
+    assert headers["x-site-access-policy-version"] == "3"
 
 
 def verify_access_success(
@@ -387,7 +387,7 @@ def verify_access_success(
         "project_id": siteid,
         "target": "inner",
         "audience": "custom",
-        "subjects": ["A.b_-", "z+1"],
+        "subjects": [f"{siteid}-child", f"{siteid}-reader"],
         "department_targets": [department("10"), department("7")],
         "department_sharing": True,
         "revision_number": 3,
@@ -405,7 +405,7 @@ def verify_access_success(
         key=key,
         payload={
             "audience": "custom",
-            "subjects": [" z+1 ", "A.b_-"],
+            "subjects": [f" {siteid}-reader ", f"{siteid}-child"],
             "department_targets": [department("7"), department("10")],
             "expected_revision_number": 2,
         },
@@ -418,7 +418,7 @@ def verify_access_success(
         "username": owner,
         "target": "inner",
         "audience": "custom",
-        "subjects": "A.b_-,z+1",
+        "subjects": f"{siteid}-child,{siteid}-reader",
         "department_targets": [department("10"), department("7")],
         "expected_revision_number": 2,
     }
@@ -444,6 +444,20 @@ def verify_access_validation(
     assert body["error_code"] == 422
     assert body["errors"][0]["loc"] == ["body"]
     assert body["errors"][0]["type"] == "value_error"
+    for grants in (
+        {"subjects": [f"{siteid}-missing"]},
+        {
+            "department_targets": [{**department("7"), "entity_type": "org_department"}],
+            "expected_revision_number": 2,
+        },
+    ):
+        rejected = access_request(
+            client, siteid, owner,
+            request_id=f"invalid-grant-{uuid4().hex[:8]}",
+            key=f"site-access-{uuid4().hex[:12]}",
+            payload={"audience": "custom", **grants},
+        )
+        assert rejected.status_code == 400, rejected.text
     assert len(server.requests) == before, "Invalid access updates must not reach Sites"
     assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 422, request_id)
     assert_python_did_not_handle(request_id)

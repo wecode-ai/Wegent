@@ -149,7 +149,7 @@
   "access_member_username_invalid": "{{name}} does not have a username supported by Sites.",
   "access_remove_department": "Remove department {{name}}",
   "access_remove_member": "Remove {{name}}",
-  "access_departments_limit": "Select up to 20 departments.",
+  "access_departments_limit": "Select up to 100 departments.",
   "access_department_selection_denied": "The selection could not be saved. Check your access to the site and selected departments.",
   "access_directory_unavailable": "The department directory is unavailable. Try again shortly.",
   "access_targets_required": "Select a person or department, or choose Project members only.",

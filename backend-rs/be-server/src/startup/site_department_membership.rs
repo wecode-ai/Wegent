@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::http_compat::FastApiError;
+use crate::permissions::{EntityResolvers, ResolutionPurpose};
 use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
 use brz_mysql::FromMysqlRow;
 use brz_mysql::MysqlService;
@@ -81,7 +82,7 @@ struct Department {
     owner_user_id: i64,
 }
 
-const ACTIVE_DEPARTMENT: &str = "is_active = true AND level IN ('group', 'organization')";
+const ACTIVE_DEPARTMENT: &str = "is_active = true";
 
 impl Department {
     fn label(&self) -> String {
@@ -93,7 +94,7 @@ impl Department {
 }
 
 fn parse_ids(ids: &[Target]) -> Option<BTreeSet<i64>> {
-    if ids.is_empty() || ids.len() > 20 {
+    if ids.len() > 100 {
         return None;
     }
     let parsed: BTreeSet<i64> = ids
@@ -113,10 +114,20 @@ fn parse_ids(ids: &[Target]) -> Option<BTreeSet<i64>> {
 #[brz_http_server::post("/api/internal/sites/department-membership")]
 async fn lookup(
     #[inject(mysql)] mysql: &MysqlService,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(redis)] redis: &Option<brz_redis::RedisService>,
     #[auth] _service: SitesDirectoryService,
     body: Lookup,
 ) -> Result<Vec<Target>, FastApiError> {
-    let ids = parse_ids(&body.department_targets)
+    let (namespaces, external) = split_targets(
+        body.department_targets,
+        body.purpose,
+        resolvers.contains("org_department"),
+    )
+    .ok_or_else(|| {
+        FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites department targets")
+    })?;
+    let ids = parse_ids(&namespaces)
         .filter(|_| !body.username.is_empty() && body.username.len() <= 255)
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites directory lookup")
@@ -136,14 +147,73 @@ async fn lookup(
         Purpose::Select => selectable_departments(mysql, actor.id, departments).await?,
         Purpose::Visit => visit_departments(mysql, actor.id, departments).await?,
     };
-    Ok(matched
+    let mut result: Vec<_> = matched
         .into_iter()
         .map(|(entity_id, display_name)| Target {
             entity_type: "namespace".into(),
             entity_id,
             display_name,
         })
-        .collect())
+        .collect();
+    if !external.is_empty() && (matches!(body.purpose, Purpose::Select) || result.is_empty()) {
+        match body.purpose {
+            Purpose::Select => result.extend(external),
+            Purpose::Visit => {
+                let ids: Vec<_> = external
+                    .iter()
+                    .map(|target| target.entity_id.clone())
+                    .collect();
+                let matched: BTreeSet<_> = resolvers
+                    .match_bindings(
+                        redis.as_ref(),
+                        actor.id,
+                        "org_department",
+                        &ids,
+                        ResolutionPurpose::ResourceAccess,
+                    )
+                    .await
+                    .map_err(directory_error)?
+                    .into_iter()
+                    .collect();
+                if let Some(mut target) = external
+                    .into_iter()
+                    .find(|target| matched.contains(&target.entity_id))
+                {
+                    target.display_name = target.entity_id.clone();
+                    result.push(target);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn split_targets(
+    targets: Vec<Target>,
+    purpose: Purpose,
+    registered: bool,
+) -> Option<(Vec<Target>, Vec<Target>)> {
+    if targets.is_empty() || targets.len() > 100 {
+        return None;
+    }
+    let (namespaces, external): (Vec<_>, Vec<_>) = targets
+        .into_iter()
+        .partition(|t| t.entity_type == "namespace");
+    let mut seen = BTreeSet::new();
+    for t in &external {
+        if !registered
+            || t.entity_type != "org_department"
+            || t.entity_id.trim() != t.entity_id
+            || t.entity_id.is_empty()
+            || t.entity_id.chars().count() > 100
+            || !seen.insert(&t.entity_id)
+            || (matches!(purpose, Purpose::Select)
+                && (t.display_name.trim().is_empty() || t.display_name.chars().count() > 100))
+        {
+            return None;
+        }
+    }
+    Some((namespaces, external))
 }
 
 async fn load_departments(
@@ -176,8 +246,7 @@ async fn visit_departments(
         .fetch_all(
             "SELECT n.name FROM resource_members m JOIN namespace n ON n.id = m.resource_id
          WHERE m.resource_type = 'Namespace' AND m.entity_type = 'user'
-           AND m.entity_id = ? AND m.status IN ('approved', 'APPROVED') AND n.is_active = true
-           AND n.level IN ('group', 'organization')",
+           AND m.entity_id = ? AND m.status IN ('approved', 'APPROVED') AND n.is_active = true",
             (user_id.to_string(),),
         )
         .await
@@ -255,6 +324,27 @@ fn directory_error(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_targets_require_registration_and_a_label_for_selection() {
+        let target = |name: &str| Target {
+            entity_type: "org_department".into(),
+            entity_id: "7".into(),
+            display_name: name.into(),
+        };
+        assert!(split_targets(vec![target("Team")], Purpose::Select, false).is_none());
+        assert!(split_targets(vec![target("")], Purpose::Select, true).is_none());
+        assert!(split_targets(vec![target("")], Purpose::Visit, true).is_some());
+        assert!(
+            split_targets(vec![target("Team"), target("Other")], Purpose::Select, true).is_none()
+        );
+        let namespace = Target {
+            entity_type: "namespace".into(),
+            ..target("A")
+        };
+        let (n, e) = split_targets(vec![target("Team"), namespace], Purpose::Select, true).unwrap();
+        assert_eq!((n.len(), e.len()), (1, 1));
+    }
 
     #[test]
     fn validates_unique_canonical_ids_and_the_scoped_token() {

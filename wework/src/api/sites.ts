@@ -151,13 +151,14 @@ export interface SiteUserCandidate {
 }
 
 export interface SiteDepartmentTarget {
-  entity_type: 'namespace'
+  entity_type: 'namespace' | 'org_department'
   entity_id: string
   display_name: string
 }
 
 export interface SiteAccessDepartment {
-  id: number
+  entity_type?: SiteDepartmentTarget['entity_type']
+  id: number | string
   name: string
   display_name?: string | null
 }
