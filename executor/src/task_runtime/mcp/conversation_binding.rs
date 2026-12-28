@@ -295,7 +295,7 @@ fn emit_binding_changed(
 }
 
 enum ActiveBinding {
-    Local(TaskBinding),
+    Local(Box<TaskBinding>),
     Backend(Value),
 }
 
@@ -345,7 +345,7 @@ async fn resolve_active_binding(
 ) -> Result<Option<ActiveBinding>, String> {
     if let Some(binding) = find_local_binding(runtime, address).await? {
         if !is_system_binding(&binding.cloud_project_id) {
-            return Ok(Some(ActiveBinding::Local(binding)));
+            return Ok(Some(ActiveBinding::Local(Box::new(binding))));
         }
     }
     if let Some(backend) = backend {
