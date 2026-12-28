@@ -1,3 +1,4 @@
+import type { RuntimeTurnNavigationItem } from '@wegent/chat-core/runtime'
 import { nestWorkbenchProcessingBlocks, projectWorkbenchSubagentActivity } from '@wegent/chat-core'
 import type { SubagentBlock, WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import {
@@ -81,34 +82,109 @@ function resumeBlock(incoming: SubagentBlock, original: Assignment) {
   return block
 }
 
+type SiblingGroups = Map<string, { group: string; next: number; seen: symbol }>
+
+function assignmentSnapshot(groups: SiblingGroups = new Map()) {
+  return {
+    groups,
+    byActivity: new Map<string, SubagentBlock>(),
+    conversations: new Map<string, SubagentBlock>(),
+  }
+}
+
+type AssignmentSnapshot = ReturnType<typeof assignmentSnapshot>
+
 // Keep the avatar context stable across unrelated streaming updates in this pane.
 export function createSubagentCollector() {
   let last: ResumedAssignments | undefined
   let previousTurns: Map<string, SubagentTurn> | undefined
-  return (messages: WorkbenchMessage[], includeTurns: boolean) => {
-    const result = collectSubagentConversations(messages, includeTurns, last, previousTurns)
+  let scope: string | undefined
+  let history: AssignmentSnapshot | undefined
+  let navigation: RuntimeTurnNavigationItem[] | undefined
+  const turnNumbers = new Map<string, number>()
+  const userNumbers = new Map<string, number>()
+  return (
+    messages: WorkbenchMessage[],
+    includeTurns: boolean,
+    items?: RuntimeTurnNavigationItem[],
+    paneKey?: string
+  ) => {
+    if (scope !== paneKey) {
+      scope = paneKey
+      history = undefined
+      last = undefined
+      previousTurns = undefined
+    }
+    if (includeTurns && items !== navigation) {
+      navigation = items
+      turnNumbers.clear()
+      userNumbers.clear()
+      for (const item of items ?? []) {
+        if (item.turnId && !turnNumbers.has(item.turnId))
+          turnNumbers.set(item.turnId, item.turnIndex + 1)
+        userNumbers.set(item.userMessageId ?? item.id, item.turnIndex + 1)
+      }
+    }
+    const current = assignmentSnapshot(history?.groups)
+    const result = collectSubagentConversations(
+      messages,
+      includeTurns,
+      current,
+      history,
+      turnNumbers,
+      userNumbers,
+      last,
+      previousTurns
+    )
+    history = current
     last = result.resumed
     previousTurns = result.turnsById
     return result
   }
 }
 
-export function collectSubagentConversations(
+function collectSubagentConversations(
   messages: WorkbenchMessage[],
-  includeTurns = true,
+  includeTurns: boolean,
+  current: AssignmentSnapshot,
+  history: AssignmentSnapshot | undefined,
+  turnNumbers: ReadonlyMap<string, number>,
+  userNumbers: ReadonlyMap<string, number>,
   last?: ResumedAssignments,
   previousTurns?: ReadonlyMap<string, SubagentTurn>
 ) {
   let resumed: Map<string, Assignment> | undefined
   let unchanged = true
-  const byActivity = new Map<string, SubagentBlock>()
-  const conversations = new Map<string, SubagentBlock>()
+  const { byActivity, conversations, groups } = current
   const drafts = new Map<string, TurnDraft>()
   const assignments = new Map<string, TurnEntry>()
   const counts = stateCounts()
+  const revision = Symbol()
+  let activeGroups = 0
   let userNumber = 0
   let lastNumber = 0
   let userTurn: string | undefined
+
+  // Reuse the transcript indexes. A dispatch anchor exists before the runtime
+  // allocates a thread, and a thread can later resume under another anchor.
+  function allocate(key: string, anchor: string, thread: string): Assignment {
+    let slots = groups.get(key)
+    if (!slots) {
+      slots = { group: anchor, next: 0, seen: revision }
+      groups.set(key, slots)
+      activeGroups++
+    } else if (slots.seen !== revision) {
+      slots.seen = revision
+      activeGroups++
+    }
+    const prior = history?.conversations.get(thread) ?? history?.byActivity.get(anchor)
+    if (prior?.assignmentGroup === slots.group) {
+      if (prior.assignmentIndex !== undefined && prior.assignmentIndex >= slots.next)
+        slots.next = prior.assignmentIndex + 1
+      return prior
+    }
+    return { assignmentGroup: slots.group, assignmentIndex: slots.next++ }
+  }
 
   function assign(
     block: SubagentBlock,
@@ -121,7 +197,7 @@ export function collectSubagentConversations(
     if (!assignment) {
       let draft = drafts.get(id)
       if (!draft) {
-        lastNumber = Math.max(userNumber, lastNumber + 1)
+        lastNumber = turnNumbers.get(id) ?? Math.max(userNumber, lastNumber + 1)
         draft = {
           turn: { id, number: lastNumber, graphRevision: {}, blocks: [], counts: stateCounts() },
           matchingBlocks: 0,
@@ -152,17 +228,23 @@ export function collectSubagentConversations(
     return assignment
   }
 
-  function collect(blocks: SubagentBlock['children'], id: string, parent?: TurnEntry) {
+  function collect(
+    blocks: SubagentBlock['children'],
+    id: string,
+    parent?: TurnEntry,
+    group = 'turn:' + id
+  ) {
     for (const incoming of blocks ?? []) {
       if (incoming.type !== 'subagent') continue
       const thread = getSubagentConversationId(incoming)
       const previous = conversations.get(thread)
       // Resuming a thread may give it a new message-local group and position.
       // Keep its original look without mutating the cached projection.
+      const anchor = getProcessingAnchor(incoming)
+      const original = previous ?? allocate(group, anchor, thread)
       let block = incoming
-      if (previous && !sameAssignment(previous, incoming)) {
-        block = resumeBlock(incoming, previous)
-        const anchor = getProcessingAnchor(incoming)
+      if (!sameAssignment(original, incoming)) {
+        block = resumeBlock(incoming, original)
         resumed ??= new Map()
         const existing = last?.get(anchor)
         if (existing && sameAssignment(existing, block)) resumed.set(anchor, existing)
@@ -174,29 +256,35 @@ export function collectSubagentConversations(
           })
         }
       }
-      byActivity.set(getProcessingAnchor(block), block)
+      byActivity.set(anchor, block)
       if (previous) counts[getSubagentState(previous)]--
       counts[getSubagentState(block)]++
       conversations.set(thread, block)
       // A thread keeps the turn of its first assignment, including later updates to its children.
       const owner = includeTurns ? assign(block, thread, id, previous, parent) : undefined
-      if (block.children?.length) collect(block.children, owner?.draft.turn.id ?? id, owner)
+      if (block.children?.length) {
+        // A parent keeps its assigned slot even as its thread ID and anchor change.
+        const children = 'parent:' + block.assignmentIndex + ':' + block.assignmentGroup
+        collect(block.children, owner?.draft.turn.id ?? id, owner, children)
+      }
     }
   }
 
   for (const message of messages) {
-    if (
-      includeTurns &&
-      message.role === 'user' &&
-      !message.runtimeGuidance &&
-      !isHostActivityMessage(message)
-    ) {
-      userNumber++
+    if (message.role === 'user' && !message.runtimeGuidance && !isHostActivityMessage(message)) {
+      if (includeTurns) userNumber = userNumbers.get(message.id) ?? userNumber + 1
       userTurn = message.turnId ?? message.subtaskId ?? message.id
     }
     const blocks = readSubagentConversationBlocks(message.blocks)
     if (blocks.length)
       collect(blocks, message.turnId ?? message.subtaskId ?? userTurn ?? message.id)
+  }
+
+  // Streaming deltas reuse the same groups. Prune only when a group left the transcript.
+  if (activeGroups < groups.size) {
+    for (const [key, slots] of groups) {
+      if (slots.seen !== revision) groups.delete(key)
+    }
   }
 
   function focusTarget(activityId: string) {

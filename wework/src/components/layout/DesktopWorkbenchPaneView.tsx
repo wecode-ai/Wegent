@@ -1,6 +1,6 @@
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { getProcessingAnchor } from '@/components/chat/blocks/subagentPresentation'
-import { SubagentOverviewProvider } from '@wegent/collaboration/conversation'
+import { ResumedAvatarContext, SubagentOverviewProvider } from '@wegent/collaboration/conversation'
 import { createDesktopWorkbenchPaneChrome } from './desktopWorkbenchPaneChrome'
 import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversationView'
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
@@ -584,15 +584,17 @@ export function DesktopWorkbenchPaneView({
                 backgroundTerminals={backgroundTerminals}
                 subagentPanel={
                   selectedSubagentBlock ? (
-                    <SubagentConversationPanel
-                      block={selectedSubagentBlock}
-                      onBack={() => openOverviewAt(getProcessingAnchor(selectedSubagentBlock))}
-                      onOpenSubagent={openSubagentConversation}
-                      onOpenWorkspaceFile={openWorkspaceFileFromMessage}
-                      transcriptMessages={selectedSubagentTranscript?.messages}
-                      transcriptLoading={selectedSubagentTranscript?.loading}
-                      transcriptError={selectedSubagentTranscript?.error}
-                    />
+                    <ResumedAvatarContext.Provider value={subagentOverview.resumed}>
+                      <SubagentConversationPanel
+                        block={selectedSubagentBlock}
+                        onBack={() => openOverviewAt(getProcessingAnchor(selectedSubagentBlock))}
+                        onOpenSubagent={openSubagentConversation}
+                        onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                        transcriptMessages={selectedSubagentTranscript?.messages}
+                        transcriptLoading={selectedSubagentTranscript?.loading}
+                        transcriptError={selectedSubagentTranscript?.error}
+                      />
+                    </ResumedAvatarContext.Provider>
                   ) : (
                     <SubagentOverviewPanel
                       turns={subagentOverview.turns}

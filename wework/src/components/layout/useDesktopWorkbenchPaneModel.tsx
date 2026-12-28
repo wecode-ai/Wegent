@@ -323,9 +323,22 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const showSubagentTurns =
     panelSnapshot.rightPanelOpen && panelSnapshot.rightPanelView === 'subagents'
   const [collectSubagentConversations] = useState(createSubagentCollector)
+  const navigation = showSubagentTurns ? paneContext.paneSession.turnNavigation : undefined
   const subagentOverview = useMemo(
-    () => collectSubagentConversations(paneContext.paneSession.messages, showSubagentTurns),
-    [collectSubagentConversations, paneContext.paneSession.messages, showSubagentTurns]
+    () =>
+      collectSubagentConversations(
+        paneContext.paneSession.messages,
+        showSubagentTurns,
+        navigation,
+        paneContext.paneKey
+      ),
+    [
+      collectSubagentConversations,
+      paneContext.paneSession.messages,
+      showSubagentTurns,
+      navigation,
+      paneContext.paneKey,
+    ]
   )
   const selectedSubagentBlock = panelSnapshot.selectedSubagentActivityId
     ? subagentOverview.byActivity.get(panelSnapshot.selectedSubagentActivityId)

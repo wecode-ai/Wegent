@@ -801,3 +801,83 @@ it('projects nested spawns once and keeps the graph stable during child text del
   expect(settled.byActivity.get('spawn')?.status).toBe('done')
   expect(settled.turns[0].graphRevision).not.toBe(next.turns[0].graphRevision)
 })
+
+it('keeps sibling avatars through late arrivals, inline guidance and paged history', () => {
+  const collect = createSubagentCollector()
+  const worker = (
+    id: string,
+    createdAt: number,
+    links?: { agentThreadId?: string; parentToolUseId?: string }
+  ) => ({
+    id,
+    type: 'block' as const,
+    block: { id, type: 'subagent' as const, createdAt, status: 'streaming' as const, ...links },
+  })
+  const turn: RuntimeConversationTurn = {
+    id: 'turn-20',
+    status: 'streaming',
+    items: [worker('b', 2), worker('c', 3), worker('d', 4)],
+  }
+  const navigation = Array.from({ length: 20 }, (_, turnIndex) => ({
+    id: 'user-' + turnIndex,
+    turnId: 'turn-' + (turnIndex + 1),
+    turnIndex,
+    messageIndex: turnIndex * 2,
+    promptPreview: '',
+  }))
+  const before = collect(projectRuntimeConversationTurns([turn]), false)
+  const extended: RuntimeConversationTurn = {
+    ...turn,
+    items: [
+      worker('a', 1),
+      ...turn.items,
+      {
+        id: 'guidance',
+        type: 'user_message',
+        message: {
+          id: 'guide',
+          role: 'user',
+          content: 'Continue',
+          status: 'pending',
+          runtimeGuidance: true,
+        },
+      },
+      worker('e', 5),
+      worker('f', 6),
+      worker('g', 7),
+      worker('h', 8),
+    ],
+  }
+  const messages = projectRuntimeConversationTurns([extended])
+  const after = collect(messages, true, navigation)
+  const avatars = (overview: typeof after) =>
+    Array.from(overview.byActivity.values(), block => [
+      block.assignmentGroup,
+      block.assignmentIndex,
+    ])
+  expect(avatars(after).slice(1, 4)).toEqual(avatars(before))
+  expect(new Set(avatars(after).map(([group]) => group)).size).toBe(1)
+  expect(new Set(avatars(after).map(([, slot]) => slot)).size).toBe(8)
+  expect(after.turns[0].number).toBe(20)
+  expect(collect(messages, false).resumed).toBe(after.resumed)
+  expect(collect(messages, true, navigation).turns[0].number).toBe(20)
+  expect(collect(messages, true, navigation, 'other').byActivity.get('a')).toMatchObject({
+    assignmentGroup: 'a',
+    assignmentIndex: 0,
+  })
+
+  const nested = (ids: string[], agentThreadId?: string) =>
+    projectRuntimeConversationTurns([
+      {
+        ...turn,
+        items: [
+          worker('parent', 0, { agentThreadId }),
+          ...ids.map((id, i) => worker(id, i + 1, { parentToolUseId: 'parent' })),
+        ],
+      },
+    ])
+  const initial = collect(nested(['x', 'y']), false)
+  const allocated = collect(nested(['late', 'x', 'y'], 'parent-thread'), true)
+  expect(avatars(allocated).slice(2)).toEqual(avatars(initial).slice(1))
+  expect(allocated.resumed?.get('x')).toMatchObject({ assignmentGroup: 'x', assignmentIndex: 0 })
+})
