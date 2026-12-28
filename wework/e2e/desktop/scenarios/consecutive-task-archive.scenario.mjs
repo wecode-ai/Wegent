@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
+import { createDelegatedArchive } from '../modules/delegated-task-archive.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId } from '../modules/plugin-regression-fixture.mjs'
 import {
@@ -20,11 +22,15 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
-  createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
-import { currentRuntimeTaskFromDebugSnapshot } from '../modules/workspace-flows.mjs'
+import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
+import {
+  currentRuntimeTaskFromDebugSnapshot,
+  reloadMainWindow,
+} from '../modules/workspace-flows.mjs'
 
+const projectKey = 'archive-delegation'
 const archiveMethod = 'runtime.tasks.archive'
 const ACTIVE_QUEUED_ARCHIVE_PROMPT = 'WEWORK_E2E_ARCHIVE_ACTIVE_HELD_TURN'
 const STOP_TIMEOUT_ARCHIVE_PROMPT = 'WEWORK_E2E_ARCHIVE_REAL_STOP_TIMEOUT_TURN'
@@ -101,15 +107,6 @@ async function resumeProcess(pid) {
     return
   }
   process.kill(pid, 'SIGCONT')
-}
-
-async function currentCodexAppServerPid(resultDir) {
-  const text = await readFile(join(resultDir, 'executor.log'), 'utf8')
-  const matches = [
-    ...text.matchAll(/codex shared app-server process initialized process_id=(\d+)/g),
-  ]
-  const last = matches.at(-1)
-  return last ? Number(last[1]) : null
 }
 
 function closeHeldStreams(streams, prompt) {
@@ -310,12 +307,13 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
 
 async function verifyRealStopTimeoutRefusalAndDesktopRetry(
   control,
-  resultDir,
+  gate,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   streams
 ) {
   const gates = runtimeTransportGates(control)
+  await gate.trackAppServer()
   let frozenCodexPid = null
   try {
     const { taskId, deviceId } = await startActiveUiTask(
@@ -327,8 +325,14 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
       modelResponseTimeoutMs,
       streams
     )
-    const codexPid = await currentCodexAppServerPid(resultDir)
-    assert.ok(codexPid && codexPid > 0, 'Expected live Codex app-server PID in executor.log')
+    const { task } = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+    const turn = task.executionState.turnId
+    assert.ok(turn, 'Expected an active native turn before suspending Codex')
+    const codexPid = await gate.appServerPid(turn)
+    assert.ok(
+      Number.isSafeInteger(codexPid) && codexPid > 0,
+      'Expected a live Codex app-server PID'
+    )
 
     const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
     const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
@@ -449,7 +453,20 @@ async function verifyMountedArchiveRefresh(control, gates, existing, pending) {
 }
 
 async function createArchiveTasks(control, workspacePath, uiTimeoutMs) {
-  await createSingleRootLocalProject(control, workspacePath, 'Consecutive task archive')
+  const name = 'Consecutive task archive'
+  await control.command('seedLocalProject', 'body', {
+    value: JSON.stringify({ projectKey, name, path: workspacePath }),
+  })
+  await reloadMainWindow(control)
+  const { projectId } = await waitForSingleProjectByTitle(
+    control,
+    name,
+    'The archive project did not appear',
+    uiTimeoutMs
+  )
+  const row = testId('project-row-' + projectId)
+  await control.command('hover', row)
+  await control.command('clickWhenEnabled', row + ' ' + testId('project-new-conversation-button'))
   control.setScenario('checkpoint_task')
   const tasks = []
   for (let index = 0; index < 3; index++) {
@@ -482,6 +499,7 @@ export function createDesktopScenario({
   workspacePath,
   resultDir,
   electronUserDataDirectory,
+  restartDesktopApp,
   uiTimeoutMs,
   modelResponseTimeoutMs = uiTimeoutMs,
 }) {
@@ -490,13 +508,31 @@ export function createDesktopScenario({
   let heldStreamSequence = 0
   const streams = new Map()
   const unexpectedFollowups = []
+  const gate = createCodexProtocolGate({ resultDir, kind: 'archive-terminal' })
+  const delegated = createDelegatedArchive({
+    gate,
+    uiTimeoutMs,
+    modelResponseTimeoutMs,
+    resultDir,
+    restartDesktopApp,
+  })
 
   return {
+    // Use the local assistant owner and local grants in this core checkpoint.
+    appEnvironment: {
+      WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      WEWORK_E2E_CLOUD_TOKEN: '',
+      VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+    },
+    prepareApp: gate.prepareApp,
     async handleHttp(request, response, url) {
       if (!interceptActiveArchive || request.method !== 'POST') return false
       if (!['/responses', '/v1/responses'].includes(url.pathname)) return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
+      const worker = delegated.handleModel(body, response)
+      if (worker === true) return true
       const text = JSON.stringify(body.input ?? [])
       for (const followup of [QUEUED_ARCHIVE_FOLLOWUP_1, QUEUED_ARCHIVE_FOLLOWUP_2]) {
         if (text.includes(followup)) {
@@ -516,9 +552,11 @@ export function createDesktopScenario({
           return true
         }
       }
-      const matchedPrompt = [ACTIVE_QUEUED_ARCHIVE_PROMPT, STOP_TIMEOUT_ARCHIVE_PROMPT].find(
-        prompt => text.includes(prompt)
-      )
+      const matchedPrompt =
+        worker ??
+        [ACTIVE_QUEUED_ARCHIVE_PROMPT, STOP_TIMEOUT_ARCHIVE_PROMPT].find(prompt =>
+          text.includes(prompt)
+        )
       if (!matchedPrompt) return false
       if (matchedPrompt === ACTIVE_QUEUED_ARCHIVE_PROMPT) activePromptRequestCount += 1
       heldStreamSequence += 1
@@ -635,11 +673,20 @@ export function createDesktopScenario({
       )
       await verifyRealStopTimeoutRefusalAndDesktopRetry(
         control,
-        resultDir,
+        gate,
         uiTimeoutMs,
         modelResponseTimeoutMs,
         streams
       )
+      try {
+        await delegated.verify(control, streams, {
+          projectKey,
+          workspacePath,
+          executionMode: 'current_workspace',
+        })
+      } finally {
+        for (const prompt of delegated.prompts) destroyHeldStreams(streams, prompt)
+      }
     },
   }
 }
