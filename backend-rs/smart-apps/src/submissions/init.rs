@@ -230,7 +230,10 @@ fn pending_conflict(
 ) -> bool {
     match status {
         "scanning" => updated_at > scan_cutoff,
-        "uploading" => artifact_uploaded_at.is_some_and(|uploaded| uploaded > upload_cutoff),
+        "uploading" => match artifact_uploaded_at {
+            Some(uploaded) => uploaded > upload_cutoff,
+            None => updated_at > upload_cutoff,
+        },
         _ => false,
     }
 }
@@ -547,9 +550,16 @@ fn pending_conflict_tracks_upload_and_scan_receipts() {
     let recent = now - chrono::Duration::seconds(30);
     let upload_expired = now - chrono::Duration::seconds(700);
     let scan_expired = now - chrono::Duration::seconds(1300);
-    assert!(!pending_conflict(
+    assert!(pending_conflict(
         "uploading",
         recent,
+        None,
+        scan_cutoff,
+        upload_cutoff
+    ));
+    assert!(!pending_conflict(
+        "uploading",
+        upload_expired,
         None,
         scan_cutoff,
         upload_cutoff
@@ -563,7 +573,7 @@ fn pending_conflict_tracks_upload_and_scan_receipts() {
     ));
     assert!(!pending_conflict(
         "uploading",
-        recent,
+        upload_expired,
         Some(upload_expired),
         scan_cutoff,
         upload_cutoff

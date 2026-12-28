@@ -88,6 +88,7 @@ export async function createDesktopScenario({
   let ownerRequest
   let smartAppBackendUrl = ''
   let smartAppAuthToken = ''
+  let smartAppExecuteDatabase
   return {
     requiresCloudEnvironment: true,
     // Reproduce a workbench launched from a DSH-backed terminal. Legacy apps must
@@ -118,9 +119,10 @@ export async function createDesktopScenario({
       }
     },
 
-    async prepareCloud({ authToken, backendUrl, publishOfficialSmartApp }) {
+    async prepareCloud({ authToken, backendUrl, publishOfficialSmartApp, executeDatabase }) {
       smartAppBackendUrl = backendUrl
       smartAppAuthToken = authToken
+      smartAppExecuteDatabase = executeDatabase
       await publishOfficialSmartApp(officialSource)
       if (archiveRegression) {
         await publishOfficialSmartApp(archiveRegression.sources[0])
@@ -315,6 +317,7 @@ export async function createDesktopScenario({
           ownerRequest,
           backendUrl: smartAppBackendUrl,
           authToken: smartAppAuthToken,
+          executeDatabase: smartAppExecuteDatabase,
           smartAppLifecyclePackages,
           downloadsPath,
           resultDir,

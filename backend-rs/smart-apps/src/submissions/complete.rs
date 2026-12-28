@@ -115,6 +115,22 @@ async fn submission(state: &SmartAppsState, id: i64) -> Result<MysqlRow, FastApi
         .map_err(db)
 }
 
+async fn touch_submission(state: &SmartAppsState, id: i64) -> Result<(), FastApiError> {
+    let now = Local::now().naive_local();
+    let updated = state
+        .mysql
+        .execute(
+            "UPDATE smart_app_submissions SET updated_at = ? WHERE smart_app_submissions.id = ? AND smart_app_submissions.status = 'scanning'",
+            (now, id),
+        )
+        .await
+        .map_err(db)?;
+    if updated.rows_affected != 1 {
+        return Err(conflict("Submission is not scanning"));
+    }
+    Ok(())
+}
+
 #[brz_http_server::post("/api/smart-apps/submissions/:submission_id/complete")]
 async fn complete(
     #[inject(state)] state: &SmartAppsState,
@@ -229,11 +245,14 @@ async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, Stri
     init::newer(state, app_id, &version).await?;
 
     let release_key = format!("smart-apps/releases/{app_id}/{version}/{digest}.zip");
+    touch_submission(state, id).await?;
     storage
         .put(&release_key, &bytes)
         .await
         .map_err(storage_error)?;
+    touch_submission(state, id).await?;
     let activated = assets::activate(&storage, &key, app_id, &meta).await?;
+    touch_submission(state, id).await?;
     transaction_outcome::run(&state.mysql,async |tx|{
  let created=Local::now().naive_local();
  let published=Local::now().naive_local();

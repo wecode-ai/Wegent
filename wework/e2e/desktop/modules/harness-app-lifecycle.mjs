@@ -39,6 +39,7 @@ export async function verifyHarnessLifecycle(
     ownerRequest,
     backendUrl,
     authToken,
+    executeDatabase,
     smartAppLifecyclePackages,
     downloadsPath,
     resultDir,
@@ -232,6 +233,7 @@ export async function verifyHarnessLifecycle(
     ownerRequest,
     backendUrl,
     authToken,
+    executeDatabase,
     smartAppId: sharedSmartAppId,
     packages: smartAppLifecyclePackages,
     uiTimeoutMs,
@@ -759,10 +761,20 @@ export async function verifyHarnessLifecycle(
 
 async function verifySmartAppAssetInheritance(
   control,
-  { ownerRequest, backendUrl, authToken, smartAppId, packages, uiTimeoutMs, captureScreenshot }
+  {
+    ownerRequest,
+    backendUrl,
+    authToken,
+    executeDatabase,
+    smartAppId,
+    packages,
+    uiTimeoutMs,
+    captureScreenshot,
+  }
 ) {
   assert.ok(smartAppId, 'Shared Smart app fixture did not expose its catalog ID')
   assert.ok(packages, 'Smart app lifecycle publication fixtures were not prepared')
+  assert.equal(typeof executeDatabase, 'function', 'Smart app lifecycle requires database access')
   const client = { ownerRequest, backendUrl, authToken }
   const inheritedIcon = SMART_APP_ICON_DATA_URL
   const inheritedScreenshots = [SMART_APP_SCREENSHOT_DATA_URL]
@@ -926,6 +938,23 @@ async function verifySmartAppAssetInheritance(
     screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
     releaseNotes: 'Abandoned upload',
   })
+  const blockedBeforeCutoff = await requestSmartAppInit(client, {
+    packagePath: packages.cancel,
+    smartAppId,
+    version: '0.2.3',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Blocked before upload cutoff',
+  })
+  assert.equal(
+    blockedBeforeCutoff.status,
+    409,
+    'A second init reclaimed a fresh submission before the upload cutoff'
+  )
+  await executeDatabase(
+    'UPDATE smart_app_submissions SET updated_at = NOW() - INTERVAL 1 HOUR WHERE id = %s',
+    [abandoned.submissionId]
+  )
   const reclaimed = await initSmartAppVersion(client, {
     packagePath: packages.cancel,
     smartAppId,
@@ -960,23 +989,13 @@ async function verifySmartAppAssetInheritance(
     true,
     `Smart app package upload failed with HTTP ${uploadedArtifact.status}`
   )
-  const blockedAfterUpload = await requestSmartAppJson(client, '/api/smart-apps/submissions/init', {
-    method: 'POST',
-    body: JSON.stringify({
-      smartAppId,
-      name: INSTALLATION_ID,
-      displayName: 'DSH E2E Shared',
-      version: '0.2.3',
-      filename: basename(packages.cancel),
-      sha256: createHash('sha256').update(uploaded.packageBytes).digest('hex'),
-      sizeBytes: uploaded.packageBytes.length,
-      summary: 'Shared desktop E2E Smart app',
-      descriptionMd: '# Shared desktop E2E Smart app',
-      tags: ['data_analysis'],
-      releaseNotes: 'Second init after upload',
-      iconDataUrl: SMART_APP_ICON_DATA_URL,
-      screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
-    }),
+  const blockedAfterUpload = await requestSmartAppInit(client, {
+    packagePath: packages.cancel,
+    smartAppId,
+    version: '0.2.3',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Second init after upload',
   })
   assert.equal(
     blockedAfterUpload.status,
@@ -1044,28 +1063,40 @@ async function verifySmartAppAssetInheritance(
   })
 }
 
-async function initSmartAppVersion(
-  client,
-  { packagePath, smartAppId, version, iconDataUrl, screenshotDataUrls, releaseNotes }
+function smartAppInitBody(
+  { packagePath, smartAppId, version, iconDataUrl, screenshotDataUrls, releaseNotes },
+  packageBytes
 ) {
-  const packageBytes = await readFile(packagePath)
+  return JSON.stringify({
+    smartAppId,
+    name: INSTALLATION_ID,
+    displayName: 'DSH E2E Shared',
+    version,
+    filename: basename(packagePath),
+    sha256: createHash('sha256').update(packageBytes).digest('hex'),
+    sizeBytes: packageBytes.length,
+    summary: 'Shared desktop E2E Smart app',
+    descriptionMd: '# Shared desktop E2E Smart app',
+    tags: ['data_analysis'],
+    releaseNotes,
+    ...(iconDataUrl ? { iconDataUrl } : {}),
+    ...(screenshotDataUrls === undefined ? {} : { screenshotDataUrls }),
+  })
+}
+
+async function requestSmartAppInit(client, options) {
+  const packageBytes = await readFile(options.packagePath)
+  return requestSmartAppJson(client, '/api/smart-apps/submissions/init', {
+    method: 'POST',
+    body: smartAppInitBody(options, packageBytes),
+  })
+}
+
+async function initSmartAppVersion(client, options) {
+  const packageBytes = await readFile(options.packagePath)
   const initialized = await client.ownerRequest('/api/smart-apps/submissions/init', {
     method: 'POST',
-    body: JSON.stringify({
-      smartAppId,
-      name: INSTALLATION_ID,
-      displayName: 'DSH E2E Shared',
-      version,
-      filename: basename(packagePath),
-      sha256: createHash('sha256').update(packageBytes).digest('hex'),
-      sizeBytes: packageBytes.length,
-      summary: 'Shared desktop E2E Smart app',
-      descriptionMd: '# Shared desktop E2E Smart app',
-      tags: ['data_analysis'],
-      releaseNotes,
-      ...(iconDataUrl ? { iconDataUrl } : {}),
-      ...(screenshotDataUrls === undefined ? {} : { screenshotDataUrls }),
-    }),
+    body: smartAppInitBody(options, packageBytes),
   })
   return { ...initialized, packageBytes }
 }
