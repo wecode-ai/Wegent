@@ -753,12 +753,9 @@ where
         let old_names: std::collections::BTreeMap<_, _> =
             rows.iter().map(|row| (row.id, row.name.as_str())).collect();
         let ids: Vec<_> = old_names.keys().copied().collect();
-        let (filter, args) = crate::sql_support::id_in_clause("id", &ids);
+        use crate::sql_support::ID_BATCH;
         let names: Vec<CurrentName> = mysql
-            .fetch_all(
-                format!("SELECT id,name FROM kinds FORCE INDEX(PRIMARY) WHERE {filter}"),
-                args,
-            )
+            .fetch_all(format!("SELECT id,name FROM {ID_BATCH} STRAIGHT_JOIN kinds ON kinds.id=targets.target_id"), (brz_mysql::Json(ids),))
             .await?;
         names
             .into_iter()

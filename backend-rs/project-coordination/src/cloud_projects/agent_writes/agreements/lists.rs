@@ -125,35 +125,31 @@ async fn list(
         LEFT JOIN kinds d ON d.id=CAST(NULLIF(c.json->>'$.device','null') AS SIGNED)
         LEFT JOIN kinds m ON m.id=CAST(NULLIF(c.json->>'$.model','null') AS SIGNED)"
     );
-    let queue = |state: &str| {
-        let (from, filter) = match q.view.as_str() {
-            "inbox" => (
-                "kinds c JOIN resource_members r ON r.id=CAST(c.name AS SIGNED)".to_owned(),
-                format!("c.user_id={user} AND c.namespace='{state}' AND r.status='pending'"),
-            ),
-            "team" => (
-                format!(
-                    "resource_members r FORCE INDEX (idx_resource_members_resource_status) JOIN kinds c ON {terms}"
-                ),
-                format!("r.resource_id={team} AND c.user_id={user} AND r.status='pending'"),
-            ),
-            _ => (
-                format!(
-                    "resource_members r FORCE INDEX (idx_resource_members_entity_lookup) JOIN kinds c ON {terms}"
-                ),
-                format!("r.entity_id='{project}' AND r.status='{state}'"),
-            ),
-        };
+    let from = if inbox {
+        "kinds c JOIN resource_members r ON r.id=CAST(c.name AS SIGNED)".to_owned()
+    } else {
+        format!("resource_members r JOIN kinds c ON {terms}")
+    };
+    let queue = |filter: String| {
         format!("(SELECT {columns} FROM {from} {joins} WHERE {relation} AND c.kind='AgentProjectTerms' AND c.is_active=1
             AND {filter} AND {cursor}<{before} ORDER BY {cursor} DESC LIMIT {limit})")
     };
     // Each range has an equality prefix followed by the implicit primary key.
     let ranges = match q.view.as_str() {
-        "inbox" => vec![queue("unread"), queue("read")],
-        "project" => vec![queue("pending"), queue("rejected")],
-        _ => vec![queue("pending")],
-    }
-    .join(" UNION ALL ");
+        "inbox" => ["unread", "read"]
+            .map(|state| {
+                queue(format!(
+                    "c.user_id={user} AND c.namespace='{state}' AND r.status='pending'"
+                ))
+            })
+            .join(" UNION ALL "),
+        "project" => ["pending", "rejected"]
+            .map(|state| queue(format!("r.entity_id='{project}' AND r.status='{state}'")))
+            .join(" UNION ALL "),
+        _ => queue(format!(
+            "r.resource_id={team} AND c.user_id={user} AND r.status='pending'"
+        )),
+    };
     let rows:Vec<Card>=tx.fetch_all(format!("SELECT id,CAST(cursor_id AS CHAR) page_id,team,agent,project,project_name,requester,status,unread,device,model FROM ({ranges}) cards ORDER BY cursor_id DESC LIMIT {limit}"),()).await.map_err(internal_error)?;
     Ok(page(rows))
 }
@@ -171,10 +167,10 @@ async fn joined(
     let device = resource_scope_sql("k", "d");
     let model = resource_scope_sql("k", "m");
     let rows:Vec<Card>=tx.fetch_all(format!("SELECT a.id,a.id page_id,k.id team,k.name agent,p.id project,COALESCE(p.name,p.title,p.id) project_name,'' requester,'joined' status,0 unread,d.name device,m.name model
- FROM loop_items a FORCE INDEX (idx_agent_projects) JOIN kinds k ON k.id=? JOIN loop_items p ON p.id=a.cloud_project_id AND {LIVE}
+ FROM loop_items a JOIN kinds k ON k.id=? JOIN loop_items p ON p.id=a.cloud_project_id AND {LIVE}
  LEFT JOIN resource_members g ON g.resource_type='CollaborationAgent' AND g.resource_id=k.id AND g.entity_type='project' AND g.entity_id=p.id COLLATE utf8mb4_unicode_ci AND g.invited_by_user_id=? AND g.status='approved'
- LEFT JOIN resource_members dr FORCE INDEX (idx_resource_members_entity_lookup) ON dr.entity_type='agent_grant' AND dr.entity_id=CAST(g.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AND dr.resource_type='CollaborationAgentDevice' AND dr.status='approved'
- LEFT JOIN resource_members mr FORCE INDEX (idx_resource_members_entity_lookup) ON mr.entity_type='agent_grant' AND mr.entity_id=CAST(g.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AND mr.resource_type='CollaborationAgentModel' AND mr.status='approved'
+ LEFT JOIN resource_members dr ON dr.entity_type='agent_grant' AND dr.entity_id=CAST(g.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AND dr.resource_type='CollaborationAgentDevice' AND dr.status='approved'
+ LEFT JOIN resource_members mr ON mr.entity_type='agent_grant' AND mr.entity_id=CAST(g.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AND mr.resource_type='CollaborationAgentModel' AND mr.status='approved'
  LEFT JOIN kinds d ON d.id=dr.resource_id AND dr.invited_by_user_id=k.user_id AND d.kind='Device' AND {device}
  LEFT JOIN kinds m ON m.id=mr.resource_id AND mr.invited_by_user_id=k.user_id AND m.kind='Model' AND {model}
  WHERE {BOUND} AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT {}",PAGE+1),(team,owner,team.to_string(),before.as_deref(),before.as_deref())).await.map_err(internal_error)?;

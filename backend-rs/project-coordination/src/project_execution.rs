@@ -236,34 +236,38 @@ impl Cancellation {
         note: &str,
         now: NaiveDateTime,
     ) -> MysqlResult<u64> {
-        use crate::sql_support::StatementArg::{DateTime, Int, Str};
-
-        let (changes, mut args) = match self {
-            Self::BeforeStart => (
-                "status='cancelled', completed_at=?, lease_expires_at='1970-01-01 00:00:01',
-                 observed_state='cancelled', observed_at=?, sync_state='in_sync',
-                 termination_reason='cancelled_before_start', error_message='',",
-                vec![DateTime(now), DateTime(now)],
-            ),
-            Self::RequestStop => (
-                "status='cancel_requested', cancel_requested_at=?, sync_state='pending', next_dispatch_at=UTC_TIMESTAMP(6),",
-                vec![DateTime(now)],
-            ),
-            Self::RevokeStop => ("", vec![]),
-        };
-        args.push(Str(note.chars().take(500).collect()));
-        // A tuple IN, or a dense batch without an index hint, lets MySQL scan
-        // and lock other projects' rows. Keep guarded point lookups on the PK.
-        let guard = vec!["(id=? AND status=? AND version=?)"; rows.len()].join(" OR ");
-        for row in rows {
-            args.extend([Int(row.id), Str(row.status.clone()), Int(row.version)]);
-        }
-        let sql = format!(
-            "UPDATE loop_item_executions FORCE INDEX (PRIMARY)
-             SET {changes} execution_note=?, version=version+1,
-             updated_at=UTC_TIMESTAMP(6) WHERE {guard}"
+        // Match the locked snapshots by key. Binary status avoids a dependency on
+        // the connection collation when comparing JSON_TABLE with persisted rows.
+        let targets = brz_mysql::Json(
+            rows.iter()
+                .map(|row| (row.id, row.status.as_str(), row.version))
+                .collect::<Vec<_>>(),
         );
-        Ok(tx.execute(sql, args).await?.rows_affected)
+        let note = note.chars().take(500).collect::<String>();
+        let update = |changes: &str| {
+            format!(
+                "UPDATE JSON_TABLE(?, '$[*]' COLUMNS(
+                target_id BIGINT PATH '$[0]', expected_status VARBINARY(96) PATH '$[1]',
+                expected_version BIGINT PATH '$[2]'
+             )) targets STRAIGHT_JOIN loop_item_executions
+             ON id=target_id AND status=expected_status AND version=expected_version
+             SET {changes} execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)"
+            )
+        };
+        let result = match self {
+            Self::BeforeStart => tx.execute(
+                update("status='cancelled', completed_at=?, lease_expires_at='1970-01-01 00:00:01',
+                 observed_state='cancelled', observed_at=?, sync_state='in_sync',
+                 termination_reason='cancelled_before_start', error_message='',"),
+                (targets, now, now, note),
+            ).await?,
+            Self::RequestStop => tx.execute(
+                update("status='cancel_requested', cancel_requested_at=?, sync_state='pending', next_dispatch_at=UTC_TIMESTAMP(6),"),
+                (targets, now, note),
+            ).await?,
+            Self::RevokeStop => tx.execute(update(""), (targets, note)).await?,
+        };
+        Ok(result.rows_affected)
     }
 }
 
