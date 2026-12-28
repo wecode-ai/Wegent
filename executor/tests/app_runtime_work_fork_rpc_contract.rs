@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -22,39 +23,13 @@ async fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().await
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 fn set_temp_codex_home(prefix: &str) -> EnvGuard {
-    EnvGuard::set(
-        "CODEX_HOME",
-        &temp_path(prefix, "dir").display().to_string(),
-    )
+    EnvGuard::set("CODEX_HOME", temp_path(prefix, "dir"))
 }
 
 fn set_temp_codex_sqlite_home(prefix: &str) -> (EnvGuard, PathBuf) {
     let sqlite_home = temp_path(prefix, "dir");
-    let guard = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let guard = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     (guard, sqlite_home)
 }
 
@@ -63,9 +38,7 @@ async fn runtime_prepare_fork_transfer_returns_git_workspace_package_metadata() 
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-fork-prepare-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-fork-prepare-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("runtime-fork-prepare-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
@@ -115,9 +88,7 @@ async fn runtime_import_fork_rejects_codex_packages_for_runtime_index() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-fork-reject-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-fork-reject-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("runtime-fork-reject-codex-home");
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-fork-reject-log", "jsonl"));
@@ -159,9 +130,7 @@ async fn runtime_import_fork_persists_parent_runtime_handle_and_recent_messages(
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-fork-import-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-fork-import-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("runtime-fork-import-codex-home");
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-fork-import-log", "jsonl"));

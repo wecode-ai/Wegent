@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -22,46 +23,19 @@ async fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().await
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 #[tokio::test]
 async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_thread_state() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-native-status-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-native-status-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-native-status-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-native-status-codex-home", "dir"),
     );
     let sqlite_home = temp_path("runtime-native-status-sqlite", "dir");
-    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     let active_rollout = temp_path("runtime-native-active-rollout", "jsonl");
     fs::write(
         &active_rollout,
@@ -154,15 +128,13 @@ async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_th
 async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-local-running-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-local-running-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-local-running-codex-home", "dir"),
     );
     let sqlite_home = temp_path("runtime-local-running-sqlite", "dir");
-    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     write_codex_state_db_thread(
         &sqlite_home,
         CodexStateDbThread {
@@ -228,12 +200,10 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle()
 async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missing() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-local-missing-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-local-missing-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-local-missing-codex-home", "dir"),
     );
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
@@ -285,12 +255,10 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missin
 async fn runtime_task_list_ignores_persisted_failed_state_when_codex_thread_is_idle() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-local-failed-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-local-failed-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-local-failed-codex-home", "dir"),
     );
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
