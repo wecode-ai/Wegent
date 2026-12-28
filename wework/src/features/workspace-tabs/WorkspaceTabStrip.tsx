@@ -376,94 +376,95 @@ export function WorkspaceTabStrip({
   return (
     <>
       <WorkspaceTabContextMenu />
-      {(!unified || visibleTabs.length > 1) && (
-        <div
-          data-testid="workspace-tab-strip-container"
-          className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}
-        >
-          <TabsRoot
-            value={visibleActiveTabId}
-            activation="manual"
-            onValueChange={(next, details) => {
-              if (!next) return
-              const tab = visibleTabs[positions.get(next) ?? -1]
-              if (tab?.kind === 'agent' && !agentAvailable) {
-                details.cancel()
-                setCloudConnectionOpen(true)
-                return
-              }
-              selectTab(next)
-            }}
-            render={<div className="contents" />}
-          >
-            <TabsList
-              appearance="surface"
-              render={<div />}
-              ref={bindTabStrip}
-              id={WORKSPACE_TAB_LIST_ID}
-              data-testid="workspace-tab-strip"
-              aria-label={t('workbench.workspace_tabs', '工作区标签页')}
-              className={cn(
-                'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
-                unified &&
-                  'max-w-full md:max-w-full [&>div]:min-w-24 [&>div>div]:w-full [&>div>div]:min-w-0',
-                visibleTabs.length > 1 && 'max-md:w-full'
-              )}
-              onFocusCapture={event => {
-                if (
-                  event.target instanceof HTMLElement &&
-                  event.target.getAttribute('role') === 'tab'
-                ) {
-                  setFocusedTabId(event.target.dataset.tabId ?? null)
+      <div
+        data-testid="workspace-tab-strip-container"
+        className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}
+      >
+        <div id={WORKSPACE_TAB_LIST_ID} className="contents">
+          {(!unified || visibleTabs.length > 1) && (
+            <TabsRoot
+              value={visibleActiveTabId}
+              activation="manual"
+              onValueChange={(next, details) => {
+                if (!next) return
+                const tab = visibleTabs[positions.get(next) ?? -1]
+                if (tab?.kind === 'agent' && !agentAvailable) {
+                  details.cancel()
+                  setCloudConnectionOpen(true)
+                  return
                 }
+                selectTab(next)
               }}
-              onBlurCapture={event => {
-                if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null)
-              }}
+              render={<div className="contents" />}
             >
-              {visibleTabs.map((tab, index) => {
-                const TabButton =
-                  !(unified && tab.id === display?.mainTabId) &&
-                  tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
-                    ? PendingWorkspaceTabButton
-                    : WorkspaceTabButton
-                return (
-                  <div
-                    key={tab.id}
-                    className={cn(
-                      'flex h-full items-center',
-                      unified && 'w-36 shrink',
-                      index > 0 &&
-                        !tab.fixed &&
-                        visibleTabs[index - 1]?.fixed &&
-                        'ml-1 border-l border-border/70 pl-1'
-                    )}
-                  >
-                    <TabButton
-                      tab={tab}
-                      main={unified && tab.id === display?.mainTabId}
-                      issueAssignmentCount={
-                        tab.kind === 'board' && tab.fixed ? issueAssignmentCount : null
-                      }
-                      active={tab.id === visibleActiveTabId}
-                      draggedTabId={draggedTabId}
-                      onDragStartTab={setDraggedTabId}
-                      onDragEndTab={() => setDraggedTabId(null)}
-                      onDragOverTab={targetId => {
-                        if (draggedTabId) moveTab(draggedTabId, targetId)
-                      }}
-                      agentAvailable={agentAvailable}
-                      onUnavailableAgent={() => setCloudConnectionOpen(true)}
-                    />
-                  </div>
-                )
-              })}
-            </TabsList>
-          </TabsRoot>
-          {!unified && <WorkspaceLauncher availableKinds={availableKinds} compact />}
-          <div className="electron-titlebar-drag-region min-w-0 flex-1 self-stretch" />
+              <TabsList
+                appearance="surface"
+                render={<div />}
+                ref={bindTabStrip}
+                data-testid="workspace-tab-strip"
+                aria-label={t('workbench.workspace_tabs', '工作区标签页')}
+                className={cn(
+                  'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
+                  unified &&
+                    'max-w-full md:max-w-full [&>div]:min-w-24 [&>div>div]:w-full [&>div>div]:min-w-0',
+                  visibleTabs.length > 1 && 'max-md:w-full'
+                )}
+                onFocusCapture={event => {
+                  if (
+                    event.target instanceof HTMLElement &&
+                    event.target.getAttribute('role') === 'tab'
+                  ) {
+                    setFocusedTabId(event.target.dataset.tabId ?? null)
+                  }
+                }}
+                onBlurCapture={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null)
+                }}
+              >
+                {visibleTabs.map((tab, index) => {
+                  const TabButton =
+                    !(unified && tab.id === display?.mainTabId) &&
+                    tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
+                      ? PendingWorkspaceTabButton
+                      : WorkspaceTabButton
+                  return (
+                    <div
+                      key={tab.id}
+                      className={cn(
+                        'flex h-full items-center',
+                        unified && 'w-36 shrink',
+                        index > 0 &&
+                          !tab.fixed &&
+                          visibleTabs[index - 1]?.fixed &&
+                          'ml-1 border-l border-border/70 pl-1'
+                      )}
+                    >
+                      <TabButton
+                        tab={tab}
+                        main={unified && tab.id === display?.mainTabId}
+                        issueAssignmentCount={
+                          tab.kind === 'board' && tab.fixed ? issueAssignmentCount : null
+                        }
+                        active={tab.id === visibleActiveTabId}
+                        draggedTabId={draggedTabId}
+                        onDragStartTab={setDraggedTabId}
+                        onDragEndTab={() => setDraggedTabId(null)}
+                        onDragOverTab={targetId => {
+                          if (draggedTabId) moveTab(draggedTabId, targetId)
+                        }}
+                        agentAvailable={agentAvailable}
+                        onUnavailableAgent={() => setCloudConnectionOpen(true)}
+                      />
+                    </div>
+                  )
+                })}
+              </TabsList>
+            </TabsRoot>
+          )}
         </div>
-      )}
+        {!unified && <WorkspaceLauncher availableKinds={availableKinds} compact />}
+        <div className="electron-titlebar-drag-region min-w-0 flex-1 self-stretch" />
+      </div>
       {cloudConnectionOpen && (
         <WorkspaceConnectionDialog onClose={() => setCloudConnectionOpen(false)} />
       )}

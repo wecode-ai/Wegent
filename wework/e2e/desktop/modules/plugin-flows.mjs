@@ -1480,11 +1480,13 @@ async function verifyMarketplacePluginLifecycle({
     `${ACTIVE_WORKSPACE} [data-testid="plugin-detail-back-button"]`,
     options
   )
-  // Other retained tabs can still contain the management list.
-  const manageOpenedDetail = JSON.parse(await control.command('snapshot', ACTIVE_WORKSPACE))
-  assert.ok(
-    manageOpenedDetail.testIds.includes('plugin-detail-info'),
-    'Plugin details did not open in the active workspace'
+  // The back button is already mounted while the detail body is loading.
+  const manageOpenedDetail = await waitForSnapshot(
+    control,
+    snapshot => snapshot.testIds.includes('plugin-detail-info'),
+    'Plugin details did not open in the active workspace',
+    DEFAULT_STEP_TIMEOUT_MS,
+    ACTIVE_WORKSPACE
   )
   assert.equal(
     manageOpenedDetail.testIds.includes('plugin-management-page-content'),

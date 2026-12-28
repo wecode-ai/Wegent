@@ -170,14 +170,7 @@ function WorkspaceTitlebar({
         </div>
       )}
 
-      {unified ? (
-        <WorkspaceContentHeader />
-      ) : (
-        <WorkspaceTabStrip
-          availableKinds={availableWorkspaceTabKinds}
-          className={tabRowClassName()}
-        />
-      )}
+      <WorkspaceContentHeader unified={unified} availableKinds={availableWorkspaceTabKinds} />
       <div
         ref={afterTabsPortalRef}
         id="titlebar-after-tabs-portal"
@@ -293,18 +286,38 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   )
 }
 
-function WorkspaceContentHeader() {
+// Modal dialogs retain the tab list element as an interactive region for their
+// lifetime. Keep its React ancestry stable across responsive layout changes.
+function WorkspaceContentHeader({
+  unified,
+  availableKinds,
+}: {
+  unified: boolean
+  availableKinds?: readonly WorkspaceTabKind[]
+}) {
+  const multiple = useWorkspaceDisplayTabs().length > 1
+  return (
+    <div
+      className={unified ? 'flex h-full min-w-0 flex-1 items-center' : 'contents'}
+      data-unified-header={unified ? (multiple ? 'tabs' : 'title') : undefined}
+    >
+      <WorkspaceTabStrip
+        unified={unified}
+        availableKinds={availableKinds}
+        className={unified ? (multiple ? 'min-w-24' : 'hidden') : tabRowClassName()}
+      />
+      {unified && <WorkspaceTitle multiple={multiple} />}
+    </div>
+  )
+}
+
+function WorkspaceTitle({ multiple }: { multiple: boolean }) {
   const { activeTab } = useWorkspaceTabs()
   const { t } = useTranslation('common')
-  const multiple = useWorkspaceDisplayTabs().length > 1
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, activeTab.id)
   const headerRef = usePortalTargetRef(id)
   return (
-    <div
-      className="flex h-full min-w-0 flex-1 items-center"
-      data-unified-header={multiple ? 'tabs' : 'title'}
-    >
-      <WorkspaceTabStrip unified className={multiple ? 'min-w-24' : 'hidden'} />
+    <>
       <div
         ref={headerRef}
         id={id}
@@ -323,6 +336,6 @@ function WorkspaceContentHeader() {
           </span>
         </div>
       )}
-    </div>
+    </>
   )
 }

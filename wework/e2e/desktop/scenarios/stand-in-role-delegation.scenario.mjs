@@ -4,6 +4,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
@@ -454,8 +455,8 @@ export function createDesktopScenario({
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       browserChecks.prepare(control)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       const before = await rpc('runtime.stand_in.personal.get', { userId: USER })
       const catalog = await rpc('runtime.runner.catalog', {})
       const selected = catalog.models.find(model => model.runtime === 'codex' && model.is_default)

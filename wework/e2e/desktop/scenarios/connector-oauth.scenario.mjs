@@ -672,6 +672,17 @@ export async function createDesktopScenario({
       const taskId = completedTask.pane?.currentRuntimeTask?.taskId
       assert.ok(taskId, 'The real static tool call must belong to a runtime task')
 
+      const waitForConnectorTask = (stage, timeoutMs) =>
+        waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            snapshot.pane?.currentRuntimeTask?.taskId === taskId &&
+            snapshot.pane?.transcript?.loading === false &&
+            snapshot.pane?.status?.taskExecution?.continuable === true,
+          `The completed connector task did not restore ${stage}`,
+          timeoutMs
+        )
+
       const synchronizeMode = async mode => {
         const authorizationRequests = provider.authorizeRequests
         await api(`/api/admin/connector-apps/${connectorAppId}`, {
@@ -681,6 +692,8 @@ export async function createDesktopScenario({
         // A connected grant has no refresh action. Reloading exercises the
         // bridge's real catalog synchronization without changing authorization.
         await reloadMainWindow(control, `The workbench did not reload for ${mode} mode`)
+        // Settings captures its return path from the mounted workspace session.
+        await waitForConnectorTask('before opening settings', workbenchReadyTimeoutMs)
         await control.command('navigate', 'body', { value: '/settings/external-systems' })
         await control.command('waitFor', testId(`connector-connection-${CONNECTOR_OAUTH_SLUG}`), {
           text: '已连接',
@@ -703,16 +716,7 @@ export async function createDesktopScenario({
       }
       await synchronizeMode('lazy')
       await leaveSettings()
-      // A mounted blank composer can precede restoration of the task tab.
-      // Wait for its owner and transcript before filling the follow-up.
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot =>
-          snapshot.pane?.currentRuntimeTask?.taskId === taskId &&
-          snapshot.pane?.transcript?.loading === false &&
-          snapshot.pane?.status?.taskExecution?.continuable === true,
-        'The completed connector task did not restore after the mode change'
-      )
+      await waitForConnectorTask('after the mode change', uiTimeoutMs)
       await control.command(
         'waitFor',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
