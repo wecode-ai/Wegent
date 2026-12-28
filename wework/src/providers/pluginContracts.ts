@@ -225,7 +225,7 @@ export type ProjectDevicePluginApi = Pick<
   'readState' | 'installAvailablePlugin'
 > & {
   /** Live device inventory without marketplace discovery or account rows. */
-  readInstalledPlugins(): Promise<InstalledPlugin[]>
+  readInstalledPlugins(): Promise<{ items: InstalledPlugin[]; partial?: boolean }>
   /** Only native installations from this device's current inventory are writable. */
   setPluginEnabled(plugin: InstalledPlugin, enabled: boolean): Promise<void>
   observeDevice?: (device: DeviceInfo | null) => void
