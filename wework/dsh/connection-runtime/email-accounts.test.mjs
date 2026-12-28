@@ -708,6 +708,9 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
     // Async lock contention respects independent monotonic deadlines without blocking the event loop.
     const locker = new DatabaseSync(join(root, 'email-accounts.sqlite'))
     let timerFiredDuringLockWait = false
+    // Production backoff timers are unrefed. Keep the test alive and fail if the deadline stalls.
+    const guard = new AbortController()
+    const watchdog = setTimeout(() => guard.abort(new Error('SQLite lock deadline stalled')), 2000)
     const timer = setTimeout(() => {
       timerFiredDuringLockWait = true
     }, 10)
@@ -720,7 +723,7 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
             email: 'locked-timeout@example.com',
             username: 'locked-timeout@example.com',
           },
-          undefined,
+          guard.signal,
           { deadlineAt: performance.now() + 60 }
         ),
         { code: 'connection_timeout' }
@@ -728,6 +731,7 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
       assert.equal(timerFiredDuringLockWait, true)
     } finally {
       clearTimeout(timer)
+      clearTimeout(watchdog)
       locker.exec('ROLLBACK')
       locker.close()
     }
