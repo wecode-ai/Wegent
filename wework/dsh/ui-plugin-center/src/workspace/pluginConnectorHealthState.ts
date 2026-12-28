@@ -259,12 +259,16 @@ export function createPluginConnectorHealthState(key: string) {
           }
         }
       }
-      const changed =
-        targetsChanged ||
+      // A catalog refresh can replace the same detail during a focus probe.
+      // Let the explicit read follow its replacement within this account and device.
+      const operationChanged =
+        (targetsChanged && latestRead?.preparing) ||
+        input?.revision !== next.revision ||
         input?.usableOnThisDevice !== next.usableOnThisDevice ||
         input?.busy !== next.busy
-      if (input && changed) invalidateOperation()
-      const refreshNeeded = changed || input?.t !== next.t || !initialized
+      if (input && operationChanged) invalidateOperation()
+      const refreshNeeded =
+        targetsChanged || operationChanged || input?.t !== next.t || !initialized
       input = next
       observers.add(listener)
       if (refreshNeeded) {
