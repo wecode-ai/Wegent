@@ -1,3 +1,4 @@
+import { conversationMetaColor } from './conversationLayout'
 import { InlineBack } from './InlineBack'
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -27,7 +28,6 @@ import {
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { ChatMessage, ChatSubagentBlock, RuntimeTaskAddress } from '@/types/runtime'
 import { AssistantMarkdown } from './AssistantMarkdown'
-import { LiquidGlassButton } from './LiquidGlass'
 import { ProcessingTimeline } from './ProcessingTimeline'
 
 const messages: Record<string, string> = {
@@ -49,6 +49,7 @@ interface ConversationAgentsPillProps {
 
 export function ConversationAgentsPill({ messages, address, api }: ConversationAgentsPillProps) {
   const theme = useTheme()
+  const labelColor = conversationMetaColor(theme)
   const agents = useMemo(() => collectMobileSubagents(messages), [messages])
   const scope = JSON.stringify(address)
   const [openedScope, setOpenedScope] = useState<string | null>(null)
@@ -60,30 +61,22 @@ export function ConversationAgentsPill({ messages, address, api }: ConversationA
   if (!address || !agents.length) return null
   return (
     <>
-      <View style={styles.touchArea}>
-        <LiquidGlassButton
-          accessibilityLabel={`查看 ${agents.length} 个智能体，${active} 个进行中`}
-          colorScheme={theme.dark ? 'dark' : 'light'}
-          contentStyle={styles.pillContent}
-          fallbackStyle={{
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.outlineVariant,
-          }}
-          hitSlop={{ top: 7, bottom: 7 }}
-          style={styles.pill}
-          testID="conversation-agents"
-          onPress={() => {
-            setSelectedId(null)
-            setOpenedScope(scope)
-          }}
-        >
-          <Ionicons name="people-outline" size={14} color={theme.colors.onSurfaceVariant} />
-          <Text style={[styles.pillLabel, { color: theme.colors.onSurfaceVariant }]}>
-            {agents.length} 个智能体
-          </Text>
-          {active ? <View style={styles.activeDot} /> : null}
-        </LiquidGlassButton>
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`查看 ${agents.length} 个智能体，${active} 个进行中`}
+        style={({ pressed }) => [styles.pillContent, pressed && styles.pressed]}
+        testID="conversation-agents"
+        onPress={() => {
+          setSelectedId(null)
+          setOpenedScope(scope)
+        }}
+      >
+        <Ionicons name="people-outline" size={14} color={labelColor} />
+        <Text variant="bodySmall" style={{ color: labelColor }}>
+          {agents.length} 个智能体
+        </Text>
+        {active ? <View style={styles.activeDot} /> : null}
+      </Pressable>
       <Modal
         visible={open}
         presentationStyle="pageSheet"
@@ -299,16 +292,13 @@ function SubagentConversation({
 }
 
 const styles = StyleSheet.create({
-  touchArea: { minHeight: 44, justifyContent: 'center' },
-  pill: { height: 30, borderRadius: 15, overflow: 'hidden' },
+  pressed: { opacity: 0.55 },
   pillContent: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    height: 30,
+    minHeight: 44,
   },
-  pillLabel: { fontSize: 12, lineHeight: 17 },
   activeDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#3b8c3c' },
   sheet: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: 60 },

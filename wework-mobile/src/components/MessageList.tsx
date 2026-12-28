@@ -41,6 +41,8 @@ import type { Attachment, ChatFileChangesSummary, ChatMessage } from '@/types/ru
 import { OutputCopyContext } from '@/telemetry/outputCopyContext'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { MessageContextMenu, type MessageMenuAnchor } from './MessageContextMenu'
+import { conversationMetaColor, messageEdgeInset } from './conversationLayout'
+import { UserMessageBubble, UserMessageLayoutProvider } from './UserMessageBubble'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import type { RequestUserInputHandlers } from './RequestUserInputCard'
 import { useMessageListDiagnostics } from './useMessageListDiagnostics'
@@ -226,7 +228,7 @@ export function MessageList({
     void Clipboard.setStringAsync(content)
   }, [menuSelection])
 
-  return (
+  const list = (
     <ConversationFollowingContext.Provider value={reading.following}>
       <KeyboardAwareLegendList<ChatMessage | ConfigurationListItem>
         alignItemsAtEnd={Boolean(configuration)}
@@ -317,6 +319,7 @@ export function MessageList({
           onRefresh && !configuration ? (
             <RefreshControl
               testID="conversation-messages-refresh"
+              progressViewOffset={topInset}
               refreshing={refreshing}
               onRefresh={() => void onRefresh()}
             />
@@ -371,6 +374,7 @@ export function MessageList({
       />
     </ConversationFollowingContext.Provider>
   )
+  return <UserMessageLayoutProvider>{list}</UserMessageLayoutProvider>
 }
 
 function MessageSeparator() {
@@ -389,7 +393,6 @@ const Message = memo(
     onLongPress: (message: ChatMessage, event: GestureResponderEvent) => void
     pendingInputKeys: ReadonlySet<string>
   } & RequestUserInputHandlers) {
-    const theme = useTheme()
     const recordOutputCopy = useContext(OutputCopyContext)
 
     if (message.role === 'user') {
@@ -400,22 +403,7 @@ const Message = memo(
           style={[styles.userRow, attachmentsOnly && styles.attachmentsOnly]}
           testID={attachmentsOnly ? `message-${message.id}` : undefined}
         >
-          {!attachmentsOnly && (
-            <Pressable
-              accessibilityHint={message.runtimeGuidance ? '长按管理引导' : '长按可复制消息'}
-              delayLongPress={350}
-              onLongPress={manageMessage}
-              onPress={Keyboard.dismiss}
-              style={({ pressed }) => [
-                styles.userBubble,
-                { backgroundColor: theme.colors.surfaceVariant },
-                pressed && styles.messagePressed,
-              ]}
-              testID={`message-${message.id}`}
-            >
-              <Text variant="bodyLarge">{message.content}</Text>
-            </Pressable>
-          )}
+          {!attachmentsOnly && <UserMessageBubble message={message} onLongPress={manageMessage} />}
           <MessageAttachments
             fromUser
             messageId={message.id}
@@ -587,9 +575,9 @@ function ThinkingIndicator({ preview }: { preview: string }) {
   return (
     <Text
       numberOfLines={1}
-      style={[styles.thinkingIndicator, { color: theme.colors.onSurfaceVariant }]}
+      style={[styles.thinkingIndicator, { color: conversationMetaColor(theme) }]}
       testID="thinking-indicator"
-      variant="bodyMedium"
+      variant="bodySmall"
     >
       {preview ? `思考中 · ${preview}` : '思考中'}
     </Text>
@@ -606,21 +594,29 @@ function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
       <Pressable
         accessibilityRole="button"
         onPress={() => setExpanded(current => !current)}
-        style={[styles.fileChangesPill, { backgroundColor: theme.colors.surfaceVariant }]}
+        accessibilityState={{ expanded }}
+        hitSlop={6}
+        style={styles.fileChangesToggle}
         testID="file-changes-toggle"
       >
-        <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
+        <Ionicons name="git-compare-outline" size={15} color={conversationMetaColor(theme)} />
+        <Text
+          numberOfLines={1}
+          style={{ color: conversationMetaColor(theme), flexShrink: 1 }}
+          variant="bodySmall"
+        >
+          本轮
           {singleFile ? fileChangeLabel(singleFile, false) : `已编辑 ${summary.fileCount} 个文件`}
         </Text>
-        <Text style={styles.additions} variant="bodyMedium">
+        <Text style={styles.additions} variant="bodySmall">
           +{compactCount(summary.additions)}
         </Text>
-        <Text style={styles.deletions} variant="bodyMedium">
+        <Text style={styles.deletions} variant="bodySmall">
           −{compactCount(summary.deletions)}
         </Text>
         {summary.files.length ? (
           <Ionicons
-            color={theme.colors.onSurfaceVariant}
+            color={conversationMetaColor(theme)}
             name={expanded ? 'chevron-down' : 'chevron-forward'}
             size={16}
           />
@@ -648,7 +644,7 @@ function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
               <Text
                 numberOfLines={1}
                 style={[styles.filePath, { color: theme.colors.onSurface }]}
-                variant="bodyMedium"
+                variant="bodySmall"
               >
                 {file.changeType === 'renamed' && file.oldPath
                   ? `${file.oldPath} → ${file.path}`
@@ -681,11 +677,11 @@ const styles = StyleSheet.create({
   center: { flex: 1 },
   list: { flex: 1 },
   content: {
-    paddingHorizontal: 18,
-    paddingBottom: 20,
+    paddingHorizontal: 16,
+    paddingBottom: messageEdgeInset,
   },
   configurationContent: { paddingBottom: 20 },
-  messageSeparator: { height: 22 },
+  messageSeparator: { height: 12 },
   olderMessagesLoader: { minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   emptyContent: { flexGrow: 1 },
   empty: {
@@ -696,7 +692,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   muted: { opacity: 0.52, textAlign: 'center' },
-  userRow: { alignSelf: 'flex-end', maxWidth: '76%', gap: 8 },
+  userRow: { alignSelf: 'flex-end', maxWidth: '84%', gap: 6 },
   attachmentsOnly: { width: '100%' },
   attachments: {
     height: attachmentSize,
@@ -715,22 +711,16 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     overflow: 'hidden',
   },
-  userBubble: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 20,
-  },
   assistant: { width: '100%' },
   messagePressed: { opacity: 0.82 },
-  thinkingIndicator: { opacity: 0.62, marginBottom: 10 },
-  fileChangesContainer: { alignItems: 'center', marginTop: 10, marginBottom: 12 },
-  fileChangesPill: {
-    minHeight: 34,
+  thinkingIndicator: { marginBottom: 10 },
+  fileChangesContainer: { alignItems: 'flex-start', marginTop: 4 },
+  fileChangesToggle: {
+    minHeight: 32,
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    borderRadius: 18,
+    gap: 7,
   },
   fileChangesList: {
     width: '100%',

@@ -135,10 +135,10 @@ export function SwipeActionRow(
   )
 }
 const styles = StyleSheet.create({
-  row: { width: '100%', minHeight: 48, overflow: 'hidden', borderRadius: 12 },
-  actions: { position: 'absolute', top: 2, right: 0, bottom: 2, justifyContent: 'center' },
+  row: { width: '100%', overflow: 'hidden', borderRadius: 12 },
+  actions: { position: 'absolute', top: 0, right: 0, bottom: 0, justifyContent: 'center' },
   archive: {
-    minHeight: 44,
+    flex: 1,
     borderRadius: 28,
     flexDirection: 'row',
     alignItems: 'center',

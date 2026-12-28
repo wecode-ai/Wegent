@@ -70,6 +70,29 @@ describe('AssistantMarkdown preview links', () => {
     })
     return renderer!.root.findByType('Markdown' as never)
   }
+  it('keeps paragraph and list line heights consistent with font scaling enabled', async () => {
+    const markdown = await render(
+      null,
+      '最新结果\n\n- 分支 \`fix/mobile-message-attachment-strip\`'
+    )
+    const { paragraph, list, code } = markdown.props.markdownStyle
+    expect(paragraph).toMatchObject({ fontSize: 16, lineHeight: 23, marginBottom: 8 })
+    expect(list).toMatchObject({ fontSize: 16, lineHeight: 23, itemSpacing: 3 })
+    expect(code.fontSize).toBeLessThan(paragraph.fontSize)
+    expect(markdown.props.allowFontScaling).toBe(true)
+    await act(() =>
+      renderer!.update(
+        <AssistantMarkdown streaming muted>
+          检查中
+        </AssistantMarkdown>
+      )
+    )
+    const progress = renderer!.root.findByType('Markdown' as never)
+    expect(progress.props.markdownStyle.paragraph).toMatchObject({
+      fontSize: paragraph.fontSize,
+      lineHeight: paragraph.lineHeight,
+    })
+  })
   it('delegates file and external links to the unified preview routing without image credentials', async () => {
     const openLink = vi.fn()
     const markdown = await render({ target: null, openLink } as unknown as MobileFilePreviewActions)

@@ -1,6 +1,7 @@
 import { chatReducer } from '@/domain/chatReducer'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
+import * as Clipboard from 'expo-clipboard'
 import React, { type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { Image, Keyboard, Platform, StyleSheet, View } from 'react-native'
 import { ActivityIndicator } from 'react-native-paper'
@@ -19,6 +20,7 @@ const preview = vi.hoisted(() => ({ current: null as MobileFilePreviewActions | 
 vi.mock('./files/FilePreviewContext', () => ({ useMobileFilePreview: () => preview.current }))
 
 const boundary = vi.hoisted(() => ({
+  window: { width: 390, fontScale: 1 },
   list: vi.fn(),
   useKeyboardScrollToEnd: vi.fn(),
   scrollMessageToEnd: vi.fn(async () => {}),
@@ -37,6 +39,7 @@ interface ListBoundaryProps {
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
 vi.mock('react-native', () => ({
+  useWindowDimensions: () => boundary.window,
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: 'ios' },
   StyleSheet: {
@@ -118,6 +121,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
 
   beforeEach(() => {
     vi.clearAllMocks()
+    boundary.window = { width: 390, fontScale: 1 }
     Platform.OS = 'ios'
     listRef = { current: null }
     contentInsetEndAdjustment = { value: 80 } as SharedValue<number>
@@ -215,6 +219,47 @@ describe('conversation waiting, streaming and native list integration (PC contra
       })
     }
   )
+  it('folds only after a sixth visual line, keeps the full copy and toggles through streaming updates', async () => {
+    const message = { ...user, content: '自动换行的长消息'.repeat(14) }
+    const bubble = () => button('message-user')
+    const body = () => bubble().findByProps({ children: message.content })
+    const layout = async (count: number) => {
+      await act(() => body().props.onTextLayout({ nativeEvent: { lines: Array(count) } }))
+    }
+    await render([message, assistant])
+    await layout(5)
+    expect(bubble().props.accessibilityState).toBeUndefined()
+    expect(bubble().findAllByProps({ children: '展开' })).toHaveLength(0)
+
+    boundary.window.fontScale = 1.2
+    await render([message, assistant])
+    await layout(6)
+    expect(body().props.numberOfLines).toBe(5)
+    expect(bubble().props.accessibilityState).toEqual({ expanded: false })
+    expect(bubble().findByProps({ children: '展开' })).toBeDefined()
+    await act(() => bubble().props.onLongPress({ nativeEvent: { pageX: 20, pageY: 40 } }))
+    await act(() => renderer!.root.findByType('MessageContextMenu' as never).props.onCopy())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(message.content)
+    expect(body().props.numberOfLines).toBe(5)
+
+    await act(() => bubble().props.onPress())
+    await render([message, { ...assistant, content: '正在回复' }])
+    expect(body().props.numberOfLines).toBeUndefined()
+    expect(bubble().props.accessibilityState).toEqual({ expanded: true })
+    expect(bubble().findByProps({ children: '收起' })).toBeDefined()
+    boundary.window.width = 420
+    await render([message, assistant])
+    await layout(6)
+    expect(body().props.numberOfLines).toBeUndefined()
+    await act(() => bubble().props.onPress())
+    expect(body().props.numberOfLines).toBe(5)
+
+    boundary.window.width = 850
+    await render([message, assistant])
+    await layout(4)
+    expect(bubble().props.accessibilityState).toBeUndefined()
+  })
+
   const indicators = () =>
     renderer!.root.findAll(
       node =>
@@ -612,7 +657,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(list().contentInsetEndAdjustment).toBe(contentInsetEndAdjustment)
     expect(StyleSheet.flatten(list().contentContainerStyle)).toMatchObject({
       paddingTop: 116,
-      paddingBottom: 20,
+      paddingBottom: 10,
     })
 
     contentInsetEndAdjustment.value = 160
@@ -728,7 +773,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     listRef.current = {
       getState: () => ({ scroll: 0, isAtStart: true, listen: () => () => {} }),
     } as unknown as LegendListRef
-    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older' }
+    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older', topInset: 116 }
     await render([user, assistant], options)
     await act(() => list().onUserScroll())
     await act(() => list().onStartReached())
@@ -737,6 +782,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(onLoadMoreBefore).not.toHaveBeenCalled()
     await render([user, assistant], { ...options, refreshing: true })
     expect(list().refreshControl.props.refreshing).toBe(true)
+    expect(list().refreshControl.props.progressViewOffset).toBe(116)
     await render([user, assistant, { ...user, id: 'remote' }], { onRefresh })
     expect(list().refreshControl.props.refreshing).toBe(false)
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()

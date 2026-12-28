@@ -115,7 +115,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     }
     return [...images.values()]
   }, [content])
-  const markdownStyle = useMarkdownStyle({ muted })
+  const markdownStyle = useMarkdownStyle({ muted, conversation: true })
 
   return (
     <>
