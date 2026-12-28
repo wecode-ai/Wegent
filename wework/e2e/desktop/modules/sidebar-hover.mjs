@@ -1,5 +1,47 @@
 import assert from 'node:assert/strict'
 import { withProjectRenderer } from './project-create-test-utils.mjs'
+import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
+
+export async function verifyStandaloneTaskPreview(control, taskId) {
+  const task = part => `[data-testid="runtime-local-task-${part}-${taskId}"]`
+  const { workbench } = await waitForWorkbenchDebugState(
+    control,
+    ({ workbench }) =>
+      workbench?.activeTask?.taskId === taskId &&
+      workbench.activeTask.workspacePath &&
+      workbench.currentRuntimeTask?.deviceId,
+    'The standalone task did not expose its workspace and device'
+  )
+  const { title, workspacePath } = workbench.activeTask
+  const preview = task('hover-content')
+  const tabTo = async (part, key = 'Tab') => {
+    await control.command('nativePress', ':focus', { key })
+    await control.command('waitFor', `${task(part)}:focus`)
+  }
+
+  // Enter the task by keyboard and let the preview open before traversing the row.
+  await control.command('waitFor', task('mark'), { enabled: true })
+  await control.command('nativePress', task('rename'), { key: 'Shift+Tab' })
+  await control.command('waitFor', `${task('open')}:focus`)
+  await control.command('waitFor', preview, { text: title, visible: true })
+  assert.equal(await control.command('getElementCount', task('copy-project')), '0')
+  for (const action of ['rename', 'mark', 'archive', 'copy-title']) await tabTo(action)
+  await tabTo('archive', 'Shift+Tab')
+  await tabTo('copy-title')
+
+  for (const [field, expected] of [
+    ['title', title],
+    ['path', workspacePath],
+    ['device_id', workbench.currentRuntimeTask.deviceId],
+  ]) {
+    const copy = task(`copy-${field}`)
+    await control.command('nativePress', copy, { key: 'Enter' })
+    await control.command('waitFor', `${copy}:is([aria-label="已复制"],[aria-label="Copied"])`)
+    assert.equal(await control.command('getClipboardText', ''), expected, `Full ${field} copy`)
+  }
+  await control.command('nativePress', ':focus', { key: 'Tab' })
+  await control.command('waitFor', preview, { visible: false })
+}
 
 export async function verifyProjectMenuPointerInput(control, projectId, timeoutMs) {
   const row = `[data-testid="project-row-${projectId}"]`

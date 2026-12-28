@@ -17,7 +17,7 @@ import { shortenSidebarHomePath } from './runtimeTaskSidebarHelpers'
 interface TaskSidebarHoverCardContentProps {
   taskId: string
   title: string
-  projectLabel: string
+  projectLabel?: string
   repositoryLabel?: string | null
   branchLabel?: string | null
   workspacePath?: string | null
@@ -130,7 +130,7 @@ export function TaskSidebarHoverCardContent({
     >
       <HoverRow taskId={taskId} field="title" value={title} updatedLabel={updatedLabel} />
       <div className="space-y-1">
-        <HoverRow taskId={taskId} field="project" value={projectLabel} />
+        {projectLabel && <HoverRow taskId={taskId} field="project" value={projectLabel} />}
         {worktree && (
           <div className="flex items-center gap-2 px-1 py-0.5 text-sm leading-5">
             <GitCompareArrows
@@ -144,11 +144,8 @@ export function TaskSidebarHoverCardContent({
         {repositoryLabel && repositoryLabel !== projectLabel && (
           <HoverRow taskId={taskId} field="repository" value={repositoryLabel} />
         )}
-        {branchLabel ? (
-          <HoverRow taskId={taskId} field="branch" value={branchLabel} />
-        ) : workspacePath ? (
-          <HoverRow taskId={taskId} field="path" value={workspacePath} />
-        ) : null}
+        {branchLabel && <HoverRow taskId={taskId} field="branch" value={branchLabel} />}
+        {workspacePath && <HoverRow taskId={taskId} field="path" value={workspacePath} />}
         {hostLabel && (
           <div>
             <HoverRow taskId={taskId} field="device" value={hostLabel} />

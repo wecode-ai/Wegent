@@ -202,7 +202,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   const [taskMenuPosition, setTaskMenuPosition] = useState<ProjectCreateMenuPosition | null>(null)
   const worktreeTask = isRuntimeWorktreeTask(task)
   const workspaceTitle = getRuntimeTaskWorkspaceTitle(workspace)
-  const projectLabel = projectName?.trim() || t('workbench.task')
   const repositoryLabel = getRuntimeTaskRepositoryLabel(workspace, task)
   const branchLabel = getRuntimeTaskBranch(task)
   const taskWorkspacePath = task.workspacePath || workspace.workspacePath
@@ -377,7 +376,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           <TaskSidebarHoverCardContent
             taskId={task.taskId}
             title={task.title}
-            projectLabel={projectLabel}
+            projectLabel={projectName?.trim()}
             repositoryLabel={repositoryLabel}
             branchLabel={branchLabel}
             workspacePath={taskWorkspacePath}
