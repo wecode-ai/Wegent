@@ -98,6 +98,11 @@ const ERROR_TRANSLATIONS: ErrorTranslation[] = [
     fallback: '新版本号必须高于当前已发布版本。',
   },
   {
+    pattern: /^Smart app version is uploading$/i,
+    key: 'workbench.smart_apps_error_version_uploading',
+    fallback: '该版本正在上传或发布中，请稍后重试。',
+  },
+  {
     pattern: /^(?:Invalid Smart app share user|Invalid Smart app share department)$/i,
     key: 'workbench.smart_apps_error_share_target_invalid',
     fallback: '分享成员或部门无效，请重新选择。',

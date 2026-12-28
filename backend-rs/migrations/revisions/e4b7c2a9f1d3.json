@@ -1,0 +1,29 @@
+{
+  "revision": "e4b7c2a9f1d3",
+  "parents": [
+    "f6b93ce284a1"
+  ],
+  "source": "20261228_e4b7c2a9f1d3_smart_app_submission_lookup_index",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_smart_app_submissions_app_version_status ON smart_app_submissions (smart_app_id, version, status)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_smart_app_submissions_app_version_status' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='smart_app_submissions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=3 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_smart_app_submissions_app_version_status' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'smart_app_id','version','status') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=3)",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_smart_app_submissions_app_version_status ON smart_app_submissions"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_smart_app_submissions_app_version_status' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='smart_app_submissions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=3 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_smart_app_submissions_app_version_status' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'smart_app_id','version','status') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=3)",
+        "nonzero": true
+      }
+    }
+  ]
+}

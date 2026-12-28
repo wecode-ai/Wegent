@@ -7,6 +7,7 @@ mod validation;
 use semver::Version;
 use serde_json::Map;
 use wegent_python_compat::json_compat::python_json_value;
+use wegent_storage::plugin_package::Storage;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,16 +150,13 @@ async fn grants(state: &SmartAppsState, id: i64) -> Result<Vec<Value>, FastApiEr
     Ok(targets)
 }
 
-pub(super) async fn newer(
-    state: &SmartAppsState,
-    id: i64,
+fn ensure_newer(
+    releases: impl IntoIterator<Item = String>,
     version: &str,
 ) -> Result<(), FastApiError> {
     let candidate = Version::parse(version).map_err(|_| invalid("version must be SemVer"))?;
-    let releases:Vec<MysqlRow>=state.mysql.fetch_all(format!("SELECT smart_app_releases.id AS smart_app_releases_id, smart_app_releases.version AS smart_app_releases_version FROM smart_app_releases WHERE smart_app_releases.smart_app_id = {id}"),()).await.map_err(db)?;
     let mut older = false;
-    for row in releases {
-        let existing: String = row.get_at(1).map_err(db)?;
+    for existing in releases {
         if version == existing {
             return Err(conflict("Smart app version already exists"));
         }
@@ -170,6 +168,157 @@ pub(super) async fn newer(
         return Err(conflict("Smart app version must be newer than latest"));
     }
     Ok(())
+}
+
+fn release_versions(rows: Vec<MysqlRow>) -> Result<Vec<String>, FastApiError> {
+    rows.into_iter()
+        .map(|row| row.get_at::<String>(1).map_err(db))
+        .collect()
+}
+
+pub(super) async fn newer(
+    state: &SmartAppsState,
+    id: i64,
+    version: &str,
+) -> Result<(), FastApiError> {
+    let releases: Vec<MysqlRow> = state
+        .mysql
+        .fetch_all(
+            format!("SELECT smart_app_releases.id AS smart_app_releases_id, smart_app_releases.version AS smart_app_releases_version FROM smart_app_releases WHERE smart_app_releases.smart_app_id = {id}"),
+            (),
+        )
+        .await
+        .map_err(db)?;
+    ensure_newer(release_versions(releases)?, version)
+}
+
+async fn version_exists_tx(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    version: &str,
+) -> Result<bool, FastApiError> {
+    let row: Option<MysqlRow> = tx
+        .fetch_optional(
+            "SELECT smart_app_releases.id AS smart_app_releases_id FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
+            (id, version),
+        )
+        .await
+        .map_err(db)?;
+    Ok(row.is_some())
+}
+
+fn scan_cutoff() -> chrono::NaiveDateTime {
+    let seconds = crate::config::env_or_dotenv("PLUGIN_SUBMISSION_SCAN_TIMEOUT_SECONDS")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(1200);
+    chrono::Local::now().naive_local() - chrono::Duration::seconds(i64::from(seconds))
+}
+
+async fn active_scan(
+    state: &SmartAppsState,
+    app_id: i64,
+    version: &str,
+) -> Result<bool, FastApiError> {
+    let cutoff = scan_cutoff();
+    let row: Option<MysqlRow> = state
+        .mysql
+        .fetch_optional(
+            "SELECT smart_app_submissions.id AS smart_app_submissions_id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.version = ? AND smart_app_submissions.status = 'scanning' AND smart_app_submissions.updated_at > ? LIMIT 1",
+            (app_id, version, cutoff),
+        )
+        .await
+        .map_err(db)?;
+    Ok(row.is_some())
+}
+
+struct Reclaimed {
+    key: String,
+    metadata: Value,
+}
+
+async fn reclaim_pending(
+    tx: &mut impl MysqlTransaction,
+    app_id: i64,
+    version: &str,
+) -> Result<Vec<Reclaimed>, FastApiError> {
+    let sql = format!(
+        "SELECT {} FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.version = ? AND smart_app_submissions.status IN ('uploading', 'scanning') FOR UPDATE NOWAIT",
+        columns("smart_app_submissions", FIELDS, false)
+    );
+    let rows: Vec<MysqlRow> = tx
+        .fetch_all(sql, (app_id, version))
+        .await
+        .map_err(|error| {
+            if error.database_code() == Some(3572) {
+                conflict("Smart app version is uploading")
+            } else {
+                db(error)
+            }
+        })?;
+    let cutoff = scan_cutoff();
+    for row in &rows {
+        if row.get_at::<String>(4).map_err(db)? == "scanning" {
+            let updated: chrono::NaiveDateTime = row.get_at(11).map_err(db)?;
+            if updated > cutoff {
+                return Err(conflict("Smart app version is uploading"));
+            }
+        }
+    }
+    let now = chrono::Local::now().naive_local();
+    let mut reclaimed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: i64 = row.get_at(0).map_err(db)?;
+        tx.execute(
+            "UPDATE smart_app_submissions SET status='cancelled', updated_at=? WHERE smart_app_submissions.id = ?",
+            (now, id),
+        )
+        .await
+        .map_err(db)?;
+        reclaimed.push(Reclaimed {
+            key: row.get_at(5).map_err(db)?,
+            metadata: row.get_at::<Json<Value>>(8).map_err(db)?.0,
+        });
+    }
+    Ok(reclaimed)
+}
+
+async fn lock_app(
+    tx: &mut impl MysqlTransaction,
+    uid: i64,
+    existing: Option<i64>,
+    request: &Init,
+) -> Result<i64, FastApiError> {
+    let app_id = match existing {
+        Some(id) => id,
+        None => {
+            let now = chrono::Local::now().naive_local();
+            tx.execute(
+                "INSERT INTO smart_apps (owner_user_id, name, display_name, summary, description_md, source_type, visibility, status, tags_json, icon_storage_key, screenshots_json, extensions_json, latest_release_id, featured_rank, is_listed, created_at, updated_at, published_at) VALUES (?, ?, ?, '', '', 'user', 'restricted', 'draft', '[]', '', '[]', '{}', 0, 0, 1, ?, ?, '1970-01-01 00:00:00') ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)",
+                (uid, request.name.as_str(), request.display_name.as_str(), now, now),
+            )
+            .await
+            .map_err(db)?
+            .last_insert_id as i64
+        }
+    };
+    let app: MysqlRow = tx
+        .fetch_optional(
+            format!("{SMART_APP_SELECT}smart_apps.id = ? FOR UPDATE"),
+            (app_id,),
+        )
+        .await
+        .map_err(db)?
+        .ok_or_else(|| FastApiError::not_found("Owned Smart app not found"))?;
+    if app.get_at::<i64>(1).map_err(db)? != uid
+        || app.get_at::<String>(6).map_err(db)? != "user"
+        || app.get_at::<String>(2).map_err(db)? != request.name
+    {
+        return Err(FastApiError::not_found("Owned Smart app not found"));
+    }
+    if request.icon_data_url.is_none() && app.get_at::<String>(10).map_err(db)?.is_empty() {
+        return Err(invalid("Smart app icon is required"));
+    }
+    Ok(app_id)
 }
 
 #[brz_http_server::post("/api/smart-apps/submissions/init")]
@@ -236,6 +385,7 @@ async fn initialize(
             Some(app.get_at::<i64>(0).map_err(db)?),
             request
                 .scope
+                .clone()
                 .unwrap_or(app.get_at::<String>(7).map_err(db)?),
         )
     } else {
@@ -246,6 +396,7 @@ async fn initialize(
             None,
             request
                 .scope
+                .clone()
                 .ok_or_else(|| invalid("Sharing scope is required"))?,
         )
     };
@@ -262,8 +413,7 @@ async fn initialize(
     };
     if let Some(app_id) = existing {
         newer(state, app_id, &request.version).await?;
-        let pending:Option<MysqlRow>=state.mysql.fetch_optional("SELECT smart_app_submissions.id AS smart_app_submissions_id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.version = ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",(app_id,request.version.as_str())).await.map_err(db)?;
-        if pending.is_some() {
+        if active_scan(state, app_id, &request.version).await? {
             return Err(conflict("Smart app version is uploading"));
         }
     }
@@ -275,56 +425,88 @@ async fn initialize(
     }
     let prefix = format!("smart-apps/staging/{uid}/{nonce}");
     let key = format!("{prefix}/{}", request.filename);
-    let mut meta = json!({"filename":request.filename,"summary":request.summary,"descriptionMd":request.description_md,"tags":tags,"releaseNotes":request.release_notes,"extensions":request.extensions,"releaseExtensions":request.release_extensions,"scope":scope,"targets":targets});
+    let mut meta = json!({
+        "filename": &request.filename,
+        "summary": &request.summary,
+        "descriptionMd": &request.description_md,
+        "tags": &tags,
+        "releaseNotes": &request.release_notes,
+        "extensions": &request.extensions,
+        "releaseExtensions": &request.release_extensions,
+        "scope": &scope,
+        "targets": &targets,
+    });
     let mut staged = vec![];
-    let saved:Result<(i64,i64),FastApiError>=async {
-    assets::prepare(&prefix,request.icon_data_url.as_deref(),request.screenshot_data_urls.as_deref(),&mut meta,&mut staged).await?;
-    let metadata=python_json_value(&meta);
-    let draft=if existing.is_none(){
-        Some((chrono::Local::now().naive_local(),chrono::Local::now().naive_local()))
-    }else{None};
-    let created = chrono::Local::now()
-        .naive_local();
-    let updated = chrono::Local::now()
-        .naive_local();
-    let digest = request.sha256.to_ascii_lowercase();
-    state.mysql.with_transaction(async |tx|{
-        let app_id=if let Some(id)=existing{id}else{
-           let insert="INSERT INTO smart_apps (owner_user_id, name, display_name, summary, description_md, source_type, visibility, status, tags_json, icon_storage_key, screenshots_json, extensions_json, latest_release_id, featured_rank, is_listed, created_at, updated_at, published_at) VALUES (?, ?, ?, '', '', 'user', 'restricted', 'draft', '[]', '', '[]', '{}', 0, 0, 1, ?, ?, '1970-01-01 00:00:00')";
-           let (first,last)=draft.ok_or(brz_mysql::MysqlError::InvalidQuery{reason:"Missing draft timestamps".to_owned()})?;
-           tx.execute(insert,(uid,request.name.as_str(),request.display_name.as_str(),first,last)).await?.last_insert_id as i64
-        };
-        let sql="INSERT INTO smart_app_submissions (smart_app_id, owner_user_id, version, status, staging_storage_key, sha256, size_bytes, metadata_json, error_message, created_at, updated_at) VALUES (?, ?, ?, 'uploading', ?, ?, ?, ?, '', ?, ?)";
-        let result=tx.execute(sql,(app_id,uid,request.version.as_str(),key.as_str(),digest.as_str(),request.size_bytes,metadata.as_str(),created,updated)).await?;
-        Ok((app_id,result.last_insert_id as i64))
-    }).await.map_err(db)
-    }.await;
-    let (app_id, id) = match saved {
-        Ok(ids) => ids,
-        Err(error) => {
-            if !staged.is_empty()
-                && let Ok(storage) = wegent_storage::plugin_package::Storage::new()
-            {
-                for key in staged {
-                    let _ = storage.delete(&key).await;
+    let saved: Result<(i64, i64, String, String, Vec<Reclaimed>), FastApiError> = async {
+        assets::prepare(
+            &prefix,
+            request.icon_data_url.as_deref(),
+            request.screenshot_data_urls.as_deref(),
+            &mut meta,
+            &mut staged,
+        )
+        .await?;
+        let metadata = python_json_value(&meta);
+        let digest = request.sha256.to_ascii_lowercase();
+        let now = chrono::Local::now().naive_local();
+        transaction_outcome::run(
+            &state.mysql,
+            async |tx| {
+                let app_id = lock_app(tx, uid, existing, &request).await?;
+                if version_exists_tx(tx, app_id, &request.version).await? {
+                    return Err(conflict("Smart app version already exists"));
                 }
-            }
+                let reclaimed = reclaim_pending(tx, app_id, &request.version).await?;
+                let sql = "INSERT INTO smart_app_submissions (smart_app_id, owner_user_id, version, status, staging_storage_key, sha256, size_bytes, metadata_json, error_message, created_at, updated_at) VALUES (?, ?, ?, 'uploading', ?, ?, ?, ?, '', ?, ?)";
+                let result = tx
+                    .execute(
+                        sql,
+                        (
+                            app_id,
+                            uid,
+                            request.version.as_str(),
+                            key.as_str(),
+                            digest.as_str(),
+                            request.size_bytes,
+                            metadata.as_str(),
+                            now,
+                            now,
+                        ),
+                    )
+                    .await
+                    .map_err(db)?;
+                let id = result.last_insert_id as i64;
+                let (url, expires) =
+                    marketplace_upload::issue_upload(Marketplace::SmartApp, id, uid).await?;
+                Ok(Completion::Commit((app_id, id, url, expires, reclaimed)))
+            },
+            FastApiError::internal,
+        )
+        .await
+    }
+    .await;
+    let (app_id, id, url, expires, reclaimed) = match saved {
+        Ok(saved) => saved,
+        Err(error) => {
+            Storage::discard_staging_with_prefix(staged, "smart-apps/staging/");
             return Err(error);
         }
     };
-    let query = format!("{SMART_APP_SELECT}smart_apps.id = {app_id}");
-    let _: MysqlRow = state
-        .mysql
-        .fetch_one(
-            format!(
-                "SELECT {} FROM smart_app_submissions WHERE smart_app_submissions.id = {id}",
-                columns("smart_app_submissions", FIELDS, false)
-            ),
-            (),
-        )
-        .await
-        .map_err(db)?;
-    let (url, expires) = marketplace_upload::issue_upload(Marketplace::SmartApp, id, uid).await?;
-    let _: MysqlRow = state.mysql.fetch_one(query, ()).await.map_err(db)?;
+    let stale_keys = reclaimed
+        .into_iter()
+        .flat_map(|item| staging_keys(&item.key, &item.metadata))
+        .collect();
+    Storage::discard_staging_with_prefix(stale_keys, "smart-apps/staging/");
     Ok(json!({"submissionId":id,"smartAppId":app_id,"uploadUrl":url,"expiresAt":expires}))
+}
+
+#[test]
+fn newer_versions_use_semver_precedence() {
+    assert!(ensure_newer(Vec::<String>::new(), "1.0.0").is_ok());
+    assert!(ensure_newer(["0.9.0".to_owned()], "1.0.0").is_ok());
+    assert!(ensure_newer(["1.0.0-rc.1".to_owned()], "1.0.0").is_ok());
+    assert!(ensure_newer(["2.0.0".to_owned()], "10.0.0").is_ok());
+    assert!(ensure_newer(["1.0.0".to_owned()], "1.0.0").is_err());
+    assert!(ensure_newer(["1.0.1".to_owned()], "1.0.0").is_err());
+    assert!(ensure_newer(["1.0.0".to_owned()], "1.0.0-rc.1").is_err());
 }

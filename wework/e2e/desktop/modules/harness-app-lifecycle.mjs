@@ -891,7 +891,55 @@ async function verifySmartAppAssetInheritance(
     screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
     releaseNotes: 'Cancelled publication',
   })
-  await ownerRequest(`/api/smart-apps/submissions/${cancelled.submissionId}/cancel`, {
+  const cancelledSubmission = await ownerRequest(
+    `/api/smart-apps/submissions/${cancelled.submissionId}/cancel`,
+    { method: 'POST' }
+  )
+  assert.equal(cancelledSubmission.status, 'cancelled')
+  const repeatCancel = await requestSmartAppJson(
+    client,
+    `/api/smart-apps/submissions/${cancelled.submissionId}/cancel`,
+    { method: 'POST' }
+  )
+  assert.equal(repeatCancel.status, 409, 'Cancelling a finished submission succeeded')
+  const retriedAfterCancel = await initSmartAppVersion(client, {
+    packagePath: packages.cancel,
+    smartAppId,
+    version: '0.2.3',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Retry after cancel',
+  })
+  assert.notEqual(
+    retriedAfterCancel.submissionId,
+    cancelled.submissionId,
+    'Retrying a cancelled version reused the cancelled submission'
+  )
+  await ownerRequest(`/api/smart-apps/submissions/${retriedAfterCancel.submissionId}/cancel`, {
+    method: 'POST',
+  })
+  const abandoned = await initSmartAppVersion(client, {
+    packagePath: packages.cancel,
+    smartAppId,
+    version: '0.2.3',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Abandoned upload',
+  })
+  const reclaimed = await initSmartAppVersion(client, {
+    packagePath: packages.cancel,
+    smartAppId,
+    version: '0.2.3',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Reclaim abandoned upload',
+  })
+  assert.notEqual(
+    reclaimed.submissionId,
+    abandoned.submissionId,
+    'An abandoned upload blocked a new submission for the same version'
+  )
+  await ownerRequest(`/api/smart-apps/submissions/${reclaimed.submissionId}/cancel`, {
     method: 'POST',
   })
   await assertCurrentSmartAppAssetDigests(client.ownerRequest, smartAppId, {
@@ -919,6 +967,17 @@ async function verifySmartAppAssetInheritance(
     200,
     'A publication without an uploaded package succeeded'
   )
+  const failedRetry = await initSmartAppVersion(client, {
+    packagePath: packages.fail,
+    smartAppId,
+    version: '0.2.4',
+    iconDataUrl: SMART_APP_ICON_DATA_URL,
+    screenshotDataUrls: [SMART_APP_SCREENSHOT_DATA_URL],
+    releaseNotes: 'Retry after failed publication',
+  })
+  await ownerRequest(`/api/smart-apps/submissions/${failedRetry.submissionId}/cancel`, {
+    method: 'POST',
+  })
   await assertCurrentSmartAppAssetDigests(client.ownerRequest, smartAppId, {
     version: '0.2.2',
     iconDataUrl: SMART_APP_ALT_ICON_DATA_URL,

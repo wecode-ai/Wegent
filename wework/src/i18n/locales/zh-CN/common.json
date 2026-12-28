@@ -3271,6 +3271,7 @@
     "smart_apps_error_image_invalid": "图片无法读取，请重新选择有效的图片文件。",
     "smart_apps_error_version_exists": "该版本已发布，请提升版本号后重试。",
     "smart_apps_error_version_not_newer": "新版本号必须高于当前已发布版本。",
+    "smart_apps_error_version_uploading": "该版本正在上传或发布中，请稍后重试。",
     "smart_apps_error_version_invalid": "版本号不符合 SemVer 规范。",
     "smart_apps_error_share_target_invalid": "分享成员或部门无效，请重新选择。",
     "smart_apps_error_department_inaccessible": "无权访问所选部门，请重新选择。",

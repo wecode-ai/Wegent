@@ -79,6 +79,21 @@ fn deferred_smart_app_marketplace_keeps_its_rust_handler() {
 }
 
 #[test]
+fn smart_app_submission_cancel_is_registered() {
+    const PATH: &str = "/api/smart-apps/submissions/:submission_id/cancel";
+    const POST: u16 = 1 << 5;
+
+    assert_eq!(
+        wegent_smart_apps::registered_routes()
+            .into_iter()
+            .filter(|(path, methods)| *path == PATH && methods & POST != 0)
+            .count(),
+        1,
+        "POST {PATH} must select one Rust handler",
+    );
+}
+
+#[test]
 fn resource_binding_handlers_are_registered() {
     const GET: u16 = 1 << 1;
     const PUT: u16 = 1 << 6;

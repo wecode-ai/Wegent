@@ -57,6 +57,11 @@ impl Storage {
     /// Remove only superseded staging objects, after the catalog transaction commits.
     /// Slow storage must not hold up an approved release or delay the upload ticket.
     pub fn discard_staging(keys: Vec<String>) {
+        Self::discard_staging_with_prefix(keys, "plugins/staging/");
+    }
+
+    /// Remove staging objects under one validated prefix without delaying the caller.
+    pub fn discard_staging_with_prefix(keys: Vec<String>, prefix: &'static str) {
         if keys.is_empty() {
             return;
         }
@@ -66,7 +71,7 @@ impl Storage {
             let remove = stream::iter(keys).for_each_concurrent(4, |key| {
                 let store = &store;
                 async move {
-                    if key.starts_with("plugins/staging/") {
+                    if key.starts_with(prefix) {
                         let _ = store.delete(&key).await;
                     }
                 }

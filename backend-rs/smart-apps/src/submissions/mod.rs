@@ -14,6 +14,7 @@ use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::marketplace_upload::{self, Marketplace};
 use wegent_storage::{minio_client, plugin_package::plugin_storage_config};
 mod assets;
+mod cancel;
 mod complete;
 mod init;
 mod targets;
@@ -54,7 +55,7 @@ fn columns(table: &str, fields: &str, aliases: bool) -> String {
         .join(", ")
 }
 
-async fn lock_submission(
+async fn lock_owned_submission(
     tx: &mut impl MysqlTransaction,
     id: i64,
     uid: i64,
@@ -72,10 +73,46 @@ async fn lock_submission(
     if row.get_at::<i64>(2).map_err(db)? != uid {
         return Err(missing());
     }
+    Ok(row)
+}
+
+async fn lock_submission(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    uid: i64,
+) -> Result<MysqlRow, FastApiError> {
+    let row = lock_owned_submission(tx, id, uid).await?;
     if row.get_at::<String>(4).map_err(db)? != "uploading" {
         return Err(conflict("Submission is not uploading"));
     }
     Ok(row)
+}
+
+pub(super) fn staging_keys(key: &str, metadata: &Value) -> Vec<String> {
+    if !key.starts_with("smart-apps/staging/") {
+        return Vec::new();
+    }
+    let mut keys = vec![key.to_owned()];
+    let Some((prefix, _)) = key.rsplit_once('/') else {
+        return keys;
+    };
+    let prefix = format!("{prefix}/");
+    for asset in metadata
+        .get("icon")
+        .into_iter()
+        .chain(metadata["screenshots"].as_array().into_iter().flatten())
+    {
+        let Some(asset_key) = asset["key"].as_str() else {
+            continue;
+        };
+        if asset_key.starts_with(&prefix)
+            && !asset_key.contains("..")
+            && !keys.iter().any(|existing| existing == asset_key)
+        {
+            keys.push(asset_key.to_owned());
+        }
+    }
+    keys
 }
 
 /// `read_marketplace_package(request, max_bytes=50 MiB, "Smart app")`.
@@ -196,4 +233,25 @@ fn integrity_checks_precede_staging() {
     assert!(verify_package(b"test", 4, &hash).is_ok());
     assert!(verify_package(b"text", 4, &hash).is_err());
     assert!(verify_package(b"test", 5, &hash).is_err());
+}
+
+#[test]
+fn staging_cleanup_only_removes_staging_objects() {
+    let metadata = json!({
+        "icon": {"key": "smart-apps/staging/7/nonce/icon.png"},
+        "screenshots": [
+            {"key": "smart-apps/staging/7/nonce/screenshot-1.png"},
+            {"key": "smart-apps/assets/9/icon-abc.png"},
+            {"key": "smart-apps/staging/7/nonce/../other"}
+        ]
+    });
+    assert_eq!(
+        staging_keys("smart-apps/staging/7/nonce/app.zip", &metadata),
+        vec![
+            "smart-apps/staging/7/nonce/app.zip".to_owned(),
+            "smart-apps/staging/7/nonce/icon.png".to_owned(),
+            "smart-apps/staging/7/nonce/screenshot-1.png".to_owned(),
+        ]
+    );
+    assert!(staging_keys("smart-apps/assets/9/icon.png", &metadata).is_empty());
 }

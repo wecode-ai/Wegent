@@ -73,9 +73,10 @@ fn validate_manifest(doc: &Value) -> Result<(), FastApiError> {
 async fn transition(
     tx: &mut impl MysqlTransaction,
     id: i64,
+    from: Option<&str>,
     status: &str,
     error: Option<&str>,
-) -> Result<(), FastApiError> {
+) -> Result<bool, FastApiError> {
     let now = Local::now().naive_local();
     let message = error
         .map(|e| {
@@ -85,8 +86,20 @@ async fn transition(
             )
         })
         .unwrap_or_default();
-    tx.execute(format!("UPDATE smart_app_submissions SET status={}, {message}updated_at=? WHERE smart_app_submissions.id = {id}",quote(status)),(now,)).await.map_err(db)?;
-    Ok(())
+    let condition = from
+        .map(|value| format!(" AND status={}", quote(value)))
+        .unwrap_or_default();
+    let updated = tx
+        .execute(
+            format!(
+                "UPDATE smart_app_submissions SET status={}, {message}updated_at=? WHERE smart_app_submissions.id = {id}{condition}",
+                quote(status)
+            ),
+            (now,),
+        )
+        .await
+        .map_err(db)?;
+    Ok(updated.rows_affected == 1)
 }
 async fn submission(state: &SmartAppsState, id: i64) -> Result<MysqlRow, FastApiError> {
     state
@@ -114,13 +127,15 @@ async fn complete(
         &state.mysql,
         async |tx| {
             lock_submission(tx, id, uid).await?;
-            transition(tx, id, "scanning", None).await?;
+            if !transition(tx, id, Some("uploading"), "scanning", None).await? {
+                return Err(conflict("Submission is not uploading"));
+            }
             Ok(Completion::Commit(()))
         },
         FastApiError::unhandled,
     )
     .await?;
-    let (app_id, storage, key) = match publish(state, id, uid).await {
+    let (app_id, key) = match publish(state, id, uid).await {
         Ok(result) => result,
         Err(error) => {
             let row = submission(state, id).await?;
@@ -131,6 +146,7 @@ async fn complete(
                         transition(
                             tx,
                             id,
+                            Some("scanning"),
                             "rejected",
                             Some(
                                 error
@@ -155,23 +171,8 @@ async fn complete(
         .map_err(db)?;
     let app = from_refresh(&refreshed)?;
     let row = submission(state, id).await?;
-    let _ = storage.delete(&key).await;
     let Json(metadata): Json<Value> = row.get_at(8).map_err(db)?;
-    if let Some((prefix, _)) = key.rsplit_once('/') {
-        let prefix = format!("{prefix}/");
-        for asset in metadata
-            .get("icon")
-            .into_iter()
-            .chain(metadata["screenshots"].as_array().into_iter().flatten())
-        {
-            if let Some(key) = asset["key"]
-                .as_str()
-                .filter(|key| key.starts_with(&prefix) && !key.contains(".."))
-            {
-                let _ = storage.delete(key).await;
-            }
-        }
-    }
+    Storage::discard_staging_with_prefix(staging_keys(&key, &metadata), "smart-apps/staging/");
     let response = json!({"id":id,"smartAppId":app_id,"version":row.get_at::<String>(3).map_err(db)?,"status":row.get_at::<String>(4).map_err(db)?,"error":row.get_at::<String>(9).map_err(db)?,"createdAt":pydantic_datetime(row.get_at(10).map_err(db)?)});
     let projected = item(&state.mysql, &app, "owner", None).await.map_err(db)?;
     Ok(json!({"submission":response,"item":projected}))
@@ -199,11 +200,7 @@ fn from_refresh(row: &MysqlRow) -> Result<PublishedSmartAppRow, FastApiError> {
         published_at: row.get_at(18).map_err(db)?,
     })
 }
-async fn publish(
-    state: &SmartAppsState,
-    id: i64,
-    uid: i64,
-) -> Result<(i64, Storage, String), FastApiError> {
+async fn publish(state: &SmartAppsState, id: i64, uid: i64) -> Result<(i64, String), FastApiError> {
     let row = submission(state, id).await?;
     let app_id: i64 = row.get_at(1).map_err(db)?;
     let version: String = row.get_at(3).map_err(db)?;
@@ -244,10 +241,12 @@ async fn publish(
  let release=tx.execute(sql,(app_id,version.as_str(),python_json_value(&manifest),meta["releaseNotes"].as_str().unwrap_or_default(),release_key.as_str(),digest.as_str(),size,python_json_value(&report),python_json_value(&meta["releaseExtensions"]),uid,created,published)).await.map_err(db)?.last_insert_id;
  replace_grants(tx,app_id,uid,&meta).await?;
  update_app(tx,&app,&manifest,&meta,release as i64,&activated).await?;
- transition(tx,id,"published",None).await?;
+ if !transition(tx,id,Some("scanning"),"published",None).await? {
+     return Err(conflict("Submission is not scanning"));
+ }
  Ok(Completion::Commit(()))
  },FastApiError::unhandled).await?;
-    Ok((app_id, storage, key))
+    Ok((app_id, key))
 }
 
 async fn replace_grants(

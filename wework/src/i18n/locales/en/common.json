@@ -3280,6 +3280,7 @@
     "smart_apps_error_image_invalid": "The image could not be read. Select a valid image file.",
     "smart_apps_error_version_exists": "This version has already been published. Increase the version and try again.",
     "smart_apps_error_version_not_newer": "The new version must be newer than the latest published version.",
+    "smart_apps_error_version_uploading": "This version is still uploading or publishing. Please try again shortly.",
     "smart_apps_error_version_invalid": "The version does not follow SemVer.",
     "smart_apps_error_share_target_invalid": "The selected member or department is invalid. Select it again.",
     "smart_apps_error_department_inaccessible": "You cannot access the selected department. Select another one.",
