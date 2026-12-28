@@ -333,8 +333,10 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     )
     .await?;
     drop(_profile);
-    let qr_image = read_qr_image(&result, &spec.qr_field)?;
-    let response = normalize_status_response(&result, &spec, qr_image);
+    let mut response = normalize_status_response(&result, &spec);
+    if let Some(image) = read_qr_image(&response)? {
+        response["qrImage"] = image;
+    }
     if response["status"] == "ok" {
         return Ok(
             complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
@@ -366,8 +368,10 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
     )
     .await?;
     drop(_profile);
-    let qr_image = read_qr_image(&result, &spec.qr_field).ok().flatten();
-    let response = normalize_status_response(&result, &spec, qr_image);
+    let mut response = normalize_status_response(&result, &spec);
+    if let Ok(Some(image)) = read_qr_image(&response) {
+        response["qrImage"] = image;
+    }
     if response["status"] == "ok" {
         return Ok(
             complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
@@ -704,7 +708,7 @@ async fn start_browser_auth_prepared(
         )
         .await;
         let started = match started {
-            Ok(result) => normalize_status_response(&result, &spec, None),
+            Ok(result) => normalize_status_response(&result, &spec),
             Err(error) => {
                 *task_state.lock().await = browser_session_state(
                     "error",
@@ -740,7 +744,7 @@ async fn start_browser_auth_prepared(
         drop(_profile);
         let mut final_state = match verified {
             Ok(result) => {
-                let normalized = normalize_status_response(&result, &spec, None);
+                let normalized = normalize_status_response(&result, &spec);
                 if normalized["status"] == "ok" {
                     if let Some(attempt) = authorization_context.as_ref() {
                         match crate::plugin_account_auth::authorization::authorized(

@@ -49,13 +49,3 @@ export function localWorkspaceOpenerLabel(
   if (opener.id === 'terminal') return terminalAppLabel(t)
   return opener.label ?? opener.id
 }
-
-export function prioritizeWorkspaceOpener<T extends { id: string }>(
-  openers: readonly T[],
-  preferred: LocalWorkspaceOpenerId | null
-): T[] {
-  return [
-    ...openers.filter(opener => opener.id === preferred),
-    ...openers.filter(opener => opener.id !== preferred),
-  ]
-}

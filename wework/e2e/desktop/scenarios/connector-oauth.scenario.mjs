@@ -24,7 +24,9 @@ import {
   CONNECTOR_OAUTH_SLUG,
   startConnectorOAuthProvider,
 } from '../modules/connector-oauth-provider.mjs'
+import { assistantConnectorReply } from '../modules/assistant-connector-market.mjs'
 import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
+import { startCredentialCatalog } from '../modules/connector-credentials.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { waitForConnectorNativeTurn } from '../modules/connector-native-turn.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -199,7 +201,7 @@ export async function installAndReconnectExpiredConnector(
   return { plugin: connectorPlugin, manage }
 }
 
-export function createDesktopScenario({
+export async function createDesktopScenario({
   captureScreenshot,
   resultDir,
   uiTimeoutMs,
@@ -236,8 +238,10 @@ export function createDesktopScenario({
     return text ? JSON.parse(text) : null
   }
 
+  const catalog = await startCredentialCatalog()
   return {
     requiresCloudEnvironment: true,
+    backendEnv: catalog.backendEnv,
 
     async prepareApp({ appEnvironment }) {
       externalBrowser = await prepareExternalBrowserFixture(resultDir, uiTimeoutMs)
@@ -276,6 +280,7 @@ export function createDesktopScenario({
       modelRequests.push(body)
       const text = lastInputText(body)
       replySequence += 1
+      if (assistantConnectorReply(body, response, replySequence)) return true
       if (JSON.stringify(body).includes(LAZY_PROMPT)) {
         const discoveryOutput = toolOutputText(body, `${LAZY_DISCOVERY_ID}-search`) ?? ''
         const availableNames = discoveryOutput.match(/"availableNames"\s*:\s*(\[[^\]]*\])/)
@@ -732,6 +737,9 @@ export function createDesktopScenario({
         control,
         backend,
         api,
+        captureScreenshot,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
         slug: CONNECTOR_OAUTH_SLUG,
         mcpUrl: `${provider.url}/mcp`,
         authorizeFromSettings: async () => {
@@ -797,7 +805,7 @@ export function createDesktopScenario({
       try {
         await externalBrowser?.dispose()
       } finally {
-        await provider?.close()
+        await Promise.all([provider?.close(), catalog.close()])
       }
     },
   }

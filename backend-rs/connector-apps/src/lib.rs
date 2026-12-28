@@ -25,6 +25,8 @@ mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
 mod oauth;
+mod personal_credentials;
+mod profiles;
 
 tokio::task_local! {
     static REQUEST_ID: Option<String>;
@@ -76,6 +78,7 @@ pub use execution_apps::{
     ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
     execution_apps, mcp_endpoint_key, subscription_apps,
 };
+pub use profiles::assistant_store::retire_assistant_connectors;
 
 #[cfg(feature = "test-support")]
 pub mod test_support {

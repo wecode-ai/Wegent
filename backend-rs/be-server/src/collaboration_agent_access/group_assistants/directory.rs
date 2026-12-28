@@ -9,8 +9,9 @@ use super::super::{
     authorization::{ACTIVE_GROUP, GROUP_MEMBER, GROUP_WRITER},
     internal_error,
 };
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 
@@ -80,7 +81,7 @@ enum Lookup<'a> {
 }
 
 async fn members(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     group: i64,
     lookup: Lookup<'_>,
@@ -128,8 +129,7 @@ async fn members(
          ORDER BY c.id"
     );
     // Read the writer so revocation and opt-out take effect immediately.
-    let rows: Vec<Candidate> = state
-        .mysql
+    let rows: Vec<Candidate> = mysql
         .with_transaction(async |tx| tx.fetch_all(sql, args).await)
         .await
         .map_err(internal_error)?;
@@ -141,12 +141,12 @@ async fn members(
 }
 
 pub(in crate::collaboration_agent_access) async fn require_targets(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     group: i64,
     targets: &super::Targets<'_>,
 ) -> Result<std::collections::BTreeMap<i32, String>, FastApiError> {
-    let rows = members(state, actor, group, Lookup::Targets(targets)).await?;
+    let rows = members(mysql, actor, group, Lookup::Targets(targets)).await?;
     if rows.len() != targets.len()
         || rows.iter().any(|row| {
             row.user_id
@@ -167,14 +167,14 @@ pub(in crate::collaboration_agent_access) async fn require_targets(
 }
 
 pub(in crate::collaboration_agent_access) async fn page(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i32,
     group: Option<i64>,
     after: i64,
 ) -> Result<Value, FastApiError> {
     let rows = match group {
-        Some(id) => members(state, actor, id, Lookup::Page(after)).await?,
-        None => state.mysql.with_transaction(async |tx| {
+        Some(id) => members(mysql, actor, id, Lookup::Page(after)).await?,
+        None => mysql.with_transaction(async |tx| {
             tx.fetch_all(
                 format!(
                     "SELECT /*+ INDEX(n ix_namespace_owner_user_id) */ n.id AS position_id,NULL AS user_id,NULL AS address,

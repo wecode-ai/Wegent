@@ -1,3 +1,4 @@
+import { PluginDeviceHeader } from '@/features/device-management/PluginDeviceView'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { PluginReconciliationStatus } from '../PluginReconciliationStatus'
 import { RefreshCw, Settings2 } from 'lucide-react'
@@ -11,6 +12,8 @@ import { CategoryBrowseDialog } from './CategoryBrowseDialog'
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
 
 export function renderPluginCatalogWorkspace({
+  deviceView,
+  remoteListings,
   sidebarCollapsed,
   topBarLeftActions,
   t,
@@ -77,6 +80,24 @@ export function renderPluginCatalogWorkspace({
   pluginShareDialog,
   pluginPublishDialog,
 }: PluginsWorkspaceViewContext) {
+  const deviceState =
+    deviceView.access === 'offline'
+      ? 'offline'
+      : deviceView.loading
+        ? 'loading'
+        : deviceView.error || !['remote', 'peer'].includes(deviceView.access)
+          ? 'error'
+          : 'ready'
+  const strip = (
+    <InstalledPluginStrip
+      plugins={installedStripPlugins}
+      hiddenPlugins={hiddenInstalledPlugins}
+      marketplaceItems={pluginMarketplaceState.items}
+      remoteListings={remoteListings}
+      sidebarCollapsed={sidebarCollapsed}
+      onOpen={openInstalledPluginDetail}
+    />
+  )
   return (
     <main
       data-testid="plugins-workspace"
@@ -106,9 +127,9 @@ export function renderPluginCatalogWorkspace({
 
         <header
           data-testid="plugins-topbar"
-          className="plugin-market-header relative flex items-start justify-between gap-6"
+          className="plugin-market-header relative flex flex-wrap items-start justify-between gap-3"
         >
-          <div className="relative min-w-0 flex-1">
+          <div className="relative min-w-0 flex-1 basis-72">
             {!topBarLeftActions ? (
               <div
                 data-testid="plugins-topbar-drag-region"
@@ -119,14 +140,19 @@ export function renderPluginCatalogWorkspace({
               </div>
             ) : null}
             <h2 className="sr-only">{t('workbench.plugin_management_tab_plugins', '插件')}</h2>
-            <h1 className="plugin-market-title text-text-primary">
-              {t('workbench.plugins_marketplace_title', '插件市场')}
-            </h1>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h1 className="plugin-market-title text-text-primary">
+                {t('workbench.plugins_marketplace_title', '插件市场')}
+              </h1>
+              <PluginDeviceHeader />
+            </div>
             <p className="mt-1 max-w-2xl text-sm leading-5 text-text-secondary">
-              {t(
-                'workbench.plugins_marketplace_subtitle',
-                '发现并接入开发工具、企业数据和专业方法。'
-              )}
+              {deviceView.remote
+                ? t('workbench.plugin_view_scope')
+                : t(
+                    'workbench.plugins_marketplace_subtitle',
+                    '发现并接入开发工具、企业数据和专业方法。'
+                  )}
             </p>
             <span className="sr-only">
               {t('workbench.plugins_subtitle', '通过插件扩展 WeWork 能力')}
@@ -151,7 +177,10 @@ export function renderPluginCatalogWorkspace({
                 aria-label={t('workbench.plugins_refresh_marketplace', '刷新插件市场')}
                 disabled={isCatalogRefreshBusy}
                 className="plugin-market-icon-button hidden disabled:opacity-50 md:inline-flex"
-                onClick={refreshMarketplace}
+                onClick={() => {
+                  if (deviceView.remote) deviceView.refresh()
+                  refreshMarketplace()
+                }}
               >
                 <RefreshCw
                   className={['h-4 w-4', isCatalogRefreshBusy ? 'animate-spin' : ''].join(' ')}
@@ -203,13 +232,24 @@ export function renderPluginCatalogWorkspace({
           showInstalledStrip={showInstalledStrip}
           installedStrip={
             showInstalledStrip ? (
-              <InstalledPluginStrip
-                plugins={installedStripPlugins}
-                hiddenPlugins={hiddenInstalledPlugins}
-                marketplaceItems={pluginMarketplaceState.items}
-                sidebarCollapsed={sidebarCollapsed}
-                onOpen={openInstalledPluginDetail}
-              />
+              deviceView.remote ? (
+                <section
+                  data-testid="plugin-device-inventory"
+                  data-device-id={deviceView.device?.device_id}
+                  data-state={deviceState}
+                  aria-busy={deviceView.loading}
+                >
+                  {deviceView.loading ? (
+                    <p role="status" className="py-3 text-sm text-text-secondary">
+                      {t('common.loading')}
+                    </p>
+                  ) : deviceState === 'ready' || deviceView.installed.length ? (
+                    strip
+                  ) : null}
+                </section>
+              ) : (
+                strip
+              )
             ) : null
           }
           pluginMarketplaceState={pluginMarketplaceState}

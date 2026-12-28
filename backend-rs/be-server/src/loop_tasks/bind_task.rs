@@ -15,29 +15,32 @@
 //! (`_validate_backend_task`). The transactional binding persistence lives in
 //! `wegent_project_coordination::loop_tasks::task_binding`.
 
+use crate::config::AuthConfig;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 use brz_http_server::{Response, StatusCode};
 
 use crate::http_compat::FastApiError;
 use crate::issue_assignment::repository::{item_on, require_access};
-use crate::state::AppState;
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as q,
     transaction_outcome::{Completion, run},
 };
+use wegent_project_coordination::project_issues::IssueStore;
 use wegent_task_views::ExecutorUser;
 
 use wegent_project_coordination::loop_tasks::task_binding::{
     TaskBindingInput, TaskBindingRejection, bind_on, refresh, reserve_on,
 };
 
-use super::assignments::ensure_shadow;
+use super::external_shadow::ensure_binding_shadow;
 use super::handler::{BindingResponse, binding_response};
 use super::http_error::HttpError;
 use super::item_access::todo_not_found;
-use super::loop_repository::LoopItemRepository;
 use brz_mysql::MysqlTransaction;
 
 /// Metadata keys replayed from `executionContext` (`_task_binding_metadata`).
@@ -162,18 +165,30 @@ impl LoopItemTaskBind {
     }
 }
 
-/// POST /api/v1/loop-items/{item_id}/tasks: the loop-items free function,
-/// injecting the process-lifetime application state.
 #[brz_http_server::post("/api/v1/loop-items/:item_id/tasks")]
 async fn bind_loop_item_task(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
+    #[inject(auth_config)] auth: &AuthConfig,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     item_id: &str,
     #[auth] current_user: ExecutorUser,
     body: LoopItemTaskBind,
 ) -> Result<Response, FastApiError> {
     // Both project checks load ORM entities, including the workspace and
     // its grants. Keep that projection across the reservation between them.
-    let binding = bind_task(state, item_id, current_user.id, &body).await?;
+    let binding = bind_task(
+        IssueStore {
+            mysql,
+            credential_key: &auth.jwt_key,
+        },
+        http,
+        task_store.as_ref(),
+        item_id,
+        current_user.id,
+        &body,
+    )
+    .await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&binding).map_err(|_| FastApiError::internal())?,
@@ -183,13 +198,15 @@ async fn bind_loop_item_task(
 
 /// Handler body for `POST /api/v1/loop-items/{item_id}/tasks`.
 pub(super) async fn bind_task(
-    state: &AppState,
+    issues: IssueStore<'_>,
+    http: &brz_http::Client,
+    task_store: &dyn TaskStore,
     item_id: &str,
     user_id: i32,
     values: &LoopItemTaskBind,
 ) -> Result<BindingResponse, FastApiError> {
     values.validate()?;
-    ensure_binding_shadow(state, item_id, user_id).await?;
+    ensure_binding_shadow(issues, http, item_id, user_id).await?;
     let metadata = binding_metadata(values);
     let input = TaskBindingInput {
         device_id: &values.device_id,
@@ -200,7 +217,7 @@ pub(super) async fn bind_task(
         metadata,
     };
     let row = run(
-        &state.mysql,
+        issues.mysql,
         async |tx| {
             let locked = item_on(&mut &mut *tx, item_id, true)
                 .await
@@ -240,8 +257,7 @@ pub(super) async fn bind_task(
                 }
             }
             if let Some(backend) = values.backend_task_id
-                && state
-                    .task_store
+                && task_store
                     .get_active_states_task_owned(backend, user_id)
                     .await
                     .map_err(internal)?
@@ -475,30 +491,5 @@ mod tests {
         assert!(values.validate().is_ok());
     }
 }
-async fn ensure_binding_shadow(
-    state: &AppState,
-    item_id: &str,
-    user_id: i32,
-) -> Result<(), FastApiError> {
-    // Local items are checked under lock on the writer, even immediately after creation.
-    if LoopItemRepository::new(&state.mysql)
-        .find_external_project(item_id)
-        .await
-        .map_err(internal)?
-        .is_some()
-    {
-        let shadow: Option<brz_mysql::MysqlRow> = state
-            .mysql
-            .fetch_optional(
-                "SELECT 1 FROM loop_items WHERE id = ? AND resource_type = 'task'",
-                (item_id,),
-            )
-            .await
-            .map_err(internal)?;
-        if shadow.is_none() {
-            ensure_shadow(state, item_id, user_id).await?;
-        }
-    }
-    Ok(())
-}
+
 mod context;

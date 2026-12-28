@@ -731,9 +731,19 @@ fn claude_goal_status_update_preserves_objective() {
         &json!({"status": "active"}),
         Some("finish the migration".to_owned()),
     );
+    // A task removed before publication cannot acknowledge a goal update.
+    assert_eq!(
+        handler
+            .set_claude_goal(&link, &json!({"status":"paused"}))
+            .unwrap_err()
+            .code,
+        "goal_save_failed"
+    );
     handler.upsert_local_task(link.clone());
 
-    let updated = handler.set_claude_goal(&link, &json!({"status": "paused"}));
+    let updated = handler
+        .set_claude_goal(&link, &json!({"status": "paused"}))
+        .unwrap();
 
     assert_eq!(updated["objective"], "finish the migration");
     assert_eq!(updated["status"], "paused");
@@ -774,7 +784,7 @@ async fn claude_completed_and_follow_up_turns_survive_store_restart() {
         handler.record_shell_user_message("claude-1", "/tmp/project", &request,
             &json!({"message": format!("request {turn}"), "clientUserMessageId": format!("user-{turn}")}), None);
         let settlement = TurnSettlement::from_outcome(Ok(&outcome)).unwrap();
-        handler.store.update_task("claude-1", |link| {
+        handler.store.update_task_with_transcript("claude-1", |link| {
             assert!(settlement.project_assistant_message(link, &request,
                 vec![json!({"id": format!("tool-{turn}"), "type":"tool", "tool_name":"pwd", "tool_output":"/tmp/project", "status":"done"})]).is_none());
         });

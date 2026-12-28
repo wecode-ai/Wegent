@@ -26,7 +26,7 @@ import type {
   UnifiedModel,
   User as UserProfile,
 } from '@/types/api'
-import type { CloudWorkStatus, RuntimeWorkLoadState } from '@/types/workbench'
+import type { CloudWorkStatus, RuntimeWorkLoadState, WorkbenchState } from '@/types/workbench'
 
 import type {
   ArchiveRuntimeConversationsResult,
@@ -44,6 +44,7 @@ export interface DesktopSidebarProps {
   user: UserProfile | null
   projects: ProjectWithTasks[]
   devices: DeviceInfo[]
+  registeredDeviceNames: WorkbenchState['registeredDeviceNames']
   cloudWorkStatus?: CloudWorkStatus
   runtimeWork?: RuntimeWorkListResponse | null
   runtimeWorkLoad?: RuntimeWorkLoadState

@@ -1878,6 +1878,14 @@ function usesCodexHistory(address: RuntimeTaskAddress): boolean {
     .usesLegacyHistory
 }
 
+function workspaceDeviceName(workspace: Record<string, unknown>, remote: boolean) {
+  return (
+    stringValue(workspace.deviceName) ??
+    stringValue(workspace.device_name) ??
+    (remote ? null : LOCAL_EXECUTOR_PLACEHOLDER)
+  )
+}
+
 function normalizeRuntimeWorkDeviceId(
   runtimeWork: RuntimeWorkListResponse,
   localDeviceId: string,
@@ -1909,11 +1917,7 @@ function normalizeRuntimeWorkDeviceId(
         workspace.workspaceSource === 'remote' && workspace.remoteHostId
           ? workspace.remoteHostId
           : localDeviceId,
-      deviceName:
-        stringValue(workspaceRecord.deviceName) ??
-        stringValue(workspaceRecord.device_name) ??
-        workspace.deviceName ??
-        LOCAL_EXECUTOR_PLACEHOLDER,
+      deviceName: workspaceDeviceName(workspaceRecord, workspace.workspaceSource === 'remote'),
       deviceStatus:
         stringValue(workspaceRecord.deviceStatus) ??
         stringValue(workspaceRecord.device_status) ??
@@ -2053,7 +2057,7 @@ function adaptRuntimeWorkListResponse(
       id: workspaceId,
       projectId: null,
       deviceId: workspaceDeviceId,
-      deviceName: remoteHostId ?? LOCAL_EXECUTOR_PLACEHOLDER,
+      deviceName: workspaceDeviceName(workspace, workspaceSource === 'remote'),
       deviceStatus: workspaceDeviceId === localDeviceId ? 'online' : 'offline',
       available: workspaceDeviceId === localDeviceId,
       workspacePath,
@@ -2135,6 +2139,20 @@ export function createRuntimeWorkApiFromIpc(
       data as Record<string, unknown>,
       await resolveDeviceId(data as Record<string, unknown>)
     ) as T & Record<string, unknown>
+
+  async function dispatchSupervisor(
+    method: string,
+    data: RuntimeSupervisorSetRequest | RuntimeSupervisorRunNowRequest,
+    verifyTarget: (deviceId: string) => Promise<void>,
+    preparedDevice?: string
+  ): Promise<RuntimeSupervisorResponse> {
+    const deviceId = await resolveDeviceId({ address: data.address })
+    if (preparedDevice !== undefined && preparedDevice !== deviceId)
+      throw new Error('Supervisor device changed')
+    const payload = normalizeDeviceRecord({ ...data }, deviceId)
+    await verifyTarget(deviceId)
+    return request(method, payload, deviceId)
+  }
 
   const requestWithLocalDevice = async <TResponse, TRequest extends object>(
     method: string,
@@ -2387,15 +2405,22 @@ export function createRuntimeWorkApiFromIpc(
     taskId,
     workspacePath,
     cleanupWorktree = false,
+    confirmedArchive,
   }: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> => {
     // The executor uses its stored task link. A runtime handle may contain transcript history.
     const owner = await resolveDeviceId({ deviceId })
-    const key = JSON.stringify([owner, taskId, cleanupWorktree])
+    const key = JSON.stringify([owner, taskId, cleanupWorktree, confirmedArchive])
     const pending = archivesInFlight.get(key)
     if (pending) return pending
     const archive = requestWithLocalDevice<RuntimeTaskArchiveResponse, RuntimeTaskArchiveRequest>(
       'runtime.tasks.archive',
-      { deviceId: owner, taskId, workspacePath, cleanupWorktree }
+      {
+        deviceId: owner,
+        taskId,
+        workspacePath,
+        cleanupWorktree,
+        ...(confirmedArchive && { confirmedArchive }),
+      }
     ).finally(() => archivesInFlight.delete(key))
     archivesInFlight.set(key, archive)
     return archive
@@ -2846,10 +2871,13 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.tasks.supervisor.get', data)
     },
     async setRuntimeSupervisor(
-      data: RuntimeSupervisorSetRequest
+      data: RuntimeSupervisorSetRequest,
+      verifyTarget?: (deviceId: string) => Promise<void>
     ): Promise<RuntimeSupervisorResponse> {
       const selection = data.modelSelection
       if (selection?.modelType !== 'runtime') {
+        if (verifyTarget)
+          return dispatchSupervisor('runtime.tasks.supervisor.set', data, verifyTarget)
         return requestWithLocalDevice('runtime.tasks.supervisor.set', data)
       }
       const localDeviceId = await resolveDeviceId({ address: data.address })
@@ -2863,6 +2891,13 @@ export function createRuntimeWorkApiFromIpc(
         throw modelCatalogSyncCancelled()
       }
       const modelConfig = await buildSupervisorRuntimeModelConfig(selection, resolveProxy)
+      if (verifyTarget)
+        return dispatchSupervisor(
+          'runtime.tasks.supervisor.set',
+          { ...data, modelConfig },
+          verifyTarget,
+          localDeviceId
+        )
       const normalizedAddress = normalizeLocalDeviceRecord({ address: data.address }, localDeviceId)
         .address as RuntimeTaskAddress
       return request(
@@ -2881,8 +2916,11 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.tasks.supervisor.clear', data)
     },
     runRuntimeSupervisorNow(
-      data: RuntimeSupervisorRunNowRequest
+      data: RuntimeSupervisorRunNowRequest,
+      verifyTarget?: (deviceId: string) => Promise<void>
     ): Promise<RuntimeSupervisorResponse> {
+      if (verifyTarget)
+        return dispatchSupervisor('runtime.tasks.supervisor.run_now', data, verifyTarget)
       return requestWithLocalDevice('runtime.tasks.supervisor.run_now', data)
     },
     resolveRuntimeSupervisor(

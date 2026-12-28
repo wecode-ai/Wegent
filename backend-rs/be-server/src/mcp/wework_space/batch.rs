@@ -6,6 +6,7 @@
 mod creation;
 mod receipt;
 use super::*;
+use crate::user_reader::UserByIdReader;
 use crate::{
     http_compat::FastApiError,
     issue_assignment::board::{Board, BoardAssignment, Publication},
@@ -13,18 +14,21 @@ use crate::{
 use brz_mysql::MysqlTransactionService as Tx;
 use creation::{CreateEntry, Deferred};
 use std::collections::HashSet;
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{Completion, run};
 
 pub(super) const READ: &str = "get_board_operation";
 
 pub(super) async fn read(
-    state: &AppState,
+    scan: &QueueScan,
+    user_reader: &Arc<dyn UserByIdReader>,
     actor: &UserRow,
     context: &Context,
     raw: &Value,
 ) -> ToolResult<Value> {
     let caller = Caller {
-        state,
+        scan,
+        user_reader,
         actor,
         context,
     };
@@ -153,7 +157,8 @@ impl Arguments {
 }
 
 struct Caller<'a> {
-    state: &'a AppState,
+    scan: &'a QueueScan,
+    user_reader: &'a Arc<dyn UserByIdReader>,
     actor: &'a UserRow,
     context: &'a Context,
 }
@@ -192,7 +197,7 @@ impl Caller<'_> {
             .project_id(&space.space_id)
             .map_err(FastApiError::not_found)?;
         Ok(Board {
-            state: self.state,
+            lookup: self.scan.queue.resource_lookup(),
             actor: self.actor,
             project,
         })
@@ -204,7 +209,7 @@ impl Caller<'_> {
         entry: &Entry,
         key: Option<&str>,
         raw: &Value,
-        schema: Option<&std::sync::Arc<crate::issue_write_schema::LoopNodeSchema>>,
+        schema: Option<&Arc<crate::issue_write_schema::LoopNodeSchema>>,
     ) -> Result<(Value, Option<Deferred>), FastApiError> {
         if !self.context.executor
             && let Some(project) = self.context.project.as_deref()
@@ -239,6 +244,7 @@ impl Caller<'_> {
                 board
                     .update(
                         tx,
+                        self.user_reader,
                         id,
                         entry.expected_version,
                         &raw["patch"],
@@ -248,7 +254,16 @@ impl Caller<'_> {
                 None,
             ),
             Change::Assign(assignment) => {
-                Box::pin(board.assign(tx, id, entry.expected_version, assignment, schema)).await?
+                Box::pin(board.assign(
+                    tx,
+                    self.user_reader,
+                    &self.scan.queue.erp,
+                    id,
+                    entry.expected_version,
+                    assignment,
+                    schema,
+                ))
+                .await?
             }
         };
         let outcome = if preview {
@@ -277,7 +292,8 @@ fn failure(entry: &Value, error: &FastApiError) -> Value {
 }
 
 pub(super) async fn execute(
-    state: &AppState,
+    scan: &QueueScan,
+    user_reader: &Arc<dyn UserByIdReader>,
     actor: &UserRow,
     context: &Context,
     name: &str,
@@ -288,13 +304,14 @@ pub(super) async fn execute(
         Err(reason) => return Ok(member_error("invalid_request", reason)),
     };
     let caller = Caller {
-        state,
+        scan,
+        user_reader,
         actor,
         context,
     };
     if args.preview {
         return run(
-            &state.mysql,
+            &scan.queue.mysql,
             async |tx| {
                 let mut results = Vec::new();
                 for (i, entry) in args.items.iter().enumerate() {
@@ -349,7 +366,7 @@ pub(super) async fn execute(
             continue;
         }
         let saved = run(
-            &state.mysql,
+            &scan.queue.mysql,
             async |tx| {
                 if index == 0 {
                     operation.load(tx, false).await?;
@@ -368,13 +385,21 @@ pub(super) async fn execute(
         )
         .await;
         match saved {
-            Ok(Some(Deferred::Assignment(publication))) => publication.publish(state).await,
-            Ok(Some(Deferred::Created(created))) => created.publish(state).await,
-            Ok(Some(Deferred::Comment(saved))) => saved.publish(state).await,
+            Ok(Some(Deferred::Assignment(publication))) => publication.publish(&scan.queue).await,
+            Ok(Some(Deferred::Created(created))) => created.publish(&scan.queue).await,
+            Ok(Some(Deferred::Comment(saved))) => {
+                saved
+                    .publish(
+                        &scan.queue.mysql,
+                        scan.queue.redis.as_ref(),
+                        scan.queue.socketio_redis.as_ref(),
+                    )
+                    .await
+            }
             Ok(None) => {}
             Err(error) => {
                 let failed = run(
-                    &state.mysql,
+                    &scan.queue.mysql,
                     async |tx| {
                         let row = operation.load(tx, true).await?;
                         if row.metadata["results"][index]["state"] == "succeeded" {
@@ -397,6 +422,16 @@ pub(super) async fn execute(
     }
     operation.finish().await?;
     operation.view(None).await
+}
+
+#[test]
+fn batch_future_fits_worker_stack_budget() {
+    fn bytes6<A, B, C, D, E, F, Fut: Future>(_: impl FnOnce(A, B, C, D, E, F) -> Fut) -> usize {
+        size_of::<Fut>()
+    }
+
+    let size = bytes6(execute);
+    assert!(size <= 16 * 1024, "batch execution retains {size} bytes");
 }
 
 #[cfg(test)]

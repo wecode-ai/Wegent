@@ -29,11 +29,22 @@ vi.mock('@react-navigation/native', () => ({
 }))
 vi.mock('react-native', () => ({
   View: 'View',
+  Pressable: 'Pressable',
+  Platform: { OS: 'ios' },
   TextInput: 'TextInput',
   Switch: 'Switch',
   ActivityIndicator: 'ActivityIndicator',
   StyleSheet: { create: (s: unknown) => s },
 }))
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 44, bottom: 34 }),
+}))
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardAwareScrollView: 'KeyboardAwareScrollView',
+}))
+vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('./LiquidGlass', () => ({ LiquidGlassSurface: 'Glass' }))
+vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'Menu' }))
 vi.mock('react-native-paper', () => ({ Text: 'Text', useTheme: () => ({ colors: {} }) }))
 vi.mock('@/services/privacyPolicy', () => ({
   confirmModelDataSharing: (action: () => Promise<void>) => action(),
@@ -43,7 +54,18 @@ vi.mock('@/services/errorAlerts', () => ({
   showErrorAlert: vi.fn(),
 }))
 vi.mock('./SettingsScreen', () => ({
-  SettingsPage: 'SettingsPage',
+  SettingsPage: ({
+    actions,
+    children,
+  }: {
+    actions?: React.ReactNode
+    children: React.ReactNode
+  }) => (
+    <>
+      {actions}
+      {children}
+    </>
+  ),
   SettingsGroup: 'SettingsGroup',
   SettingsAction: 'SettingsAction',
   SettingsRow: 'SettingsRow',

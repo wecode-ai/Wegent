@@ -3,8 +3,13 @@
 
 //! Team access and the member identities needed by Code Wiki. Never expose
 //! the Team document, Bot prompts, tool settings, or credentials over IPC.
-use super::{ApiError, ApiResult, AppState, Deserialize, Serialize, StatusCode};
+use super::{ApiError, ApiResult, Deserialize, Serialize, StatusCode};
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wegent_capabilities::task_skills::kinds::KindCacheStore;
 
 #[derive(Deserialize)]
@@ -54,15 +59,13 @@ fn member_refs(spec: &serde_json::Value) -> BTreeMap<String, Reference> {
 
 #[brz_http_server::post("/uds/teams/resolve", group = ipc, access = public)]
 async fn resolve_teams(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     input: Request,
 ) -> ApiResult<Vec<Option<Team>>> {
-    let store = KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
-    );
+    let store = KindCacheStore::new(mysql, redis.as_ref(), erp.as_ref(), resolvers);
     let mut teams = Vec::with_capacity(input.teams.len());
     for reference in input.teams {
         let Some(team) = store

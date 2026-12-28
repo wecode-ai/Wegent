@@ -1,3 +1,4 @@
+import { useWorkspace } from './workspaceContext'
 import { useFocusEffect } from '@react-navigation/native'
 import { useCallback, useState } from 'react'
 import { BackHandler, Image, Keyboard, Pressable, StyleSheet, View } from 'react-native'
@@ -6,6 +7,7 @@ import { useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import {
+  WorkbenchTabActiveContext,
   WorkbenchTabBarVisibilityContext,
   workbenchTabs,
   type WorkbenchTab,
@@ -17,6 +19,7 @@ export function MobileWorkbenchTabs({
   renderAssistant,
   renderApps,
 }: MobileWorkbenchTabsProps) {
+  const hidden = useWorkspace()?.collaboration
   const [tab, setTab] = useState<WorkbenchTab>('home')
   const [assistantDetail, setAssistantDetail] = useState(false)
   const { bottom, left, right } = useSafeAreaInsets()
@@ -28,26 +31,28 @@ export function MobileWorkbenchTabs({
 
   useFocusEffect(
     useCallback(() => {
-      if (tab === 'home' || (tab === 'assistant' && assistantDetail)) return
+      if (hidden || tab === 'home' || (tab === 'assistant' && assistantDetail)) return
       const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
         setTab('home')
         return true
       })
       return () => subscription.remove()
-    }, [tab, assistantDetail])
+    }, [tab, assistantDetail, hidden])
   )
 
   return (
     <View style={[styles.page, { backgroundColor }]}>
       <View style={[styles.page, tab !== 'home' && styles.hidden]}>
-        {renderHome(tab === 'home', keyboardVisible ? undefined : 0)}
+        {renderHome(!hidden && tab === 'home', keyboardVisible ? undefined : 0)}
       </View>
-      {tab === 'assistant' ? (
-        <WorkbenchTabBarVisibilityContext.Provider value={setAssistantDetail}>
-          {renderAssistant()}
-        </WorkbenchTabBarVisibilityContext.Provider>
-      ) : null}
-      {tab === 'apps' ? renderApps() : null}
+      <WorkbenchTabActiveContext.Provider value={!hidden}>
+        {tab === 'assistant' ? (
+          <WorkbenchTabBarVisibilityContext.Provider value={setAssistantDetail}>
+            {renderAssistant()}
+          </WorkbenchTabBarVisibilityContext.Provider>
+        ) : null}
+        {tab === 'apps' ? renderApps() : null}
+      </WorkbenchTabActiveContext.Provider>
       {keyboardVisible || (tab === 'assistant' && assistantDetail) ? null : (
         <View
           accessibilityRole="tablist"

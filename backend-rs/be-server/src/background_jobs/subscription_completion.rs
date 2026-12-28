@@ -152,7 +152,7 @@ pub(crate) async fn after_status<M: Mysql, R: Redis>(
     {
         return Ok(Some(status.into()));
     }
-    let Some(app) = ctx.app else {
+    let Some(hooks) = ctx.hooks else {
         return Ok(Some(status.into()));
     };
     let fallback;
@@ -170,7 +170,17 @@ pub(crate) async fn after_status<M: Mysql, R: Redis>(
         fallback = Directives::default();
         &fallback
     };
-    if let Err(error) = super::delivery::notify(app, &execution, status, report).await {
+    let views = &hooks.mutations.views;
+    if let Err(error) = super::delivery::notify(
+        &views.mysql,
+        &views.auth,
+        views.erp.as_ref(),
+        &execution,
+        status,
+        report,
+    )
+    .await
+    {
         tracing::warn!(%error, "subscription completion notification failed")
     }
     Ok(Some(status.into()))

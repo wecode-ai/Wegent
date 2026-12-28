@@ -71,7 +71,6 @@ export function runtimeTaskForkModelOptions(
     },
   }
 }
-export const MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS = 'pl-2'
 export const CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR = [
   'a',
   'button',
@@ -355,6 +354,8 @@ export function createInitialBrowserWorkspaceState({
   registerBrowserStates(states, browserKeys)
   return { states, maxSequence }
 }
+type WorkbenchPresentation = 'workbench' | 'focused' | 'popout'
+
 export interface DesktopWorkbenchMainProps {
   activePane: WorkbenchPaneIdentity
   assistantSurface?: { active: boolean; render(rightWorkspaceAction: ReactNode): ReactNode }
@@ -365,7 +366,7 @@ export interface DesktopWorkbenchMainProps {
   retainTaskPanes?: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  presentation?: 'workbench' | 'popout'
+  presentation?: WorkbenchPresentation
   onSidebarCollapsedChange: (collapsed: boolean) => void
   onLocalHarnessSessionStarted?: (
     session: LocalHarnessWorkbenchSession,
@@ -393,7 +394,7 @@ export interface DesktopWorkbenchPaneProps {
   workbenchVisible: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  presentation: 'workbench' | 'popout'
+  presentation: WorkbenchPresentation
   workspaceSessionApi?: WorkspaceSessionApi
   environmentInfoVisibilityByPane: Record<string, EnvironmentInfoVisibilityState>
   onSidebarCollapsedChange: (collapsed: boolean) => void

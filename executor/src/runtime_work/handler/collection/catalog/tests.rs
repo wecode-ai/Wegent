@@ -102,6 +102,19 @@ fn control_catalog_follows_every_page_beyond_the_sidebar_limit() {
                 .any(|item| item["threadId"] == "old-conversation"));
             assert_eq!(desktop["coverage"]["authorized_index_complete"], true);
 
+            // A confirmed native archive can resolve a task not in the bounded sidebar page.
+            let native = "01900000-0000-7000-8000-000000000001";
+            fs::write(
+                root.path().join("thread_read.json"),
+                json!({"thread":{"id":native,"cwd":"/tmp/project"}}).to_string(),
+            )
+            .unwrap();
+            let mut payload = json!({"taskId":native,"confirmedArchive":{"threadId":native}});
+            let link = handler.archive_link_from_payload(&payload).await.unwrap();
+            assert_eq!(link.thread_id.as_deref(), Some(native));
+            assert_eq!(link.workspace_path, "/tmp/project");
+            payload["confirmedArchive"]["threadId"] = json!("changed");
+            assert!(handler.archive_link_from_payload(&payload).await.is_err());
             handler.store = crate::runtime_work::store::RuntimeWorkStore::open_device(
                 root.path().join("catalog-index.json"),
                 &root.path().join("catalog-tasks.sqlite"),

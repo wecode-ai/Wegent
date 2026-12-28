@@ -371,6 +371,7 @@ pub(crate) fn stand_in_mcp_client_config(
         .get("runtime_command_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    context.assistant_connectors = stand_in_connectors::Access::bind(&context);
     let origin = &request.extra["origin"];
     context.stand_in_model_catalog = super::stand_in_tasks::supports_model_catalog(origin)
         && context.stand_in_caller_command.is_some();
@@ -499,6 +500,9 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         return access.tools();
     }
     let mut tools = scoped_tools(context);
+    if context.assistant_connectors.is_some() {
+        tools.extend(stand_in_connectors::tools());
+    }
     if context.stand_in_model_catalog {
         tools.push(super::stand_in_tasks::model_catalog_tool());
     }
@@ -721,6 +725,9 @@ pub(super) async fn call(
     };
     if identity.is_project_inquiry() && !StandInMcpIdentity::permits_project_inquiry(name) {
         return text_result("Outside project inquiry scope".into(), true);
+    }
+    if stand_in_connectors::handles(name) {
+        return stand_in_connectors::call(context, name, arguments).await;
     }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
         return match access

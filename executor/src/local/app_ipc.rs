@@ -89,6 +89,7 @@ const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const APP_IPC_REQUEST_TIMEOUT_SECONDS: u64 = 75;
 const TRANSCRIPT_EXPORT_TIMEOUT_SECONDS: u64 = 10 * 60;
 const RESTORE_ACCOUNT_NATIVE: &str = "runtime.tasks.transcript.restore_account_native";
+const WORKBENCH_SETTINGS: &str = "runtime.workbench.settings";
 const ASSISTANT_SCHEDULE_CONFIRMATION: &str = "runtime.assistant_schedule.confirmation";
 // Python provisioning (uv + CPython) precedes the adapter's own action deadline.
 const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
@@ -1162,10 +1163,10 @@ impl AppIpcServer {
             };
         }
 
-        if method == ASSISTANT_SCHEDULE_CONFIRMATION {
+        if matches!(method, ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS) {
             return Err(AppIpcError::new(
                 "permission_denied",
-                "Calendar confirmation requires the desktop owner stream",
+                "This operation requires the desktop owner stream",
             ));
         }
 
@@ -1641,19 +1642,25 @@ impl AppIpcServer {
                         && request_id.is_some() && self.private_endpoint_scope().is_none()
                     {
                         match method.as_deref() {
-                            Some(ASSISTANT_SCHEDULE_CONFIRMATION) => {
+                            Some(ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS) => {
                                 let result = serde_json::from_str::<serde_json::Map<String, Value>>(&request_line)
-                                    .map_err(|_| AppIpcError::new("bad_request", "Invalid calendar confirmation"))
+                                    .map_err(|_| AppIpcError::new("bad_request", "Invalid desktop owner response"))
                                     .and_then(|message| request_from_message(&message))
-                                    .and_then(|(_, params)| calendar_owner.as_ref()
-                                        .ok_or_else(|| AppIpcError::new("permission_denied", "Calendar confirmation is unavailable on this stream"))?
-                                        .respond(&params));
+                                    .and_then(|(method, params)| {
+                                        let owner = calendar_owner.as_ref()
+                                            .ok_or_else(|| AppIpcError::new("permission_denied", "Desktop owner stream required"))?;
+                                        if method == WORKBENCH_SETTINGS {
+                                            owner.respond_settings(&params)
+                                        } else {
+                                            owner.respond(&params)
+                                        }
+                                    });
                                 let response = match result {
                                     Ok(value) => json!({"type":"response","id":request_id,"ok":true,"result":value}),
                                     Err(error) => error_message(request_id.as_deref(),&error),
                                 };
                                 response_tx.send(serde_json::to_vec(&response)).await
-                                    .map_err(|_| "failed to deliver calendar confirmation response".to_owned())?;
+                                    .map_err(|_| "failed to deliver desktop owner response".to_owned())?;
                                 continue;
                             }
                             Some("runtime.tasks.sync_account_scope") => {

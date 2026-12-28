@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
 import { createRequire } from 'node:module'
-import { copyFile } from 'node:fs/promises'
+import { copyFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { mobileBuilderConfig } from '../e2e/desktop/modules/mobile-local-payload-builders.mjs'
+import { buildProjectWorkbenches } from './lib/project-workbench-fixtures.mjs'
 import { packageCollectors } from './lib/package-collectors.mjs'
 
 const outputDirectory = process.argv[2]
@@ -52,3 +53,7 @@ await copyFile(
 )
 // Consumer shards assemble device deliveries without installing the workspace toolchain.
 await packageCollectors(resolve(outputDirectory, 'collectors'))
+await writeFile(
+  resolve(outputDirectory, 'project-workbenches.json'),
+  JSON.stringify(await buildProjectWorkbenches())
+)

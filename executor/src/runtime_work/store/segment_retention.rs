@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(candidates[1].thread_id, "b-1");
 
         store
-            .try_update_task("second", |task| {
+            .try_update_task_with_transcript("second", |task| {
                 assert!(retire_closed_session(task, "b-1", 3, 4));
             })
             .unwrap();
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(retry[1].thread_id, "a-1");
 
         store
-            .try_update_task("first", |task| {
+            .try_update_task_with_transcript("first", |task| {
                 assert!(retire_closed_session(task, "a-1", 1, 4));
             })
             .unwrap();

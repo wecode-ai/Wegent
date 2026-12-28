@@ -47,7 +47,7 @@ pub(super) fn settle_local_execution_link(
     }
 }
 
-fn apply_terminal_execution_state(
+pub(super) fn apply_terminal_execution_state(
     link: &mut RuntimeTaskLink,
     thread_id: Option<String>,
     status: &str,
@@ -261,6 +261,7 @@ impl RuntimeWorkRpcHandler {
             codex_turn: None,
             native_turn_settled: false,
             settled: watch::channel(()).0,
+            running_commands: Arc::default(),
         };
         let previous = {
             let mut active = self

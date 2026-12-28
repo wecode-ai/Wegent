@@ -129,6 +129,8 @@ export interface RuntimeTranscriptResponse {
   supersededTurnIds?: string[];
   origin?: import("./runtime-task-api-types").RuntimeTaskOrigin;
   historyUnavailable?: boolean;
+  /** Close time of the last reclaimed assistant session, in milliseconds. */
+  historyPrunedThrough?: number | null;
   taskId?: string;
   threadId?: string | null;
   workspacePath: string;

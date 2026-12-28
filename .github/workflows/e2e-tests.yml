@@ -799,11 +799,13 @@ jobs:
           token=$(openssl rand -hex 32)
           bootstrap_admin_password=$(openssl rand -hex 32)
           e2e_admin_password=$(openssl rand -hex 32)
+          piece_runtime_key=$(openssl rand -hex 32)
           git_token_aes_key=$(openssl rand -hex 16)
           git_token_aes_iv=$(openssl rand -hex 8)
           echo "::add-mask::$token"
           echo "::add-mask::$bootstrap_admin_password"
           echo "::add-mask::$e2e_admin_password"
+          echo "::add-mask::$piece_runtime_key"
           echo "::add-mask::$git_token_aes_key"
           echo "::add-mask::$git_token_aes_iv"
           {
@@ -813,6 +815,9 @@ jobs:
             echo "CHAT_SHELL_INTERNAL_SERVICE_TOKEN=$token"
             echo "E2E_BOOTSTRAP_ADMIN_PASSWORD=$bootstrap_admin_password"
             echo "E2E_ADMIN_PASSWORD=$e2e_admin_password"
+            echo "PIECE_RUNTIME_KEY=$piece_runtime_key"
+            echo "PIECE_RUNTIME_URL=http://127.0.0.1:18210"
+            echo "PIECE_INSTALLER_URL=http://127.0.0.1:18211"
             echo "GIT_TOKEN_AES_KEY=$git_token_aes_key"
             echo "GIT_TOKEN_AES_IV=$git_token_aes_iv"
           } >> "$GITHUB_ENV"
@@ -1069,6 +1074,15 @@ jobs:
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           RUST_LOG: info,brz_http_gateway::proxy=debug,brz_http_server::hyper::runtime=debug
         run: |
+          # Only the Playwright shard exercising these profiles starts the runtime and installer.
+          export WEGENT_PIECE_PROFILES_FILE="$RUNNER_TEMP/connector-profiles.json"
+          cat > "$WEGENT_PIECE_PROFILES_FILE" <<'PROFILES'
+          [
+            {"slug":"ap-e2e-math","name":"Private Math","piece":"math-helper","tools":["addition_math"]},
+            {"slug":"ap-e2e-github","name":"Private GitHub","piece":"github","tools":["get_issue_ai"],
+             "fields":[{"key":"token","label":"GitHub PAT","secret":true}]}
+          ]
+          PROFILES
           if [[ "${{ matrix.shardIndex }}" == "2" ]]; then
             export SITES_DIRECTORY_TOKEN="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
             echo "::add-mask::$SITES_DIRECTORY_TOKEN"
@@ -1705,6 +1719,7 @@ jobs:
           MOCK_MODEL_SERVER_URL: http://localhost:9999
           E2E_SHARD_INDEX: ${{ matrix.shardIndex }}
           E2E_USE_ISOLATED_USERS: "false"
+          E2E_START_PIECE_RUNTIME: "1"
           PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/browser
           CI: true
           RUNNER_PROCESS_DIAGNOSTICS: "1"

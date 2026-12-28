@@ -75,7 +75,7 @@ export function useDesktopPaneContext({
   const splitMode = paneHeaderActionsPortalId !== null
   const environmentInfoVisibility =
     environmentInfoVisibilityByPane[paneId] ?? DEFAULT_ENVIRONMENT_INFO_VISIBILITY
-  const environmentInfoPinned = environmentInfoVisibility.pinned
+  const environmentInfoPinned = presentation === 'workbench' && environmentInfoVisibility.pinned
   const environmentInfoOverlayOpen = environmentInfoVisibility.overlayOpen
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
   const appPreferences = useAppPreferencesState()
@@ -551,7 +551,7 @@ export function useDesktopPaneContext({
   const paneEnvironment = useWorkbenchPaneEnvironment({
     pane,
     projectWork,
-    presentationActive: paneVisible && workbenchVisible,
+    presentationActive: paneVisible && workbenchVisible && presentation !== 'focused',
     environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
   })
   const {

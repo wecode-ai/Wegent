@@ -2,10 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::super::state::AppState;
 use crate::http_compat::FastApiError;
 use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -99,7 +99,7 @@ fn parse_ids(ids: &[String]) -> Option<BTreeSet<i64>> {
 
 #[brz_http_server::post("/api/internal/sites/department-membership")]
 async fn lookup(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] _service: SitesDirectoryService,
     body: Lookup,
 ) -> Result<BTreeMap<String, String>, FastApiError> {
@@ -108,8 +108,7 @@ async fn lookup(
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites directory lookup")
         })?;
-    let actor: Option<Actor> = state
-        .mysql
+    let actor: Option<Actor> = mysql
         .fetch_optional(
             "SELECT id FROM users WHERE user_name = ? AND is_active = true LIMIT 1",
             (body.username,),
@@ -119,22 +118,22 @@ async fn lookup(
     let Some(actor) = actor else {
         return Ok(BTreeMap::new());
     };
-    let departments = load_departments(state, ids).await?;
+    let departments = load_departments(mysql, ids).await?;
     if matches!(body.purpose, Purpose::Visit) {
-        return visit_departments(state, actor.id, departments).await;
+        return visit_departments(mysql, actor.id, departments).await;
     }
-    selectable_departments(state, actor.id, departments).await
+    selectable_departments(mysql, actor.id, departments).await
 }
 
 async fn load_departments(
-    state: &AppState,
+    mysql: &MysqlService,
     ids: BTreeSet<i64>,
 ) -> Result<Vec<Department>, FastApiError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let placeholders = vec!["?"; ids.len()].join(", ");
-    state.mysql.fetch_all(&format!(
+    mysql.fetch_all(&format!(
         "SELECT id, name, display_name, owner_user_id FROM namespace WHERE id IN ({placeholders}) AND {ACTIVE_DEPARTMENT}"
     ), ids.into_iter().collect::<Vec<_>>()).await.map_err(directory_error)
 }
@@ -145,15 +144,14 @@ struct MembershipDepartment {
 }
 
 async fn visit_departments(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     departments: Vec<Department>,
 ) -> Result<BTreeMap<String, String>, FastApiError> {
     if departments.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let direct: Vec<MembershipDepartment> = state
-        .mysql
+    let direct: Vec<MembershipDepartment> = mysql
         .fetch_all(
             "SELECT n.name FROM resource_members m JOIN namespace n ON n.id = m.resource_id
          WHERE m.resource_type = 'Namespace' AND m.entity_type = 'user'
@@ -186,7 +184,7 @@ fn add_ancestors<'a>(mut path: &'a str, paths: &mut BTreeSet<&'a str>) {
 }
 
 async fn selectable_departments(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     departments: Vec<Department>,
 ) -> Result<BTreeMap<String, String>, FastApiError> {
@@ -200,8 +198,7 @@ async fn selectable_departments(
             .iter()
             .map(|department| department.id.to_string()),
     );
-    let memberships: Vec<DepartmentMembership> = state
-        .mysql
+    let memberships: Vec<DepartmentMembership> = mysql
         .fetch_all(
             &format!(
                 "SELECT resource_id FROM resource_members

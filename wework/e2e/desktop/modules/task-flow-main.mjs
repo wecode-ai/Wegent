@@ -758,6 +758,11 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
+  await waitForComposerFocus(
+    control,
+    DEFAULT_STEP_TIMEOUT_MS,
+    'The new project conversation did not focus the composer before opening quick phrases'
+  )
   await control.command('click', '[data-testid="quick-phrase-button"]')
   await control.command('waitFor', '[data-testid="quick-phrase-menu"]', {
     text: PROJECT_QUICK_PHRASE_TITLE,

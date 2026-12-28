@@ -1,5 +1,5 @@
 import { Check, ChevronRight, CircleAlert, CirclePause, Mail } from 'lucide-react'
-import { memo, useId, useRef, type Ref, type CSSProperties } from 'react'
+import { memo, useId, useRef, type Ref, type CSSProperties, type ReactElement } from 'react'
 import { useFocusRequest } from '../../dom-events'
 import { Tooltip } from '../../controls/Tooltip'
 import { Button as ControlButton } from '../../markdown/Button'
@@ -9,6 +9,7 @@ import {
   getProcessingAnchor,
   getSubagentName,
   getSubagentState,
+  groupSubagentsByState,
 } from './subagentPresentation'
 import type { SubagentBlock } from './types'
 
@@ -55,7 +56,45 @@ export function SubagentActivityGroup({
   if (!blocks.length) return null
 
   const layout = layouts[variant]
-  const active = blocks.some(block => getSubagentState(block) === 'working')
+  const groups = variant === 'overview' ? groupSubagentsByState(blocks) : null
+  const rows: ReactElement[] = []
+  let active = false
+  const appendRows = (members: SubagentBlock[], groupState?: AgentState) => {
+    for (const block of members) {
+      const state = groupState ?? getSubagentState(block)
+      const activityId = getProcessingAnchor(block)
+      active ||= state === 'working'
+      rows.push(
+        <div
+          key={activityId}
+          className="subagent-row flex items-center"
+          data-state={state}
+          style={{ '--member': rows.length } as CSSProperties}
+        >
+          <SubagentRowContent
+            activityId={activityId}
+            name={getSubagentName(block, t, variant)}
+            description={groups ? block.description : undefined}
+            summary={groups ? block.summary : undefined}
+            output={groups ? block.output : undefined}
+            state={state}
+            focus={focusRequest?.activityId === activityId ? target : undefined}
+            layout={layout}
+            onOpen={onOpenSubagent}
+          />
+        </div>
+      )
+    }
+  }
+
+  // Keep inline activities at their invocation positions and the overview in summary order.
+  if (groups) {
+    for (const [state, members] of groups) appendRows(members, state)
+  } else {
+    appendRows(blocks)
+  }
+
+  const face = <AgentFace state={active ? 'working' : 'idle'} className="size-8" />
   return (
     <section
       data-layout={variant}
@@ -64,45 +103,66 @@ export function SubagentActivityGroup({
       aria-label={t('subagent.activity')}
       data-testid={layout.groupId}
     >
-      <AgentFace state={active ? 'working' : 'idle'} className="size-8" />
-      <div className={layout.members}>
-        {blocks.map((block, index) => (
-          <SubagentRow
-            key={getProcessingAnchor(block)}
-            activityId={getProcessingAnchor(block)}
-            name={getSubagentName(block, t)}
-            state={getSubagentState(block)}
-            focus={focusRequest?.activityId === getProcessingAnchor(block) ? target : undefined}
-            layout={layout}
-            index={index}
-            onOpen={onOpenSubagent}
-          />
-        ))}
-      </div>
+      {groups ? (
+        <header className="sticky top-0 z-10 flex items-center gap-3 bg-background py-3">
+          {face}
+          <div>
+            <h3 className="text-sm font-medium">{t('subagent.activity')}</h3>
+            <div className="flex flex-wrap gap-x-3 text-xs text-text-secondary">
+              {groups.map(
+                ([state, members]) =>
+                  members.length > 0 && (
+                    <span key={state}>
+                      {t(`subagent.status_${state}`)} {members.length}
+                    </span>
+                  )
+              )}
+            </div>
+          </div>
+        </header>
+      ) : (
+        face
+      )}
+      <div className={layout.members}>{rows}</div>
     </section>
   )
 }
 
-const SubagentRow = memo(function SubagentRow({
+const SubagentRowContent = memo(function SubagentRowContent({
   activityId,
   name,
+  description,
+  summary,
+  output,
   state,
   layout,
   focus,
-  index,
   onOpen,
 }: {
   activityId: string
   name: string
+  description?: string
+  summary?: string
+  output?: string
   state: AgentState
   focus?: Ref<HTMLButtonElement>
   layout: (typeof layouts)[keyof typeof layouts]
-  index: number
   onOpen?: OpenSubagent
 }) {
   const { t } = useConversationTranslation()
   const statusId = useId()
   const status = t(`subagent.status_${state}`)
+  const excerpt = (value?: string) => {
+    const text = value?.slice(0, 240).trim()
+    return text !== name ? text : undefined
+  }
+  const preview =
+    layout === layouts.overview &&
+    ((state === 'working' && excerpt(description)) ||
+      excerpt(summary) ||
+      excerpt(output) ||
+      excerpt(description))
+  const previewId = preview ? `${statusId}-preview` : undefined
   const content = (
     <>
       <AgentFace state={state} seed={activityId} className="size-6" />
@@ -125,15 +185,20 @@ const SubagentRow = memo(function SubagentRow({
           aria-hidden="true"
         />
       )}
+      {preview && (
+        <span
+          id={previewId}
+          className="col-span-full line-clamp-3 break-words text-sm leading-5 text-text-secondary"
+        >
+          {preview}
+        </span>
+      )}
     </>
   )
-  const row = 'flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-sm'
+  const row =
+    'subagent-entry flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-sm'
   return (
-    <div
-      className="subagent-row flex items-center"
-      data-state={state}
-      style={{ '--member': index } as CSSProperties}
-    >
+    <>
       <SubagentRoute />
       {onOpen ? (
         <ControlButton
@@ -142,7 +207,7 @@ const SubagentRow = memo(function SubagentRow({
           type="button"
           className={`${row} group cursor-pointer hover:bg-muted focus-visible:bg-muted`}
           aria-label={t('subagent.open_agent', { name })}
-          aria-describedby={statusId}
+          aria-describedby={previewId ? `${statusId} ${previewId}` : statusId}
           onClick={() => onOpen(activityId)}
           data-testid={layout.itemId}
         >
@@ -153,7 +218,7 @@ const SubagentRow = memo(function SubagentRow({
           {content}
         </span>
       )}
-    </div>
+    </>
   )
 })
 

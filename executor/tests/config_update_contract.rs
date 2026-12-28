@@ -6,33 +6,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use wegent_executor::config::device::{load_device_config, DeviceConfig, UpdateConfig};
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-struct EnvGuard {
-    key: &'static str,
-    original: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let original = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, original }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(value) = &self.original {
-            std::env::set_var(self.key, value);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
 
 #[test]
 fn update_config_deserializes_missing_fields_to_empty_defaults() {

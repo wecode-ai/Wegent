@@ -1211,6 +1211,8 @@ export function useWorkbenchRuntimeMessaging({
           return false
         }
         lifecycleStore.stopRequested(address)
+        if (ack.cleanupPending)
+          reportError(i18n.t('operation_errors.stop_cleanup_pending'), options)
         try {
           await refreshWorkLists()
         } catch (error) {
@@ -1256,10 +1258,9 @@ export function useWorkbenchRuntimeMessaging({
           ? (selectedProjectDeviceId ?? selectedProjectWorkspace.deviceId)
           : getActiveWorkbenchDeviceId({
               currentProject: activeProject,
-              standaloneDeviceId: getPreferredStandaloneDeviceId(
-                state.devices,
-                state.standaloneDeviceId
-              ),
+              standaloneDeviceId: state.standaloneDevicePin
+                ? state.standaloneDeviceId
+                : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
             }))
 
       const intent: PreparedRuntimeTaskIntent = {
@@ -1335,6 +1336,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
+      state.standaloneDevicePin,
     ]
   )
 
@@ -2171,14 +2173,11 @@ export function useWorkbenchRuntimeMessaging({
             })
           }
         }
-        if (
-          options?.openInMainPane !== false &&
-          sourceBlankChatKey !== null &&
-          runtimeTasks.isCurrentRuntimeTask(address)
-        ) {
+        if (mainSurface && sourceBlankChatKey !== null) {
           dispatch({
             type: 'blank_chat_committed',
             standaloneChatKey: sourceBlankChatKey,
+            background: !runtimeTasks.isCurrentRuntimeTask(address),
           })
         }
         return address
@@ -2634,16 +2633,8 @@ export function useWorkbenchRuntimeMessaging({
   const pauseCurrentResponse = useCallback(async () => {
     if (!state.currentRuntimeTask) return
 
-    const ack = await executorClient.runtime.cancelRuntimeTask(state.currentRuntimeTask)
-    if (!ack.accepted) {
-      dispatch({
-        type: 'error_set',
-        error: formatOperationError(ack, i18n.t('operation_errors.stop_reply')),
-      })
-      return
-    }
-    await refreshWorkLists()
-  }, [dispatch, executorClient, refreshWorkLists, state.currentRuntimeTask])
+    await cancelRuntimePaneTask(state.currentRuntimeTask)
+  }, [cancelRuntimePaneTask, state.currentRuntimeTask])
 
   return {
     sendRuntimePaneMessage,

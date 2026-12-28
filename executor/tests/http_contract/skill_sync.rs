@@ -14,7 +14,7 @@ async fn sandbox_skill_sync_installs_required_abtest_script_before_success() {
     let home = temporary.path();
     let workbench = home.join("workbench");
     let native_home = home.join("native-claude");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", home);
     let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", workbench.to_str().unwrap());
     let _claude = EnvGuard::set("WEGENT_CLAUDE_HOME", native_home.to_str().unwrap());
     let app = create_router(AppState::new(RecordingRunner::default()));
@@ -160,7 +160,7 @@ async fn sandbox_skill_sync_rejects_missing_required_skill() {
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path();
     let backend_url = spawn_skill_server(Vec::new(), StatusCode::NOT_FOUND).await;
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", home);
     let _workbench = EnvGuard::set(
         "WEGENT_WORKBENCH_HOME",
         home.join("workbench").to_str().unwrap(),

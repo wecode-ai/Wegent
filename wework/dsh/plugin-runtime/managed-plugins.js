@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 const leaseMs = 300000
+const validPluginId = id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(id)
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 async function readManifest(response) {
@@ -27,8 +28,7 @@ function validate(plugins) {
   const seen = new Set()
   for (const { id, version, host, client, enabled_by_default } of plugins) {
     if (
-      typeof id !== 'string' ||
-      !/^[a-z][a-z0-9-]{0,63}$/.test(id) ||
+      !validPluginId(id) ||
       typeof version !== 'string' ||
       !/^\d+\.\d+\.\d+$/.test(version) ||
       typeof host !== 'string' ||
@@ -39,6 +39,7 @@ function validate(plugins) {
       throw Error('Invalid managed plugin')
     seen.add(id)
   }
+  return seen
 }
 
 async function assertAccount(desktop, apiBaseUrl, userId) {
@@ -55,7 +56,6 @@ async function assertAccount(desktop, apiBaseUrl, userId) {
 
 // Only fetch code from the saved account. RPC callers cannot supply modules.
 async function fetchGrants(desktop, { apiBaseUrl, userId, token }, revision, request, signal) {
-  await assertAccount(desktop, apiBaseUrl, userId)
   const url = new URL(apiBaseUrl + '/users/me/managed-plugins')
   if (!['https:', 'http:'].includes(url.protocol) || !token) throw Error('Invalid connection')
   if (revision) url.searchParams.set('revision', revision)
@@ -126,8 +126,16 @@ export function registerManagedPlugins(ctx, service, request = fetch) {
     if (closed || typeof owner !== 'string' || !owner || 'plugins' in input)
       throw Error('Invalid session')
     const desktop = ctx.get('weworkDesktop')
+    await assertAccount(desktop, apiBaseUrl, userId)
     const scope = digest([apiBaseUrl, userId])
-    const revision = active?.owner === owner && active.scope === scope ? active.revision : undefined
+    const current = active?.owner === owner && active.scope === scope ? active : undefined
+    if (change) {
+      if (typeof change.enabled !== 'boolean' || !validPluginId(change.id))
+        throw Error('Invalid choice')
+      // An in-flight refresh may already have removed the clicked plugin.
+      if (current && !current.ids.has(change.id)) return null
+    }
+    const revision = current?.revision
     const body = await fetchGrants(desktop, input, revision, request, signal)
     signal.throwIfAborted()
     if (revision && body.plugins === null && !change) {
@@ -135,16 +143,15 @@ export function registerManagedPlugins(ctx, service, request = fetch) {
       return null
     }
     const unchanged = revision && body.plugins === null
-    const plugins = unchanged ? active.plugins : body.plugins
+    const plugins = unchanged ? current.plugins : body.plugins
+    const ids = unchanged ? current.ids : validate(plugins)
     if (!unchanged) {
-      validate(plugins)
       for (const p of plugins) p.hash = digest([p.id, p.version, p.host, p.client])
     }
     const key = 'managed.' + scope
     const choices = new Map(JSON.parse((await desktop.secureStorage.get(key)) ?? '[]'))
-    if (change) {
-      if (typeof change.enabled !== 'boolean' || !plugins.some(p => p.id === change.id))
-        throw Error('Invalid choice')
+    // A revocation during the request supersedes the choice. Reconcile the remaining grants.
+    if (change && ids.has(change.id)) {
       choices.set(change.id, change.enabled)
       await desktop.secureStorage.set(key, JSON.stringify([...choices]))
     }
@@ -160,6 +167,7 @@ export function registerManagedPlugins(ctx, service, request = fetch) {
       throw error
     }
     active.plugins = plugins
+    active.ids = ids
     active.revision = unchanged ? revision : body.revision
     renew(owner)
     const enabled = new Set(selected.map(p => p.id))

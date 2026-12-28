@@ -23,6 +23,7 @@ export interface OAuthClient {
 }
 
 export interface OAuthClientCreateRequest {
+  long_lived?: boolean
   name: string
   client_type: OAuthClientType
   redirect_uris: string[]
@@ -42,6 +43,8 @@ export interface OAuthClientListResponse {
 }
 
 export interface OAuthAuthorizationRequest {
+  redirect_url?: string
+  long_lived?: boolean
   request_id: string
   client_name: string
   client_id: string
@@ -105,6 +108,7 @@ function requestPath(id: string) {
 
 export const oauthAuthorizationApis = {
   async getRequest(requestId: string): Promise<OAuthAuthorizationRequest> {
+    if (requestId.startsWith('model_')) return apiClient.post(requestPath(requestId) + '/resume')
     return apiClient.get(requestPath(requestId))
   },
 
@@ -124,11 +128,12 @@ export type OAuthReview = {
   client_kind_id: number
   name: string
   purpose: string
+  long_lived?: boolean
   status: 'pending' | 'approved' | 'rejected' | 'expired'
   version: string
 }
 
-export type ModelGrant = { id: number; name: string; developer: string; expires: string }
+export type ModelGrant = { id: number; name: string; developer: string; expires: string | null }
 
 export type ModelGrantPage = { items: ModelGrant[]; next: number | null }
 

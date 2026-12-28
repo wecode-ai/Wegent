@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -34,6 +35,56 @@ const distributionPillClass: Record<PluginDistribution, string> = {
   external: 'plugin-management-pill-external',
 }
 
+export function PluginManagementList({
+  testId,
+  children,
+}: {
+  testId: string
+  children: ReactNode
+}) {
+  return (
+    <div data-testid={testId} className="rounded-xl border border-border/30 bg-background">
+      {children}
+    </div>
+  )
+}
+
+export function PluginManagementRow({
+  testId,
+  detail,
+  children,
+  content,
+}: {
+  testId: string
+  detail?: { label: string; onOpen(): void }
+  children: ReactNode
+  content: ReactNode
+}) {
+  return (
+    <article
+      data-testid={testId}
+      className="plugin-management-row grid min-h-[76px] grid-cols-1 items-center gap-x-3 gap-y-1 pb-2 md:grid-cols-[minmax(0,1fr)_auto] md:pb-0 border-b border-border/25 px-4 first:rounded-t-xl last:rounded-b-xl last:border-b-0"
+    >
+      {detail ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          aria-label={detail.label}
+          className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2 text-left focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/30"
+          onClick={detail.onOpen}
+        >
+          {content}
+        </ControlButton>
+      ) : (
+        <div className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2">
+          {content}
+        </div>
+      )}
+      {children}
+    </article>
+  )
+}
+
 export function InstalledPluginRow({
   plugin,
   marketplaceItem,
@@ -44,6 +95,8 @@ export function InstalledPluginRow({
   onShare,
   shareLabel,
   onCopy,
+  accountToggle,
+  accountUninstall,
   onToggle,
   onUninstall,
   isUninstalling = false,
@@ -61,6 +114,8 @@ export function InstalledPluginRow({
   onShare?: () => void
   shareLabel?: string
   onCopy?: () => void
+  accountToggle: boolean
+  accountUninstall: boolean
   onToggle: () => void
   onUninstall: () => void
   isUninstalling?: boolean
@@ -72,9 +127,12 @@ export function InstalledPluginRow({
   const { t } = useTranslation('common')
   const appearanceMode = useOptionalAppearance()?.resolvedMode ?? 'light'
   const shareRecipient = marketplaceItem?.accessRole === 'recipient'
-  const toggleLabel = plugin.enabled
+  const toggleAction = plugin.enabled
     ? t('workbench.plugins_disable_plugin', '停用插件')
     : t('workbench.plugins_enable_plugin', '启用插件')
+  const toggleLabel = accountToggle
+    ? t('workbench.plugin_device_toggle_all', { action: toggleAction })
+    : toggleAction
   const logo = resolvePreferredPluginLogo({
     pluginKey: plugin.raw.spec.source.pluginKey,
     appearanceMode,
@@ -163,25 +221,20 @@ export function InstalledPluginRow({
   )
 
   return (
-    <article
-      data-testid={`installed-plugin-row-${plugin.id}`}
-      className="plugin-management-row grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4"
+    <PluginManagementRow
+      testId={`installed-plugin-row-${plugin.id}`}
+      detail={
+        onOpen
+          ? {
+              onOpen,
+              label: t('workbench.plugins_view_plugin_detail', '查看 {{name}} 详情', {
+                name: plugin.name,
+              }),
+            }
+          : undefined
+      }
+      content={mainContent}
     >
-      {onOpen ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          aria-label={`${t('workbench.plugins_view_plugin_detail', '查看 {{name}} 详情', { name: plugin.name })}`}
-          className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2 text-left focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/30"
-          onClick={onOpen}
-        >
-          {mainContent}
-        </ControlButton>
-      ) : (
-        <div className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2">
-          {mainContent}
-        </div>
-      )}
       <div className="relative flex items-center gap-[7px]">
         {onUpdate && !isUninstalling && (
           <ControlButton
@@ -218,14 +271,21 @@ export function InstalledPluginRow({
           </ControlButton>
         ) : null}
         {!isUninstalling && !shareRecipient && (
-          <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
-            <Switch
-              checked={plugin.enabled}
-              aria-label={`${toggleLabel} ${plugin.name}`}
-              data-testid={`installed-plugin-toggle-${plugin.id}`}
-              onCheckedChange={onToggle}
-            />
-          </Tooltip>
+          <>
+            {accountToggle && (
+              <span className="text-xs text-text-secondary">
+                {t('workbench.plugin_device_all')}
+              </span>
+            )}
+            <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
+              <Switch
+                checked={plugin.enabled}
+                aria-label={`${toggleLabel} ${plugin.name}`}
+                data-testid={`installed-plugin-toggle-${plugin.id}`}
+                onCheckedChange={onToggle}
+              />
+            </Tooltip>
+          </>
         )}
         {!isUninstalling && (
           <ActionMenu
@@ -269,7 +329,9 @@ export function InstalledPluginRow({
                 : []),
               {
                 testId: `installed-plugin-uninstall-${plugin.id}`,
-                label: t('workbench.plugins_uninstall_plugin_action', '卸载插件'),
+                label: accountUninstall
+                  ? t('workbench.plugin_device_uninstall_all')
+                  : t('workbench.plugins_uninstall_plugin_action', '卸载插件'),
                 icon: Trash2,
                 danger: true,
                 onSelect: onUninstall,
@@ -278,6 +340,6 @@ export function InstalledPluginRow({
           />
         )}
       </div>
-    </article>
+    </PluginManagementRow>
   )
 }

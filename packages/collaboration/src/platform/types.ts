@@ -64,6 +64,11 @@ export interface CollaborationPlatformLocation {
   issueId: string | null;
 }
 
+export interface PersonalHomeActions {
+  createIssue?(): void
+  browseTemplates?(): void
+}
+
 export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
   onProjectCreationStep?: ProjectCreateResourceSetup["onCreationStep"];
@@ -81,6 +86,7 @@ export interface CollaborationPlatformHostAdapter {
   };
   templateStore?: import("../templates/store").CollaborationTemplateStore;
   templateNavigation?: boolean;
+  canOpenProject?(project: CollaborationProject): boolean;
   issueHomeDraft?: {
     value: string;
     subscribe?(listener: () => void): () => void;
@@ -92,6 +98,7 @@ export interface CollaborationPlatformHostAdapter {
   renderPersonalHome?(props: {
     contentVisible: boolean;
     projects: CollaborationProject[];
+    actions: PersonalHomeActions
     createIssue: ReactNode;
     createdIssue?: {
       key: string;
@@ -135,7 +142,7 @@ export interface CollaborationPlatformHostAdapter {
   };
   cloudAccess?: {
     authenticated: boolean;
-    requestLogin(): void;
+    requestLogin(templateKey?: string): void;
   };
   renderIssueComposer?(
     props: import("./IssueHomeComposer").IssueHomeTaskComposerProps,

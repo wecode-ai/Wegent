@@ -153,6 +153,7 @@ it('opens workspace files at the lines linked in an assistant reply', async () =
     '[source](src/runtime/mcp.rs#L583)',
     '[range](./src/a%20b.rs#L2-L4)',
     '[literal](src/name%23L5)',
+    '[heading](docs/a%23b.md#功能演示)',
     '[absolute](file:///workspace/main.rs#L9)',
     '[legacy](src/main.rs:12-14)',
     '[web](https://example.com/src/main.rs#L7)',
@@ -171,6 +172,7 @@ it('opens workspace files at the lines linked in an assistant reply', async () =
     ['src/runtime/mcp.rs', { lineStart: 583 }],
     ['./src/a b.rs', { lineStart: 2, lineEnd: 4 }],
     ['src/name#L5'],
+    ['docs/a#b.md', { fragment: '功能演示' }],
     ['/workspace/main.rs', { lineStart: 9 }],
     ['src/main.rs', { lineStart: 12, lineEnd: 14 }],
   ])
@@ -427,4 +429,31 @@ it.each([
   await act(async () => root.render(<AssistantMarkdown content={content} />))
   expect(parses).toHaveLength(parsed)
   expect(container.innerHTML).toBe(rendered)
+})
+
+it('resolves local document fragments against GitHub heading slugs', async () => {
+  const onOpenFile = vi.fn()
+  const headingIndex = { current: new Map<string, HTMLHeadingElement>() }
+  const content = '[jump](#功能演示-1)\n\n## 功能演示\n\n::codex-inline-vis{file="chart.html"}\n\n## **功能演示**'
+  await act(async () =>
+    root.render(
+      <AssistantMarkdown
+        content={content}
+        variant="document"
+        sourceLineAnchors
+        headingIndex={headingIndex}
+        renderVisualization={() => <figure />}
+        onOpenFile={onOpenFile}
+      />
+    )
+  )
+  expect(container.querySelector('figure')).not.toBeNull()
+  expect(headingIndex.current.get('功能演示-1')).toBe(container.querySelectorAll('h2')[1])
+  expect(headingIndex.current.get('功能演示-1')?.textContent).toBe('功能演示')
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[data-testid="assistant-markdown-link"]')
+      ?.click()
+  )
+  expect(onOpenFile).toHaveBeenCalledWith('', { fragment: '功能演示-1' })
 })

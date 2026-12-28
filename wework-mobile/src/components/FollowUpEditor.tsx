@@ -1,3 +1,4 @@
+import { conversationBody } from './conversationLayout'
 import { useRef, useState } from 'react'
 import { Button, Dialog, Portal, Text, TextInput } from 'react-native-paper'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -57,7 +58,7 @@ export function FollowUpEditor({
             editable={!saving}
             value={value}
             onChangeText={setValue}
-            style={{ minHeight: 96, maxHeight: 180 }}
+            style={{ ...conversationBody, minHeight: 96, maxHeight: 180 }}
           />
         </Dialog.Content>
         <Dialog.Actions>
@@ -67,7 +68,7 @@ export function FollowUpEditor({
           <Button
             testID="follow-up-edit-save"
             loading={saving}
-            disabled={saving || (!value.trim() && !allowEmpty) || value === content}
+            disabled={saving || (value.trim() ? value === content : !allowEmpty)}
             onPress={save}
           >
             {action}

@@ -2,16 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::Arc;
-
+use crate::config::AuthConfig;
 use brz_http_server::{HttpResponse, StatusCode};
+use brz_mysql::MysqlService;
 use hmac::{Hmac, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
 use sha2::Sha256;
 
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+
 use wegent_connector_apps::external_authorization::{AuthorizationStatus, lookup};
 use wegent_responses_api::auth::ResponsesUser;
 
@@ -40,24 +40,30 @@ struct LinkClaims<'a> {
 
 #[brz_http_server::get("/api/external/connector-apps/:slug/authorization")]
 async fn precheck(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(oidc_config)] oidc_config: &crate::config::OidcConfig,
     #[auth] principal: ResponsesUser,
     slug: String,
 ) -> Result<HttpResponse<AuthorizationResponse>, FastApiError> {
-    authorization_response(state, principal, slug, false).await
+    authorization_response(mysql, auth_config, oidc_config, principal, slug, false).await
 }
 
 #[brz_http_server::post("/api/external/connector-apps/:slug/oauth/start")]
 async fn start(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(oidc_config)] oidc_config: &crate::config::OidcConfig,
     #[auth] principal: ResponsesUser,
     slug: String,
 ) -> Result<HttpResponse<AuthorizationResponse>, FastApiError> {
-    authorization_response(state, principal, slug, true).await
+    authorization_response(mysql, auth_config, oidc_config, principal, slug, true).await
 }
 
 async fn authorization_response(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    oidc_config: &crate::config::OidcConfig,
     principal: ResponsesUser,
     slug: String,
     start: bool,
@@ -66,7 +72,7 @@ async fn authorization_response(
         return Err(FastApiError::unauthorized("API key is required"));
     }
     let user_id = i64::from(principal.user.id);
-    let (app_id, status) = lookup(&state.mysql, user_id, &slug).await?;
+    let (app_id, status) = lookup(mysql, user_id, &slug).await?;
     let mut response = AuthorizationResponse {
         slug,
         status,
@@ -76,8 +82,8 @@ async fn authorization_response(
     if start && matches!(status, AuthorizationStatus::AuthorizationRequired) {
         let expires_at = chrono::Utc::now().timestamp() + LINK_TTL_SECONDS;
         response.authorize_url = Some(authorization_link(
-            &state.oidc_config.frontend_url,
-            state.auth.jwt_key.as_bytes(),
+            &oidc_config.frontend_url,
+            auth_config.jwt_key.as_bytes(),
             LinkClaims {
                 aud: LINK_AUDIENCE,
                 exp: expires_at,

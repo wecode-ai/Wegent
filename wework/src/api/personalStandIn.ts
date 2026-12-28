@@ -30,6 +30,8 @@ export interface StandInSourceConnection {
   profile: string
   name: string
   kind: string
+  /** Reviewed query fields only. The connector owns credentials separately. */
+  arguments?: Record<string, string | number | boolean>
   accountId?: string
   paused?: boolean
   delegated?: boolean
@@ -66,7 +68,7 @@ export interface StandInProjectTagFilter extends StandInProjectRef {
 
 export interface StandInTaskPermissions {
   permissionMode: RuntimePermissionMode
-  commandApproval?: RuntimeCommandApprovalMode
+  commandApproval?: RuntimeCommandApprovalMode | 'automatic-confirmed'
 }
 
 export interface StandInChannelTaskPolicy {

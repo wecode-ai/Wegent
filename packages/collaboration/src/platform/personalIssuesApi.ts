@@ -229,7 +229,8 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
       includeCompleted: boolean,
       cursor?: string,
       archived = false,
-      order: PersonalIssueOrder = 'attention'
+      order: PersonalIssueOrder = 'attention',
+      limit?: number
     ): Promise<{ items: WorkspaceMyWorkItem[]; next_cursor: string | null }> {
       const query = new URLSearchParams({
         scope,
@@ -238,6 +239,7 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
         unlinked: 'true',
         order,
       })
+      if (limit != null) query.set('limit', String(limit))
       if (cursor) query.set('cursor', cursor)
       const page = await client.get<{
         items: (Omit<WorkspaceMyWorkItem, 'task_bindings'> & { task_bindings: object[] })[]

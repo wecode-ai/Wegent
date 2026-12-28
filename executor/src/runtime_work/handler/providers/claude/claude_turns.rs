@@ -236,7 +236,11 @@ impl RuntimeWorkRpcHandler {
         link.runtime_handle.get("goal").cloned()
     }
 
-    pub(super) fn set_claude_goal(&self, link: &RuntimeTaskLink, payload: &Value) -> Value {
+    pub(super) fn set_claude_goal(
+        &self,
+        link: &RuntimeTaskLink,
+        payload: &Value,
+    ) -> Result<Value, AppIpcError> {
         let current = self.get_claude_goal(link);
         // A lifecycle mutation must retain the same objective's accounting and budget.
         let mut update = if payload.get("objective").is_none() {
@@ -254,12 +258,16 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|goal| string_field(goal, "objective"))
         });
         let goal = claude_goal_value(&link.local_task_id, payload, objective);
-        self.store.update_task(&link.local_task_id, |stored| {
-            set_claude_goal_in_handle(&mut stored.runtime_handle, Some(goal.clone()));
-            stored.goal_status = string_field(&goal, "status");
-            stored.updated_at = now_ms();
-        });
-        goal
+        self.store
+            .update_task_without_snapshot(&link.local_task_id, |stored| {
+                set_claude_goal_in_handle(&mut stored.runtime_handle, Some(goal.clone()));
+                stored.goal_status = string_field(&goal, "status");
+                stored.updated_at = now_ms();
+            })
+            .ok_or_else(|| {
+                AppIpcError::new("goal_save_failed", "Could not persist the Claude goal")
+            })?;
+        Ok(goal)
     }
 
     pub(super) fn clear_claude_goal(&self, link: &RuntimeTaskLink) -> bool {

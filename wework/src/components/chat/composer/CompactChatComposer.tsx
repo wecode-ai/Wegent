@@ -6,9 +6,6 @@ import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPh
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
-  restrictedRuntimePermissionModes,
-  runtimeCommandApprovalAiHelp,
-  supportedRuntimeCommandApprovals,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@/features/workbench/runtimePermissionMode'
@@ -239,10 +236,6 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       setTextState({ external: value, hasText: value.trim().length > 0 })
     const hasText = textState.hasText
     const [phraseError, setPhraseError] = useState<string | null>(null)
-    const permissionModel = selectedModel ?? activeModel
-    const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
-    const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
-    const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
     const selectedPermissionControls: ComposerPermissionControls | null | undefined =
       permissionControls === undefined && onSelectModelOption
         ? {
@@ -752,16 +745,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   </span>
                   <PermissionModeSelector
                     {...selectedPermissionControls}
-                    supportedModes={
-                      supportedPermissionModes ?? selectedPermissionControls.supportedModes
-                    }
-                    supportedCommandApprovals={commandApprovals}
-                    aiCommandApprovalHelp={aiCommandApprovalHelp}
-                    onCommandApprovalChange={
-                      commandApprovals?.length === 0
-                        ? undefined
-                        : selectedPermissionControls.onCommandApprovalChange
-                    }
+                    model={selectedModel ?? activeModel}
                     disabled={disabled || selectedPermissionControls.disabled}
                   />
                 </div>

@@ -47,14 +47,32 @@ fn upload_marker(upload: &Value, item_id: &str) -> Result<(String, String), Fast
     ))
 }
 
+struct Previous {
+    id: String,
+    update: Option<String>,
+    markdown: String,
+    image: bool,
+}
+
 fn previous(
     description: &str,
     item_id: &str,
     name: &str,
-) -> Result<Option<(String, Option<String>)>, FastApiError> {
-    let mut markers = find_matches(description, match_wegent_at);
-    markers.extend(find_matches(description, match_legacy_at));
-    for found in markers {
+) -> Result<Option<Previous>, FastApiError> {
+    // Look up the known filename directly. An unrelated bracket in a large
+    // report must not start another full Markdown scan.
+    let prefix = format!("[{name}](");
+    for (offset, _) in description.match_indices(&prefix) {
+        let start = if description[..offset].ends_with('!') {
+            offset - 1
+        } else {
+            offset
+        };
+        let Some((_, found)) =
+            match_wegent_at(description, start).or_else(|| match_legacy_at(description, start))
+        else {
+            continue;
+        };
         if found.name != name {
             continue;
         }
@@ -62,13 +80,18 @@ fn previous(
         if owner != item_id {
             continue;
         }
-        let replacement = if found.text.contains("wegent://attachments/") {
+        let (update, markdown) = if found.text.contains("wegent://attachments/") {
             let native = format!("[{name}]({url})\n<!-- wegent-attachment:{} -->", found.id);
-            Some(description.replace(&found.text, &native))
+            (Some(description.replace(&found.text, &native)), native)
         } else {
-            None
+            (None, found.text)
         };
-        return Ok(Some((found.id, replacement)));
+        return Ok(Some(Previous {
+            id: found.id,
+            update,
+            markdown,
+            image: found.image,
+        }));
     }
     Ok(None)
 }
@@ -101,9 +124,19 @@ async fn upload(
         .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
         .unwrap_or(default_mime);
     let boundary = crate::project_store::new_uuid().replace('-', "");
-    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").into_bytes();
-    body.extend_from_slice(&bundle.bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let header = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+    );
+    let footer = format!("\r\n--{boundary}--\r\n");
+    let length = header.len() + bundle.bytes.len() + footer.len();
+    // Share the ZIP buffer with the subsequent storage mirror. Only the
+    // multipart envelope needs allocation, even for a large diagnostic file.
+    let frames = [header.into(), bundle.bytes.clone(), footer.into()]
+        .into_iter()
+        .map(|bytes| Ok::<_, std::convert::Infallible>(hyper::body::Frame::data(bytes)));
+    let body = brz_http::Body::wrap(http_body_util::StreamBody::new(futures_util::stream::iter(
+        frames,
+    )));
     let request = http
         .post(url)
         .map_err(|_| unavailable())?
@@ -111,12 +144,14 @@ async fn upload(
             "content-type",
             format!("multipart/form-data; boundary={boundary}"),
         )
+        .header("content-length", length)
         .body(body);
     provider::send_json(provider::authorize(request, token, "gitlab"))
         .await
         .map_err(RequestError::into_fastapi)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn upload_feedback(
     state: &ExternalIssueReads<'_>,
     project_id: &str,
@@ -125,10 +160,14 @@ pub async fn upload_feedback(
     name: &str,
     bundle: &Upload,
     max: usize,
+    renew: impl AsyncFnOnce() -> Result<(), FastApiError> + Send,
 ) -> Result<(), FastApiError> {
-    upload_gitlab(state, project_id, item_id, user_id, name, bundle, max, true)
-        .await
-        .map(|_| ())
+    publish_gitlab(
+        state, project_id, item_id, user_id, name, bundle, max, true, renew,
+    )
+    .await?
+    .ok_or_else(unavailable)?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -142,11 +181,41 @@ pub async fn upload_gitlab(
     max: usize,
     feedback: bool,
 ) -> Result<Option<super::AttachmentResponse>, FastApiError> {
+    publish_gitlab(
+        state,
+        project_id,
+        item_id,
+        user_id,
+        name,
+        bundle,
+        max,
+        feedback,
+        async || Ok(()),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_gitlab(
+    state: &ExternalIssueReads<'_>,
+    project_id: &str,
+    item_id: &str,
+    user_id: i32,
+    name: &str,
+    bundle: &Upload,
+    max: usize,
+    feedback: bool,
+    renew: impl AsyncFnOnce() -> Result<(), FastApiError> + Send,
+) -> Result<Option<super::AttachmentResponse>, FastApiError> {
     let (project, number, issue) =
         editable_issue(state, Some(project_id), item_id, user_id).await?;
     let http = state.attachment_http;
     let description = issue.raw_body("gitlab");
-    let existing = description.contains(name);
+    let prior = previous(description, item_id, name)?;
+    let existing = prior.is_some();
+    if !feedback && !existing && description.contains(name) {
+        return Ok(None);
+    }
     let default_mime = if feedback {
         "application/zip"
     } else {
@@ -168,26 +237,11 @@ pub async fn upload_gitlab(
     let (config, token) =
         provider::resolve_provider_config(state.jwt_key, &project).map_err(conflict)?;
     let repo = provider::provider_repository(&config).map_err(conflict)?;
-    let (id, update, markdown) = if existing {
-        let Some((id, update)) = previous(description, item_id, name)? else {
-            return Ok(None);
-        };
-        let mut markers = find_matches(description, match_wegent_at);
-        markers.extend(find_matches(description, match_legacy_at));
-        let found = markers
-            .into_iter()
-            .find(|m| m.id == id && m.name == name)
-            .ok_or_else(unavailable)?;
+    let (id, update, markdown) = if let Some(found) = prior {
         mime = found.image.then(|| "image/*".to_owned());
         size = 0;
         creator = super::creator_id(&issue.labels());
-        let markdown = if update.is_some() {
-            let (_, url) = decode_attachment_id(&id)?;
-            format!("[{name}]({url})\n<!-- wegent-attachment:{id} -->")
-        } else {
-            found.text
-        };
-        (id, update, markdown)
+        (found.id, found.update, found.markdown)
     } else {
         if bundle.bytes.len() > max {
             return Err(FastApiError::detail(
@@ -212,15 +266,24 @@ pub async fn upload_gitlab(
             marker,
         )
     };
+    renew().await?;
     if let Some(text) = update {
         let url = provider::issue_get_url("gitlab", &config, &repo, number);
         let request = http
             .request(Method::PUT, &url)
             .map_err(|_| unavailable())?
             .json(&json!({"description":text}));
-        provider::send_json(provider::authorize(request, &token, "gitlab"))
+        let updated = provider::send_json(provider::authorize(request, &token, "gitlab"))
             .await
             .map_err(RequestError::into_fastapi)?;
+        if feedback
+            && (updated["iid"].as_i64() != Some(number)
+                || !updated["description"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(&markdown)))
+        {
+            return Err(unavailable());
+        }
     }
     if bundle.bytes.len() > max {
         return Err(FastApiError::detail(
@@ -380,12 +443,17 @@ mod tests {
             json!({"markdown":"[test.zip](/uploads/test.zip)","full_path":"/org/uploads/test.zip"});
         let (id, markdown) = upload_marker(&upload, "A-1").unwrap();
         assert_eq!(
-            previous(&markdown, "A-1", "test.zip").unwrap(),
+            previous(&markdown, "A-1", "test.zip")
+                .unwrap()
+                .map(|m| (m.id, m.update)),
             Some((id.clone(), None))
         );
         assert!(previous(&markdown, "A-2", "test.zip").unwrap().is_none());
         let legacy = format!("[test.zip](wegent://attachments/{id})");
-        let (_, rewrite) = previous(&legacy, "A-1", "test.zip").unwrap().unwrap();
+        let rewrite = previous(&legacy, "A-1", "test.zip")
+            .unwrap()
+            .unwrap()
+            .update;
         assert!(
             rewrite
                 .unwrap()

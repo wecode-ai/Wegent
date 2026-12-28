@@ -1,7 +1,9 @@
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
+  CONNECTOR_TOOLS_READY_EVENT,
   type ConnectorAuthorizationChange,
+  type ConnectorToolsReady,
 } from '@/api/cloud/connectorApps'
 import {
   ConnectorSyncAbortedError,
@@ -350,7 +352,16 @@ function startConnectors(input: LocalExecutorCloudInput) {
         clearTimeout(catalogTimer)
         catalogTimer = setTimeout(() => void enqueue(), 15 * 60_000)
       }
-      return new Set(result.callableSlugs)
+      const ready = new Set(result.callableSlugs)
+      // A retry can confirm readiness without changing the installed tools.
+      if (ready.size) {
+        window.dispatchEvent(
+          new CustomEvent<ConnectorToolsReady>(CONNECTOR_TOOLS_READY_EVENT, {
+            detail: { scope, has: slug => ready.has(slug) },
+          })
+        )
+      }
+      return ready
     } catch (error) {
       if (cancelled) return undefined
       // Another writer can advance the executor without advancing this renderer.

@@ -1,6 +1,8 @@
 use super::batch::Batch;
+use crate::erp_provider::ErpProvider;
 use crate::issue_notification::Notification;
 use crate::issue_write_schema::json_literal;
+use crate::permissions::ResourceLookup;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
@@ -12,10 +14,10 @@ use serde_json::{Value, json};
 
 use crate::auth::SessionUser;
 use crate::background_jobs::project::{assignments, issues, store};
+use crate::background_jobs::robot::QueueContext;
 use crate::cloud_projects::members::{self, has_permission};
 use crate::cloud_projects::role_for_priority;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 use super::roster::own_selection;
 use super::{
@@ -109,7 +111,8 @@ fn unauthorized() -> brz_mysql::MysqlError {
 }
 
 struct Dispatch<'a> {
-    state: &'a AppState,
+    lookup: ResourceLookup<'a>,
+    erp: &'a Arc<dyn ErpProvider + Send + Sync>,
     batch: Batch,
     schema: crate::issue_write_schema::LoopNodeSchema,
     project: &'a store::Node,
@@ -167,7 +170,7 @@ impl Dispatch<'_> {
                     },
                 };
                 if let Some(notice) =
-                    enqueue_wegent_agent(tx, self.state, &mut self.queued, job).await?
+                    enqueue_wegent_agent(tx, self.lookup, self.erp, &mut self.queued, job).await?
                 {
                     self.pending.push(notice);
                 }
@@ -348,7 +351,7 @@ fn validate_date(value: &str) -> Result<String, FastApiError> {
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/assistant-dispatches")]
 async fn create_assistant_dispatch(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(execution_queue)] queue: &Arc<QueueContext>,
     project_id: &str,
     #[auth] user: SessionUser,
     body: Value,
@@ -362,7 +365,7 @@ async fn create_assistant_dispatch(
         assignment.brief = assignment.brief.trim().to_string();
     }
     validate_dispatch(&request)?;
-    let access = authorize_project(&state.mysql, project_id, user.id, "Developer").await?;
+    let access = authorize_project(&queue.mysql, project_id, user.id, "Developer").await?;
     let dispatch_id = digest(&[
         "assistant-dispatch",
         &access.project.id,
@@ -373,7 +376,7 @@ async fn create_assistant_dispatch(
         .map(|value| digest(&[&value]))
         .map_err(|_| FastApiError::validation(json!([])))?;
     if let Some(existing) = crate::background_jobs::project::store::get(
-        &state.mysql,
+        &queue.mysql,
         "assistant_dispatch",
         &dispatch_id,
     )
@@ -419,7 +422,7 @@ async fn create_assistant_dispatch(
     )?;
     let project_number = crate::cloud_projects::parse_project_id(project_id)?;
     let due_at = request.due_at.as_deref().map(validate_date).transpose()?;
-    let (result, pending, queued) = state
+    let (result, pending, queued) = queue
         .mysql
         .with_transaction(async |tx| {
             // Project locking serializes sequence allocation and intent requests.
@@ -481,7 +484,8 @@ async fn create_assistant_dispatch(
             let mut dispatch = Dispatch {
                 batch: Batch::default(),
                 schema: crate::issue_write_schema::LoopNodeSchema::load(tx).await?,
-                state,
+                lookup: queue.resource_lookup(),
+                erp: &queue.erp,
                 project: &locked_project,
                 request: &request,
                 actor: user.id,
@@ -545,13 +549,19 @@ async fn create_assistant_dispatch(
         .await
         .map_err(dispatch_write_error)?;
     for execution_id in queued {
-        crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
+        crate::background_jobs::robot::wake_after_enqueue(queue, execution_id).await;
     }
     if !pending.is_empty() {
-        let state = state.clone();
+        let queue = queue.clone();
         tokio::spawn(async move {
             for notification in pending {
-                crate::background_jobs::project::notifications::deliver(&state, notification).await;
+                crate::background_jobs::project::notifications::deliver(
+                    &queue.mysql,
+                    queue.redis.as_ref(),
+                    queue.recipient.as_deref(),
+                    notification,
+                )
+                .await;
             }
         });
     }
@@ -571,7 +581,8 @@ struct WegentEnqueue<'a> {
 
 async fn enqueue_wegent_agent(
     tx: &mut impl MysqlTransaction,
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     queued: &mut Vec<i64>,
     request: WegentEnqueue<'_>,
 ) -> brz_mysql::MysqlResult<Option<crate::background_jobs::project::notifications::Pending>> {
@@ -592,7 +603,7 @@ async fn enqueue_wegent_agent(
     })?;
     let owner = issue.assignee_user_id;
     let agent = crate::background_jobs::project::authority::agent(
-        &state.mysql,
+        lookup.mysql,
         &project.id,
         agent_id,
         owner,
@@ -608,7 +619,7 @@ async fn enqueue_wegent_agent(
     context["runtime_source"] = json!("agent_default");
     context["publish_policy"] = json!("summary_only");
     let mut plan = crate::background_jobs::project::assignments::agent_admission(
-        state, issue, &agent, assigner, context, brief, None,
+        lookup, erp, issue, &agent, assigner, context, brief, None,
     )
     .await
     .map_err(|error| brz_mysql::MysqlError::InvalidQuery {
@@ -620,7 +631,8 @@ async fn enqueue_wegent_agent(
     let mut run = project.clone();
     run.id.clear();
     let execution =
-        crate::background_jobs::project::queue::enqueue_on(tx, state, issue, &run, &plan).await?;
+        crate::background_jobs::project::queue::enqueue_on(tx, lookup.mysql, issue, &run, &plan)
+            .await?;
     if execution.status == "queued" {
         queued.push(execution.id);
     }
@@ -652,7 +664,7 @@ async fn enqueue_wegent_agent(
     .await?;
     crate::background_jobs::project::notifications::execution_on(
         tx,
-        &state.mysql,
+        lookup.mysql,
         project,
         issue,
         execution.id,

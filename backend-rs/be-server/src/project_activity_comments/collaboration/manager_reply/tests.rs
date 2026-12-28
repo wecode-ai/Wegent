@@ -83,6 +83,7 @@ async fn manager_questions_resume_once_for_a_matching_reply() -> anyhow::Result<
             trigger.id += 1;
             assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,8).await?,ReplyRoute::Discussion));
             assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?,ReplyRoute::Manager(_)));
+            verify_resumed_question(tx,dispatch,&key,task,&audience).await?;
             Ok(())
         }).await?;
         Ok(())
@@ -163,5 +164,59 @@ async fn verify_retry(
     assert!(root["manager_answer"].is_null() && root["manager_reply_execution_id"].is_null());
     assert_eq!(root["pending_reply"]["recipient_names"]["7"], "Owner");
     assert!(has_progress(tx, run).await?);
+    Ok(())
+}
+
+async fn verify_resumed_question(
+    tx: &mut impl MysqlTransaction,
+    dispatch: &CommentExecution,
+    key: &str,
+    task: &str,
+    audience: &Staged,
+) -> MysqlResult<()> {
+    // Model a new batch on the same manager session after the previous discussion.
+    tx.execute(
+        "UPDATE project_chat_messages SET metadata=JSON_SET(
+         JSON_REMOVE(metadata,'$.pending_reply'),'$.last_batch','batch') WHERE message_id=?",
+        (key,),
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO project_chat_messages(message_id,project_id,task_id,agent_id,runtime_task_id,
+         message_type,content,metadata,status,runtime_activity_key) VALUES
+         ('batch','1001','root','lead','','text','',JSON_OBJECT('activity_type','manager_assignment',
+         'dispatch_id','d','coordination_round_id','2'),'completed','batch-key'),
+         (?,'1001','root','lead',?,'agent_chunk','',JSON_OBJECT('activity_type','manager_execution'),
+         'streaming','resume-key')",
+        (manager_resume_id("d","2"),task),
+    ).await?;
+    let question = |round| {
+        Identity::decode(&json!({
+            "device_id":"device","task_id":task,"dispatch_id":"d","message_id":"next",
+            "turn_id":manager_round_turn("d",round),"wait_for_reply":true
+        }))
+        .unwrap()
+    };
+    let old = question("1");
+    let stale = reply::ask(tx, dispatch, (&old, None), "old", "old", 10, audience).await;
+    assert!(
+        matches!(&stale, Err(WriteError::Request(err)) if err.status().as_u16() == 409),
+        "{stale:?}"
+    );
+    let current = question("2");
+    reply::ask(tx, dispatch, (&current, None), "next", "next", 11, audience)
+        .await
+        .unwrap();
+    let (Json(root),): (Json<Value>,) = tx
+        .fetch_one(
+            "SELECT metadata FROM project_chat_messages WHERE message_id=?",
+            (key,),
+        )
+        .await?;
+    assert_eq!(root["pending_reply"]["thread"], "next");
+    assert_eq!(
+        root["pending_reply"]["turn_id"],
+        manager_round_turn("d", "2")
+    );
     Ok(())
 }

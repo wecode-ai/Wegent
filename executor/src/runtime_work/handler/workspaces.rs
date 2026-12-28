@@ -57,6 +57,7 @@ impl RuntimeWorkRpcHandler {
             &roots,
             default_project_space,
             ai_settings,
+            payload.get("expectedProject"),
         )
         .map_err(|error| AppIpcError::new("project_state_error", error))?;
         if let Ok(mut opened_roots) = self.opened_workspace_roots.lock() {

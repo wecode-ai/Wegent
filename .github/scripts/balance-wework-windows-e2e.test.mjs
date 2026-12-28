@@ -222,6 +222,17 @@ test('unknown preparation members keep their shared preparation group on its ori
     'background-terminals': 80,
   })
   assert.deepEqual(balanced, matrix)
+
+  // A new preparation member must not freeze unrelated work on a busy runner.
+  const mixed = structuredClone(matrix)
+  mixed.include[0].segments += ',application-menu'
+  const redistributed = balanceWindowsMatrix(mixed, {
+    'claude-runtime': 160,
+    'background-terminals': 80,
+    'application-menu': 60,
+  })
+  assert.equal(redistributed.include[0].segments, matrix.include[0].segments)
+  assert.deepEqual(segments(redistributed).sort(), segments(mixed).sort())
 })
 
 test('additional unmeasured checkpoints cannot raise known peaks or receive new siblings', () => {

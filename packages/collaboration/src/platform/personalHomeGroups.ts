@@ -168,7 +168,7 @@ export class PersonalHomeGroupStore {
   private lastRecentIssue: WorkspaceMyWorkItem | undefined = undefined
   private cachedSnapshot: PersonalHomeGroupSnapshot | null = null
 
-  constructor(config: PersonalHomeGroupConfig) {
+  constructor(config: PersonalHomeGroupConfig, units: 'pixels' | 'rows' = 'pixels') {
     this.config = config
     this.localViewerIds = new Set((config.localUserIds ?? [config.userId]).map(String))
     this.compare = (left, right) => comparePersonalHomeItems(left, right, config.order)
@@ -184,7 +184,7 @@ export class PersonalHomeGroupStore {
                 ? Number(right.hasUrgent) - Number(left.hasUrgent)
                 : this.compare(left.leadItem!, right.leadItem!)) ||
               left.bucket.orderIndex - right.bucket.orderIndex
-    this.layout = new PersonalHomeGroupLayout(compareGroups)
+    this.layout = new PersonalHomeGroupLayout(compareGroups, units)
     this.unassignedBucket = {
       key: 'unassigned',
       project: null,

@@ -4,21 +4,23 @@
 //! The assignment-status publication must already have bound the resumed activity.
 use super::{
     device_pull::{PullCommand, pull_command},
-    device_pull_claim::{
-        ClaimPreparation, QUEUE_EXECUTION_COLUMNS, QueueExecutionRow, resolve_claim_runner_on,
-    },
+    device_pull_claim::{ClaimPreparation, QUEUE_EXECUTION_COLUMNS, resolve_claim_runner_on},
     device_pull_payload::compile_request,
     session::SessionSnapshot,
 };
-use crate::{
-    background_jobs::robot::authority, project_activity_comments::manager_resume_id,
-    state::AppState,
-};
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::{background_jobs::robot::authority, project_activity_comments::manager_resume_id};
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlResult, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_project_coordination::{
     loop_item_executions::{TransactionView, manager_round_finished},
+    project_execution::{Execution, runtime_selection},
     project_group_access::{coordination_key, current_dispatch_id},
     project_store as store,
 };
@@ -78,7 +80,7 @@ impl Round {
 }
 
 struct Grant {
-    row: QueueExecutionRow,
+    row: Execution,
     batch: i64,
     reply: bool,
     dispatch_version: i64,
@@ -97,14 +99,14 @@ async fn execution(
     id: i64,
     cmd: &PullCommand<'_>,
     r: &Round,
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
     issue: &store::Node,
-) -> MysqlResult<Option<QueueExecutionRow>> {
+) -> MysqlResult<Option<Execution>> {
     let sql = format!(
         "SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions WHERE id=? AND cloud_project_id=? \
          AND loop_item_id=? AND execution_environment=? AND executor_owner_user_id=? AND runtime_device_id=? FOR UPDATE"
     );
-    let row: Option<QueueExecutionRow> = tx
+    let row: Option<Execution> = tx
         .fetch_optional(
             sql,
             (
@@ -119,7 +121,7 @@ async fn execution(
         .await?;
     let Some(row) = row else { return Ok(None) };
 
-    let authorized = authority::authorized_on(app, &mut &mut *tx, &row.execution(), Some(issue))
+    let authorized = authority::authorized_on(lookup, tx, &row, issue)
         .await
         .map_err(super::device_pull_claim::claim_error)?;
     Ok(original_device(
@@ -131,8 +133,13 @@ async fn execution(
     .then_some(row))
 }
 
-async fn grant(app: &AppState, cmd: &PullCommand<'_>, r: &Round) -> MysqlResult<Option<Grant>> {
-    app.mysql
+async fn grant(
+    lookup: ResourceLookup<'_>,
+    cmd: &PullCommand<'_>,
+    r: &Round,
+) -> MysqlResult<Option<Grant>> {
+    lookup
+        .mysql
         .with_transaction(async |tx| {
             let Some(id) = r.execution() else {
                 return Ok(None);
@@ -145,32 +152,32 @@ async fn grant(app: &AppState, cmd: &PullCommand<'_>, r: &Round) -> MysqlResult<
             {
                 return Ok(None);
             }
-            let Some(dispatch) = execution(tx, id, cmd, r, app, &issue).await? else {
+            let Some(dispatch) = execution(tx, id, cmd, r, lookup, &issue).await? else {
                 return Ok(None);
             };
-            let original = dispatch.execution();
-            let ctx = original.context();
+            let intent = dispatch.intent();
+            let ctx = &intent["origin_context"];
             if ctx["dispatch_protocol_version"] != 2
                 || ctx["dispatch_role"] != "manager"
                 || dispatch.runtime_task_id != r.dispatch_task_id
                 || ctx["dispatch_id"] != r.dispatch_id
-                || original.selection()["executor_kind"] != "collaboration_group_dispatch"
+                || runtime_selection(&intent)["executor_kind"] != "collaboration_group_dispatch"
                 || ctx["manager_agent_id"] != dispatch.agent_id
                 || !matches!(dispatch.status.as_str(), "running" | "claimed")
             {
                 return Ok(None);
             }
-            let Some((batch, reply)) = registered(app, tx, r, &dispatch.agent_id, &ctx).await?
+            let Some((batch, reply)) =
+                registered(lookup.mysql, tx, r, &dispatch.agent_id, ctx).await?
             else {
                 return Ok(None);
             };
             let dispatch_version = dispatch.version;
             let row = if let Some(reply_id) = reply {
-                let Some(row) = execution(tx, reply_id, cmd, r, app, &issue).await? else {
+                let Some(row) = execution(tx, reply_id, cmd, r, lookup, &issue).await? else {
                     return Ok(None);
                 };
-                let e = row.execution();
-                let origin = e.context();
+                let origin = row.context();
                 if row.agent_id != dispatch.agent_id
                     || origin["collaboration_dispatch_execution_id"] != id
                     || origin["dispatch_id"] != r.dispatch_id
@@ -186,7 +193,7 @@ async fn grant(app: &AppState, cmd: &PullCommand<'_>, r: &Round) -> MysqlResult<
             };
             let Some(runner) = resolve_claim_runner_on(
                 &mut &mut *tx,
-                &row.execution(),
+                &row,
                 cmd.owner_user_id,
                 cmd.execution_target_id,
             )
@@ -211,7 +218,7 @@ async fn grant(app: &AppState, cmd: &PullCommand<'_>, r: &Round) -> MysqlResult<
 }
 
 async fn registered(
-    app: &AppState,
+    mysql: &MysqlService,
     tx: &mut MysqlTransactionService,
     r: &Round,
     agent: &str,
@@ -265,7 +272,7 @@ async fn registered(
         return Ok(None);
     }
     let finished = manager_round_finished(
-        &TransactionView::new(tx, &app.mysql),
+        &TransactionView::new(tx, mysql),
         project,
         issue,
         &batch,
@@ -275,8 +282,12 @@ async fn registered(
     Ok(finished.then_some((id, batch["manager_reply_execution_id"].as_i64())))
 }
 
-async fn online(app: &AppState, cmd: &PullCommand<'_>, socket: &str) -> Result<(), Value> {
-    let Some(redis) = app.redis.as_ref() else {
+async fn online(
+    optional_redis: Option<&RedisService>,
+    cmd: &PullCommand<'_>,
+    socket: &str,
+) -> Result<(), Value> {
+    let Some(redis) = optional_redis else {
         return Err(json!({"success":false,"code":"profiles_unavailable"}));
     };
     let state = crate::device_online_state::read_online_state_with(
@@ -294,7 +305,9 @@ async fn online(app: &AppState, cmd: &PullCommand<'_>, socket: &str) -> Result<(
 }
 
 pub(super) async fn refresh(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     session: &SessionSnapshot,
     socket: &str,
     data: &Value,
@@ -309,22 +322,31 @@ pub(super) async fn refresh(
     if data["device_id"] != cmd.runtime_device_id {
         return denied;
     }
-    if let Err(error) = online(app, &cmd, socket).await {
+    if let Err(error) = online(lookup.redis, &cmd, socket).await {
         return error;
     }
-    let first = match grant(app, &cmd, &r).await {
+    let first = match grant(lookup, &cmd, &r).await {
         Ok(Some(grant)) => grant,
         Ok(None) => return denied,
         Err(_) => return json!({"success":false,"code":"profiles_unavailable"}),
     };
     let mut prepared =
         ClaimPreparation::profile_template(first.row.runtime_task_id.clone(), first.row.id);
-    prepared.intent = first.row.execution().intent();
+    prepared.intent = first.row.intent();
     // Compile outside the Issue lock, then fence the response against a concurrent reassignment.
-    let Ok(payload) = compile_request(app, &cmd, &first.row, &mut prepared).await else {
+    let Ok(payload) = compile_request(
+        lookup,
+        auth_config,
+        erp.as_ref(),
+        &cmd,
+        &first.row,
+        &mut prepared,
+    )
+    .await
+    else {
         return json!({"success":false,"code":"profiles_unavailable"});
     };
-    let last = match grant(app, &cmd, &r).await {
+    let last = match grant(lookup, &cmd, &r).await {
         Ok(Some(grant)) => grant,
         Ok(None) => return denied,
         Err(_) => return json!({"success":false,"code":"profiles_unavailable"}),
@@ -336,7 +358,7 @@ pub(super) async fn refresh(
     {
         return denied;
     }
-    if let Err(error) = online(app, &cmd, socket).await {
+    if let Err(error) = online(lookup.redis, &cmd, socket).await {
         return error;
     }
     let (manager, members) = if first.reply {
@@ -371,7 +393,7 @@ pub(super) async fn refresh(
             Some(first.row.id),
             true,
         );
-        let Ok(signed) = tokens::sign(&app.auth, &claims, "manager reply") else {
+        let Ok(signed) = tokens::sign(auth_config, &claims, "manager reply") else {
             return denied;
         };
         token = json!(signed);

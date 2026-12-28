@@ -73,7 +73,7 @@ test('model delegation requires approval and allows user withdrawal', async ({
       await ownerContext.close()
     }
     await approve(app.id)
-    const signIn = async () => {
+    const signIn = async (reuse = false) => {
       const verifier = randomBytes(48).toString('base64url')
       const state = randomBytes(24).toString('base64url')
       const params = {
@@ -93,20 +93,24 @@ test('model delegation requires approval and allows user withdrawal', async ({
       })
       try {
         const page = await context.newPage()
-        await page.goto(link.href, { waitUntil: 'domcontentloaded' })
-        const permissions = page.getByRole('list', { name: /申请权限|Permissions/i })
-        await expect(
-          permissions.getByText(/读取你的用户 ID 和用户名|Read your user ID and username/i)
-        ).toBeVisible({ timeout: 5000 })
-        await expect(permissions.getByText(/消耗你的模型额度|use your model quota/i)).toBeVisible({
-          timeout: 3000,
-        })
-        await expect(permissions).not.toContainText(/userinfo\.read|models\.invoke|邮箱|email/i)
         const returning = page.waitForRequest(
           r => r.isNavigationRequest() && r.url().startsWith(callback + '?'),
           { timeout: 5000 }
         )
-        await page.getByTestId('oauth-authorize-approve').click({ timeout: 3000 })
+        await page.goto(link.href, { waitUntil: 'domcontentloaded' })
+        if (!reuse) {
+          const permissions = page.getByRole('list', { name: /申请权限|Permissions/i })
+          await expect(
+            permissions.getByText(/读取你的用户 ID 和用户名|Read your user ID and username/i)
+          ).toBeVisible({ timeout: 5000 })
+          await expect(permissions.getByText(/消耗你的模型额度|use your model quota/i)).toBeVisible(
+            {
+              timeout: 3000,
+            }
+          )
+          await expect(permissions).not.toContainText(/userinfo\.read|models\.invoke|邮箱|email/i)
+          await page.getByTestId('oauth-authorize-approve').click({ timeout: 3000 })
+        }
         const result = new URL((await returning).url())
         expect(result.searchParams.get('state')).toBe(state)
         const exchanged = await request.post(oauth + '/token', {
@@ -128,7 +132,7 @@ test('model delegation requires approval and allows user withdrawal', async ({
       }
     }
     const first = await signIn()
-    const second = await signIn()
+    const second = await signIn(true)
     expect((await first()).status()).toBe(200)
     const grants = await request.get(base + '/oauth-model-grants', { headers: userHeaders })
     expect(grants.ok()).toBeTruthy()

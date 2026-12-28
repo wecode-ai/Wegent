@@ -318,7 +318,7 @@ fn context<'a>(
     manager: &'a crate::executor_manager::ExecutorManager,
 ) -> Completion<'a, BoundaryLog, NoRedis> {
     Completion {
-        app: None,
+        hooks: None,
         mysql,
         redis,
         tables: tables(),
@@ -610,7 +610,7 @@ async fn the_post_commit_block_reloads_the_execution_first() {
     let manager = crate::executor_manager::ExecutorManager::new("http://127.0.0.1:1")
         .expect("executor-manager client");
     let ctx = Completion {
-        app: None,
+        hooks: None,
         mysql: &mysql,
         redis: &redis,
         tables: tables(),
@@ -707,7 +707,7 @@ async fn an_already_cancelled_execution_still_runs_the_executor_cleanup_transact
     let manager = crate::executor_manager::ExecutorManager::new("http://127.0.0.1:1")
         .expect("executor-manager client");
     let ctx = Completion {
-        app: None,
+        hooks: None,
         mysql: &server.mysql,
         redis: &redis,
         tables: tables(),
@@ -791,7 +791,7 @@ async fn fail_unsaved_result_cleans_up_when_a_concurrent_writer_already_finished
     })
     .await;
     let ctx_cancel = Completion {
-        app: None,
+        hooks: None,
         mysql: &server_cancel.mysql,
         redis: &redis,
         tables: tables(),
@@ -931,7 +931,7 @@ async fn terminal_completion_refreshes_a_lost_transition_before_cleanup() {
             ..Default::default()
         };
         let ctx = Completion {
-            app: None,
+            hooks: None,
             mysql: &mysql,
             redis: &redis,
             tables: tables(),

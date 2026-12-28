@@ -7,7 +7,8 @@ import {
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
 import { PackedTranscriptJson } from '../../../packages/chat-core/src/runtime-transcript-transport'
-import { RuntimeApi } from './runtimeApi'
+import { RuntimeApi, RuntimeApiError } from './runtimeApi'
+import { MobileTransportError } from './mobileAbort'
 
 const config = {
   apiBaseUrl: 'https://example.com/api',
@@ -161,9 +162,11 @@ describe('Mobile transcript routing', () => {
       }
       vi.stubGlobal('fetch', fetch)
       const api = appApi()
-      const rejection = expect(api.getTranscript(address)).rejects.toThrow('读取会话记录超时')
+      const read = api.getTranscript(address)
+      const rejection = expect(read).rejects.toThrow('读取会话记录超时')
       await vi.advanceTimersByTimeAsync(TRANSCRIPT_TIMEOUT_MS)
       await rejection
+      await expect(read).rejects.toBeInstanceOf(MobileTransportError)
       expect(fetch.mock.calls.at(-1)![1].signal?.aborted).toBe(true)
 
       fetch.mockResolvedValueOnce(new Response(JSON.stringify(transcript())))
@@ -171,6 +174,10 @@ describe('Mobile transcript routing', () => {
       expect(recovered.messages[0]?.content).toBe('子代理完成 🙂')
       expect(fetch.mock.calls.at(-1)![1].signal?.aborted).toBe(false)
       expect(vi.getTimerCount()).toBe(0)
+      fetch.mockRejectedValueOnce(new TypeError('Network request failed'))
+      await expect(api.getTranscript(address)).rejects.toBeInstanceOf(MobileTransportError)
+      fetch.mockResolvedValueOnce(new Response('{}', { status: 403 }))
+      await expect(api.getTranscript(address)).rejects.toBeInstanceOf(RuntimeApiError)
     }
   )
 
@@ -220,6 +227,7 @@ describe('Mobile transcript routing', () => {
     ])
     expect(latest.beforeCursor).toBe('offset:5')
     await api.getTranscript(appAddress, { beforeCursor: latest.beforeCursor! })
+    await api.getTranscript(appAddress, { refresh: true })
 
     expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
       [
@@ -229,6 +237,10 @@ describe('Mobile transcript routing', () => {
       [
         `${config.apiBaseUrl}/runtime-work/transcript`,
         { ...appAddress, limit: 5, beforeCursor: 'offset:5', transcriptProtocolVersion: 2 },
+      ],
+      [
+        `${config.apiBaseUrl}/runtime-work/transcript`,
+        { ...appAddress, limit: 5, refresh: true, transcriptProtocolVersion: 2 },
       ],
     ])
     expect(socketRead).not.toHaveBeenCalled()
@@ -259,6 +271,7 @@ describe('isolated Mobile subagent transcript', () => {
           threadId: 'child-thread',
           includeFullContent: true,
           transcriptProtocolVersion: 2,
+          threadViewId: 'child-thread',
         }),
       })
     )
@@ -278,18 +291,24 @@ describe('isolated Mobile subagent transcript', () => {
       includeFullContent: true,
       transcriptProtocolVersion: 2,
       transcriptTransfer: { snapshotId, offset: split },
+      threadViewId: 'child-thread',
     })
   })
 
   it.each([
     [transcript('parent-thread'), 'different thread'],
+    [{ ...transcript(), taskId: 'unrelated' }, 'different task'],
+    [{ ...transcript(), taskId: undefined }, 'different task'],
     [{ ...transcript(), turns: undefined }, 'canonical turns'],
-  ])('rejects a wrong thread or incomplete canonical response', async (body, message) => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body))))
-    await expect(
-      new RuntimeApi(config).getSubagentTranscript(address, 'child-thread')
-    ).rejects.toThrow(message)
-  })
+  ])(
+    'rejects a wrong task, wrong thread or incomplete canonical response',
+    async (body, message) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body))))
+      await expect(
+        new RuntimeApi(config).getSubagentTranscript(address, 'child-thread')
+      ).rejects.toThrow(message)
+    }
+  )
 
   it('does not issue cancelled reads or publish a late result after cancellation', async () => {
     const fetch = vi.fn()

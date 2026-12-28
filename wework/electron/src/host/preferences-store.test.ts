@@ -1,16 +1,112 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { PreferencesStore } from './preferences-store.js'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rename: vi.fn(fs.rename) }
+})
 
 const roots: string[] = []
 
 afterEach(async () => {
+  vi.unstubAllGlobals()
+  vi.mocked(rename).mockReset()
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
 describe('PreferencesStore', () => {
+  test('refuses a stale pin edit and preserves concurrent unrelated preferences', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const previous = await store.read()
+    const edit = {
+      fixedWorkspaceTabs: [{ id: 'fixed-task', kind: 'task' }],
+      startupWorkspaceTabId: 'fixed-task',
+    }
+    await store.update({ theme: 'dark' })
+    await store.editWorkspaceTabs(previous, edit, async () => {})
+    await expect(
+      store.editWorkspaceTabs(
+        previous,
+        { fixedWorkspaceTabs: [], startupWorkspaceTabId: '' },
+        async () => {}
+      )
+    ).rejects.toThrow('stale')
+    expect(await store.read()).toMatchObject({ ...edit, theme: 'dark' })
+  })
+  test('returns only the pinned tabs of a closed window to the main window', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const task = { id: 'fixed-task', kind: 'task', contentRoute: '/', windowLabel: 'workspace-a' }
+    const board = { id: 'fixed-board', kind: 'board', windowLabel: 'workspace-b' }
+    const agent = { id: 'fixed-agent', kind: 'agent' }
+    await store.update({ theme: 'dark', fixedWorkspaceTabs: [task, board, agent] })
+
+    await expect(store.returnWindowTabs('workspace-closed')).resolves.toBeNull()
+    await expect(store.returnWindowTabs('workspace-a')).resolves.toMatchObject({ theme: 'dark' })
+
+    expect((await store.read()).fixedWorkspaceTabs).toEqual([
+      { id: 'fixed-task', kind: 'task', contentRoute: '/' },
+      board,
+      agent,
+    ])
+    await expect(store.returnWindowTabs('workspace-a')).resolves.toBeNull()
+
+    // A pin that read the tabs before the return must not restore the closed window.
+    await store.update({ fixedWorkspaceTabs: [task, board] })
+    expect((await store.read()).fixedWorkspaceTabs).toEqual([
+      { id: 'fixed-task', kind: 'task', contentRoute: '/' },
+      board,
+    ])
+  })
+  test('keeps tabs assigned to a window whose return could not be saved', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const task = { id: 'fixed-task', kind: 'task', windowLabel: 'workspace-a' }
+    await store.update({ fixedWorkspaceTabs: [task] })
+    vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error('Full'), { code: 'ENOSPC' }))
+    await expect(store.returnWindowTabs('workspace-a')).rejects.toThrow('Full')
+
+    // The window reopens from the unchanged tabs, and another tab is pinned in it.
+    const board = { id: 'fixed-board', kind: 'board', windowLabel: 'workspace-a' }
+    await store.update({ fixedWorkspaceTabs: [task, board] })
+    expect((await store.read()).fixedWorkspaceTabs).toEqual([task, board])
+  })
+  test('finishes returning the tabs of a closed window before shutdown', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    await store.update({ fixedWorkspaceTabs: [{ id: 'fixed-task', windowLabel: 'workspace-a' }] })
+
+    const returned = store.returnWindowTabs('workspace-a')
+    await store.close()
+
+    await expect(returned).resolves.toMatchObject({ fixedWorkspaceTabs: [{ id: 'fixed-task' }] })
+    expect((await new PreferencesStore(root).read()).fixedWorkspaceTabs).toEqual([
+      { id: 'fixed-task' },
+    ])
+  })
+  test('commits after brief Windows contention and preserves the last snapshot on persistent denial', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-preferences-'))
+    roots.push(root)
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const store = new PreferencesStore(root)
+    await store.update({ theme: 'light' })
+    const denied = Object.assign(new Error('File in use'), { code: 'EPERM' })
+    vi.mocked(rename).mockRejectedValueOnce(denied)
+    await store.update({ theme: 'dark' })
+    vi.mocked(rename).mockRejectedValue(denied)
+    await expect(store.update({ theme: 'light' })).rejects.toBe(denied)
+    expect(await new PreferencesStore(root).read()).toEqual({ theme: 'dark' })
+    expect(await readdir(root)).toEqual(['app-preferences.json'])
+  })
+
   test('rejects a stale window opt-in after another window saves a refusal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-consent-order-'))
     roots.push(root)
@@ -146,4 +242,26 @@ describe('PreferencesStore', () => {
     expect((await stat(path)).isDirectory()).toBe(true)
     expect(await readdir(root)).toEqual(['app-preferences.json'])
   })
+})
+
+test('single phrase edits preserve unrelated changes and reject stale or revoked writes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-phrases-'))
+  roots.push(root)
+  const store = new PreferencesStore(root)
+  const first = { id: 'first', title: 'One', mode: 'normal', content: 'Read' }
+  const second = { ...first, id: 'second', title: 'Two' }
+  const next = { ...first, content: 'Read again' }
+  const verify = async () => {}
+  await store.update({ quickPhrases: [first, second] })
+  await store.editQuickPhrase(first.id, { previous: first, next }, verify)
+  await expect(
+    store.editQuickPhrase(first.id, { previous: first, next: null }, verify)
+  ).rejects.toThrow('changed')
+  await expect(
+    store.editQuickPhrase(second.id, { previous: second, next: null }, async () => {
+      throw new Error('revoked')
+    })
+  ).rejects.toThrow('revoked')
+  expect((await store.read()).quickPhrases).toEqual([next, second])
+  await store.close()
 })

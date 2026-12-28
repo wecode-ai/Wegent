@@ -8,6 +8,7 @@
 //! `LIKE %q%` over `user_name` and `email`, restricted to active users,
 //! excluding the current user, limited (default 20, 1..=100).
 //! With exact=true, look up a single account name without exposing its email.
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -15,7 +16,6 @@ pub mod auth;
 pub mod auth_error;
 
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use auth::get_current_user;
 
 /// Active session user using the compact user projection emitted by these
@@ -350,17 +350,16 @@ enum UserSearchResponse {
     },
 }
 
-/// GET /api/users/search: the users-search free function, injecting the
-/// process-lifetime application state.
+/// GET /api/users/search.
 #[brz_http_server::get("/api/users/search")]
 async fn search_users(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     // The source dependency is `security.get_runtime_account`, whose personal
     // API key lookup passes `update_last_used_at=False`.
     #[auth] current_user: crate::auth::ReadOnlyRuntimeAccount,
     query: brz_http_server::Query<SearchParams>,
 ) -> Result<UserSearchResponse, FastApiError> {
-    search(&state.mysql, current_user.id, query.0).await
+    search(mysql, current_user.id, query.0).await
 }
 
 /// The source `db.query(User).filter(...)` statement SQLAlchemy renders for

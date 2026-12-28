@@ -98,6 +98,7 @@ impl RuntimeWorkRpcHandler {
                     workspace_path: Some(task.workspace_path.clone()),
                     project_plugin_ids: task.project_plugin_ids.clone(),
                     runtime: Some(task.runtime.clone()),
+                    plugins_only: false,
                     native_commands: super::providers::native_commands_for_task(task),
                 })
             })
@@ -116,6 +117,7 @@ struct ComposerCatalogScope {
     project_plugin_ids: Vec<String>,
     runtime: Option<String>,
     native_commands: Vec<Value>,
+    plugins_only: bool,
 }
 
 fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {
@@ -149,6 +151,7 @@ fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppI
         project_plugin_ids: plugins,
         runtime,
         native_commands: Vec::new(),
+        plugins_only: bool_field(payload, "pluginsOnly").unwrap_or(false),
     })
 }
 
@@ -201,13 +204,17 @@ where
         return Ok(catalog_snapshot(scope, store, fields));
     }
 
-    let cwds: Vec<&str> = scope.workspace_path.as_deref().into_iter().collect();
-    let skills_request = request(
-        "skills/list",
-        json!({"cwds": cwds, "forceReload": force_refresh}),
-    );
-    let (skills, store) = tokio::join!(skills_request, store);
-    let skills = skills?;
+    let (skills, store) = if scope.plugins_only {
+        (json!({"data": []}), store.await)
+    } else {
+        let cwds: Vec<&str> = scope.workspace_path.as_deref().into_iter().collect();
+        let skills_request = request(
+            "skills/list",
+            json!({"cwds": cwds, "forceReload": force_refresh}),
+        );
+        let (skills, store) = tokio::join!(skills_request, store);
+        (skills?, store)
+    };
     let store = store?;
     let skill_entries = required_array(&skills, "data")?.clone();
     for entry in &skill_entries {

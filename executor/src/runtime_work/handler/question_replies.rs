@@ -262,7 +262,7 @@ impl RuntimeWorkRpcHandler {
                     && route.nested
                     && route.local_task_id == local_task_id
                     && route.request.subtask_id == turn.turn_id)
-                    .then(|| crate::runtime_work::stand_in_requires_confirmation(&route.request))
+                    .then_some(route.approvals.single_approval)
             })
             .await
             .map_err(|error| AppIpcError::new("child_approval_delivery_failed", error))?;

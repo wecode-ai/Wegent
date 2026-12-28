@@ -179,7 +179,7 @@ pub(crate) async fn with_capacity<T>(
     .await
     .map_err(|_| busy())?;
     drop(waiting);
-    let lease = super::coordination::enter(origin).await?;
+    let lease = super::coordination::enter(origin, discovery).await?;
     let result = work.await;
     if let Some(lease) = lease {
         lease.release().await;

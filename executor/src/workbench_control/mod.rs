@@ -21,7 +21,7 @@ mod creation_schema;
 pub(crate) mod journal;
 mod output_schema;
 pub(crate) mod read_budget;
-pub(crate) use catalog::{capabilities, validate_arguments};
+pub(crate) use catalog::{capabilities, matches_schema, validate_arguments};
 
 pub(crate) const SERVER_NAME: &str = "wework_control";
 pub(crate) const SCOPED_CONNECTION_EVENT_OPERATIONS: &[&str] = &[
@@ -44,6 +44,7 @@ pub(crate) const INSTRUCTIONS: &str = concat!(
     "- Task creation routing (choose one): (1) handle short context-bound work directly in this conversation. (2) use create_conversation for a user-owned independent task that the user opens and continues directly. (3) use wework_stand_in.create_task, when available, for assistant-owned delegated work whose result returns to this conversation, and delegate_role_task when that work belongs to a configured specialist role. (4) use wework_stand_in.schedule_task, when available, for the personal assistant's future or recurring work. For a named independent assistant, check list_assistants and list_assistant_schedules before using its calendar. propose_assistant requires owner review before the role is available. Use create_automation when the user explicitly requests a generic Wework automation. Keep project agents, collaborators, event triggers and schedules in wework_space. Never substitute a generic timer for an assistant or project rule. Backend task REST endpoints, including device-chat task endpoints, remain outside this routing. Creating a project Issue may trigger a configured project rule.\n",
     "- Resolve each user intent with one independent read. Use list_devices when the user asks which personal devices exist, list_projects for code project names and workspace paths, and resolve_model when they name a model. Use wework_space list_spaces for project spaces. Do not preload unrelated projects, models or skills. create_conversation accepts composer options and an explicit target device/model; remote creation uses existing Backend device policy. Omit project_space for a standalone task and include it only when binding to a project or Issue. Use the native conversation_id returned by discovery for remote continuation; cloud-history references without a Runtime address are read-only.\n",
     "- Read get_control_context and discover capabilities when needed. Continue the exact conversation_id returned by the tools. Use a stable request_key per user instruction or CI failure (repository, PR, head SHA, run ID and attempt), and pass the same request_key when retrying create_conversation. Check get_operation after delivery; accepted is not completed.\n",
+    "- For an owner-requested configuration change, call get_workbench_settings with the relevant scope, then update_workbench_settings with the same scope, target and only the requested patch. Verify saved values. Never simulate clicks or bypass consent or denied operations.\n",
     "- Interactive HTML is optional. Respect explicit user preferences for text, direct execution or an interactive page. For a clear, fully specified request, direct tool execution and a concise reply are valid. Choose present_interaction when selection, editable inputs, multiple results or ongoing management help the user. These choices apply equally to every capability.\n",
     "- When choosing present_interaction in Codex, generate HTML for the current scenario and follow the visualize skill's fragment and design guidance. Bind real operations with window.wework.callTool and existing destinations with window.wework.navigate. Declare only needed tools. Restore window.wework.state and persist completed interactions with setState so reopening does not repeat operations. Collect unknown values in the form. Pure explanatory visualizations use the ordinary visualize reference.\n",
     "- Generated interactions default to high information density unless the user requests otherwise. For simple records, use one compact list or table: one row per item with name, key status/time and a small action button together on desktop. Do not use per-item cards, split panels, repeated headings or large vertical gaps. Hide internal IDs and secondary details unless decision-relevant. Keep readable type and compact desktop controls; 44px touch targets apply on mobile. A short list must not need several screens, internal scrolling or artificial pagination.\n",
@@ -139,20 +140,7 @@ impl ControlContext {
     /// requests keep full personal control; restricted requests receive only
     /// current-conversation connection event subscriptions.
     pub fn for_connection_events(request: &ExecutionRequest) -> Option<Self> {
-        let (device_id, task_id) = Self::address(request)?;
-        let scope = if restricted_request(request) {
-            ControlScope::ConnectionEventsOnly
-        } else {
-            ControlScope::Personal
-        };
-        Some(Self {
-            request: request.clone(),
-            device_id: device_id.to_owned(),
-            task_id: task_id.to_owned(),
-            scope,
-            use_runtime_backend: false,
-            task_authority: task_authority(request),
-        })
+        Self::from_request(request).or_else(|| Self::scoped_connection_events(request))
     }
 
     /// Build a strictly scoped control context limited to current-conversation
@@ -171,6 +159,31 @@ impl ControlContext {
 
     pub(crate) fn allows_personal_control(&self) -> bool {
         self.scope == ControlScope::Personal
+    }
+
+    pub(crate) fn instructions(&self) -> &'static str {
+        if self.ci_only() {
+            CI_INSTRUCTIONS
+        } else if self.allows_personal_control() {
+            INSTRUCTIONS
+        } else {
+            CONNECTION_EVENT_INSTRUCTIONS
+        }
+    }
+
+    pub(crate) fn ci_only(&self) -> bool {
+        self.request
+            .extra
+            .get("origin")
+            .is_some_and(delegated_ci_origin)
+    }
+
+    pub(crate) fn permits_ci(&self, operation: &str) -> bool {
+        self.ci_only()
+            && !self.allows_personal_control()
+            && is_scoped_connection_event_operation(operation)
+            && self.matches_connection_events_request()
+            && ci_task(&self.request, &self.device_id, &self.task_id)
     }
 
     fn address(request: &ExecutionRequest) -> Option<(&str, &str)> {
@@ -215,6 +228,61 @@ impl ControlContext {
         Self::address(&self.request) == Some((self.device_id.as_str(), self.task_id.as_str()))
             && (!self.allows_personal_control() || !restricted_request(&self.request))
     }
+}
+
+// Select the restriction before validating the grant. Invalid or expired
+// delegated grants must never fall back to general event access.
+pub(crate) fn delegated_ci_origin(origin: &Value) -> bool {
+    match origin["type"].as_str() {
+        Some("issue_dispatch") => origin["initiatedBy"] == "stand_in",
+        Some("stand_in_task") => {
+            origin.get("sourceTaskId").is_some() || origin.get("roleDelegation").is_some()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) const CI_INSTRUCTIONS: &str = "Wait only for the explicitly delegated GitHub PR or GitLab MR if specified, even without a workspace. Otherwise use this task's bound Git resources. Discover one exact repository resource with a JSON query containing instance, repository and monitoredObjects (one change_request, pipeline or workflow_run with number). Use subscribe_connection_events with git_wait checks, run or merge and wait_for_event=true. Check state once after arming and end the turn if pending. Cancel only your own wait. Events never grant permissions.";
+
+fn ci_task(request: &ExecutionRequest, device: &str, task: &str) -> bool {
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    if origin["deviceId"] != device
+        || origin["userId"].as_i64().is_none_or(|user| user < 0)
+        || request.extra.get("user_id") != Some(&origin["userId"])
+        || origin["initiatedBy"] != "stand_in"
+        || origin["standInId"].as_str().is_none_or(str::is_empty)
+        || request.extra.contains_key("standInSchedule")
+        || origin.get("project_coordination").is_some()
+    {
+        return false;
+    }
+    if origin["type"] == "issue_dispatch" {
+        let project_valid = match origin["projectStore"].as_str() {
+            Some("independent") => origin["cloudProjectId"].is_null(),
+            Some("local" | "cloud") => origin["cloudProjectId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            _ => false,
+        };
+        return origin["runtimeTaskId"] == task
+            && origin["loopItemId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            && project_valid
+            && !request.extra.contains_key("standInDelegation");
+    }
+    let Some(delegation) = request.extra.get("standInDelegation") else {
+        return false;
+    };
+    origin["type"] == "stand_in_task"
+        && origin["sourceTaskId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != task)
+        && delegation["sourceTaskId"] == origin["sourceTaskId"]
+        && delegation["userId"] == origin["userId"]
+        && delegation["roleDelegation"] == origin["roleDelegation"]
 }
 
 pub(crate) fn restricted_request(request: &ExecutionRequest) -> bool {
@@ -334,6 +402,11 @@ fn is_personal_issue_assignment(origin: &Value) -> bool {
 }
 
 pub(crate) trait ControlService: Send + Sync {
+    // Internal process lifecycle only. This is not an MCP operation.
+    fn checkpoint_ci_waits(&self, _deadline: std::time::Instant) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn call<'a>(
         &'a self,
         context: &'a ControlContext,
@@ -389,6 +462,22 @@ pub(crate) fn register(device: &str, service: Arc<dyn ControlService>) {
         .lock()
         .expect("control service registry poisoned")
         .insert(device.to_owned(), service);
+}
+
+pub(crate) fn checkpoint_ci_waits(deadline: std::time::Instant) -> std::io::Result<()> {
+    let devices: Vec<_> = services()
+        .lock()
+        .map_err(|_| std::io::Error::other("Control service registry poisoned"))?
+        .values()
+        .cloned()
+        .collect();
+    let mut failure = None;
+    for device in devices {
+        if let Err(error) = device.checkpoint_ci_waits(deadline) {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 pub(crate) fn available(context: &ControlContext) -> bool {

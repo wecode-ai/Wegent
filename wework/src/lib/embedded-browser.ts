@@ -37,15 +37,6 @@ export const EMBEDDED_BROWSER_ANNOTATION_STATE_EVENT = 'wework:embedded-browser-
 export const EMBEDDED_BROWSER_FIND_OPENED_EVENT = 'wework:embedded-browser-find-opened'
 export const CONVERSATION_FIND_OPENED_EVENT = 'wework:conversation-find-opened'
 
-export function browserDiagnosticUrl(value: string): string {
-  try {
-    const url = new URL(value)
-    return `${url.protocol}//${url.host}${url.pathname}`
-  } catch {
-    return '<invalid-url>'
-  }
-}
-
 export interface EmbeddedBrowserOcclusionChange {
   id: string
   occluded: boolean
@@ -94,7 +85,7 @@ export interface EmbeddedBrowserOpenRequest {
   baseLabel: string
   source: EmbeddedBrowserOpenSource
   agentAttributed?: boolean
-  disposition: 'new-tab' | 'current-tab' | 'restore-tab' | 'select-tab' | 'hide-panel'
+  disposition: 'new-tab' | 'current-tab' | 'restore-tab'
   background?: boolean
   expiresAt?: number
   targetLabel?: string
@@ -213,6 +204,7 @@ interface ElectronBrowserHostEvent {
     | 'find-request'
     | 'local-file-preview'
     | 'open-request'
+    | 'panel-request'
     | 'resize-request'
     | 'page-state'
     | 'popup'
@@ -405,6 +397,7 @@ export interface EmbeddedBrowserTabEventHandlers {
   annotationRequest?: (request: EmbeddedBrowserAnnotationRequest) => void
   annotationState?: (state: BrowserAnnotationState) => void
   closeRequest?: (event: EmbeddedBrowserCloseRequest) => void
+  panelRequest?: (event: BrowserPanelTarget & { visible: boolean }) => void
   draftImage?: (request: BrowserDraftImageRequest) => void
   localFilePreview?: (event: EmbeddedBrowserLocalFilePreviewEvent) => void
   pageState?: (event: EmbeddedBrowserPageState) => void
@@ -476,6 +469,7 @@ export function listenEmbeddedBrowserTabEvents(
   bind('agent-cursor', handlers.agentCursor)
   bind('annotation-request', handlers.annotationRequest)
   bind('close-request', handlers.closeRequest)
+  bind('panel-request', handlers.panelRequest)
   bind('draft-image', handlers.draftImage)
   bind('local-file-preview', handlers.localFilePreview)
   bind('page-state', handlers.pageState)
@@ -845,13 +839,6 @@ export async function setEmbeddedBrowserZoom(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL
 ): Promise<void> {
   await invokeDesktopHost<void>('browser.setZoom', { label, scaleFactor })
-}
-
-export async function evalEmbeddedBrowser(
-  script: string,
-  label = DEFAULT_EMBEDDED_BROWSER_LABEL
-): Promise<void> {
-  await invokeDesktopHost<void>('browser.evaluate', { label, expression: script })
 }
 
 export async function evalEmbeddedBrowserJson<T = unknown>(

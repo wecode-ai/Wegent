@@ -15,6 +15,7 @@ import type {
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
+import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import type {
@@ -59,6 +60,7 @@ import {
   findRuntimeTask,
   findRuntimeTaskForPinRequest,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   getRuntimeTaskRouteKey,
   getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
@@ -207,8 +209,12 @@ export function createWorkbenchDataRefreshSource(
   const readState = () => stateSource.getSnapshot().state
   const readUser = () => observation.user
   const resolveCurrentStandaloneDeviceId = (devices: DeviceInfo[]) => {
-    const { standaloneDeviceId, standaloneWorkspacePath } = readState()
-    return resolveStandaloneDeviceIdForRefresh(devices, standaloneDeviceId, standaloneWorkspacePath)
+    const state = readState()
+    return resolveStandaloneDeviceIdForRefresh(
+      devices,
+      ordinaryStandaloneDeviceId(state),
+      state.standaloneWorkspacePath
+    )
   }
   const dispatch = (action: WorkbenchAction) => {
     if (isActive()) stateSource.dispatch(action)
@@ -773,6 +779,7 @@ export function createWorkbenchDataRefreshSource(
             type: 'devices_refreshed',
             authoritative: true,
             devices,
+            registeredDeviceNames: readRegisteredDeviceNames(loadedDevices.value),
             standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
           })
           const currentWork = readState().runtimeWork
@@ -921,7 +928,8 @@ export function createWorkbenchDataRefreshSource(
 
   const loadLocalRuntimeWork = async function loadLocalRuntimeWork(
     preferCached: boolean,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    onPublished?: () => void
   ): Promise<RuntimeWorkListResponse | undefined> {
     const executorClient = transport.executorClient
     const revision = ++workListRefreshRevision
@@ -955,7 +963,8 @@ export function createWorkbenchDataRefreshSource(
         localRuntimeWork.hasInventory() ||
         lastProjectMutationRevision > revision)
     ) {
-      if (generation === runtimeLoadGeneration) return loadLocalRuntimeWork(false, isCurrent)
+      if (generation === runtimeLoadGeneration)
+        return loadLocalRuntimeWork(false, isCurrent, onPublished)
       return
     }
     if (result.status === 'rejected') {
@@ -977,6 +986,7 @@ export function createWorkbenchDataRefreshSource(
     if (latest) dispatch({ type: 'runtime_work_load_succeeded' })
     else if (readState().runtimeWorkLoad.phase === 'loading')
       dispatch({ type: 'runtime_work_load_started' })
+    onPublished?.()
     return runtimeWork
   }
 
@@ -1107,7 +1117,7 @@ export function createWorkbenchDataRefreshSource(
             if (reportsDeviceInventory) settleDeviceInventory({ status: 'rejected', reason: error })
             throw error
           })
-    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent)
+    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent, options?.onRuntimeWorkRefreshed)
     const refreshRevision = workListRefreshRevision
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return
@@ -1234,6 +1244,7 @@ export function createWorkbenchDataRefreshSource(
       type: 'devices_refreshed',
       authoritative: true,
       devices,
+      registeredDeviceNames: readRegisteredDeviceNames(result.value),
       standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
     })
     if (

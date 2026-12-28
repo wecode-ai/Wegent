@@ -763,6 +763,7 @@ impl Redis for LeaseRedis {
 #[derive(Default)]
 struct RevisionTransaction {
     statements: Vec<String>,
+    after_write: Option<Box<dyn Fn(usize) + Send + Sync>>,
     rows_affected: u64,
     next_revision: Option<i64>,
     inserted_user: Option<i64>,
@@ -795,6 +796,9 @@ impl MysqlTransaction for RevisionTransaction {
             self.next_revision = first_argument;
         }
         self.statements.push(sql.as_ref().to_string());
+        if let Some(after_write) = &self.after_write {
+            after_write(self.statements.len());
+        }
         Ok(MysqlExecution {
             rows_affected: self.rows_affected,
             last_insert_id: 0,
@@ -1018,6 +1022,54 @@ async fn stale_owner_cannot_validate_or_release_the_successor_lease() {
         redis.owners.lock().unwrap().get(key),
         Some(&"successor".to_string())
     );
+}
+
+#[tokio::test]
+async fn batch_checks_scale_with_leases_and_reject_replacement_during_the_last_write() {
+    for replace in [false, true] {
+        let redis = LeaseRedis::default();
+        let revisions: Vec<_> = (1..=4)
+            .map(|id| scoped::PluginRevision {
+                id,
+                name: format!("plugin-{id}"),
+                revision: 0,
+            })
+            .collect();
+        let names = revisions.iter().map(|row| row.name.clone()).collect();
+        let lease = PluginWriteLease::acquire_names(Some(&redis), 23, names)
+            .await
+            .unwrap();
+        let key = "wegent:plugin-write:23:plugin-1";
+        let owners = redis.owners.clone();
+        let count = revisions.len();
+        let mut tx = RevisionTransaction {
+            rows_affected: 1,
+            after_write: Some(Box::new(move |written| {
+                if replace && written == count {
+                    owners
+                        .lock()
+                        .unwrap()
+                        .insert(key.into(), "successor".into());
+                }
+            })),
+            ..Default::default()
+        };
+        let start = redis.commands.lock().unwrap().len();
+        let result = lease.commit_plugin_revisions(&mut tx, revisions).await;
+        assert_eq!(tx.statements.len(), count);
+        assert!(redis.commands.lock().unwrap().len() - start <= 2 * count);
+        lease.release().await;
+        if replace {
+            assert_eq!(
+                plugin_write_error_code(&result.unwrap_err()),
+                Some("plugin_write_lease_lost")
+            );
+            assert_eq!(redis.owners.lock().unwrap()[key], "successor");
+        } else {
+            result.unwrap();
+            assert!(redis.owners.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[tokio::test]

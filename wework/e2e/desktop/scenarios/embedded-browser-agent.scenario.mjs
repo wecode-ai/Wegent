@@ -939,6 +939,55 @@ async function verifyPendingApprovalTakeover(bridgeCall, control, label, timeout
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { timeoutMs })
 }
 
+async function verifyBrowserScrollOrigins(bridgeCall, control, timeoutMs) {
+  const focus = await bridgeCall({ action: 'focus', selector: '#agent-scroll-box' })
+  assert.equal(focus.ok, true)
+  const down = await bridgeCall({
+    action: 'scroll',
+    selector: '#agent-scroll-box',
+    options: { direction: 'down', amount: 500 },
+  })
+  assert.equal(down.ok, true)
+  const readOffset = async expression =>
+    (await bridgeCall({ action: 'evaluate', expression, timeoutMs: 5_000 })).value
+  const boxOffset = 'document.querySelector("#agent-scroll-box").scrollTop'
+  assert.ok((await readOffset(boxOffset)) > 0)
+  const scrollUp = () =>
+    bridgeCall({
+      action: 'scroll',
+      options: { direction: 'up', amount: 7000 },
+      timeoutMs: 5_000,
+    })
+  const upward = await scrollUp()
+  await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  assert.equal(
+    Number(await control.command('getElementCount', BROWSER_AGENT_STATUS_SELECTOR)),
+    0,
+    'Unexpected browser warning: ' + JSON.stringify(upward.error)
+  )
+  assert.equal(upward.ok, true)
+  assert.ok(upward.warnings.some(warning => warning.code === 'nested_scroll_container_selected'))
+  const boundary = await scrollUp()
+  assert.equal(boundary.ok, true)
+  assert.ok(boundary.warnings.some(warning => warning.code === 'scroll_delta_clamped'))
+  assert.equal(await readOffset(boxOffset), 0)
+  const page = await bridgeCall({
+    action: 'scroll',
+    x: 0,
+    y: 0,
+    options: { direction: 'up', amount: 7000 },
+    timeoutMs: 5_000,
+  })
+  assert.equal(page.ok, true, JSON.stringify(page.error))
+  assert.ok(page.warnings.some(warning => warning.code === 'body_scroll_fallback'))
+  assert.equal(await readOffset('window.scrollY'), 0)
+  await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  await control.command('waitFor', BROWSER_AGENT_STATUS_SELECTOR, {
+    visible: false,
+    timeoutMs: 2_000,
+  })
+}
+
 async function verifyPendingApprovalWaitTimeout(bridgeCall, control, timeoutMs) {
   const result = await bridgeCall({
     action: 'waitFor',
@@ -1564,6 +1613,32 @@ async function verifyScopedBrowserTab(
   const initial = await run('browser_tabs')
   const foreground = initial.tabs.find(tab => tab.active)
   assert.ok(foreground?.documentId, 'Expected a foreground document before opening a temporary tab')
+
+  // Opening the same URL must reveal the retained page even when no navigation is needed.
+  const shell = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+  await run('browser_hide_panel', { tabId: foreground.tabId })
+  await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
+  await waitForValue(
+    () => run('browser_tab', { tabId: foreground.tabId }),
+    tab => tab.visible === false,
+    'The retained browser guest did not become hidden',
+    timeoutMs
+  )
+  await run('browser_open', { url: fixtureUrl })
+  await control.command('waitFor', `${shell}[aria-hidden="false"][data-panel-settled="true"]`, {
+    timeoutMs,
+  })
+  const reopened = await waitForValue(
+    () => run('browser_tabs'),
+    state => state.tabs.some(tab => tab.active && tab.visible),
+    'Opening the retained page did not reveal the browser',
+    timeoutMs
+  )
+  assert.equal(reopened.tabs.length, initial.tabs.length)
+  const shown = reopened.tabs.find(tab => tab.active)
+  assert.equal(shown.tabId, foreground.tabId)
+  assert.equal(shown.documentId, foreground.documentId)
+
   const second = await run('browser_new_tab', {
     url: fixtureUrl + '?captions',
     background: true,
@@ -2498,6 +2573,7 @@ export function createDesktopScenario({
         timeoutMs: 5_000,
       })
       assert.equal(readyWait.ok, true, `Bridge fixture wait failed: ${JSON.stringify(readyWait)}`)
+      await verifyBrowserScrollOrigins(bridgeCall, control, uiTimeoutMs)
       await verifyRetainedBrowserPanelToggle(control, fixtureUrl)
       const browserTaskTabTestId = await control.command(
         'getAttribute',

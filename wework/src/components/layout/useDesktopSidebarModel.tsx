@@ -114,7 +114,6 @@ export function useDesktopSidebarModel({
   onStartNewProjectChat,
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
   onArchiveProjectConversations,
   onArchiveProjectsConversations,
@@ -162,7 +161,6 @@ export function useDesktopSidebarModel({
   const sidebarWidth = sidebarWidthProp ?? internalResizable.sidebarWidth
   const resizing = resizingProp ?? internalResizable.resizing
   const handleResizeStart = onResizeStartProp ?? internalResizable.handleResizeStart
-  const usesOverlayTitlebar = false
   const appUpdate = useOptionalAppUpdate()
   const installedReleaseNotes = appUpdate?.installedReleaseNotes ?? null
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
@@ -191,6 +189,7 @@ export function useDesktopSidebarModel({
     priorityShowPinned,
     showOfflineDeviceItems,
     groupProjectsByDevice,
+    groupTasksByDevice,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -199,6 +198,7 @@ export function useDesktopSidebarModel({
     setPriorityShowPinned,
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -810,7 +810,6 @@ export function useDesktopSidebarModel({
     onPointerLeave,
     resizing,
     sidebarWidth,
-    usesOverlayTitlebar,
     onToggleSidebar,
     onOpenSearch,
     t,
@@ -862,7 +861,6 @@ export function useDesktopSidebarModel({
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
     onOpenRuntimeTask,
-    onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
     pinnedTaskItems,
@@ -895,8 +893,10 @@ export function useDesktopSidebarModel({
     setArchiveSectionMode,
     showOfflineDeviceItems,
     groupProjectsByDevice,
+    groupTasksByDevice,
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
+    setGroupTasksByDevice,
     openProjectCreateDialog,
     projectCreateDialogOpen,
 

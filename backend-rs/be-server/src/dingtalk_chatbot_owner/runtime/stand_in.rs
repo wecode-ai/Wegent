@@ -38,6 +38,7 @@ async fn resolve(session: &Session<'_>) -> Result<Option<Target>> {
     let role = binding["roleId"].clone();
     let device = if binding.is_null() {
         let row: Option<(Option<String>,)> = state
+            .requests
             .mysql
             .fetch_optional("SELECT preferences FROM users WHERE id=?", (*user,))
             .await?;
@@ -60,11 +61,12 @@ async fn resolve(session: &Session<'_>) -> Result<Option<Target>> {
     if device.is_empty() || device == "cloud" {
         return Ok(None);
     }
-    let Some(route) = resolve_runtime_route_identity(&state.mysql, *user, &device).await? else {
+    let Some(route) = resolve_runtime_route_identity(&state.requests.mysql, *user, &device).await?
+    else {
         return Ok(None);
     };
     let task = match call_owned_runtime(
-        &crate::runtime_work::request_services(state),
+        &state.services(),
         *user,
         &route.logical_device_id,
         METHOD,
@@ -174,7 +176,14 @@ pub(super) async fn send(
         tracing::warn!(%error,"DingTalk assistant callback registration failed");
         return rejected;
     }
-    let attachments = match media.runtime_attachments(session.state, session.user).await {
+    let attachments = match media
+        .runtime_attachments(
+            &session.state.requests.mysql,
+            &session.state.attachment_upload,
+            session.user,
+        )
+        .await
+    {
         Ok(values) => values,
         Err(_) => return cards::failure(session, &callback, "附件未能保存，请重新发送。").await,
     };

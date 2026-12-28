@@ -13,20 +13,31 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 const EMPTY_CONVERSATION = { messages: [] }
 
 const TIP_COUNT = homeTips.items.length
+let nextHomeTipIndex = Math.floor(Math.random() * TIP_COUNT)
 
-function dailyTipIndex() {
-  const today = new Date()
-  const day = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86_400_000
-  return day % TIP_COUNT
+function takeNextTip(current?: number) {
+  const index = nextHomeTipIndex === current ? (current + 1) % TIP_COUNT : nextHomeTipIndex
+  nextHomeTipIndex = (index + 1) % TIP_COUNT
+  return index
 }
 
 function HomeTip() {
   const { t } = useTranslation(['common', 'homeTips'])
-  const [index, setIndex] = useState(dailyTipIndex)
+  const [index, setIndex] = useState(nextHomeTipIndex)
+  const claimed = useRef(false)
+  // Claim once at commit so panes mounting together receive consecutive tips.
+  const showTip = useCallback((node: HTMLDivElement | null) => {
+    if (!node || claimed.current) return
+    claimed.current = true
+    setIndex(takeNextTip())
+  }, [])
   const nextLabel = t('workbench.next_home_tip')
 
   return (
-    <div className="mb-2 flex items-center gap-2 pl-3 pr-1 text-sm text-text-secondary [container-type:inline-size]">
+    <div
+      ref={showTip}
+      className="mb-2 flex items-center gap-2 pl-3 pr-1 text-sm text-text-secondary [container-type:inline-size]"
+    >
       <div className="flex min-w-0 flex-1 items-start gap-2">
         <Lightbulb aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <span aria-live="polite" aria-atomic="true" className="min-w-0 text-pretty break-words">
@@ -44,7 +55,7 @@ function HomeTip() {
           className="gap-1 px-2 text-text-secondary hover:text-text-primary max-md:min-w-11"
           aria-label={nextLabel}
           data-testid="home-next-tip"
-          onClick={() => setIndex(current => (current + 1) % TIP_COUNT)}
+          onClick={() => setIndex(takeNextTip(index))}
         >
           <span className="[@container(max-width:28rem)]:hidden">{nextLabel}</span>
           <ChevronRight aria-hidden="true" />
@@ -63,7 +74,8 @@ interface DesktopEmptyTaskLauncherProps {
   /** Defaults to the workbench empty-state composer input. */
   composerInputTestId?: string
   compact?: boolean
-  searchActive?: boolean
+  visible?: boolean
+  searchEnabled?: boolean
   searchShortcutsActive?: boolean
   /** Home contributions render translucent surfaces when the workbench background is visible. */
   showWorkbenchBackground?: boolean
@@ -77,7 +89,8 @@ export function DesktopEmptyTaskLauncher({
   connectorAuthCard,
   composerInputTestId = 'chat-message-input',
   compact = false,
-  searchActive = false,
+  visible = true,
+  searchEnabled = false,
   searchShortcutsActive,
   showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
@@ -85,7 +98,7 @@ export function DesktopEmptyTaskLauncher({
   const launcherRef = useRef<HTMLElement>(null)
   const find = useConversationFind(
     { ...EMPTY_CONVERSATION, findSurfaceRef: launcherRef, shortcutsActive: searchShortcutsActive },
-    searchActive
+    visible && searchEnabled
   )
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
@@ -168,7 +181,7 @@ export function DesktopEmptyTaskLauncher({
             : 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
         }
       >
-        {!compact && <HomeTip />}
+        {visible && !compact && <HomeTip />}
         {connectorAuthCard}
         {composer}
       </div>

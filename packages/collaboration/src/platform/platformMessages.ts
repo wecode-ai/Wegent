@@ -120,6 +120,7 @@ export const platformMessages = {
     issueHomePlaceholder: "描述要推进的工作，@ 成员，# 引用 Issue…",
     issueHomeAssignmentFailed:
       "Issue 已创建，但部分分配失败，请在详情中确认并补充分配。",
+    issueHomeProjectUnavailable: "原项目不可用，请重新选择项目。",
     issueHomeMembersFailed: "成员或 Issue 加载失败，请重新选择项目后重试。",
     issueHomeProject: "目标项目",
     createIssue: "新建事项",
@@ -373,6 +374,7 @@ export const platformMessages = {
       "Describe the work. @ mention people, # reference project Issues…",
     issueHomeAssignmentFailed:
       "Issue created, but some assignments failed. Review and complete them in the details.",
+    issueHomeProjectUnavailable: "The original project is unavailable. Choose a project to continue.",
     issueHomeMembersFailed:
       "Could not load members or Issues. Select the project again to retry.",
     issueHomeProject: "Project",

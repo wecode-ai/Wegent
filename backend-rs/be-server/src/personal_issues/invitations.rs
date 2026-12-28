@@ -1,6 +1,10 @@
 //! Issue invitations use the same collaborator rows with or without a project.
 
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::HashSet;
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use brz_http_server::{Query, Response, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
@@ -11,8 +15,7 @@ use wegent_project_coordination::loop_tasks::issue_invitation::TEAM_INVITATION_S
 use wegent_project_coordination::project_store::DATABASE_NOW_SQL;
 
 use super::{
-    AppState, FastApiError, Issue, Metadata, assignment_count, assistant, internal, locked,
-    locked_issue_node,
+    FastApiError, Issue, Metadata, assignment_count, assistant, internal, locked, locked_issue_node,
 };
 
 #[derive(FromMysqlRow)]
@@ -28,7 +31,8 @@ pub(super) struct InvitationQuery {
 
 #[brz_http_server::delete("/api/v1/loop-items/:item_id/collaborators/:collaborator_user_id")]
 pub(super) async fn remove_collaborator(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
     #[auth] principal: TransactionFlexibleUser,
     item_id: &str,
     collaborator_user_id: i32,
@@ -39,8 +43,7 @@ pub(super) async fn remove_collaborator(
     {
         return Err(FastApiError::unauthorized("User session required"));
     }
-    let outcome = state
-        .mysql
+    let outcome = mysql
         .with_transaction(async move |tx| {
             let user = match flexible_user_in_transaction(tx, principal).await {
                 Ok(user) => user,
@@ -58,7 +61,7 @@ pub(super) async fn remove_collaborator(
         .await
         .map_err(internal)?;
     if let Some(assignee) = outcome? {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis.as_ref(), assignee).await;
     }
     Ok(Response::empty(StatusCode::NO_CONTENT))
 }
@@ -292,7 +295,9 @@ struct AddCollaborator {
 
 #[brz_http_server::post("/api/v1/loop-items/:item_id/collaborators")]
 async fn add_collaborator(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] principal: TransactionFlexibleUser,
     item_id: &str,
     query: Query<InvitationQuery>,
@@ -308,7 +313,7 @@ async fn add_collaborator(
     if recipient <= 0 {
         return Err(crate::issue_assignment::inactive_recipient());
     }
-    let (data,notice)=run(&state.mysql,async move |tx|{
+    let (data,notice)=run(mysql,async move |tx|{
         let actor=flexible_user_in_transaction(tx,principal).await.map_err(session_auth_error)?.id;
         let personal=authorize_invitation_edit(tx,item_id,actor,project).await.map_err(internal)??;
         let account:Option<(String,Option<String>)>=tx.fetch_optional("SELECT user_name,email FROM users WHERE id=? AND is_active=1",(recipient,)).await.map_err(internal)?;
@@ -338,7 +343,7 @@ async fn add_collaborator(
         Ok(Completion::Commit((data,notice)))
     },FastApiError::internal).await?;
     if let Some(notice) = notice {
-        notifications::deliver(state, notice).await
+        notifications::deliver(mysql, redis.as_ref(), issue_im_recipient.as_deref(), notice).await
     }
     Ok(Response::owned_bytes(StatusCode::CREATED, data).content_type("application/json"))
 }

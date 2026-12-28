@@ -60,7 +60,7 @@ export function DesktopSidebarTaskViewControl({
   return (
     <span
       data-testid="runtime-task-view-control"
-      className="inline-flex shrink-0 items-center rounded-lg"
+      className="sidebar-view-split inline-flex shrink-0 items-center rounded-lg"
     >
       <TitlebarTooltip
         label={label}
@@ -81,8 +81,8 @@ export function DesktopSidebarTaskViewControl({
           onClick={onRun}
           aria-pressed={action === 'collapse-read' ? undefined : active}
           className={cn(
-            'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-l-lg text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500',
-            active && 'bg-[rgb(var(--color-sidebar-active))]'
+            'relative flex h-7 shrink-0 items-center justify-center rounded-l-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500',
+            active && 'bg-sidebar-active text-sidebar-text-primary'
           )}
           aria-label={
             needsAttention
@@ -90,12 +90,12 @@ export function DesktopSidebarTaskViewControl({
               : label
           }
         >
-          <Icon className="h-4 w-4" aria-hidden="true" />
+          <Icon className="size-4 translate-x-0.5" aria-hidden="true" />
           {needsAttention && (
             <span
               data-testid="runtime-priority-filter-attention-dot"
               aria-hidden="true"
-              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary"
+              className="absolute right-0.5 top-1 h-1.5 w-1.5 rounded-full bg-primary"
             />
           )}
         </ControlButton>
@@ -143,7 +143,8 @@ export function DesktopSidebarTaskViewControl({
             : []),
         ]}
         density="dense"
-        triggerClassName="flex shrink-0 items-center justify-center rounded-r-lg text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus [&_svg]:h-2.5 [&_svg]:w-2.5 wework:keyboard:focus-visible:ring-blue-500"
+        unstyledTrigger
+        triggerClassName="flex shrink-0 items-center justify-center rounded-r-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary aria-expanded:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus [&_svg]:size-3 [&_svg]:-translate-x-0.5 wework:keyboard:focus-visible:ring-blue-500"
       />
     </span>
   )

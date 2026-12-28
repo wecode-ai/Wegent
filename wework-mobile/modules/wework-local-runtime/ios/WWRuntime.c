@@ -335,7 +335,7 @@ static int finish_stop(void *unused) {
     return 0;
 }
 
-struct import_arguments { const char *source; const char *destination; };
+struct import_arguments { const char *source; const char *destination; uint64_t *inode; };
 static int refresh_dns(void *unused) {
     (void)unused;
     if (init_task == NULL || mounted_root == NULL) return -ENODEV;
@@ -401,6 +401,11 @@ static int import_file(void *opaque) {
         if (result < 0) break;
     }
     close(source);
+    struct stat created;
+    if (result == 0 && args->inode != NULL) {
+        if (fstat(target->real_fd, &created) < 0) result = -errno;
+        else *args->inode = created.st_ino;
+    }
     int closed = fd_close(target);
     if (result == 0) result = closed;
     if (result < 0) generic_unlinkat(AT_PWD, args->destination);
@@ -458,9 +463,44 @@ int ww_runtime_stop(void) {
     }
     return -ETIMEDOUT;
 }
-int ww_runtime_import(const char *source, const char *destination) {
-    struct import_arguments args = {source, destination};
+// Keep the same user skill tree as desktop Codex. Never replace an existing skill.
+static int install_skill(void *opaque) {
+    struct import_arguments *args = opaque;
+    if (init_task == NULL || mounted_root == NULL) return -ENODEV;
+    int result = directory("/root/.wework-codex");
+    if (result == 0) result = directory("/root/.wework-codex/skills");
+    if (result < 0) return result;
+    char folder[128], path[160];
+    snprintf(folder, sizeof(folder), "/root/.wework-codex/skills/%s", args->destination);
+    result = generic_mkdirat(AT_PWD, folder, 0700);
+    if (result < 0) return result;
+    snprintf(path, sizeof(path), "%s/SKILL.md", folder);
+    struct import_arguments file = {args->source, path, NULL};
+    result = import_file(&file);
+    if (result < 0) generic_rmdirat(AT_PWD, folder);
+    return result;
+}
+
+int ww_runtime_install_skill(const char *source, const char *name) {
+    if (!*name || strlen(name) > 64 || name[strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789-")])
+        return -EINVAL;
+    struct import_arguments args = {source, name, NULL};
+    return execute(install_skill, &args);
+}
+
+int ww_runtime_import(const char *source, const char *destination, uint64_t *inode) {
+    if (inode == NULL) return -EINVAL;
+    struct import_arguments args = {source, destination, inode};
     return execute(import_file, &args);
+}
+static int discard_import(void *opaque) {
+    struct import_arguments *args = opaque;
+    if (init_task == NULL || mounted_root == NULL) return -ENODEV;
+    return ww_runtime_remove_import(args->destination, *args->inode);
+}
+int ww_runtime_discard_import(const char *destination, uint64_t inode) {
+    struct import_arguments args = {NULL, destination, &inode};
+    return execute(discard_import, &args);
 }
 void ww_runtime_release(struct ww_process *process) { free(process); }
 int ww_runtime_refresh_dns(void) { return execute(refresh_dns, NULL); }
@@ -478,7 +518,9 @@ int ww_runtime_output(struct ww_process *process) { return -1; }
 int ww_runtime_error(struct ww_process *process) { return -1; }
 int ww_runtime_wait(struct ww_process *process, int *status) { return -ENOTSUP; }
 int ww_runtime_stop(void) { return -ENOTSUP; }
-int ww_runtime_import(const char *source, const char *destination) { return -ENOTSUP; }
+int ww_runtime_install_skill(const char *source, const char *name) { return -ENOTSUP; }
+int ww_runtime_import(const char *source, const char *destination, uint64_t *inode) { return -ENOTSUP; }
+int ww_runtime_discard_import(const char *destination, uint64_t inode) { return -ENOTSUP; }
 void ww_runtime_release(struct ww_process *process) { free(process); }
 int ww_runtime_refresh_dns(void) { return -ENOTSUP; }
 #endif

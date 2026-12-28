@@ -150,15 +150,7 @@ async function readRemaining(
   }
 }
 
-export function decodeBase64Chunk(
-  value: string,
-  target?: Uint8Array<ArrayBuffer>
-): Uint8Array<ArrayBuffer> {
-  if (target && 'setFromBase64' in target && typeof target.setFromBase64 === 'function') {
-    const { read, written } = target.setFromBase64(value)
-    if (read !== value.length) throw invalidTransfer()
-    return target.subarray(0, written)
-  }
+export function decodeBase64Chunk(value: string): Uint8Array<ArrayBuffer> {
   if ('fromBase64' in Uint8Array && typeof Uint8Array.fromBase64 === 'function')
     return Uint8Array.fromBase64(value)
   const decoded = atob(value)
@@ -182,17 +174,13 @@ function createBrowserDecoder(signal?: AbortSignal): RuntimeTranscriptDecoder {
     value => ({ value }),
     (error: unknown) => ({ error })
   )
-  let scratch: Uint8Array<ArrayBuffer> | undefined
   let closed = false
   return {
-    async push(payload, final) {
+    async push(payload) {
       signal?.throwIfAborted()
-      // Reuse one destination across packets. Each write completes before
-      // the next packet can overwrite it. Single-packet reads need no pool.
-      if (!final && !scratch && 'setFromBase64' in Uint8Array.prototype) {
-        scratch = new Uint8Array(TRANSCRIPT_CHUNK_BYTES)
-      }
-      const bytes = decodeBase64Chunk(payload, scratch)
+      // DecompressionStream can retain the input after write() resolves.
+      // Keep each packet immutable while the decompressor drains its views.
+      const bytes = decodeBase64Chunk(payload)
       let started = performance.now()
       for (let offset = 0; offset < bytes.length; offset += GZIP_WRITE_BYTES) {
         if (offset && performance.now() - started >= DECODE_SLICE_MS) {

@@ -13,7 +13,7 @@ async fn device_queue_accepts_device_teams_and_excludes_managed_teams() -> anyho
             mysql.execute("INSERT INTO loop_item_executions(id,loop_item_id,cloud_project_id,executor_owner_user_id,status,execution_environment,execution_device_id,team_id,execution_payload,error_message) VALUES (?,'root','1001',7,'queued',?,'',?,'{}','')",(id,environment,team)).await?;
         }
         let rows: Vec<QueueExecutionRow> = mysql.fetch_all(queue_sql("?"),(7,"device","local")).await?;
-        assert_eq!(rows.iter().map(|row|row.execution().id).collect::<Vec<_>>(),vec![1,3]);
+        assert_eq!(rows.iter().map(|row|row.execution.id).collect::<Vec<_>>(),vec![1,3]);
         Ok(())
     }).await
 }
@@ -109,27 +109,29 @@ use serde_json::json;
 
 fn row(id: i64, scope: &str) -> QueueExecutionRow {
     QueueExecutionRow {
-        id,
-        loop_item_id: "PRJ-1".into(),
-        cloud_project_id: "1112169888680727447".into(),
-        executor_owner_user_id: 86,
-        assigner_user_id: 86,
-        agent_id: "6218611767877217315".into(),
-        team_id: 0,
-        automation_run_id: String::new(),
-        execution_environment: "local".into(),
-        execution_device_id: String::new(),
-        runtime_device_id: String::new(),
-        runtime_task_id: String::new(),
-        status: "queued".into(),
-        approval_status: "pending".into(),
-        execution_payload: String::new(),
-        error_message: String::new(),
-        execution_note: String::new(),
-        version: 1,
-        observed_state: None,
-        start_requested_at: None,
-        completed_at: None,
+        execution: model::Execution {
+            id,
+            loop_item_id: "PRJ-1".into(),
+            cloud_project_id: "1112169888680727447".into(),
+            executor_owner_user_id: 86,
+            assigner_user_id: 86,
+            agent_id: "6218611767877217315".into(),
+            team_id: 0,
+            automation_run_id: String::new(),
+            execution_environment: "local".into(),
+            execution_device_id: String::new(),
+            runtime_device_id: String::new(),
+            runtime_task_id: String::new(),
+            status: "queued".into(),
+            approval_status: "pending".into(),
+            execution_payload: String::new(),
+            error_message: String::new(),
+            execution_note: String::new(),
+            version: 1,
+            observed_state: None,
+            start_requested_at: None,
+            completed_at: None,
+        },
         execution_scope: scope.into(),
     }
 }
@@ -143,14 +145,14 @@ fn the_first_unoccupied_scope_wins() {
     let candidate = rows
         .iter()
         .find(|row| row.execution_scope.is_empty() || !occupied.contains(&row.execution_scope));
-    assert_eq!(candidate.map(|row| row.id), Some(2));
+    assert_eq!(candidate.map(|row| row.execution.id), Some(2));
     let unscoped = [row(3, "")];
     let occupied: [String; 0] = [];
     assert_eq!(
         unscoped
             .iter()
             .find(|row| row.execution_scope.is_empty() || !occupied.contains(&row.execution_scope))
-            .map(|row| row.id),
+            .map(|row| row.execution.id),
         Some(3)
     );
 }
@@ -168,11 +170,11 @@ fn occupancy_uses_the_capacity_statuses() {
 /// `uses_runner_routing` follows the request's `runner_routing` object.
 #[test]
 fn runner_routing_is_detected_from_the_selection() {
-    let mut queued = row(1, "project_robot:A");
+    let mut queued = row(1, "project_robot:A").execution;
     queued.execution_payload = json!({"runner_routing": {"execution_policy": {}}}).to_string();
-    assert!(queued.execution().routed());
+    assert!(queued.routed());
     queued.execution_payload = json!({"schema_version": 2, "runtime_selection": {}}).to_string();
-    assert!(!queued.execution().routed());
+    assert!(!queued.routed());
 }
 
 #[test]

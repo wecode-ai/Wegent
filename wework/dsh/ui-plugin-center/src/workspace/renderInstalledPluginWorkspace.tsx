@@ -21,7 +21,7 @@ import {
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
 import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import {
-  isLocalPersonalPlugin,
+  personalPluginRepairSource,
   syncPersonalPluginToCurrentAccount,
 } from './personalPluginCloudInstall'
 
@@ -93,6 +93,11 @@ export function renderInstalledPluginWorkspace({
             ownedMarketplace?.name,
             ownedMarketplace?.displayName,
           ]) ?? (isPackableCreatedPlugin(selectedPlugin) ? selectedPlugin : null))
+    const syncSource = personalPluginRepairSource(
+      associatedListing,
+      packableCreated?.raw,
+      selectedPlugin.raw
+    )
     const ownerActions = resolvePluginOwnerActions({
       isLocalCreated: Boolean(packableCreated),
       ownedListing: associatedListing,
@@ -142,6 +147,7 @@ export function renderInstalledPluginWorkspace({
     return (
       <>
         <PluginDetailView
+          listing={associatedListing ?? undefined}
           plugin={selectedPlugin}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
           actionError={pluginDetailActionErrorMessage(pluginDetailActionError, selectedPlugin.id)}
@@ -207,14 +213,10 @@ export function renderInstalledPluginWorkspace({
               : undefined
           }
           onSyncToAccount={
-            packableCreated &&
-            isLocalPersonalPlugin(packableCreated.raw) &&
-            associatedListing?.accessRole === 'owner' &&
-            associatedListing.visibility === 'personal' &&
-            syncPersonalPluginInBackground
+            syncSource && associatedListing && syncPersonalPluginInBackground
               ? () =>
                   void syncPersonalPluginToCurrentAccount({
-                    source: packableCreated.raw,
+                    source: syncSource,
                     listing: associatedListing,
                     sync: syncPersonalPluginInBackground,
                     catalog,

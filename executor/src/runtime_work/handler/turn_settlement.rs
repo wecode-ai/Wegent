@@ -54,21 +54,40 @@ impl TurnSettlement {
         })
     }
 
+    pub(super) fn plan_assistant_message(
+        &self,
+        link: &mut RuntimeTaskLink,
+        request: &ExecutionRequest,
+        blocks: Vec<Value>,
+    ) -> (Option<Value>, Option<(String, Vec<Value>)>) {
+        let timestamp = now_ms();
+        let message = self.assistant_message(&link.local_task_id, request, blocks, timestamp);
+        link.updated_at = timestamp;
+        if link.runtime == "codex" && !link.has_platform_history() {
+            (
+                None,
+                link.thread_id.clone().map(|thread| (thread, vec![message])),
+            )
+        } else {
+            (Some(message), None)
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn project_assistant_message(
         &self,
         link: &mut RuntimeTaskLink,
         request: &ExecutionRequest,
         blocks: Vec<Value>,
     ) -> Option<(String, Vec<Value>)> {
-        let timestamp = now_ms();
-        let message = self.assistant_message(&link.local_task_id, request, blocks, timestamp);
-        link.updated_at = timestamp;
-        if link.runtime == "codex" && !link.has_platform_history() {
-            link.thread_id.clone().map(|thread| (thread, vec![message]))
-        } else {
-            append_runtime_handle_message(&mut link.runtime_handle, message);
-            None
+        let (appended, completed) = self.plan_assistant_message(link, request, blocks);
+        if let Some(message) = appended {
+            super::super::runtime_handle_messages::append_runtime_handle_message(
+                &mut link.runtime_handle,
+                message,
+            );
         }
+        completed
     }
 
     pub(super) fn assistant_message(

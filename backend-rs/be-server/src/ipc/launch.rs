@@ -3,10 +3,17 @@
 
 //! The private caller supplies the authorized principal and committed turn.
 //! The supervisor owns dispatch after the caller enriches the committed turn.
-use super::{AppState, Deserialize, Serialize, StatusCode};
+use super::{Deserialize, Serialize, StatusCode};
+use crate::erp_provider::ErpProvider;
 use crate::http_compat::FastApiError;
+use crate::permissions::EntityResolvers;
 use crate::responses::create::{request, subtask_bot, team_member_context};
+use crate::responses::dispatch::DispatchResources;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::Value;
+use std::sync::Arc;
 use wegent_protocol::dispatch::ExecutionRequest;
 
 #[derive(Deserialize)]
@@ -20,12 +27,14 @@ struct TaskId {
 }
 
 #[brz_http_server::post("/uds/tasks/reserve", group = ipc, access = public)]
-async fn reserve(#[inject(state)] state: &AppState, input: Owner) -> Result<TaskId, FastApiError> {
-    let task_id = wegent_task_mutations::reserve_placeholder(
-        &crate::task_view_state::mutations(state),
-        input.user_id,
-    )
-    .await?;
+async fn reserve(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    input: Owner,
+) -> Result<TaskId, FastApiError> {
+    let task_id =
+        wegent_task_mutations::reserve_placeholder(mysql, task_store.as_ref(), input.user_id)
+            .await?;
     Ok(TaskId { task_id })
 }
 
@@ -36,13 +45,11 @@ struct Cancel {
 }
 
 #[brz_http_server::post("/uds/tasks/cancel", group = ipc, access = public)]
-async fn cancel(#[inject(state)] state: &AppState, input: Cancel) -> Result<TaskId, FastApiError> {
-    wegent_task_mutations::cancel_task(
-        &crate::task_view_state::mutations(state),
-        input.user_id,
-        input.task_id,
-    )
-    .await?;
+async fn cancel(
+    #[inject(task_mutations)] mutations: &wegent_task_mutations::TaskMutationsState,
+    input: Cancel,
+) -> Result<TaskId, FastApiError> {
+    wegent_task_mutations::cancel_task(mutations, input.user_id, input.task_id).await?;
     Ok(TaskId {
         task_id: input.task_id,
     })
@@ -68,7 +75,7 @@ struct Turn {
 
 #[brz_http_server::post("/uds/tasks/execution-request", group = ipc, access = public)]
 async fn execution_request(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_requests)] state: &wegent_execution_request::RequestServices,
     turn: Turn,
 ) -> Result<ExecutionRequest, FastApiError> {
     use wegent_execution_preparation::{
@@ -98,7 +105,7 @@ async fn execution_request(
 }
 
 async fn prepare_turn(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     turn: Turn,
     team: &wegent_execution_preparation::resolution::KindRow,
     scheduled: bool,
@@ -161,7 +168,7 @@ async fn prepare_turn(
 /// Scheduled sessions compile every participating Bot and use the normal
 /// executor callback and start event, without returning credentials over IPC.
 pub(super) async fn dispatch_reserved(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     team: &wegent_execution_preparation::resolution::KindRow,
     user_id: i64,
     setup: crate::responses::create::session::ChatSessionSetup,
@@ -187,7 +194,7 @@ pub(super) async fn dispatch_reserved(
         project_id: setup.workspace_project_id,
         web_runtime_guidance: false,
     };
-    let prepared = prepare_turn(state, turn, team, true)
+    let prepared = prepare_turn(&state.requests, turn, team, true)
         .await
         .and_then(|request| {
             if request.git_url.as_deref() != Some(git_url) {
@@ -208,7 +215,7 @@ struct Ids {
 
 #[brz_http_server::post("/uds/tasks/states", group = ipc, access = public)]
 async fn states(
-    #[inject(state)] state: &AppState,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     input: Ids,
 ) -> super::ApiResult<super::BTreeMap<i64, String>> {
     use wegent_task_store::projection::task_column;
@@ -216,8 +223,7 @@ async fn states(
         return Err(super::ApiError::bad_request("maximum 500 tasks"));
     }
     let mut result = super::BTreeMap::new();
-    for row in state
-        .task_store
+    for row in task_store
         .list_tasks_by_ids(&input.ids)
         .await
         .map_err(super::db_error)?
@@ -250,7 +256,8 @@ struct Assistant {
 
 #[brz_http_server::post("/uds/tasks/assistants", group = ipc, access = public)]
 async fn assistants(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     input: Ids,
 ) -> super::ApiResult<Vec<Assistant>> {
     if input.ids.len() > 500 {
@@ -264,8 +271,7 @@ async fn assistants(
         Option<brz_mysql::Json<Value>>,
     );
     let mut result = Vec::new();
-    for (table, ids) in state
-        .task_store
+    for (table, ids) in task_store
         .conversation_tables(&input.ids)
         .await
         .map_err(super::db_error)?
@@ -274,11 +280,7 @@ async fn assistants(
         let sql = format!(
             "SELECT id,status,updated_at,error_message,result FROM {table} WHERE role='ASSISTANT' AND id IN ({marks})"
         );
-        let rows: Vec<Row> = state
-            .mysql
-            .fetch_all(sql, ids)
-            .await
-            .map_err(super::db_error)?;
+        let rows: Vec<Row> = mysql.fetch_all(sql, ids).await.map_err(super::db_error)?;
         result.extend(
             rows.into_iter().map(
                 |(id, status, updated_at, error_message, result)| Assistant {
@@ -305,10 +307,14 @@ struct Started {
 }
 
 #[brz_http_server::post("/uds/subscriptions/start", group = ipc, access = public)]
-async fn start(#[inject(state)] state: &AppState, input: Start) -> Result<Started, FastApiError> {
+async fn start(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    input: Start,
+) -> Result<Started, FastApiError> {
     let changed = crate::background_jobs::subscription::state::transition(
-        &state.mysql,
-        state.redis.as_ref(),
+        mysql,
+        redis.as_ref(),
         input.execution_id,
         "RUNNING",
         None,
@@ -356,7 +362,11 @@ struct Created {
 /// A lost response must never trigger a second creation from the caller.
 #[brz_http_server::post("/uds/tasks/knowledge-session", group = ipc, access = public)]
 async fn knowledge_session(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     input: NewSession,
 ) -> Result<Created, FastApiError> {
     use crate::responses::create::{publish_inserted_assistant_subtask_metrics, session};
@@ -374,10 +384,10 @@ async fn knowledge_session(
         ));
     }
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
+        mysql,
+        redis.as_ref(),
+        erp.as_ref(),
+        resolvers,
     );
     let team = resolution::resolve_team(
         &cache,
@@ -401,7 +411,7 @@ async fn knowledge_session(
     let times = session::InitialSession::new(true)
         .await
         .map_err(|_| FastApiError::internal())?;
-    let acl = AclContextSource::new(&state.mysql, &state.entity_resolvers, state.redis.as_ref());
+    let acl = AclContextSource::new(mysql, resolvers, redis.as_ref());
     let refs = kb_context_creation::build_initial_task_knowledge_base_refs(
         &acl,
         (input.user_id, &input.user_name),
@@ -480,7 +490,7 @@ async fn knowledge_session(
     }
     let ids = &input.document_ids;
     let available =
-        crate::knowledge_artifacts::available_documents(&state.mysql, input.knowledge_base_id, ids)
+        crate::knowledge_artifacts::available_documents(mysql, input.knowledge_base_id, ids)
             .await?;
     if ids.is_empty()
         || available.len() != ids.len()
@@ -503,9 +513,9 @@ async fn knowledge_session(
     writes.labels = &labels;
     writes.task_name = Some(&input.task_name);
     let setup = transaction_outcome::run(
-        &state.mysql,
+        mysql,
         async |tx| {
-            let setup = session::setup_with_writes(state.task_store.as_ref(), tx, &setup_input, &writes).await?;
+            let setup = session::setup_with_writes(task_store.as_ref(), tx, &setup_input, &writes).await?;
             tx.execute("INSERT INTO subtask_contexts (subtask_id,user_id,context_type,name,status,error_message,binary_data,image_base64,extracted_text,text_length,type_data,created_at,updated_at) VALUES (?,?,'selected_documents',?,'ready','',X'','','',0,?,now(),now())",
                 (setup.user_subtask_id,input.user_id,context_name.as_str(),data.as_str())).await.map_err(dependency)?;
             Ok(Completion::Commit(setup))
@@ -514,7 +524,8 @@ async fn knowledge_session(
     )
     .await?;
     publish_inserted_assistant_subtask_metrics(
-        state,
+        redis.as_ref(),
+        task_store,
         setup.task_id,
         setup.assistant_subtask_id,
         setup.assistant_created_at,
@@ -552,7 +563,7 @@ fn selection_matches(scopes: &[Value], selection: &Value) -> bool {
 
 #[brz_http_server::post("/uds/tasks/dispatch", group = ipc, access = public)]
 async fn dispatch(
-    #[inject(state)] state: &AppState,
+    #[inject(dispatch)] state: &Arc<DispatchResources>,
     request: ExecutionRequest,
 ) -> Result<TaskId, FastApiError> {
     use crate::responses::create::{contexts, seam};
@@ -562,6 +573,7 @@ async fn dispatch(
     let denied = || FastApiError::detail(StatusCode::FORBIDDEN, "Invalid task execution binding");
     let task_id = request.task_id;
     let task = state
+        .requests
         .task_store
         .get_task_owned(task_id, request.user_id)
         .await
@@ -583,6 +595,7 @@ async fn dispatch(
     let mut parent = None;
     for (id, role) in [(question, "USER"), (request.subtask_id, "ASSISTANT")] {
         let row = state
+            .requests
             .task_store
             .get_subtask(id)
             .await
@@ -613,7 +626,7 @@ async fn dispatch(
             ));
         }
     }
-    let rows = contexts::contexts_by_subtask(&state.mysql, question)
+    let rows = contexts::contexts_by_subtask(&state.requests.mysql, question)
         .await
         .map_err(dependency)?;
     let mut selections = rows
@@ -647,15 +660,18 @@ struct Agent {
 
 #[brz_http_server::post("/uds/tasks/knowledge-preflight", group = ipc, access = public)]
 async fn knowledge_preflight(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     input: AgentLookup,
 ) -> Result<Agent, FastApiError> {
     use wegent_execution_preparation::{dependency, model_config, resolution};
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
+        mysql,
+        redis.as_ref(),
+        erp.as_ref(),
+        resolvers,
     );
     let team = resolution::resolve_team(&cache, input.user_id, &input.namespace, &input.name)
         .await
@@ -665,7 +681,7 @@ async fn knowledge_preflight(
     let bots = resolution::resolve_team_bots(&cache, team.user_id, &team.json.0)
         .await
         .map_err(dependency)?;
-    let bot = subtask_bot::bot_by_id(&state.mysql, bots.bot_ids.first().copied())
+    let bot = subtask_bot::bot_by_id(mysql, bots.bot_ids.first().copied())
         .await
         .map_err(dependency)?
         .ok_or_else(|| {
@@ -676,16 +692,11 @@ async fn knowledge_preflight(
         })?;
     let name = resolution::resolve_model_name(&bot.json.0["spec"], false, None)
         .ok_or_else(|| resolution::flat_model_config_error(None, &bot.name))?;
-    let model = resolution::resolve_model_for_bot(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
-        input.user_id,
-        &name,
-    )
-    .await
-    .map_err(dependency)?
-    .ok_or_else(|| resolution::flat_model_config_error(Some(&name), &bot.name))?;
+    let model =
+        resolution::resolve_model_for_bot(mysql, resolvers, redis.as_ref(), input.user_id, &name)
+            .await
+            .map_err(dependency)?
+            .ok_or_else(|| resolution::flat_model_config_error(Some(&name), &bot.name))?;
     model_config::extract_model_config(&model.json.0["spec"])
         .map_err(|error| FastApiError::detail(StatusCode::BAD_REQUEST, error.to_string()))?;
     Ok(Agent {
@@ -709,18 +720,19 @@ struct ExecutionIds {
 
 #[brz_http_server::post("/uds/tasks/knowledge-repair", group = ipc, access = public)]
 async fn knowledge_repair(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     input: NamedTask,
 ) -> Result<Option<ExecutionIds>, FastApiError> {
     use crate::request_sql::{RouteKey, fetch_optional_as};
     use crate::sql_support::StatementArg;
     use wegent_execution_preparation::dependency;
-    let tasks = state.task_store.table_templates().tasks;
+    let tasks = task_store.table_templates().tasks;
     let sql = format!(
         "SELECT id FROM {tasks} WHERE user_id=? AND kind='Task' AND namespace='default' AND name=? AND is_active=1 LIMIT 1"
     );
     let Some((task_id,)) = fetch_optional_as::<(i64,)>(
-        &mut &state.mysql,
+        &mut mysql,
         RouteKey::User(input.user_id),
         &sql,
         vec![
@@ -733,8 +745,7 @@ async fn knowledge_repair(
     else {
         return Ok(None);
     };
-    let subtasks = state
-        .task_store
+    let subtasks = task_store
         .message_edit_tables(task_id)
         .await
         .map_err(dependency)?
@@ -742,8 +753,7 @@ async fn knowledge_repair(
     let sql = format!(
         "SELECT id FROM {subtasks} WHERE task_id=? AND role='ASSISTANT' AND status IN ('PENDING','RUNNING','COMPLETED','FAILED','CANCELLED','DELETE','PENDING_CONFIRMATION') ORDER BY message_id DESC,id DESC LIMIT 1"
     );
-    let row: Option<(i64,)> = state
-        .mysql
+    let row: Option<(i64,)> = mysql
         .fetch_optional(sql, (task_id,))
         .await
         .map_err(dependency)?;

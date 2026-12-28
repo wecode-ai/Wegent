@@ -323,7 +323,8 @@ export function createLocalFirstPluginApi(
       const response = active
         ? await api.listMarketplacePlugins({ ...params, deviceId: undefined })
         : await legacy.listMarketplacePlugins(params)
-      if (!completed.size) return response
+      // An owner lookup selects a cloud release, not a device inventory.
+      if (params.ownedSlug || !completed.size) return response
       // Catalog membership is account intent. Validate cached materialization
       // against the current owned installation before projecting local presence.
       const inventory = await api.listInstalledPlugins().catch(() => null)
@@ -336,6 +337,9 @@ export function createLocalFirstPluginApi(
       )
       return {
         ...response,
+        // The catalog can reuse this account read to confirm a missing installation.
+        // null means the read failed, so a partial refresh cannot retire anything.
+        accountInstallations: inventory?.items ?? null,
         items: response.items.map(item => {
           if (!item.installedPluginId || !completed.has(String(item.installedPluginId))) return item
           return {

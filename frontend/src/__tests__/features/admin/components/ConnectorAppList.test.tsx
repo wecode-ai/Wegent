@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { adminApis } from '@/apis/admin'
+import { ApiError } from '@/apis/client'
+import { removeToken } from '@/apis/user'
 import ConnectorAppList from '@/features/admin/components/ConnectorAppList'
 
 const mockToast = jest.fn()
@@ -129,6 +131,14 @@ jest.mock('@/components/ui/alert-dialog', () => {
 
 jest.mock('@/apis/admin', () => ({
   adminApis: {
+    searchConnectorMarketplace: jest.fn(),
+    installConnectorPackage: jest.fn(),
+    publishConnectorPackage: jest.fn(),
+    getConnectorReleases: jest.fn(),
+    getConnectorRelease: jest.fn(),
+    importConnectorRelease: jest.fn(),
+    getConnectorProfiles: jest.fn(),
+    setConnectorProfileEnabled: jest.fn(),
     getConnectorApps: jest.fn(),
     getUserConnectorApps: jest.fn(),
     createConnectorApp: jest.fn(),
@@ -143,9 +153,44 @@ jest.mock('@/apis/admin', () => ({
 
 const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 
+const baseApp = {
+  description: '',
+  icon_url: null,
+  enabled: true,
+  visibility: 'all' as const,
+  allowed_roles: [],
+  auth_type: 'oauth2' as const,
+  tool_loading_mode: 'lazy' as const,
+  keywords: [],
+  oauth_scope: null,
+  oauth_client_registered: false,
+  transport: 'streamable-http' as const,
+  mcp_url: 'https://mcp.example.test/app',
+  provider_header_names: [],
+  provider_headers_configured: false,
+  forward_user_context_headers: false,
+  tool_allowlist: [],
+  http_tools: [],
+  connection_count: 0,
+  created_at: '2026-01-01T00:00:00',
+  updated_at: '2026-01-01T00:00:00',
+}
+
+const profile = {
+  slug: 'private-docs',
+  name: 'Private Docs',
+  description: '',
+  enabled: false,
+  auth_type: 'bearer' as const,
+  tools: ['list_docs'],
+  allowed_roles: ['contributor'],
+  revision: 'v1',
+}
+
 describe('ConnectorAppList', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockedAdminApis.getConnectorProfiles.mockResolvedValue([])
     mockedAdminApis.getConnectorApps.mockResolvedValue([])
     mockedAdminApis.getUserConnectorApps.mockResolvedValue([])
     mockedAdminApis.createConnectorApp.mockResolvedValue({} as never)
@@ -339,29 +384,238 @@ describe('ConnectorAppList', () => {
     })
   })
 
-  test('filters connector apps by name, id, description, or keyword', async () => {
-    const baseApp = {
-      description: '',
-      icon_url: null,
+  test('isolates profile failures and keeps managed apps out of the editable catalog', async () => {
+    let fail!: (reason: Error) => void
+    mockedAdminApis.getConnectorProfiles
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject
+          })
+      )
+      .mockResolvedValueOnce([profile])
+    mockedAdminApis.getConnectorApps.mockResolvedValue([
+      { ...baseApp, id: 1, slug: 'docs', name: 'Docs' },
+      { ...baseApp, ...profile, id: 2, managed: true },
+    ])
+    mockedAdminApis.setConnectorProfileEnabled.mockResolvedValueOnce({
+      ...profile,
       enabled: true,
-      visibility: 'all' as const,
-      allowed_roles: [],
-      auth_type: 'oauth2' as const,
-      tool_loading_mode: 'lazy' as const,
-      keywords: [],
-      oauth_scope: null,
-      oauth_client_registered: false,
-      transport: 'streamable-http' as const,
-      mcp_url: 'https://mcp.example.test/app',
-      provider_header_names: [],
-      provider_headers_configured: false,
-      forward_user_context_headers: false,
-      tool_allowlist: [],
-      http_tools: [],
-      connection_count: 0,
-      created_at: '2026-01-01T00:00:00',
-      updated_at: '2026-01-01T00:00:00',
+      revision: 'v2',
+    })
+    render(<ConnectorAppList />)
+    expect(await screen.findByTestId('connector-app-card-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('connector-app-card-2')).not.toBeInTheDocument()
+    await act(async () => fail(new Error('Unavailable')))
+    fireEvent.click(screen.getByTestId('retry-connector-profiles'))
+    const toggle = await screen.findByTestId('toggle-connector-profile-private-docs')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle).toHaveTextContent('connector_apps.disable'))
+    expect(mockedAdminApis.setConnectorProfileEnabled).toHaveBeenCalledWith(
+      profile.slug,
+      true,
+      'v1'
+    )
+    expect(mockedAdminApis.getConnectorApps).toHaveBeenCalledTimes(1)
+    expect(mockedAdminApis.getConnectorApps).toHaveBeenCalledWith(true)
+  })
+
+  test('isolates a late release failure and submits the selected authentication after retry', async () => {
+    const release = {
+      digest: 'selected',
+      piece: 'docs',
+      version: '1.0.0',
+      name: 'Docs',
+      description: '',
+      auth_type: 'bearer' as const,
+      tool_count: 1,
     }
+    let fail!: (reason: Error) => void
+    mockedAdminApis.getConnectorProfiles.mockResolvedValueOnce([{ ...profile, slug: 'ap-docs' }])
+    mockedAdminApis.getConnectorReleases
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([release, { ...release, digest: 'previous' }])
+    mockedAdminApis.getConnectorRelease
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject
+          })
+      )
+      .mockResolvedValueOnce({
+        ...release,
+        auth_type: 'oauth2',
+        credential_fields: [],
+        tools: [{ name: 'read', display_name: 'Read', description: '' }],
+      })
+    mockedAdminApis.importConnectorRelease.mockRejectedValueOnce(new ApiError('Conflict', 409))
+    render(<ConnectorAppList />)
+
+    await screen.findByTestId('connector-profile-ap-docs')
+    expect(mockedAdminApis.getConnectorReleases).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('open-connector-import'))
+    fireEvent.click(await screen.findByTestId('retry-connector-releases'))
+    expect(await screen.findByText('connector_apps.import.unconfigured')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('refresh-connector-releases'))
+    expect(await screen.findByText('connector_apps.import.empty')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('refresh-connector-releases'))
+    const previous = await screen.findByTestId('connector-release-previous')
+    expect(mockedAdminApis.getConnectorRelease).not.toHaveBeenCalled()
+    fireEvent.click(previous)
+    fireEvent.click(screen.getByTestId('back-connector-releases'))
+    fireEvent.click(screen.getByTestId('connector-release-selected'))
+    const tool = await screen.findByTestId('import-tool-read')
+    await act(async () => fail(new Error('Obsolete release error')))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('connector_apps.auth.oauth2')).toBeInTheDocument()
+    fireEvent.click(tool)
+    const slug = screen.getByTestId('import-connector-slug')
+    expect(slug).toHaveValue('ap-docs-2')
+    fireEvent.change(slug, { target: { value: 'AP-DOCS' } })
+    expect(screen.getByText('connector_apps.import.slug_taken')).toBeInTheDocument()
+    expect(screen.getByTestId('confirm-connector-import')).toBeDisabled()
+    fireEvent.change(slug, { target: { value: 'ap-docs-2' } })
+    fireEvent.click(screen.getByTestId('confirm-connector-import'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('connector_apps.import.conflict')
+    expect(tool).toBeChecked()
+    expect(mockedAdminApis.importConnectorRelease).toHaveBeenCalledWith('selected', {
+      slug: 'ap-docs-2',
+      name: 'Docs',
+      auth_type: 'oauth2',
+      tools: ['read'],
+      allowed_roles: [],
+      revision: null,
+    })
+  })
+
+  test('isolates installed results and never enables a pending publication under another account', async () => {
+    const entry = {
+      package: '@activepieces/piece-docs',
+      version: '1.0.0',
+      name: 'Docs',
+      description: '',
+      installed: true,
+    }
+    let rejectSearch!: (error: Error) => void
+    mockedAdminApis.searchConnectorMarketplace
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSearch = reject
+          })
+      )
+      .mockResolvedValueOnce({ total: 1, items: [entry] })
+    mockedAdminApis.installConnectorPackage.mockResolvedValueOnce({
+      ...entry,
+      sha256: 'a'.repeat(64),
+      auth: [],
+      actions: [
+        {
+          name: 'read',
+          display_name: 'Read',
+          description: '',
+          require_auth: false,
+          outputs: ['id', 'title'],
+        },
+      ],
+    })
+    let finishPublish!: () => void
+    mockedAdminApis.publishConnectorPackage.mockRejectedValueOnce(new ApiError('Invalid', 422))
+    mockedAdminApis.publishConnectorPackage.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishPublish = () =>
+            resolve({
+              ...entry,
+              digest: 'b'.repeat(64),
+              piece: 'docs',
+              auth_type: 'none',
+              tool_count: 1,
+            })
+        })
+    )
+    const { unmount } = render(<ConnectorAppList />)
+    try {
+      await screen.findByText('connector_apps.empty')
+      expect(mockedAdminApis.searchConnectorMarketplace).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('open-connector-marketplace'))
+      fireEvent.click(screen.getByTestId('marketplace-installed'))
+      const configure = await screen.findByTestId('marketplace-install-docs')
+      await act(async () => rejectSearch(new ApiError('Offline', 502)))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      fireEvent.click(configure)
+      const enable = await screen.findByTestId('marketplace-publish')
+      expect(mockedAdminApis.publishConnectorPackage).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('marketplace-outputs-read-local'))
+      const fields = screen.getByTestId('marketplace-outputs-read')
+      fireEvent.change(fields, { target: { value: 'unlisted' } })
+      expect(enable).toBeDisabled()
+      fireEvent.click(screen.getByTestId('marketplace-outputs-read-options'))
+      fireEvent.click(await screen.findByTestId('marketplace-field-read-title'))
+      expect(fields).toHaveValue('title')
+      fireEvent.click(enable)
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'connector_apps.marketplace.errors.invalid'
+      )
+      fireEvent.change(screen.getByTestId('import-connector-slug'), {
+        target: { value: 'ap-updated' },
+      })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      fireEvent.click(enable)
+      expect(mockedAdminApis.publishConnectorPackage).toHaveBeenCalledWith(
+        expect.objectContaining({ tools: ['read'], outputs: { read: ['title'] } })
+      )
+      expect(enable).toBeDisabled()
+      act(() => {
+        localStorage.setItem('auth_token', 'new-session')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      })
+      await act(async () => finishPublish())
+      expect(enable).not.toBeInTheDocument()
+      expect(mockedAdminApis.importConnectorRelease).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      removeToken()
+    }
+  })
+
+  test('revokes a previous activation and clears the catalog on an account change', async () => {
+    mockedAdminApis.getConnectorProfiles.mockResolvedValueOnce([
+      { ...profile, needs_reactivation: true },
+    ])
+    mockedAdminApis.setConnectorProfileEnabled.mockResolvedValueOnce({
+      ...profile,
+      revision: 'disabled',
+    })
+    const { unmount } = render(<ConnectorAppList />)
+    try {
+      const card = await screen.findByTestId('connector-profile-private-docs')
+      expect(card).toHaveTextContent('connector_apps.profiles.changed')
+      expect(screen.getByTestId('toggle-connector-profile-private-docs')).toBeEnabled()
+      fireEvent.click(screen.getByTestId('disable-connector-profile-private-docs'))
+      await waitFor(() => expect(card).toHaveTextContent('connector_apps.disabled'))
+      expect(mockedAdminApis.setConnectorProfileEnabled).toHaveBeenCalledWith(
+        profile.slug,
+        false,
+        profile.revision
+      )
+      expect(screen.queryByTestId('disable-connector-profile-private-docs')).not.toBeInTheDocument()
+      act(() => {
+        localStorage.setItem('auth_token', 'new-session')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      })
+      expect(card).not.toBeInTheDocument()
+      expect(await screen.findByText('connector_apps.empty')).toBeInTheDocument()
+    } finally {
+      unmount()
+      removeToken()
+    }
+  })
+
+  test('filters connector apps by name, id, description, or keyword', async () => {
     mockedAdminApis.getConnectorApps.mockResolvedValue([
       {
         ...baseApp,
@@ -381,8 +635,7 @@ describe('ConnectorAppList', () => {
 
     render(<ConnectorAppList />)
 
-    await waitFor(() => expect(mockedAdminApis.getConnectorApps).toHaveBeenCalled())
-    const search = screen.getByTestId('search-connector-apps')
+    const search = await screen.findByTestId('search-connector-apps')
 
     fireEvent.change(search, { target: { value: 'figma' } })
     expect(screen.getByTestId('connector-app-card-12')).toBeInTheDocument()

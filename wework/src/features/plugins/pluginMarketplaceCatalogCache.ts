@@ -4,6 +4,7 @@ import type { PluginMarketplaceItem } from '@/types/api'
 // Installation changes must not recompress the static directory on the UI thread.
 const membershipKeys = new Set([
   'installed',
+  'accountInstalled',
   'installedLocally',
   'installedPluginId',
   'installedVersion',

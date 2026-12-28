@@ -1,5 +1,8 @@
 //! First-run administrator password setup.
-use super::{AppState, FastApiError, Token, password_token, required_string, validation_error};
+use super::{
+    AuthConfig, FastApiError, MysqlService, Token, password_token, required_string,
+    validation_error,
+};
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde_json::{Value, json};
@@ -47,7 +50,8 @@ fn initialized() -> FastApiError {
 
 #[brz_http_server::post("/api/auth/admin-password/setup", access = public)]
 async fn setup_admin_password(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth: &AuthConfig,
     body: Value,
 ) -> Result<Token, FastApiError> {
     let value = password(&body)?;
@@ -56,8 +60,7 @@ async fn setup_admin_password(
     let _guard = SETUP.lock().await;
     // Avoid bcrypt on closed installations and never hold row locks during hashing.
     if !pending(
-        state
-            .mysql
+        mysql
             .fetch_optional(MARKER, ())
             .await
             .map_err(|_| FastApiError::internal())?,
@@ -68,9 +71,9 @@ async fn setup_admin_password(
         .await
         .map_err(|_| FastApiError::internal())?
         .map_err(|_| FastApiError::internal())?;
-    let admin = finish(&state.mysql, &hash).await?;
+    let admin = finish(mysql, &hash).await?;
     Ok(Token {
-        access_token: password_token(&state.auth, &admin.user_name, admin.id, chrono::Utc::now())?,
+        access_token: password_token(auth, &admin.user_name, admin.id, chrono::Utc::now())?,
         token_type: "bearer",
     })
 }

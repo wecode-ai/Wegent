@@ -138,10 +138,11 @@ sequenceDiagram
 
 Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium API。常用能力包括：
 
-- `browser_open` / `browser_navigate`：打开或跳转页面。
+- `browser_open` 和 `browser_navigate` 默认在所属任务展示网页。首次打开用 `open-request` 创建宿主，复用页面用 `panel-request` 按标签定位，即使网址相同也会展开。切换标签、隐藏面板和登录接管共用该展示事件。只有用户明确要求后台浏览时才用 `browser_new_tab(background: true)`。后续按该页的 `tabId` 导航会保留后台意图，`temporary` 只影响回收。
 - `browser_inspect`：返回结构化页面检查结果。
 - `browser_click`、`browser_type`、`browser_fill`、`browser_press_key`、`browser_hover`、`browser_focus`：操作页面元素。
-- `browser_scroll`、`browser_scroll_into_view`、`browser_select_option`、`browser_set_checked`：补齐常见表单和滚动动作。
+- `browser_scroll` 从焦点所在的滚动区域开始滚动。指定视口坐标 `x` 和 `y` 时，使用该位置的滚动区域，包括左上角 `(0, 0)`。已到请求方向的边界时，返回 `scroll_delta_clamped` 警告。
+- `browser_scroll_into_view`、`browser_select_option`、`browser_set_checked` 用于将元素滚入视口和操作表单控件。
 - `browser_wait_for` 等待页面稳定、URL 条件、文本或元素状态。
 - `browser_take_screenshot` 默认截取可见区域。整页使用 `fullPage`，矩形使用顶层文档 CSS 像素的 `clip`，两者互斥，先检查平台能力。
 - `browser_tabs` 和 `browser_tab` 返回目标标识、可见状态和用途。`browser_new_tab` 支持 `background` 和 `temporary`。`browser_select_tab`、`browser_hide_panel`、`browser_close_tab` 和 `browser_finish_tabs` 分别切换、隐藏、关闭和回收页面。回收只处理本任务、本会话创建的临时页，保留 `keep` 指定的交付页并返回其他受保护页的原因。

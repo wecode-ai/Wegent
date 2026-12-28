@@ -1,14 +1,9 @@
-import { Monitor } from 'lucide-react'
-import { useMemo, type ReactNode } from 'react'
-import { Tooltip } from '@/components/ui/tooltip'
+import type { ReactNode } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
+import { SidebarDeviceList } from './SidebarDeviceList'
 import { getRuntimeProjectReorderRequest } from '@/lib/runtime-project-state'
 import type { DesktopSidebarProps } from './desktopSidebarTypes'
-import {
-  labelSidebarProjectGroups,
-  type SidebarProject,
-  type SidebarProjectGroup,
-} from './sidebarProjectGroups'
+import { type SidebarProject, type SidebarDeviceGroup } from './sidebarDeviceGroups'
 import { SidebarSortableList } from './SidebarSortableList'
 
 const listTestId = 'runtime-project-sortable-list'
@@ -19,14 +14,16 @@ export function DesktopSidebarProjectList({
   projects,
   groups,
   devices,
+  registeredDeviceNames,
   groupByDevice,
   sidebarStateDeviceId,
   onReorder,
   renderProject,
 }: {
   projects: SidebarProject[]
-  groups: SidebarProjectGroup[]
+  groups: SidebarDeviceGroup<SidebarProject>[]
   devices: DesktopSidebarProps['devices']
+  registeredDeviceNames: DesktopSidebarProps['registeredDeviceNames']
   groupByDevice: boolean
   sidebarStateDeviceId: string | null
   onReorder: DesktopSidebarProps['onReorderRuntimeProjects']
@@ -34,18 +31,6 @@ export function DesktopSidebarProjectList({
 }) {
   const { t } = useTranslation('common')
   const grouped = groupByDevice && groups.length > 1
-  const labels = useMemo(
-    () =>
-      grouped
-        ? labelSidebarProjectGroups(
-            groups,
-            devices,
-            t('todo.workflow_execution_local_device'),
-            t('todo.other_projects')
-          )
-        : [],
-    [groups, devices, grouped, t]
-  )
   const move = async (moved: SidebarProject, before: SidebarProject | null) => {
     const request =
       moved.runtimeProjectWork &&
@@ -67,7 +52,6 @@ export function DesktopSidebarProjectList({
       testId={`project-list-${key}`}
       handleTestIdPrefix={listTestId}
       accessibleLabel={[t('workbench.projects'), label].filter(Boolean).join(' · ')}
-      className="space-y-1"
       items={items}
       getId={projectId}
       getLabel={projectLabel}
@@ -77,36 +61,15 @@ export function DesktopSidebarProjectList({
     />
   )
   return (
-    <div data-testid={listTestId} className="space-y-2">
-      {groupByDevice
-        ? groups.map((group, index) => {
-            const label = labels[index]
-            return (
-              <div key={group.deviceId}>
-                {label && (
-                  <h3
-                    data-testid={`project-device-heading-${group.deviceId}`}
-                    className="flex h-[30px] min-w-0 items-center gap-2.5 px-2.5 text-xs font-medium text-[rgb(var(--color-sidebar-text-secondary))]"
-                  >
-                    <Monitor aria-hidden="true" className="size-4 shrink-0" />
-                    <Tooltip
-                      label={group.deviceId ? `${label.name} · ${group.deviceId}` : label.name}
-                    >
-                      <span className="min-w-0 truncate">{label.name}</span>
-                    </Tooltip>
-                    {label.suffix && <span className="shrink-0 tabular-nums">{label.suffix}</span>}
-                  </h3>
-                )}
-                {list(
-                  group.items,
-                  group.deviceId,
-                  label ? [label.name, label.suffix].filter(Boolean).join(' · ') : undefined,
-                  group.after
-                )}
-              </div>
-            )
-          })
-        : list(projects, 'all')}
-    </div>
+    <SidebarDeviceList
+      kind="project"
+      testId={listTestId}
+      items={projects}
+      groups={groups}
+      devices={devices}
+      registeredDeviceNames={registeredDeviceNames}
+      groupByDevice={groupByDevice}
+      renderList={list}
+    />
   )
 }

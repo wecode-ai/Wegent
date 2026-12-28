@@ -14,6 +14,10 @@
 //! streaming state up and publishes `TaskCompletedEvent`. [`completion`] owns
 //! that subsystem; the wrapped emitter's `chat:done` and `task:status` frames
 //! are emitted from here, in the source's order.
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 pub(crate) use wegent_channel_streaming::channel;
 mod batch;
 pub(crate) mod completion;
@@ -42,7 +46,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use emitter::StatusUpdatingEmitter;
@@ -86,7 +90,7 @@ impl CallbackResponse {
 /// The source route is mounted without an auth dependency, so it is public.
 #[brz_http_server::post("/api/internal/callback", access = public)]
 async fn handle_callback(
-    #[inject(state)] state: &AppState,
+    #[inject(dispatch)] state: &Arc<DispatchResources>,
     body: serde_json::Value,
 ) -> Result<CallbackResponse, FastApiError> {
     let request = parse_request(&body).map_err(validation_error)?;
@@ -103,7 +107,7 @@ enum Outcome {
 }
 
 async fn apply_request(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     request: CallbackRequest,
 ) -> Result<Outcome, FastApiError> {
     let parser = parser::shared();
@@ -129,7 +133,7 @@ async fn apply_request(
 
 /// Apply one executor event through the shared persistence and notification path.
 pub(crate) async fn process_execution_event(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     event: event::ExecutionEvent,
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
@@ -145,7 +149,7 @@ pub(crate) async fn process_execution_event(
 }
 
 pub(crate) async fn process_background_shell_event(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     event: event::ExecutionEvent,
     embedded_chat: bool,
 ) -> Result<(), FastApiError> {
@@ -165,7 +169,7 @@ pub(crate) async fn process_background_shell_event(
 
 /// Queue a locally generated failure so a worker can retry its terminal write.
 pub(crate) async fn process_dispatch_failure(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     event: event::ExecutionEvent,
 ) -> Result<(), FastApiError> {
     process_event(state, event, (None, None), CallbackMode::Deferred)
@@ -176,7 +180,7 @@ pub(crate) async fn process_dispatch_failure(
 /// Record a device dispatch failure before consulting MySQL so recovery can
 /// re-evaluate the committed outcome if the initial writer read fails.
 pub(crate) async fn process_device_dispatch_failure(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     task_id: i64,
     subtask_id: i64,
     message_id: Option<i64>,
@@ -200,13 +204,13 @@ enum CallbackMode {
 }
 
 async fn process_event(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     mut event: event::ExecutionEvent,
     executor: (Option<&str>, Option<&str>),
     mode: CallbackMode,
 ) -> Result<Outcome, FastApiError> {
     let terminal_status = completion::terminal_status(&event.event_type);
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = state.requests.redis.as_ref() else {
         if terminal_status.is_some() {
             tracing::error!(
                 task_id = event.task_id,
@@ -228,14 +232,13 @@ async fn process_event(
     emitter.close().await;
 
     if let Some(status) = terminal_status {
+        let event = &mut event;
         return completion::with_delivery_lock(
             redis,
             event.subtask_id,
             completion::Delivery::Callback,
             FastApiError::internal,
-            Box::pin(deliver_terminal_callback(
-                state, redis, &mut event, status, executor, mode,
-            )),
+            move || deliver_terminal_callback(state, redis, event, status, executor, mode),
         )
         .await
         .map(|published| {
@@ -250,13 +253,27 @@ async fn process_event(
     if let Err(error) = session::publish_callback_event(redis, event.subtask_id, &event).await {
         tracing::warn!(%error, "callback channel publish failed");
     }
-    dingtalk_card::forward_execution_event(&state.mysql, redis, &event).await;
+    dingtalk_card::forward_execution_event(&state.requests.mysql, redis, &event).await;
     Ok(Outcome::Delivered)
 }
 
-async fn deliver_terminal_callback(
-    state: &AppState,
-    redis: &brz_redis::RedisService,
+fn deliver_terminal_callback<'a>(
+    state: &'a Arc<DispatchResources>,
+    redis: &'a RedisService,
+    event: &'a mut event::ExecutionEvent,
+    status: &'a str,
+    executor: (Option<&'a str>, Option<&'a str>),
+    mode: CallbackMode,
+) -> futures_util::future::BoxFuture<'a, Result<bool, FastApiError>> {
+    // Recovery and live delivery use the same boxed operation under the delivery lock.
+    Box::pin(deliver_terminal(
+        state, redis, event, status, executor, mode,
+    ))
+}
+
+async fn deliver_terminal(
+    state: &Arc<DispatchResources>,
+    redis: &RedisService,
     event: &mut event::ExecutionEvent,
     status: &str,
     executor: (Option<&str>, Option<&str>),
@@ -288,14 +305,8 @@ async fn deliver_terminal_callback(
     // The committed result is replayed from the subtask row.
     source["result"] = Value::Null;
     source["content"] = Value::String(String::new());
-    let ctx = completion::Completion {
-        app: Some(state),
-        mysql: &state.mysql,
-        redis,
-        tables: tables(state),
-        executor_manager: &state.executor_manager,
-    };
-    let completion = Box::pin(completion::complete_with_delivery(
+    let ctx = state.hooks.completion(redis);
+    let completion = completion::complete_with_delivery(
         &ctx,
         event,
         status,
@@ -303,7 +314,7 @@ async fn deliver_terminal_callback(
         executor.1,
         completion::Delivery::Callback,
         Some(&source),
-    ))
+    )
     .await
     .map_err(|_| FastApiError::internal())?;
     let Some(completion::TerminalCompletion {
@@ -315,9 +326,15 @@ async fn deliver_terminal_callback(
     }) = completion
     else {
         if mode == CallbackMode::EmbeddedChat {
-            return close_project_chat_stream(state, redis, event)
-                .await
-                .map(|published| published.unwrap_or(false));
+            return close_project_chat_stream(
+                &state.requests.mysql,
+                &state.requests.task_store,
+                &state.recovery_mode,
+                redis,
+                event,
+            )
+            .await
+            .map(|published| published.unwrap_or(false));
         }
         return Ok(false);
     };
@@ -329,8 +346,9 @@ async fn deliver_terminal_callback(
     // including a non-pipeline team, stops after persisting its status.
     let advance = if task.auto_advance {
         state
+            .requests
             .task_store
-            .advance_pipeline_stage(&state.mysql, event.task_id, event.subtask_id)
+            .advance_pipeline_stage(&state.requests.mysql, event.task_id, event.subtask_id)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "pipeline advancement failed");
@@ -341,8 +359,14 @@ async fn deliver_terminal_callback(
     };
     if task.auto_advance
         && advance.is_none()
-        && let Some(current) =
-            pipeline::settle_unavailable_advance(state, event.task_id, event.subtask_id).await?
+        && let Some(current) = pipeline::settle_unavailable_advance(
+            &state.requests.mysql,
+            state.requests.redis.as_ref(),
+            &state.requests.task_store,
+            event.task_id,
+            event.subtask_id,
+        )
+        .await?
     {
         if current.auto_advance {
             // An existing RUNNING child can still deliver its terminal receipt.
@@ -359,8 +383,11 @@ async fn deliver_terminal_callback(
     // completed subtask's committed briefs before `emit_chat_done`; the
     // error/cancelled branches carry no `contexts` field.
     let contexts = if status == "COMPLETED" {
-        match crate::responses::create::contexts::context_briefs(&state.mysql, event.subtask_id)
-            .await
+        match crate::responses::create::contexts::context_briefs(
+            &state.requests.mysql,
+            event.subtask_id,
+        )
+        .await
         {
             Ok(briefs) => Some(briefs),
             Err(error) => {
@@ -426,16 +453,18 @@ async fn deliver_terminal_callback(
 /// A stopped embedded Chat can no longer write a terminal result once project
 /// deletion owns the task. Its subscribed stream still needs a terminal frame.
 pub(crate) async fn close_project_chat_stream(
-    state: &AppState,
-    redis: &brz_redis::RedisService,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    recovery_mode: &crate::internal_callback::recovery::RecoveryMode,
+    redis: &RedisService,
     event: &event::ExecutionEvent,
 ) -> Result<Option<bool>, FastApiError> {
     let task_id = event.task_id;
-    let (task_table, _) = completion::resolve_tables(Some(state), tables(state), task_id)
-        .await
-        .map_err(|_| FastApiError::internal())?;
-    let task_state: Option<i64> = state
-        .mysql
+    let (task_table, _) =
+        completion::resolve_tables(Some(task_store.as_ref()), tables(task_store), task_id)
+            .await
+            .map_err(|_| FastApiError::internal())?;
+    let task_state: Option<i64> = mysql
         .route(crate::task_routing::ByTaskId(task_id as u64))
         .with_transaction(async |tx| {
             tx.fetch_optional(
@@ -456,9 +485,7 @@ pub(crate) async fn close_project_chat_stream(
     let published = session::publish_terminal_callback(redis, &cancelled, None)
         .await
         .map_err(|_| FastApiError::internal())?;
-    if let Err(error) =
-        recovery::retire(state.recovery_mode, redis, task_id, event.subtask_id).await
-    {
+    if let Err(error) = recovery::retire(*recovery_mode, redis, task_id, event.subtask_id).await {
         tracing::warn!(%error, task_id, "could not retire stopped Chat delivery");
     }
     Ok(Some(published))
@@ -486,8 +513,8 @@ pub(crate) async fn prepare_interactive_form_event(
 }
 
 /// The deployment's task/subtask table templates.
-pub(crate) fn tables(state: &AppState) -> completion::Tables {
-    let templates = state.task_store.table_templates();
+pub(crate) fn tables(task_store: &Arc<dyn TaskStore>) -> completion::Tables {
+    let templates = task_store.table_templates();
     completion::Tables {
         tasks: templates.tasks,
         subtasks: templates.subtasks,

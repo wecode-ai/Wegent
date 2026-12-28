@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/admin/connector-apps` implementation.
+//! Administrator catalog and mutations of ordinary connector applications.
 //!
 //! Source: `app/api/endpoints/admin/connector_apps.py::list_connector_apps`
 //! (router `prefix="/connector-apps"` included by
@@ -11,16 +11,18 @@
 //! `app/services/connector_apps.py::ConnectorAppService.list_all_apps` plus
 //! `admin_response`.
 //!
-//! Flow: the administrator dependency chain (`get_admin_user` over
-//! `get_current_user`) loads the active session user row and rejects a
-//! non-admin with the source 403; `list_all_apps` lists every active
-//! `ConnectorApp` kind ordered by name then id; each app is projected through
-//! `admin_response`, which decrypts its stored provider headers and counts its
-//! active `ConnectorConnection` kinds.
+//! After the administrator check, one grouped read lists the active system
+//! applications with their active connection counts. The projection exposes
+//! only the names of stored provider headers.
 
-pub mod db;
+mod db;
 pub mod handler;
+mod input;
 pub mod models;
 pub mod service;
+mod writes;
+
+#[cfg(test)]
+pub(crate) use writes::{create, delete, patch};
 
 mod crypto;

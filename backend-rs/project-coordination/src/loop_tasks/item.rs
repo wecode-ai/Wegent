@@ -213,14 +213,31 @@ pub async fn external_item(
         };
     }
     if with_detail {
-        let metadata = super::loop_repository::item_metadata_for_ids_on(
-            &mut &*state.mysql,
-            std::slice::from_ref(&item.id),
-        )
-        .await
-        .map_err(HttpError::internal)?;
-        if let Some(Some(shadow)) = metadata.get(&item.id) {
-            enrich_external_detail(state.mysql, &mut item, shadow, current_user.id).await?;
+        let shadow = if item.permissions.execute
+            && item.assignee_user_id == Some(current_user.id)
+            && issue.assigned_only_to(current_user.id)
+        {
+            let (shadow, binding) = super::human_task_binding::external_assignee_detail(
+                state.mysql,
+                &item.cloud_project_id,
+                &item.id,
+                current_user.id,
+            )
+            .await?;
+            item.human_task_binding = binding;
+            shadow
+        } else {
+            super::loop_repository::item_metadata_for_ids_on(
+                &mut &*state.mysql,
+                std::slice::from_ref(&item.id),
+            )
+            .await
+            .map_err(HttpError::internal)?
+            .remove(&item.id)
+            .flatten()
+        };
+        if let Some(shadow) = shadow {
+            enrich_external_detail(state.mysql, &mut item, &shadow, current_user.id).await?;
         }
     }
     Ok(item)

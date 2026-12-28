@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { verifyWeworkAppDeviceRegistrationFlow } from '../modules/desktop-build-flows.mjs'
 import { stopProcessGroup, waitForLogPattern } from '../modules/shared.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 
 /** Exercise the real hardware collector, host, executor and renderer across restarts. */
-export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  resultDir,
+  workspacePath,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+}) {
   let restartDesktopApp
   let applicationId
   let cloud
@@ -76,14 +83,13 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
     } finally {
       await stopProcessGroup(changed.executor)
     }
-    const rebound = (await cloud.devices()).find(
-      device => device.id === original.cloudRecordId
-    )
+    const devices = await cloud.devices()
+    const rebound = devices.find(device => device.id === original.cloudRecordId)
     assert.ok(rebound, 'A changed IPC identity must reuse the original record')
     assert.equal(rebound.execution_target_id, original.cloudRouteId)
     assert.equal(rebound.runtime_instance_id, original.runtimeInstanceId)
     assert.equal(rebound.app_device_id, 'electron-conflicting-app')
-    const sameRuntime = (await cloud.devices()).filter(
+    const sameRuntime = devices.filter(
       device => device.runtime_instance_id === original.runtimeInstanceId
     )
     assert.equal(sameRuntime.length, 1)
@@ -104,8 +110,13 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
     } finally {
       await stopProcessGroup(other.executor)
     }
-    const matching = (await cloud.devices()).filter(
-      device => device.runtime_instance_id === 'runtime-conflicting-installation'
+    const matching = await until(
+      async () =>
+        (await cloud.devices()).filter(
+          device => device.runtime_instance_id === 'runtime-conflicting-installation'
+        ),
+      peers => peers.some(peer => peer.status === 'offline'),
+      'The stopped peer must remain registered and go offline'
     )
     assert.equal(matching.length, 1)
     assert.notEqual(matching[0].execution_target_id, original.cloudRouteId)
@@ -113,10 +124,39 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
       matching[0].device_id.startsWith(original.registrationDeviceId + '-'),
       'A distinct installation must receive a derived Kind name'
     )
+    return matching[0]
+  }
+
+  async function seedSidebarProjects(control, route) {
+    const local = await requestExecutor(
+      control,
+      'runtime.projects.upsert_local',
+      { projectKey: 'local-root', name: 'Local', roots: [workspacePath], runtime: 'codex' },
+      uiTimeoutMs
+    )
+    assert.equal(local.success, true)
+    const mirror = await requestExecutor(
+      control,
+      'runtime.sidebar.projects.sync_remote',
+      {
+        projects: [
+          {
+            id: `wegent-remote:${route}:peer-root`,
+            hostId: route,
+            projectKey: 'peer-root',
+            remotePath: workspacePath,
+            label: 'Offline mirror',
+          },
+        ],
+      },
+      uiTimeoutMs
+    )
+    assert.equal(mirror.success, true)
   }
 
   return {
     requiresCloudEnvironment: true,
+    requiresCloudModels: false,
     setCloudEnvironment(value) {
       cloud = value
     },
@@ -130,9 +170,25 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
     async verify(control) {
       await verifyWeworkAppDeviceRegistrationFlow(control, cloud)
       const original = await observe(control, dataDirectory, 'initial')
-      await verifyRegistrationRecovery(original)
+      const peer = await verifyRegistrationRecovery(original)
+      const route = peer.execution_target_id
+      await seedSidebarProjects(control, route)
       await restartDesktopApp({ afterStop: () => rm(identityPath) })
       assert.deepEqual(await observe(control, dataDirectory, 'deleted-identity-file'), original)
+
+      await control.command('waitFor', `[data-testid="project-list-${route}"]`, {
+        text: 'Offline mirror',
+      })
+      const heading = `[data-testid="project-device-heading-${route}"]`
+      await waitForValue(
+        () => control.command('getText', heading, { visible: true }),
+        text => text === peer.name,
+        `Expected the offline device heading to show "${peer.name}"`,
+        uiTimeoutMs
+      )
+      await control.command('hover', `${heading} span`)
+      await control.command('waitFor', '[role="tooltip"]', { text: peer.name })
+      assert.equal(await control.command('getText', '[role="tooltip"]'), peer.name)
 
       const otherDirectory = join(resultDir, 'other-user-data')
       await restartDesktopApp({

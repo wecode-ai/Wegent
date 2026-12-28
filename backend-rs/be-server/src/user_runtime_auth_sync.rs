@@ -2,12 +2,15 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{
-    auth::SessionUser, http_compat::FastApiError, runtime_work::request_services, state::AppState,
-};
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::{auth::SessionUser, http_compat::FastApiError, runtime_work::request_services};
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +22,11 @@ struct ForceSync {
 
 #[brz_http_server::post("/api/users/me/runtime-configs/codex/force-sync")]
 async fn force_sync_codex_auth(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[auth] user: SessionUser,
     body: ForceSync,
 ) -> Result<Value, FastApiError> {
@@ -31,7 +38,7 @@ async fn force_sync_codex_auth(
             "Device is required",
         ));
     }
-    let content = crate::users_runtime_configs::saved_codex_auth(&state.mysql, user_id)
+    let content = crate::users_runtime_configs::saved_codex_auth(mysql, user_id)
         .await?
         .filter(|value| crate::hex_sha256(value.as_bytes()) == body.auth_json_sha256)
         .ok_or_else(|| {
@@ -41,7 +48,13 @@ async fn force_sync_codex_auth(
             )
         })?;
     let status = wegent_runtime_work::replace_codex_auth(
-        &request_services(state),
+        &request_services(
+            mysql,
+            redis.as_ref(),
+            auth_config,
+            socketio_rpc,
+            socketio_redis.as_ref(),
+        ),
         user_id,
         body.record_id,
         device,

@@ -26,6 +26,8 @@ struct Init {
     size_bytes: i64,
     release_notes: Option<String>,
     listing_type: Option<String>,
+    #[serde(default)]
+    reuse_existing_listing_type: bool,
     purpose: Option<String>,
     visibility: Option<String>,
     #[serde(default)]
@@ -180,8 +182,17 @@ async fn identity<T: MysqlTransaction>(
             ));
         }
     }
-    if p.listing_type != listing {
+    // Personal imports infer the type for creation only. A prior draft may
+    // already have a different immutable type under the same owner and slug.
+    if p.listing_type != listing
+        && !(input.reuse_existing_listing_type && p.visibility == "personal")
+    {
         return Err(conflict("Plugin listing type cannot be changed"));
+    }
+    if p.status == "published"
+        && (input.reuse_existing_listing_type || !input.targets.is_empty() || input.allow_copy)
+    {
+        return Err(super::private_install::conflict());
     }
     if p.visibility != "personal" {
         if p.status == "published" {
@@ -199,6 +210,7 @@ async fn identity<T: MysqlTransaction>(
     Ok(p)
 }
 async fn create<T: MysqlTransaction>(
+    resolvers: &crate::permissions::EntityResolvers,
     tx: &mut T,
     owner: i64,
     input: &Init,
@@ -207,10 +219,12 @@ async fn create<T: MysqlTransaction>(
         serde_json::json!({"filename":input.filename,"requestedVisibility":"personal"});
     if input.private_first_install {
         report["privateFirstInstall"] = true.into();
+    } else if input.reuse_existing_listing_type {
+        report["firstShare"] = true.into();
     }
     if !input.targets.is_empty() || input.allow_copy {
         report["pendingAccess"] = serde_json::json!(
-            super::grants::validate(tx, owner, &input.targets, input.allow_copy).await?
+            super::grants::validate(tx, resolvers, owner, &input.targets, input.allow_copy).await?
         );
     }
     let plugin = identity(tx, owner, input).await?;
@@ -309,7 +323,7 @@ async fn init_plugin_submission(
     let mut t = transaction_outcome::run(
         &state.mysql,
         async |tx| {
-            create(tx, user.id.into(), &input)
+            create(&state.entity_resolvers, tx, user.id.into(), &input)
                 .await
                 .map(Completion::Commit)
         },

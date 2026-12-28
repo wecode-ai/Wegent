@@ -7,6 +7,7 @@ import * as transcriptBinding from '../../modules/wework-transcript'
 import { createPredictionCache, createReplyPredictions } from './replyPredictions'
 import { RuntimeStream } from './runtimeStream'
 import { RuntimeApi } from './runtimeApi'
+import { workspaceAttachmentRequest } from '@/domain/mobileFiles'
 import { TRANSCRIPT_ACK_TIMEOUT_MS } from './mobileTranscriptTransfer'
 import { loadMobileWorkspaceChanges } from './mobileWorkspaceGit'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
@@ -102,6 +103,18 @@ describe('RuntimeStream', () => {
     expect(disconnect).not.toHaveBeenCalled()
     expect(connect).toHaveBeenCalledOnce()
     expect(io).toHaveBeenCalledOnce()
+  })
+
+  it('shares the runtime connection with discussions and retires it across accounts', async () => {
+    const stream = await createStream(config)
+    const chat = stream.projectChat()
+    stream.updateAccessToken('refreshed')
+    expect(stream.projectChat()).toBe(chat)
+    expect(io).toHaveBeenCalledOnce()
+    stream.updateBackend(null)
+    expect(() => stream.projectChat()).toThrow('请先连接云端')
+    stream.updateBackend(config, 8)
+    expect(stream.projectChat()).not.toBe(chat)
   })
 
   it('keeps phone RPC and events isolated from the remote socket', async () => {
@@ -531,6 +544,44 @@ describe('RuntimeStream', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('notifies personal desktop revocations for file and child reads without crossing project scopes', async () => {
+    const stream = await createStream(config)
+    const revoked = vi.fn()
+    const unsubscribe = stream.subscribeAccessRevoked(revoked)
+    emit.mockImplementation((_name, _payload, ack) =>
+      ack({ ok: false, error: { code: 'remote_control_disabled' } })
+    )
+    await expect(stream.listWork('desktop')).rejects.toMatchObject({
+      code: 'remote_control_disabled',
+    })
+    for (const method of [
+      'runtime.workspace.read',
+      'runtime.projects.browse_directories',
+      'runtime.tasks.transcript',
+    ]) {
+      await expect(stream.request(method, {}, 'desktop')).rejects.toMatchObject({
+        code: 'remote_control_disabled',
+      })
+    }
+    await expect(
+      stream.request(
+        'runtime.tasks.transcript',
+        { projectSession: { projectId: 'project' } },
+        'other'
+      )
+    ).rejects.toThrow()
+    await expect(
+      stream.request(
+        'runtime.tasks.send',
+        { address: { projectSession: { projectId: 'project' } } },
+        'other'
+      )
+    ).rejects.toThrow()
+    unsubscribe()
+    await expect(stream.request('runtime.workspace.read', {}, 'other')).rejects.toThrow()
+    expect(revoked.mock.calls).toEqual([['desktop'], ['desktop'], ['desktop'], ['desktop']])
+  })
+
   it('decodes compressed command output and refuses a corrupted gzip trailer', async () => {
     const bytes = gzipSync(
       strToU8(JSON.stringify({ success: true, exit_code: 0, stdout: '中文 diff', stderr: '' }))
@@ -604,6 +655,140 @@ describe('RuntimeStream', () => {
     expect(await request).toMatchObject({ message: 'device.execute_command 连接已断开' })
     expect(raw.off).toHaveBeenCalledWith('disconnect', expect.any(Function))
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reads only the selected personal child through the device and rejects mismatched history', async () => {
+    const address = { deviceId: 'desktop', taskId: 'task', threadId: 'parent' }
+    const parent = { ...address, runtime: 'codex', workspacePath: '/repo', turns: [] }
+    const fetch = vi.fn(async () => new Response(JSON.stringify(parent)))
+    vi.stubGlobal('fetch', fetch)
+    const stream = await createStream(config)
+    const api = new RuntimeApi(config, undefined, undefined, stream)
+    emit.mockImplementationOnce((_name, payload, acknowledge) => {
+      expect(payload).toMatchObject({
+        method: 'runtime.tasks.transcript',
+        device_id: address.deviceId,
+        params: {
+          ...address,
+          threadId: 'child',
+          includeFullContent: true,
+          transcriptProtocolVersion: 2,
+        },
+      })
+      acknowledge({
+        ok: true,
+        result: {
+          ...parent,
+          threadId: 'child',
+          turns: [
+            {
+              id: 'turn',
+              status: 'completed',
+              items: [{ id: 'reply', type: 'assistant_text', content: 'Child result' }],
+            },
+          ],
+        },
+      })
+    })
+    const history = await api.getSubagentTranscript(address, 'child')
+    expect(history.messages[0]?.content).toBe('Child result')
+    emit.mockImplementationOnce((_name, _payload, ack) => ack({ ok: true, result: parent }))
+    await expect(api.getSubagentTranscript(address, 'child')).rejects.toThrow('different thread')
+    emit.mockImplementationOnce((_name, _payload, ack) =>
+      ack({ ok: false, error: { code: 'denied', message: 'Access revoked' } })
+    )
+    await expect(api.getSubagentTranscript(address, 'child')).rejects.toMatchObject({
+      code: 'denied',
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    const projectSession = { projectId: 'project', issueId: 'issue' }
+    await expect(
+      api.getSubagentTranscript({ ...address, projectSession }, 'child')
+    ).rejects.toThrow('different thread')
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(address.threadId).toBe('parent')
+  })
+
+  it('reads a generated image by its App execution target and task, never by generic remote control', async () => {
+    const devices: DeviceInfo[] = [1, 2].map(id => ({
+      id,
+      name: 'Computer',
+      device_type: 'app',
+      bind_shell: 'claudecode',
+      status: 'online',
+      device_id: `record-${id}`,
+      app_device_id: `electron-${id}`,
+      execution_target_id: `app-record-${id}`,
+      runtime_instance_id: `installation-${id}`,
+    }))
+    const stream = await createStream(config, () => devices)
+    const api = new RuntimeApi(config, undefined, undefined, stream)
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const target = { deviceId: 'app-record-1', taskId: 'task', path: '/worktree' }
+    const ref = {
+      device_id: 'electron-1',
+      workspace_path: '/worktree',
+      path: 'outputs/generated-images/icon.png',
+    }
+    const resolve = (id: string) =>
+      workspaceAttachmentRequest(ref, api.resolveFileDeviceId(id, target.deviceId), target)
+    const image = resolve(ref.device_id)
+    expect(image).toMatchObject({ kind: 'workspace', target })
+    expect(resolve('electron-2')).toEqual({
+      kind: 'workspace',
+      target: { deviceId: 'app-record-2', path: '/worktree' },
+      path: '/worktree/outputs/generated-images/icon.png',
+    })
+    if (image.kind !== 'workspace') throw new Error('Missing generated image')
+    const read = () =>
+      api.readWorkspaceFileChunk(
+        image.target.deviceId,
+        image.path,
+        0,
+        image.target.path,
+        image.target.taskId
+      )
+    emit.mockImplementationOnce((_name, _payload, ack) =>
+      ack({
+        ok: true,
+        result: {
+          success: true,
+          stdout: {
+            name: 'icon.png',
+            path: image.path,
+            size: 3,
+            offset: 0,
+            eof: true,
+            content_base64: 'YWJj',
+          },
+        },
+      })
+    )
+    await expect(read()).resolves.toMatchObject({ contentBase64: 'YWJj' })
+    expect(emit.mock.calls[0]![1]).toMatchObject({
+      method: 'runtime.workspace.read',
+      device_id: 'app-record-1',
+      params: {
+        root: '/worktree',
+        path: '/worktree/outputs/generated-images',
+        taskId: 'task',
+        commandKey: 'workspace_read_file_chunk',
+        args: ['icon.png', '0'],
+      },
+    })
+    emit.mockImplementationOnce((_name, _payload, ack) =>
+      ack({
+        ok: false,
+        error: {
+          code: 'remote_control_disabled',
+          message: 'Remote control is disabled for this app device',
+        },
+      })
+    )
+    await expect(read()).rejects.toMatchObject({ code: 'remote_control_disabled' })
+    expect(emit).toHaveBeenCalledTimes(2)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('loads transcripts through the Wework runtime request protocol', async () => {
@@ -1075,6 +1260,10 @@ describe('RuntimeStream', () => {
       const listener = vi.fn()
       const lifecycle = vi.fn()
       const stream = await createStream(config, () => devices)
+      expect(stream.resolveFileDeviceId('app-record-200', 'app-record-201')).toBe('app-record-200')
+      expect(stream.resolveFileDeviceId('same-installation', 'app-record-201')).toBe(
+        'app-record-201'
+      )
       await stream.subscribe({ deviceId: 'app-record-201', taskId: 'task' }, listener, vi.fn())
       stream.subscribeLifecycle(lifecycle, vi.fn())
       const names = ['response.created', 'response.output_text.delta', 'response.completed']
@@ -1161,6 +1350,9 @@ describe('RuntimeStream', () => {
     const listener = vi.fn()
     const lifecycle = vi.fn()
     const stream = await createStream(config, () => devices)
+    expect(() => stream.resolveFileDeviceId('shared-alias', 'app-record-1')).toThrow(
+      'ambiguous-executor-identity'
+    )
     await stream.subscribe({ deviceId: 'app-record-1', taskId: 'task' }, listener, vi.fn())
     stream.subscribeLifecycle(lifecycle, vi.fn())
     handlers.get('runtime:event')?.({

@@ -235,23 +235,6 @@ export function mergeNavigationProjects(
   return projectDirectory.snapshot(merged)
 }
 
-export function mergeRootNavigationSnapshots(
-  snapshots: RootNavigationSnapshot[],
-  workspaces: CollaborationWorkspace[]
-): RootNavigationSnapshot {
-  return {
-    workspaces,
-    projects: mergeNavigationProjects(snapshots.map(snapshot => snapshot.projects)),
-    myWork: mergeByKey(
-      snapshots.map(snapshot => snapshot.myWork),
-      item => item.id
-    ),
-    collaborationGroups: mergeByKey(
-      snapshots.map(snapshot => snapshot.collaborationGroups),
-      group => group.id
-    ),
-  }
-}
 export async function loadNavigationCollections(
   sources: SharedWorkspaceApi[],
   onProgress?: (collections: NavigationCollections) => void

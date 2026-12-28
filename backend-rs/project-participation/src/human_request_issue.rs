@@ -15,7 +15,13 @@ pub(super) async fn read_issue(
     item: &str,
     user: i32,
 ) -> Result<Issue, FastApiError> {
-    state.support.require_issue_read(item, user).await?;
+    crate::issue_access::require_project_issue_read(
+        state.issues(),
+        &state.attachment_http,
+        item,
+        user,
+    )
+    .await?;
     state
         .mysql
         .with_transaction(async |transaction| {

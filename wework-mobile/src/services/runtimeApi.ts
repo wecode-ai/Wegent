@@ -1,4 +1,10 @@
-import { remoteMessages } from './remoteMessages'
+import type { PersonalIssueTransport } from '../../../packages/collaboration/src/platform/personalIssuesApi'
+import {
+  assertDeviceCommandSucceeded,
+  browseProjectDirectory,
+  readRecordedAttachment,
+} from './mobileRemoteFiles'
+import { assertRemoteAttachments, remoteMessages } from './remoteMessages'
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
 import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
@@ -8,7 +14,7 @@ import type {
   PersonalStandInSettings,
 } from '@/domain/mobileAssistant'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
-import type { RuntimeTaskSummary } from '@/types/runtime'
+import type { RuntimeTaskSummary, TranscriptPageOptions } from '@/types/runtime'
 import type {
   RuntimeLocalProjectUpsertRequest,
   RuntimeLocalProjectUpsertResponse,
@@ -42,8 +48,15 @@ import {
   TRANSCRIPT_PAGE_SIZE,
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
+import { readMobileSubagentTranscript } from './mobileSubagentTranscript'
 import { recordMobileDiagnostic } from './mobileDiagnostics'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import {
+  MobileRequestNotSentError,
+  MobileTransportError,
+  RuntimeApiError,
+  mobileAbortError,
+  throwIfAborted,
+} from './mobileAbort'
 import type { RuntimeStream } from './runtimeStream'
 import type { LocalRuntimeApi } from './localRuntimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
@@ -54,6 +67,7 @@ import type { RuntimeComposerApp } from '@/types/runtime'
 import { base64 } from '@scure/base'
 import type { RuntimeDeviceCommandResponse } from '@/types/runtimeCommand'
 import {
+  isWorkspacePathWithin,
   normalizeAbsoluteWorkspacePath,
   normalizeWorkspaceFileChunk,
   normalizeWorkspaceTextFile,
@@ -76,6 +90,7 @@ import type {
   RuntimeCreateRequest,
   RuntimeCreateResponse,
   RuntimeAttachment,
+  RuntimeAttachmentInput,
   RuntimeInstalledPlugin,
   RuntimeUploadAsset,
   RuntimeSendOptions,
@@ -95,16 +110,29 @@ import type {
   RequestUserInputResponse,
 } from '@/types/runtime'
 
-export class RuntimeApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly detail?: unknown
-  ) {
-    super(message)
-    this.name = 'RuntimeApiError'
-  }
+export interface RuntimeProjectDirectoryEntry {
+  name: string
+  path: string
 }
+
+export interface RuntimeProjectDirectoryBrowseResponse {
+  homePath: string
+  path: string
+  parentPath: string | null
+  entries: RuntimeProjectDirectoryEntry[]
+  truncated: boolean
+}
+
+const TRANSCRIPT_ENDPOINT = '/runtime-work/transcript'
+
+function remoteAccessDisabled(message: unknown) {
+  return (
+    message === 'Remote control is disabled for this app device' ||
+    message === 'Remote task access is disabled on this computer or does not allow this operation'
+  )
+}
+
+export { RuntimeApiError }
 
 interface RuntimeFileUploadResult {
   body: string
@@ -117,6 +145,7 @@ export interface RuntimeAttachmentDownload {
 }
 
 type RuntimeFileUploader = (input: {
+  signal?: AbortSignal
   headers: Record<string, string>
   mimeType: string
   name: string
@@ -142,7 +171,16 @@ export class RuntimeApi {
     private readonly uploadFile: RuntimeFileUploader = uploadRuntimeFile,
     getAccessToken: (() => string) | undefined = undefined,
     private readonly runtime?: Pick<RuntimeStream, 'executeCommand' | 'request'> &
-      Partial<Pick<RuntimeStream, 'getTranscript' | 'isAppDevice'>>,
+      Partial<
+        Pick<
+          RuntimeStream,
+          | 'getTranscript'
+          | 'isAppDevice'
+          | 'notifyAccessRevoked'
+          | 'resolveFileDeviceId'
+          | 'projectChat'
+        >
+      >,
     private readonly local?: LocalRuntimeApi
   ) {
     this.getAccessToken = getAccessToken ?? (() => this.config?.accessToken ?? '')
@@ -165,8 +203,28 @@ export class RuntimeApi {
   }
 
   private requireBackend(): RuntimeSessionConfig {
-    if (!this.config) throw new Error('请先登录 Wegent 以使用云端功能')
+    if (!this.config) throw new MobileRequestNotSentError('请先登录 Wegent 以使用云端功能')
     return this.config
+  }
+
+  projectChat() {
+    this.requireBackend()
+    if (!this.runtime?.projectChat) throw new Error('当前项目讨论暂不可用')
+    return this.runtime.projectChat()
+  }
+
+  collaborationTransport(): PersonalIssueTransport {
+    const generation = this.backendGeneration
+    const request = async <T>(endpoint: string, init: RequestInit) => {
+      this.assertBackendGeneration(generation)
+      return this.request<T>(endpoint, init)
+    }
+    return {
+      get: (path, options) => request(path, options ?? {}),
+      post: (path, input) => request(path, { method: 'POST', body: JSON.stringify(input) }),
+      patch: (path, input) => request(path, { method: 'PATCH', body: JSON.stringify(input) }),
+      delete: (path, input) => request(path, { method: 'DELETE', body: JSON.stringify(input) }),
+    }
   }
 
   async testConnection(): Promise<void> {
@@ -246,12 +304,14 @@ export class RuntimeApi {
 
   createConversation(data: RuntimeCreateRequest): Promise<RuntimeCreateResponse> {
     if (this.local?.runtime.ownsDevice(data.deviceId)) return this.local.createConversation(data)
-    if (data.attachmentIds?.some(id => id <= 0))
-      throw new Error('本机附件不能发送到其他设备，请重新添加附件')
-    return this.request('/runtime-work/create', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    })
+    assertRemoteAttachments(data)
+    return this.observeConsent(
+      data,
+      this.request<RuntimeCreateResponse>('/runtime-work/create', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      })
+    )
   }
 
   async getHomeDirectory(deviceId: string): Promise<string> {
@@ -489,13 +549,18 @@ export class RuntimeApi {
     return normalizeWorkspaceTextFile(response.stdout, filePath)
   }
 
+  resolveFileDeviceId(deviceId: string, selected?: string): string {
+    return this.runtime?.resolveFileDeviceId?.(deviceId, selected) ?? deviceId
+  }
+
   async readWorkspaceFileChunk(
     deviceId: string,
     filePath: string,
     offset: number,
     workspaceRoot?: string,
     taskId?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose: 'file' | 'visualization' = 'file'
   ): Promise<WorkspaceFileChunkResponse> {
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new Error('文件偏移量必须是非负整数')
@@ -507,6 +572,7 @@ export class RuntimeApi {
       taskId,
       {
         commandKey: 'workspace_read_file_chunk',
+        visualization: purpose === 'visualization',
         signal,
         path: parentPath,
         args: [fileName, String(offset)],
@@ -516,6 +582,43 @@ export class RuntimeApi {
     )
     assertDeviceCommandSucceeded(response, '无法读取设备文件')
     return normalizeWorkspaceFileChunk(response.stdout, filePath, offset)
+  }
+
+  async readTaskAttachmentFileChunk(
+    deviceId: string,
+    taskId: string,
+    attachmentId: number,
+    offset: number,
+    attachmentPath?: string,
+    signal?: AbortSignal
+  ): Promise<WorkspaceFileChunkResponse> {
+    try {
+      return await readRecordedAttachment(
+        (method, params, device) => {
+          if (this.local?.runtime.ownsDevice(device))
+            return this.local.runtime.request<RuntimeDeviceCommandResponse>(method, params)
+          if (!this.runtime) throw new Error('当前无法连接到桌面设备')
+          return this.runtime.request<RuntimeDeviceCommandResponse>(
+            method,
+            params,
+            device,
+            40_000,
+            { signal, relayTimeoutSeconds: 30 }
+          )
+        },
+        deviceId,
+        taskId,
+        attachmentId,
+        offset,
+        attachmentPath
+      )
+    } catch (cause) {
+      const text = cause instanceof Error ? cause.message : String(cause)
+      if (text.includes('Unsupported workspace read')) {
+        throw new Error('当前桌面端版本暂不支持远程查看本机附件，请更新桌面端后重试')
+      }
+      throw cause
+    }
   }
 
   async searchWorkspaceEntries(
@@ -564,20 +667,59 @@ export class RuntimeApi {
   }
 
   async downloadAttachment(
-    id: number,
+    id: number | { issueAttachmentId: string },
     destinationUri: string,
     options: { signal?: AbortSignal } = {}
   ): Promise<RuntimeAttachmentDownload> {
-    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('附件标识无效')
+    const issue = typeof id === 'object'
+    if (
+      issue ? !/^[A-Za-z0-9_-]+$/.test(id.issueAttachmentId) : !Number.isSafeInteger(id) || id <= 0
+    )
+      throw new Error('附件标识无效')
+    const path = issue
+      ? '/v1/loop-item-attachments/' + encodeURIComponent(id.issueAttachmentId) + '/content'
+      : '/attachments/' + id + '/download'
     const generation = this.backendGeneration
     const result = await downloadRuntimeAttachment(
-      `${this.requireBackend().apiBaseUrl}/attachments/${id}/download`,
+      this.requireBackend().apiBaseUrl + path,
       destinationUri,
       this.getAccessToken(),
       options.signal
     )
     this.assertBackendGeneration(generation)
     return result
+  }
+
+  private async observeConsent<T>(address: RuntimeTaskAddress, request: Promise<T>): Promise<T> {
+    if (address.projectSession || address.issueExecution) return request
+    const generation = this.backendGeneration
+    const revoke = () => {
+      if (generation === this.backendGeneration)
+        this.runtime?.notifyAccessRevoked?.(address.deviceId)
+    }
+    try {
+      const reply = await request
+      if (
+        reply &&
+        typeof reply === 'object' &&
+        (('code' in reply && reply.code === 'remote_control_disabled') ||
+          ('errorCode' in reply && reply.errorCode === 'remote_control_disabled') ||
+          ('error' in reply && remoteAccessDisabled(reply.error))) &&
+        (('accepted' in reply && reply.accepted === false) ||
+          ('success' in reply && reply.success === false))
+      )
+        revoke()
+      return reply
+    } catch (cause) {
+      // The transcript gate uses 403. A later denial from the RPC gateway uses 502.
+      if (
+        cause instanceof RuntimeApiError &&
+        (cause.status === 403 || cause.status === 502) &&
+        remoteAccessDisabled(cause.message)
+      )
+        revoke()
+      throw cause
+    }
   }
 
   private readonly remoteMessages = remoteMessages((path, init) => this.request(path, init))
@@ -591,19 +733,22 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.sendMessage(address, message, clientUserMessageId, modelSelection, options)
-    return this.remoteMessages.sendMessage(
+    return this.observeConsent(
       address,
-      message,
-      clientUserMessageId,
-      modelSelection,
-      options
+      this.remoteMessages.sendMessage(
+        address,
+        message,
+        clientUserMessageId,
+        modelSelection,
+        options
+      )
     )
   }
 
   cancelTask(address: RuntimeTaskAddress): Promise<RuntimeTaskCancelResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.runtime.request('runtime.tasks.cancel', { ...address })
-    return this.remoteMessages.cancelTask(address)
+    return this.observeConsent(address, this.remoteMessages.cancelTask(address))
   }
 
   respondToUserInput(
@@ -612,32 +757,39 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.respondToUserInput(address, response)
-    return this.remoteMessages.sendRuntimeMessage({
+    return this.observeConsent(
       address,
-      message: requestUserInputResponseText(response),
-      requestUserInputResponse: response,
-    })
+      this.remoteMessages.sendRuntimeMessage({
+        address,
+        message: requestUserInputResponseText(response),
+        requestUserInputResponse: response,
+      })
+    )
   }
 
   guideTask(
     address: RuntimeTaskAddress,
     message: string,
     clientGuidanceId: string,
-    attachmentIds: number[] = []
+    files: RuntimeAttachmentInput = {}
   ): Promise<RuntimeGuidanceResponse> {
-    if (this.local?.runtime.ownsDevice(address.deviceId))
+    if (this.local?.runtime.ownsDevice(address.deviceId)) {
+      const attachments = this.local.resolveAttachments(address.deviceId, files)
       return this.local.runtime.request('runtime.tasks.guidance', {
         address,
         message,
         clientGuidanceId,
-        ...(attachmentIds.length
-          ? { attachments: this.local.resolveAttachments(attachmentIds) }
-          : {}),
+        ...(attachments.length ? { attachments } : {}),
       })
-    return this.remoteMessages.guideTask(address, message, clientGuidanceId, attachmentIds)
+    }
+    return this.observeConsent(
+      address,
+      this.remoteMessages.guideTask(address, message, clientGuidanceId, files)
+    )
   }
 
   async uploadAttachment(asset: RuntimeUploadAsset, deviceId?: string): Promise<RuntimeAttachment> {
+    throwIfAborted(asset.signal)
     if (isPhoneLocalDeviceId(deviceId) && !this.local?.runtime.ownsDevice(deviceId))
       throw new Error('本机执行环境尚未就绪，请恢复或重新选择设备后添加附件')
     if (this.local?.runtime.ownsDevice(deviceId)) return this.local.uploadAttachment(asset)
@@ -646,6 +798,7 @@ export class RuntimeApi {
     }
     const generation = this.backendGeneration
     const response = await this.uploadFile({
+      ...(asset.signal && { signal: asset.signal }),
       url: `${this.requireBackend().apiBaseUrl}/attachments/upload`,
       uri: asset.uri,
       name: asset.name,
@@ -766,6 +919,31 @@ export class RuntimeApi {
     })
   }
 
+  async browseProjectDirectories(
+    deviceId: string,
+    path?: string
+  ): Promise<RuntimeProjectDirectoryBrowseResponse> {
+    try {
+      return await browseProjectDirectory(
+        (method, params, device) => this.requestRuntime(method, params, device),
+        deviceId,
+        path
+      )
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      if (/remote_control_disabled/i.test(message)) {
+        throw new Error(
+          '该设备暂未开启远程任务控制或桌面端尚未更新，请在桌面端 Wework 开启远程控制并更新重启后重试，当前可先手动输入路径'
+        )
+      }
+      const unsupported = /unsupported_method|Unsupported runtime RPC method|not supported/i.test(
+        message
+      )
+      if (!unsupported) throw cause
+      throw new Error('请更新执行设备上的 Wework 后重试，也可手动输入完整路径')
+    }
+  }
+
   upsertLocalProject(
     input: RuntimeLocalProjectUpsertRequest
   ): Promise<RuntimeLocalProjectUpsertResponse> {
@@ -871,15 +1049,24 @@ export class RuntimeApi {
     deviceId: string,
     roleId: string,
     message: string,
-    options: Record<string, unknown>
+    {
+      attachmentIds,
+      localAttachments,
+      ...options
+    }: Record<string, unknown> & RuntimeAttachmentInput
   ) {
+    const local = this.local?.runtime.ownsDevice(deviceId) ? this.local : null
+    if ((attachmentIds?.length || localAttachments?.length) && !local)
+      throw new Error('该执行器的助理首条消息不支持云端附件，请先发送文字创建会话。')
+    const attachments =
+      local?.resolveAttachments(deviceId, { attachmentIds, localAttachments }) ?? []
     return this.requestRuntime<RuntimeTaskAddress>(
       'runtime.stand_in.conversation',
       {
         userId: ownerId,
         ...(roleId !== '@primary' ? { roleId } : {}),
         message,
-        options,
+        options: { ...options, attachments },
       },
       deviceId
     )
@@ -957,6 +1144,26 @@ export class RuntimeApi {
     )
   }
 
+  async collaborationTask(deviceId: string, taskId: string, signal?: AbortSignal) {
+    const generation = this.backendGeneration
+    type Result = {
+      success: boolean
+      task?: import('@/types/runtime').RuntimeTaskSummary
+      code?: string
+    }
+    const method = 'runtime.tasks.get'
+    const local = this.local?.runtime
+    if (isPhoneLocalDeviceId(deviceId) && !local?.ownsDevice(deviceId))
+      throw new Error('当前账号的本机执行环境尚未就绪')
+    const result = local?.ownsDevice(deviceId)
+      ? await local.request<Result>(method, { taskId }, undefined, signal)
+      : await this.requestRuntime<Result>(method, { taskId }, deviceId, signal)
+    this.assertBackendGeneration(generation)
+    if (!result.success)
+      throw new Error(result.code === 'task_archived' ? '任务已归档' : '关联任务不可用')
+    return result.task
+  }
+
   assistantModels(deviceId: string) {
     return this.requestRuntime<{ models: RunnerModel[] }>('runtime.runner.catalog', {}, deviceId)
   }
@@ -964,22 +1171,26 @@ export class RuntimeApi {
   private async requestRuntime<T>(
     method: string,
     params: Record<string, unknown>,
-    deviceId: string
+    deviceId: string,
+    signal?: AbortSignal
   ): Promise<T> {
     if (!deviceId.trim()) throw new Error('Runtime target device is required')
     if (!this.runtime) throw new Error('Runtime connection is unavailable')
-    return this.runtime.request<T>(method, params, deviceId)
+    return signal
+      ? this.runtime.request<T>(method, params, deviceId, undefined, { signal })
+      : this.runtime.request<T>(method, params, deviceId)
   }
 
   async getTranscript(
     address: RuntimeTaskAddress,
-    options: { beforeCursor?: string } = {}
+    options: TranscriptPageOptions = {}
   ): Promise<RuntimeTranscriptResponse> {
     if (this.runtime?.isAppDevice?.(address.deviceId)) {
-      const response = await this.readBackendTranscript(
-        { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
-        { chunkTimeout: { ms: TRANSCRIPT_TIMEOUT_MS, message: '读取会话记录超时' } }
-      )
+      const response = await this.readTranscriptPackets({
+        ...address,
+        limit: TRANSCRIPT_PAGE_SIZE,
+        ...options,
+      })
       recordMobileDiagnostic('[MobileTranscript] App page received', {
         turns: response.turns?.length,
         before: Boolean(options.beforeCursor),
@@ -996,60 +1207,63 @@ export class RuntimeApi {
     threadId: string,
     signal?: AbortSignal
   ): Promise<RuntimeTranscriptResponse> {
-    if (!threadId.trim()) throw new Error('A thread view requires an explicit thread identity')
-    throwIfAborted(signal)
-    const params = { ...address, threadId, includeFullContent: true }
-    const local = this.local?.runtime
-    let response: CoreTranscript & { taskId: string }
-    if (local?.ownsDevice(address.deviceId)) {
-      const assertCurrent = local.createRequestGuard(address.deviceId, signal)
-      response = await readMobileRuntimeTranscript(
-        params,
-        query => {
-          assertCurrent()
-          return local.request('runtime.tasks.transcript', query, undefined, signal)
-        },
-        assertCurrent
-      )
-      assertCurrent()
-    } else {
-      response = await this.readBackendTranscript(params, { signal })
-    }
-    throwIfAborted(signal)
-    if (response.threadId !== threadId)
-      throw new Error('Runtime returned a different thread for the requested view')
-    return projectMobileRuntimeTranscript(response)
+    return readMobileSubagentTranscript(
+      address,
+      threadId,
+      {
+        device: this.runtime,
+        local: this.local?.runtime,
+        read: (params, request, guard) =>
+          this.readTranscriptPackets(params, signal, request, guard),
+        post: query => this.postTranscriptPacket(query, signal),
+      },
+      signal
+    )
   }
 
-  private async readBackendTranscript(
+  private postTranscriptPacket(query: Record<string, unknown>, signal?: AbortSignal) {
+    return this.request(
+      TRANSCRIPT_ENDPOINT,
+      { method: 'POST', body: JSON.stringify(query), signal },
+      { ms: TRANSCRIPT_TIMEOUT_MS, message: '读取会话记录超时' }
+    )
+  }
+
+  private async readTranscriptPackets(
     params: Record<string, unknown>,
-    { signal, chunkTimeout }: { signal?: AbortSignal; chunkTimeout?: RequestTimeout }
+    signal?: AbortSignal,
+    request: (query: Record<string, unknown>) => Promise<unknown> = query =>
+      this.postTranscriptPacket(query, signal),
+    localGuard?: () => void
   ): Promise<CoreTranscript & { taskId: string }> {
     const generation = this.backendGeneration
-    const assertCurrent = () => {
-      throwIfAborted(signal)
-      this.assertBackendGeneration(generation)
-    }
+    const assertCurrent =
+      localGuard ??
+      (() => {
+        throwIfAborted(signal)
+        this.assertBackendGeneration(generation)
+      })
     try {
       const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
         params,
         query => {
           assertCurrent()
-          return this.request(
-            '/runtime-work/transcript',
-            { method: 'POST', body: JSON.stringify(query), signal },
-            chunkTimeout
-          )
+          return request(query)
         },
         assertCurrent
       )
       assertCurrent()
       return response
     } catch (error) {
-      recordMobileDiagnostic('[MobileTranscript] Backend read failed', {
-        status: error instanceof RuntimeApiError ? error.status : undefined,
-        errorType: error instanceof Error ? error.name : typeof error,
-      })
+      recordMobileDiagnostic(
+        localGuard
+          ? '[MobileTranscript] Local read failed'
+          : '[MobileTranscript] Backend read failed',
+        {
+          status: error instanceof RuntimeApiError ? error.status : undefined,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }
+      )
       throw error
     }
   }
@@ -1076,7 +1290,7 @@ export class RuntimeApi {
       isPhoneLocalDeviceId(payload?.address?.deviceId) ||
       path.startsWith('/devices/mobile-local')
     )
-      throw new Error('当前账号的本机执行环境尚未就绪')
+      throw new MobileRequestNotSentError('当前账号的本机执行环境尚未就绪')
     const generation = this.backendGeneration
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -1096,6 +1310,15 @@ export class RuntimeApi {
           Authorization: `Bearer ${token}`,
           ...init.headers,
         },
+      }).catch(cause => {
+        this.assertBackendGeneration(generation)
+        if (
+          path === TRANSCRIPT_ENDPOINT &&
+          !controller.signal.aborted &&
+          cause instanceof TypeError
+        )
+          throw new MobileTransportError(cause.message)
+        throw cause
       })
 
       const response = await (idle ? idle.headers(pending) : pending)
@@ -1119,7 +1342,7 @@ export class RuntimeApi {
       }
       return body as T
     } catch (error) {
-      if (idle?.expired && timeout) throw new Error(timeout.message)
+      if (idle?.expired && timeout) throw new MobileTransportError(timeout.message)
       throw error
     } finally {
       idle?.dispose()
@@ -1150,7 +1373,8 @@ export class RuntimeApi {
             timeout_seconds: input.timeoutSeconds,
             max_output_bytes: input.maxOutputBytes ?? 4096,
           },
-          input.timeoutSeconds * 1000 + 10_000
+          input.timeoutSeconds * 1000 + 10_000,
+          input.signal
         )
       : await this.request<RuntimeDeviceCommandResponse>(
           `/devices/${encodeURIComponent(deviceId)}/commands`,
@@ -1178,6 +1402,7 @@ export class RuntimeApi {
     taskId: string | undefined,
     input: {
       commandKey: string
+      visualization?: boolean
       path: string
       args?: string[]
       timeoutSeconds: number
@@ -1185,34 +1410,36 @@ export class RuntimeApi {
       signal?: AbortSignal
     }
   ): Promise<RuntimeDeviceCommandResponse> {
-    if (!this.runtime?.isAppDevice?.(deviceId)) return this.executeDeviceCommand(deviceId, input)
+    const scoped = {
+      root,
+      path: input.path,
+      commandKey: input.commandKey,
+      ...(taskId ? { taskId } : {}),
+      ...(input.args ? { args: input.args } : {}),
+    }
+    if (input.visualization && taskId && this.local?.runtime.ownsDevice(deviceId)) {
+      return this.local.runtime.request<RuntimeDeviceCommandResponse>(
+        'runtime.workspace.read',
+        scoped,
+        input.timeoutSeconds * 1000 + 10_000,
+        input.signal
+      )
+    }
+    if (!this.runtime?.isAppDevice?.(deviceId)) {
+      // Only a task-aware executor can authorize a separate output directory.
+      if (
+        input.visualization &&
+        !isWorkspacePathWithin(input.path, normalizeAbsoluteWorkspacePath(root, '无效的任务目录'))
+      )
+        throw new Error('交互预览文件不在当前工作区内')
+      return this.executeDeviceCommand(deviceId, input)
+    }
     return this.runtime.request<RuntimeDeviceCommandResponse>(
       'runtime.workspace.read',
-      {
-        root,
-        path: input.path,
-        commandKey: input.commandKey,
-        ...(taskId ? { taskId } : {}),
-        ...(input.args ? { args: input.args } : {}),
-      },
+      scoped,
       deviceId,
       input.timeoutSeconds * 1000 + 10_000,
       { signal: input.signal, relayTimeoutSeconds: input.timeoutSeconds }
-    )
-  }
-}
-
-function assertDeviceCommandSucceeded(response: RuntimeDeviceCommandResponse, message: string) {
-  const stdout =
-    response.stdout && typeof response.stdout === 'object' && !Array.isArray(response.stdout)
-      ? response.stdout
-      : null
-  if (!response.success || stdout?.success === false) {
-    throw new Error(
-      (typeof stdout?.error === 'string' && stdout.error) ||
-        response.error ||
-        response.stderr ||
-        message
     )
   }
 }
@@ -1310,14 +1537,11 @@ function attachmentDownloadName(disposition: string | null): string | undefined 
   return filename && filename !== '.' && filename !== '..' ? filename : undefined
 }
 
-async function uploadRuntimeFile(input: {
-  headers: Record<string, string>
-  mimeType: string
-  name: string
-  uri: string
-  url: string
-}): Promise<RuntimeFileUploadResult> {
+async function uploadRuntimeFile(
+  input: Parameters<RuntimeFileUploader>[0]
+): Promise<RuntimeFileUploadResult> {
   const { Directory, File, Paths, UploadType } = await import('expo-file-system')
+  throwIfAborted(input.signal)
   const source = new File(input.uri)
   if (!source.exists) throw new Error('无法读取所选附件')
   if (source.size > 100 * 1024 * 1024) throw new Error('附件不能超过 100 MB')
@@ -1331,7 +1555,9 @@ async function uploadRuntimeFile(input: {
   const stagedFile = new File(uploadDirectory, safeUploadName(input.name))
   try {
     await source.copy(stagedFile)
+    throwIfAborted(input.signal)
     return await stagedFile.upload(input.url, {
+      signal: input.signal,
       fieldName: 'file',
       headers: input.headers,
       httpMethod: 'POST',

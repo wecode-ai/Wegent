@@ -65,6 +65,10 @@ export function createModelCatalog(
       if (!loadStarted) loadCatalog(false)
       return lastResult !== undefined ? Promise.resolve() : requestPromise
     },
+    // Explicit selections may retry a previous failure, sharing any in-flight refresh.
+    readForSelection() {
+      return this.read(Boolean(lastResult))
+    },
     async read(forceRefresh = false) {
       const result = await (forceRefresh || !loadStarted
         ? loadCatalog(forceRefresh)

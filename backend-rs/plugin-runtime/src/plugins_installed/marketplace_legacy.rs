@@ -45,7 +45,7 @@ pub(super) async fn legacy_install(
                 let plugin=required_plugin(&mut q,marketplace_id).await?;
                 reconcile_for_install(&mut q,app.redis.as_ref(),&app.entity_resolvers,user_id,marketplace_id).await?;
                 let name=kind_name(&plugin.catalog_namespace,&plugin.slug);
-                let existing=find(&mut q,user_id,marketplace_id,&name).await?;
+                let existing=find_installed(&mut q,user_id,marketplace_id,Some(&name)).await?;
                 let identity=existing.map_or(name,|row|row.name);
                 let lease=PluginWriteLease::acquire_names(app.redis.as_ref(),user_id,vec![identity.clone()]).await?;
                 let lease=held.insert(lease);
@@ -70,18 +70,6 @@ pub(super) async fn required_plugin(q: &mut impl MysqlExecutor, id: i64) -> Mysq
     plugin_row(q, id, true)
         .await?
         .ok_or_else(|| coordination_error("MARKETPLACE_PLUGIN_NOT_FOUND"))
-}
-
-async fn find(
-    q: &mut impl MysqlExecutor,
-    user: i64,
-    id: i64,
-    name: &str,
-) -> MysqlResult<Option<InstalledKindRow>> {
-    match find_installed(q, user, id).await? {
-        Some(row) => Ok(Some(row)),
-        None => find_installed_by_name(q, user, name).await,
-    }
 }
 
 fn insert_sql(user: i64, name: &str, document: &Value) -> String {
@@ -124,7 +112,7 @@ async fn mutate(
     // Session.expire_all() on admission invalidates the pre-lease catalog read.
     let plugin = required_plugin(&mut &mut *tx, plugin_id).await?;
     let canonical = kind_name(&plugin.catalog_namespace, &plugin.slug);
-    let existing = find(&mut &mut *tx, user, plugin_id, &canonical).await?;
+    let existing = find_installed(&mut &mut *tx, user, plugin_id, Some(&canonical)).await?;
     if let Some(row) = &existing {
         if installed_write_name(tx, user, row.id).await? != name
             || !lease.owns_name(&row.name)

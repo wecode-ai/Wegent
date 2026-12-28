@@ -191,11 +191,15 @@ async fn rejected_manager_publication_keeps_the_round_without_starting_a_hidden_
 
 fn round_handler(root: &std::path::Path, backend_url: &str) -> RuntimeWorkRpcHandler {
     let handler = isolated_runtime_work_handler_for_device(root, "device-1");
-    handler.with_backend_connection(Arc::new(Mutex::new(Some(ConnectionConfig {
+    handler.with_backend_connection(Arc::new(Mutex::new(Some(round_connection(backend_url)))))
+}
+
+fn round_connection(backend_url: &str) -> ConnectionConfig {
+    ConnectionConfig {
         backend_url: backend_url.to_owned(),
         auth_token: "test-session".to_owned(),
         ..ConnectionConfig::default()
-    }))))
+    }
 }
 
 fn store_completed_member(
@@ -359,7 +363,10 @@ async fn rejected_terminal_report_stops_without_finishing_or_restarting_the_roun
     let root = tempfile::tempdir().unwrap();
     let (backend_url, reports, server) =
         assignment_report_backend_with_status(StatusCode::NOT_FOUND).await;
-    let handler = round_handler(root.path(), &backend_url);
+    // Drive the monitor directly without scheduling unrelated backend work on
+    // the same current-thread runtime. The restart below uses full recovery.
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "device-1");
+    *handler.backend_connection.lock().unwrap() = Some(round_connection(&backend_url));
     let mut command = command();
     command.human_assignment_ids.clear();
     handler.store.upsert_task(source_link());

@@ -184,12 +184,12 @@ export async function waitForTestIdByText(
 }
 
 export async function selectWhenOptionAvailable(control, selector, value, timeoutMs) {
-  if ((await control.command('getAttribute', selector, { value: 'role' })) !== 'combobox') {
+  if (Number(await control.command('getElementCount', `select:is(${selector})`)) > 0) {
     await control.command('waitFor', `${selector} option[value=${JSON.stringify(value)}]`, {
       timeoutMs,
     })
   }
-  await control.command('select', selector, { value })
+  await control.command('select', selector, { value, timeoutMs })
 }
 
 export async function selectAgentEnvironment(

@@ -9,14 +9,15 @@ use brz_http_server::{Response, StatusCode};
 use brz_mysql::{Mysql, MysqlTransaction, RequestMysql};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use wegent_attachments::{
-    get_attachment_binary_data, get_context_optional_with_user, minio_client::MinioConfig,
+use wegent_attachment_store::{
+    context::get_context_optional_with_user, get_attachment_binary_data,
 };
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as quote,
     transaction_outcome::{Completion, run},
 };
 use wegent_http_compat::FastApiError;
+use wegent_storage::minio_client::MinioConfig;
 
 use super::{
     handler::{item_role, require_item_view_access},

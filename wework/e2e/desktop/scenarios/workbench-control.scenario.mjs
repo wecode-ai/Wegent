@@ -1,3 +1,4 @@
+import { createWorkbenchControlSettings } from '../modules/workbench-control-settings.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -33,6 +34,7 @@ import {
   REMOTE_DOCKER_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_NAME,
+  SUPERVISOR_MODEL_KEY,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   createSingleRootLocalProject,
   selectE2EModel,
@@ -86,7 +88,7 @@ function callResult(body, callId) {
   return output
 }
 
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   const collaboration = createWorkbenchControlCollaboration({
     uiTimeoutMs,
     modelResponseTimeoutMs,
@@ -102,6 +104,34 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let attachment
   let operationId
   let automationId
+  let supervisorRequests = 0
+  let lastSupervisorCheck = 0
+  async function verifySupervisorEvaluation(value, expectedRequests) {
+    const accepted = findValue(value, item => item.accepted && item.taskId === createdTaskId)
+    assert.equal(accepted?.supervisor?.mode, 'suggest')
+    assert.equal(accepted.supervisor.modelSelection.modelName, CLOUD_PUBLIC_MODEL_NAME)
+    const { supervisor } = await waitForValue(
+      () =>
+        requestExecutor(
+          localControl,
+          'runtime.tasks.supervisor.get',
+          { taskId: createdTaskId },
+          uiTimeoutMs
+        ),
+      result =>
+        result.supervisor?.lastEvaluatedAt > lastSupervisorCheck &&
+        result.supervisor.status !== 'checking',
+      'Supervisor must finish a new evaluation for the configured conversation',
+      modelResponseTimeoutMs
+    )
+    assert.equal(supervisor.status, 'active', supervisor.lastError)
+    assert.equal(
+      supervisorRequests,
+      expectedRequests,
+      'Each check must call the supervisor model once'
+    )
+    lastSupervisorCheck = supervisor.lastEvaluatedAt
+  }
   let createdId
   let createdTaskId
   let cloudCreatedId
@@ -310,7 +340,16 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     }).events
   }
 
+  const settings = createWorkbenchControlSettings({
+    uiTimeoutMs,
+    findValue,
+    request,
+    cloudProjectId: () => String(cloudProject.id),
+    waitForTask: (control, id) =>
+      waitForCompletedRuntimeTaskThread(control, id, modelResponseTimeoutMs),
+  })
   const steps = [
+    ...settings.steps,
     [
       'get_control_context',
       () => ({}),
@@ -480,12 +519,63 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     [
       'get_conversation',
       () => ({ conversation_id: createdId }),
-      value => {
+      async value => {
+        await waitForCompletedRuntimeTaskThread(localControl, createdTaskId, modelResponseTimeoutMs)
         const conversation = findValue(value, item => item.conversation_id === createdId)
         assert.equal(conversation?.model_selection.options.reasoning, 'high')
         assert.equal(conversation?.model_selection.options.permissionMode, 'read-only')
         assert.equal(conversation?.model_selection.options.collaborationMode, 'plan')
       },
+    ],
+    [
+      'set_conversation_supervisor',
+      () => ({
+        conversation_id: createdId,
+        mode: 'suggest',
+        instructions: 'Check the completed reply.',
+        interval_seconds: 300,
+        model: SUPERVISOR_MODEL_KEY,
+      }),
+      value => verifySupervisorEvaluation(value, 1),
+    ],
+    [
+      'run_conversation_supervisor_now',
+      () => ({ conversation_id: createdId }),
+      value => verifySupervisorEvaluation(value, 2),
+    ],
+    [
+      'clear_conversation_supervisor',
+      () => ({ conversation_id: createdId }),
+      value => {
+        const cleared = findValue(value, item => item.accepted && item.taskId === createdTaskId)
+        assert.equal(cleared?.supervisor, null)
+      },
+    ],
+    ...['set_conversation_goal', 'get_conversation_goal'].map(name => [
+      name,
+      () => ({
+        conversation_id: createdId,
+        ...(name === 'set_conversation_goal'
+          ? { objective: 'Review the completed reply', status: 'paused', token_budget: 500 }
+          : {}),
+      }),
+      value => {
+        const result = findValue(value, item => item.accepted && item.taskId === createdTaskId)
+        assert.equal(result?.goal?.objective, 'Review the completed reply')
+        assert.equal(result.goal.status, 'paused')
+        assert.equal(result.goal.tokenBudget, 500)
+      },
+    ]),
+    [
+      'clear_conversation_goal',
+      () => ({ conversation_id: createdId }),
+      value =>
+        assert.ok(
+          findValue(
+            value,
+            item => item.accepted && item.taskId === createdTaskId && item.cleared === true
+          )
+        ),
     ],
     [
       'create_conversation',
@@ -814,6 +904,22 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         const serialized = JSON.stringify(body)
         const id = `wework-control-${Date.now()}`
         let events
+        if (body.metadata?.source === 'wework-supervisor') {
+          assert.ok(serialized.includes('WEWORK_CONTROL_CREATED_READY'))
+          assert.ok(serialized.includes('Check the completed reply.'))
+          assert.equal(body.stream, false)
+          supervisorRequests += 1
+          response.writeHead(200, { 'Content-Type': 'application/json' })
+          response.end(
+            JSON.stringify({
+              output_text: JSON.stringify({
+                correction: null,
+                rationale: 'Reply meets the requested constraints.',
+              }),
+            })
+          )
+          return true
+        }
         if (serialized.includes(CONTROLLER)) {
           const callId = `control-step-${stage}`
           if (stage < steps.length && requestContainsToolOutput(body, callId)) {
@@ -878,6 +984,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
           events = [assistantMessage('WEWORK_CONTROL_CLOUD_READY'), responseCompleted(id)]
           cloudCreatedReady = true
           progress.emit('change')
+        } else if (serialized.includes('WEWORK_SIDEBAR_ORDER_')) {
+          events = [assistantMessage('Sidebar task ready'), responseCompleted(id)]
         } else if (serialized.includes(CREATED)) {
           events = [assistantMessage('WEWORK_CONTROL_CREATED_READY'), responseCompleted(id)]
         } else if (serialized.includes(FOLLOW_UP)) {
@@ -943,6 +1051,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         name: 'eredis',
         workspace_path: saved.roots[0],
       }
+      await settings.prepare(control, resultDir)
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',
@@ -1021,12 +1130,44 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       )
       sourceId = `conv_${Buffer.from(JSON.stringify([task.deviceId, task.taskId])).toString('base64url')}`
       await send(CONTROLLER)
+      for (const [checkpoint, action] of [
+        [settings.createStage, 'create'],
+        [settings.editStage, 'edit'],
+        [settings.worktreeStage, 'worktree'],
+        [settings.archiveStage, 'archive'],
+      ]) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          checkpoint,
+          modelResponseTimeoutMs
+        )
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="workbench-project-${action}-confirm"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+      }
+      // The task requests removal. Only the owner can decide in the confirmation dialog.
+      for (const [index, approve] of [false, true].entries()) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          settings.removalStage + index,
+          modelResponseTimeoutMs
+        )
+        await settings.respondToRemoval(approve)
+      }
       await waitForScenarioProgress(
         progress,
         () => ({ step: stage, error: failure }),
         steps.length,
         modelResponseTimeoutMs
       )
+      // Closing an app selects its neighboring tab, which can be pending interactions.
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: 'WEWORK_CONTROL_COMPLETE',
         timeoutMs: modelResponseTimeoutMs,

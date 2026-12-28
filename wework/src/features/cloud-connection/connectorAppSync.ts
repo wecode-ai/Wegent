@@ -1,5 +1,6 @@
 import {
   notifyConnectorAuthorizationChanged,
+  hasPersonalCredentials,
   issueWegentConnectorToken,
   listWegentConnectorApps,
   listWegentInstalledConnectorApps,
@@ -107,8 +108,8 @@ export async function synchronizeConnectorApps({
   const awaitingAuthorization = catalog
     .filter(
       app =>
-        app.auth_type === 'oauth2' &&
-        app.connection.status !== 'connected' &&
+        ((app.auth_type === 'oauth2' && app.connection.status !== 'connected') ||
+          (hasPersonalCredentials(app) && app.connection.status === 'expired')) &&
         !callableSlugs.has(app.slug)
     )
     .map(app => ({
@@ -123,7 +124,8 @@ export async function synchronizeConnectorApps({
     slug &&
     !callable.length &&
     !awaitingAuthorization.length &&
-    catalog.some(app => app.slug === slug)
+    // A scoped disconnect must publish an empty directory to retire the local tools.
+    catalog.some(app => app.slug === slug && app.connection.status === 'connected')
   ) {
     throw new Error('The connected app has not published a callable tool directory')
   }

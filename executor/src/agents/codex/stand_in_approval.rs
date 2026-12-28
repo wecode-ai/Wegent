@@ -3,6 +3,7 @@ use super::{
     config_override_entry, toml_json_value, toml_key_path, toml_value, CodexLaunchConfig,
     ExecutionRequest,
 };
+use crate::protocol::StandInCommandApproval;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -38,46 +39,49 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
         }
 }
 
-pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
-    if uses_source_reviewer(request) {
-        let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        let custom = crate::runtime_work::custom_connection_work(origin);
-        let manual = (custom && request.stand_in_task_permissions.is_none())
-            || super::external_work::git_work(request)
-            || crate::runtime_work::calendar_confirmation(request) == Some(true)
-            // A one-time confirmation also applies to tools outside declared connector actions.
-            || (custom
-                && origin["askBeforeAct"] == true
-                && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
-            || source_requires_send_confirmation(origin)
-            || request
-                .stand_in_task_permissions
-                .and_then(|permissions| permissions.command_approval)
-                .or(request.stand_in_command_approval)
-                == Some(crate::protocol::StandInCommandApproval::Manual);
-        return Some(if manual { "user" } else { "auto_review" });
-    }
-    super::codex_full_access_command_approval(request).map(reviewer_for_command_mode)
+/// Source authorizations constrain the selected command mode independently of the sandbox.
+pub(super) fn requires_owner_review(request: &ExecutionRequest) -> bool {
+    let origin = request.extra.get("origin").unwrap_or(&Value::Null);
+    let custom = crate::runtime_work::custom_connection_work(origin);
+    (custom && request.stand_in_task_permissions.is_none())
+        || crate::runtime_work::calendar_confirmation(request) == Some(true)
+        // A one-time confirmation also applies to tools outside declared connector actions.
+        || (custom
+            && origin["askBeforeAct"] == true
+            && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
+        || source_requires_send_confirmation(origin)
 }
 
-pub(super) fn requires_single_approval(request: &ExecutionRequest) -> bool {
-    crate::runtime_work::stand_in_requires_confirmation(request)
-        || (uses_source_reviewer(request) && native_reviewer(request) == Some("user"))
+// Decode persisted grants only here. Preferences without a current grant cannot authorize commands.
+pub(super) fn saved_command_mode(request: &ExecutionRequest) -> &'static str {
+    use StandInCommandApproval::{AutomaticConfirmed, Manual};
+    let grant = request.stand_in_task_permissions;
+    match grant
+        .and_then(|p| p.command_approval)
+        .or(request.stand_in_command_approval)
+    {
+        Some(Manual) => "manual",
+        Some(AutomaticConfirmed)
+            if grant.is_some_and(|p| {
+                p.permission_mode == crate::protocol::StandInPermissionMode::FullAccess
+                    && p.command_approval == Some(AutomaticConfirmed)
+            }) =>
+        {
+            "automatic"
+        }
+        _ => "ai",
+    }
 }
+
+pub(super) use super::command_approval::native_reviewer;
+#[cfg(test)]
+use super::CodexApprovalPolicy;
 
 pub(super) fn managed_server_approval_mode(server: &str, reviewer: Option<&str>) -> &'static str {
     if server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME || reviewer != Some("user") {
         "approve"
     } else {
         "writes"
-    }
-}
-
-fn reviewer_for_command_mode(mode: &str) -> &'static str {
-    if mode == "ai" {
-        "auto_review"
-    } else {
-        "user"
     }
 }
 
@@ -290,6 +294,10 @@ pub(super) fn stand_in_tool_modes(
         &[]
     };
     let protected: &[(&str, &str)] = &[
+        (
+            crate::task_runtime::mcp::stand_in_connectors::CALL,
+            "prompt",
+        ),
         ("git_write", "prompt"),
         ("configure_git_webhook", "writes"),
         ("schedule_task", "writes"),
@@ -460,6 +468,11 @@ mod tests {
         .unwrap();
         mixed.stand_in_task_permissions = grant;
         assert_eq!(native_reviewer(&mixed), Some("user"));
+        mixed.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::AutomaticConfirmed),
+        });
+        assert!(!CodexApprovalPolicy::resolve(&mixed).automatic_commands);
 
         crate::runtime_work::connection_host::clear_account_manifests();
     }
@@ -523,6 +536,7 @@ mod tests {
             )));
         }
         for name in [
+            "call_assistant_connector_tool",
             "ask_dingtalk",
             "resolve_dingtalk_inquiry_reply",
             "resume_dingtalk_inquiry",

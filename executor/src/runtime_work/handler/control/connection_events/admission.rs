@@ -209,7 +209,8 @@ impl RuntimeWorkRpcHandler {
                     error.message
                 }
             })?;
-        self.set_claude_goal(&link, &json!({"status":"active"}));
+        self.set_claude_goal(&link, &json!({"status":"active"}))
+            .map_err(|error| error.message)?;
         self.update_event_goal_phase(&claim.id, &claim.operation, "activated")
             .map_err(|error| error.message)?;
         Ok(())
@@ -313,6 +314,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         operations: &[&str],
     ) -> Result<bool, AppIpcError> {
+        let projection = event_store::lock_projection(task);
         let Some(projected) = event_store::fail_resuming_goal_operations(
             &self.event_subscription_path(),
             task,
@@ -321,7 +323,7 @@ impl RuntimeWorkRpcHandler {
         else {
             return Ok(false);
         };
-        self.project_task_connection_subscriptions(task, projected);
+        self.project_task_connection_subscriptions(&projection, projected);
         Ok(true)
     }
 

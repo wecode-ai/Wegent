@@ -67,7 +67,7 @@ import {
 import { findMarketplaceItemForInstalled } from '@/components/plugins/findMarketplaceItemForInstalled'
 import { ownedPersonalPluginSourceKey } from './workspace/personalPluginCloudInstall'
 
-export type PluginManagementTab = 'codex' | 'core-dsh' | 'mcp' | 'marketplaces'
+export type PluginManagementTab = 'codex' | 'core-dsh' | 'managed' | 'mcp' | 'marketplaces'
 interface SourceOptions {
   initialTab?: PluginManagementTab
   cacheKey: string
@@ -188,6 +188,7 @@ export function createPluginManagementSource({
   const overlays = new Map<string, SettingsOverlay>()
   const listeners = new Set<() => void>()
   let stopInventory: (() => void) | null = null
+  let localCodex = true
   let generation = 0
   let publishedRead = 0
   let observationGeneration = 0
@@ -273,12 +274,13 @@ export function createPluginManagementSource({
     return () => observed() && version === generation && profileIsCurrent() && scope()
   }
   async function refreshPublishedMarketplace(deviceId: string) {
-    if (!cloudAvailable || !deviceId || state.activeTab !== 'codex') return
+    if (!localCodex || !cloudAvailable || !deviceId || state.activeTab !== 'codex') return
     const request = ++publishedRead
     const version = generation
     const isCurrent = () =>
       observed() &&
       version === generation &&
+      localCodex &&
       request === publishedRead &&
       profileIsCurrent() &&
       getSnapshot().currentDeviceId === deviceId
@@ -735,6 +737,7 @@ export function createPluginManagementSource({
   // and their subscriptions alive across subsequent tab switches.
   function observeInventory() {
     if (stopInventory || !observed() || !usesInventory(state.activeTab)) return
+    if (state.activeTab === 'codex' && !localCodex) return
     generation += 1
     stopInventory = subscribePluginMarketplaceCache(next => {
       if (!next) {
@@ -847,7 +850,8 @@ export function createPluginManagementSource({
       if (tab === state.activeTab) return
       set('activeTab', tab)
       if (!stopInventory) observeInventory()
-      else if (tab === 'codex') void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
+      else if (tab === 'codex' && localCodex)
+        void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
     },
     toggleInstalledPlugin: (id: string | number) => {
       const plugin = getSnapshot().installedPlugins.find(item => String(item.id) === String(id))
@@ -868,13 +872,18 @@ export function createPluginManagementSource({
       uninstallInstalledPlugin(pending.id, pending.name)
     },
     copyMarketplacePlugin,
-    observe(nextTranslate: TFunction<'common'>) {
+    observe(nextTranslate: TFunction<'common'>, observeLocalCodex: boolean) {
       return {
         subscribe(listener: () => void) {
+          const returningToLocal = !localCodex && observeLocalCodex
+          if (localCodex && !observeLocalCodex) publishedRead += 1
+          localCodex = observeLocalCodex
           translate = nextTranslate
           const version = ++observationGeneration
           listeners.add(listener)
-          observeInventory()
+          if (stopInventory && returningToLocal)
+            void refreshPublishedMarketplace(getSnapshot().currentDeviceId)
+          else observeInventory()
           return () => {
             listeners.delete(listener)
             if (!listeners.size)

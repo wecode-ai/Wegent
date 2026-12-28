@@ -28,10 +28,10 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
         seed(mysql).await?;
         let runtime = NativeDingTalkChat::new(
             CHANNEL,
-            crate::app_test_support::app(mysql.clone()),
+            crate::app_test_support::app(mysql.clone()).dingtalk_resources(),
             mysql.clone(),
             redis.clone(),
-            DefaultStaffMapper,
+            StaffMapper::default(),
             brz_http::Client::builder().build()?,
             "http://127.0.0.1:1".into(),
         );
@@ -262,7 +262,7 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
 async fn exercise_http_binding(
     mysql: &MysqlService,
     redis: &RedisService,
-    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    runtime: &NativeDingTalkChat,
     inbox: &CardActionInbox,
 ) -> Result<()> {
     let http = BindingHttp::start(mysql, redis).await?;
@@ -447,7 +447,7 @@ async fn exercise_http_binding(
 async fn exercise_deliveries_during_start(
     mysql: &MysqlService,
     redis: &RedisService,
-    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    runtime: &NativeDingTalkChat,
     inbox: &CardActionInbox,
 ) -> Result<()> {
     mysql
@@ -463,10 +463,10 @@ async fn exercise_deliveries_during_start(
     let http = BindingHttp::start(mysql, redis).await?;
     let next_runtime = NativeDingTalkChat::new(
         NEXT_CHANNEL,
-        crate::app_test_support::app(mysql.clone()),
+        crate::app_test_support::app(mysql.clone()).dingtalk_resources(),
         mysql.clone(),
         redis.clone(),
-        DefaultStaffMapper,
+        StaffMapper::default(),
         brz_http::Client::builder().build()?,
         "http://127.0.0.1:1".into(),
     );
@@ -688,7 +688,7 @@ impl Drop for BindingHttp {
 }
 
 async fn callback(
-    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    runtime: &NativeDingTalkChat,
     inbox: &CardActionInbox,
     id: &str,
 ) -> Result<CallbackOutcome> {
@@ -696,7 +696,7 @@ async fn callback(
 }
 
 async fn callback_for_group(
-    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    runtime: &NativeDingTalkChat,
     inbox: &CardActionInbox,
     channel: i64,
     id: &str,

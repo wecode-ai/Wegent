@@ -354,6 +354,8 @@ jobs:
           EXECUTOR_MANAGER_URL: http://127.0.0.1:1
         run: |
           set -o pipefail
+          cargo test --locked -p wegent-plugin-catalog --lib personal_share_revalidates_before_replacing_grants -- --ignored --nocapture \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/plugin-access-grants-mysql.log
           cargo test --locked -p wegent-backend-rs --lib plugin_runtime_gateway_tests::local_sync_mysql_tests -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/plugin-local-sync-mysql.log
           cargo test --locked -p wegent-backend-rs --lib plugin_runtime_gateway_tests::native_auth_mysql_tests -- --ignored --nocapture \
@@ -406,9 +408,16 @@ jobs:
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
             loop_tasks::external_shadow::mysql_tests::automation_reads_its_external_issue_before_replication --exact \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/automation-issue-mysql.log
+          # Both handoff tests now read the assignee's inbox through the Rust HTTP router.
+          export DATABASE_URL=mysql://root@127.0.0.1:3306/mysql REDIS_URL=redis://127.0.0.1:6379/0 \
+            EXECUTOR_MANAGER_URL=http://127.0.0.1:1 WEGENT_BACKEND_RS_ENV_FILE=/dev/null \
+            SECRET_KEY=feedback-test-signing-key
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
             loop_tasks::external_shadow::mysql_tests::external_creation_dispatches_one_manager_and_replays_the_provider_receipt --exact \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/automation-group-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            loop_tasks::external_shadow::mysql_tests::feedback --test-threads=1 \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/feedback-submission-mysql.log
 
       - name: Verify batched project roster permission compatibility with MySQL
         working-directory: backend-rs
@@ -442,6 +451,15 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/managed-device-queue-mysql.log
           cargo test --locked --lib device_records::retention::mysql_tests -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/device-retention-mysql.log
+
+      - name: Verify subscription dispatch, cancellation and recovery with MySQL
+        working-directory: backend-rs
+        env:
+          SUBSCRIPTION_TEST_MYSQL_URL: mysql://root@127.0.0.1:3306/mysql
+        run: |
+          set -o pipefail
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs background_jobs::subscription::mysql_tests --nocapture \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/subscription-mysql.log
 
       - name: Verify project coordination binding ownership and revocation with MySQL
         working-directory: backend-rs

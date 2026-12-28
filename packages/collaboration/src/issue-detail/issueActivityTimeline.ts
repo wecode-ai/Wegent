@@ -5,7 +5,7 @@ import type {
   SharedIssueAssignmentHistoryEntry,
   SharedIssueStatusHistoryEntry,
 } from '../types'
-import type { IssueActivityThreadModel } from './IssueActivityThread'
+import type { IssueActivityThreadModel } from './issueThreads'
 import { compareIssueTimestamps, issueThreadActivityTimestamp } from './issueTimestamp'
 
 export function issueActivityTimeline({

@@ -2,23 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Prepare a shared checkout on the authorized device without holding database locks.
-use crate::AppState;
+
+use crate::repository_tokens::RepositoryTokenResolver;
+use crate::socketio_rpc::SocketIoRpc;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use brz_schedule::LockProvider;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 use wegent_devices::device_command::{DeviceCommandServices, prepare_environment};
 use wegent_http_compat::FastApiError;
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn execute(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    repository_tokens: &Arc<dyn RepositoryTokenResolver>,
     owner: i64,
     logical: &str,
     route: &str,
     environment: &str,
     request: Value,
 ) -> Result<Value, FastApiError> {
-    let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
+    let redis = optional_redis.ok_or_else(FastApiError::internal)?;
     let locks = wegent_job_runtime::request_locks(redis);
     let key = format!("wegent:lock:execution-environment-init:{environment}:{route}");
     let token = wegent_devices::device_identity_lock::lock_token();
@@ -32,7 +41,15 @@ pub(crate) async fn execute(
                 "Execution environment initialization is already in progress on this device",
             )
         })?;
-    let work = run(state, owner, logical, request.to_string());
+    let work = run(
+        mysql,
+        optional_redis,
+        socketio_rpc,
+        repository_tokens,
+        owner,
+        logical,
+        request.to_string(),
+    );
     tokio::pin!(work);
     let result = loop {
         match tokio::time::timeout(Duration::from_secs(60), &mut work).await {
@@ -84,20 +101,31 @@ fn authentication_failure(result: &Value) -> bool {
 }
 
 async fn run(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    repository_tokens: &Arc<dyn RepositoryTokenResolver>,
     owner: i64,
     logical: &str,
     argument: String,
 ) -> Result<Value, FastApiError> {
     let services = DeviceCommandServices {
-        mysql: &state.mysql,
-        redis: state.redis.as_ref(),
-        socketio_rpc: state.socketio_rpc.as_deref(),
+        mysql,
+        redis,
+        socketio_rpc: socketio_rpc.as_deref(),
     };
     let mut result = prepare_environment(&services, owner, logical, argument.clone()).await?;
     if result["success"] != true
         && authentication_failure(&result)
-        && super::sync::sync_configured(state, owner, logical).await?
+        && super::sync::sync_configured(
+            mysql,
+            redis,
+            socketio_rpc,
+            repository_tokens,
+            owner,
+            logical,
+        )
+        .await?
     {
         result = prepare_environment(&services, owner, logical, argument).await?;
     }

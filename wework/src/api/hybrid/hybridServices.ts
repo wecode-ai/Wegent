@@ -25,13 +25,14 @@ import {
 import {
   AmbiguousExecutorIdentityError,
   attachDeletedDeviceIds,
-  attachRegisteredDeviceIds,
+  attachRegisteredDeviceNames,
   createWorkbenchDeviceResolver,
-  getWorkbenchDeviceIds,
+  getWorkbenchDeviceAliasIndex,
+  indexRegisteredDeviceNames,
   LOCAL_WORKBENCH_DEVICE_ALIAS as LOCAL_DEVICE_ID,
   mergeDeviceLists,
   readDeletedDeviceIds,
-  readRegisteredDeviceIds,
+  readRegisteredDeviceNames,
   workbenchDevicesShareRuntimeIdentity,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
@@ -93,11 +94,7 @@ import {
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
 import { LOCAL_MODEL_NAME_PREFIX } from '@/features/model-settings/localModelSettings'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
-import {
-  isAppDeviceRegistration,
-  isCurrentAppDevice,
-  isCurrentAppDeviceId,
-} from '@/lib/app-device-registration'
+import { isAppDeviceRegistration, isCurrentAppDeviceId } from '@/lib/app-device-registration'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
@@ -498,7 +495,6 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
-  const appDeviceRegistrationIndex = new Map<string, DeviceInfo | null>()
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -603,12 +599,6 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
-    appDeviceRegistrationIndex.clear()
-    for (const registration of appDeviceRegistrations) {
-      for (const id of new Set(getWorkbenchDeviceIds(registration))) {
-        appDeviceRegistrationIndex.set(id, appDeviceRegistrationIndex.has(id) ? null : registration)
-      }
-    }
     rememberedCloudDevicesRevision = revision
     refreshRuntimeDevices()
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
@@ -833,18 +823,12 @@ export function createHybridWorkbenchServices(
             )))
     )
     const appDeviceRegistrations = discoveredDevices.filter(isAppDeviceRegistration)
+    const previousNames = readRegisteredDeviceNames(rememberedCloudDevices)
     rememberCloudDevices(devices, appDeviceRegistrations, revision)
-    // Retain aliases of still-registered remote App devices even when remote access is
-    // disabled, offline, or temporarily filtered out so their projects/pins are never pruned.
-    const registeredAppDeviceIds = appDeviceRegistrations.flatMap(registration =>
-      !isCurrentAppDevice(registration, localDeviceIds) &&
-      !rememberedLocalDevices.some(local =>
-        workbenchDevicesShareRuntimeIdentity(local, registration)
-      )
-        ? getWorkbenchDeviceIds(registration)
-        : []
+    attachRegisteredDeviceNames(
+      devices,
+      indexRegisteredDeviceNames(appDeviceRegistrations, runtimeDevices.localAliases, previousNames)
     )
-    attachRegisteredDeviceIds(devices, registeredAppDeviceIds, rememberedLocalDevices)
     return attachDeletedDeviceIds(devices, readDeletedDeviceIds(discoveredDevices), [
       ...rememberedLocalDevices,
       ...appDeviceRegistrations,
@@ -923,7 +907,10 @@ export function createHybridWorkbenchServices(
       device = resolveDevice()
     }
     if (!device) {
-      const registration = appDeviceRegistrationIndex.get(normalizedDeviceId)
+      const position = getWorkbenchDeviceAliasIndex(rememberedAppDeviceRegistrations).get(
+        normalizedDeviceId
+      )
+      const registration = position == null ? null : rememberedAppDeviceRegistrations[position]
       if (registration?.runtime_features?.remoteTaskAccess?.enabled === false) {
         throw Object.assign(new Error(`executor-not-found:${normalizedDeviceId}`), {
           code: 'remote_control_disabled',
@@ -1493,14 +1480,18 @@ export function createHybridWorkbenchServices(
     getRuntimeSupervisor(data) {
       return routeByAddress(data.address).getRuntimeSupervisor(data)
     },
-    setRuntimeSupervisor(data) {
-      return routeByAddress(data.address).setRuntimeSupervisor(data)
+    setRuntimeSupervisor(data, verifyTarget) {
+      if (verifyTarget && !isLocalDeviceId(data.address.deviceId))
+        throw new Error('Supervisor device changed')
+      return routeByAddress(data.address).setRuntimeSupervisor(data, verifyTarget)
     },
     clearRuntimeSupervisor(data) {
       return routeByAddress(data.address).clearRuntimeSupervisor(data)
     },
-    runRuntimeSupervisorNow(data) {
-      return routeByAddress(data.address).runRuntimeSupervisorNow(data)
+    runRuntimeSupervisorNow(data, verifyTarget) {
+      if (verifyTarget && !isLocalDeviceId(data.address.deviceId))
+        throw new Error('Supervisor device changed')
+      return routeByAddress(data.address).runRuntimeSupervisorNow(data, verifyTarget)
     },
     resolveRuntimeSupervisor(data) {
       return routeByAddress(data.address).resolveRuntimeSupervisor(data)
@@ -2112,6 +2103,13 @@ export function createHybridWorkbenchServices(
             deviceCatalogError: remoteState.error,
           }
         }
+        if (listOptions?.waitForCatalogs === 'local') {
+          return { data: await localModels.readForSelection() }
+        }
+        if (listOptions?.waitForCatalogs === 'all') {
+          await Promise.all([localModels.readForSelection(), cloudModels.readForSelection()])
+          return { data: getLocalMergedModels(localModels.getModels(), cloudModels.getModels()) }
+        }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
@@ -2565,11 +2563,7 @@ export function createHybridWorkbenchServices(
           requestOptions?.deletedDeviceIds
         )
         const merged = mergeKnownDevices(rememberedLocalDevices, cloudDevices)
-        attachRegisteredDeviceIds(
-          merged,
-          readRegisteredDeviceIds(cloudDevices),
-          rememberedLocalDevices
-        )
+        attachRegisteredDeviceNames(merged, readRegisteredDeviceNames(cloudDevices))
         return attachDeletedDeviceIds(merged, readDeletedDeviceIds(cloudDevices), [
           ...rememberedLocalDevices,
           ...runtimeDevices.localRegistrations,

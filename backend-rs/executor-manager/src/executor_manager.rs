@@ -555,14 +555,17 @@ impl ExecutorManager {
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             let body = response.json::<serde_json::Value>().await?;
-            let status = body.get("status").and_then(|value| value.as_str());
-            anyhow::ensure!(
-                body == true
-                    || status == Some("success")
-                    || (allow_missing && status == Some("not_found")),
-                "executor deletion failed"
-            );
-            Ok(())
+            // Only expose known outcomes. Manager messages can include runtime details.
+            let outcome = match body.get("status").and_then(|value| value.as_str()) {
+                Some("success") => return Ok(()),
+                Some("not_found") if allow_missing => return Ok(()),
+                Some(value @ ("not_found" | "failed" | "unauthorized")) => value,
+                Some(_) => "unknown",
+                None if body == true => return Ok(()),
+                None if body == false => "false",
+                None => "invalid_response",
+            };
+            anyhow::bail!("executor deletion failed (HTTP {status}, status={outcome})")
         } else {
             let detail = response.text().await.unwrap_or_default();
             anyhow::bail!("executor delete returned HTTP {status}: {detail}")
@@ -835,7 +838,10 @@ mod archive_request_tests {
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for (status, body) in [
-                (200, r#"{"status":"failed"}"#),
+                (200, r#"{"status":"failed","error_msg":"sensitive"}"#),
+                (200, r#"{"status":"sensitive"}"#),
+                (200, r#"{"status":"unauthorized"}"#),
+                (200, "false"),
                 (200, r#"{"status":"success"}"#),
                 (200, "true"),
                 (200, r#"{"status":"not_found"}"#),
@@ -849,14 +855,24 @@ mod archive_request_tests {
             }
         });
         let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
-        for expected in [false, true, true, false] {
-            assert_eq!(
-                manager
-                    .delete_executor_task("runtime", "default")
-                    .await
-                    .is_ok(),
-                expected
-            );
+        for expected in [
+            Some("failed"),
+            Some("unknown"),
+            Some("unauthorized"),
+            Some("false"),
+            None,
+            None,
+            Some("not_found"),
+        ] {
+            let result = manager.delete_executor_task("runtime", "default").await;
+            if let Some(status) = expected {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!("executor deletion failed (HTTP 200, status={status})")
+                );
+            } else {
+                result.unwrap();
+            }
         }
         for expected in [true, false, false] {
             assert_eq!(

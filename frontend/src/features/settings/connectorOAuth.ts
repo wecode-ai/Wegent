@@ -7,6 +7,13 @@ import { apiClient } from '@/apis/client'
 
 export const CONNECTOR_AUTHORIZATION_CHANGED_EVENT = 'wegent:connector-authorization-changed'
 
+// A completed mutation still affects other views after the submitting view closes.
+export function notifyConnectorAuthorizationChanged(scope: unknown) {
+  if (scope === apiClient.getCacheScope()) {
+    window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
+  }
+}
+
 /** Same-origin placeholder shown until the consent URL is known. */
 export const CONNECTOR_OAUTH_PENDING_PATH = '/mcp-oauth-pending.html'
 
@@ -32,12 +39,12 @@ function delay(ms: number): Promise<void> {
  */
 export async function authorizeConnectorApp(
   slug: string,
-  options: { isCurrent?: () => boolean; authorizationTicket?: string } = {}
+  options: { isCurrent?: (scope: unknown) => boolean; authorizationTicket?: string } = {}
 ): Promise<void> {
   const scope = apiClient.getCacheScope()
   let authorizationWindow: Window | null = null
   const checkCurrent = () => {
-    if (apiClient.getCacheScope() !== scope || (options.isCurrent && !options.isCurrent())) {
+    if (apiClient.getCacheScope() !== scope || (options.isCurrent && !options.isCurrent(scope))) {
       authorizationWindow?.close()
       throw new DOMException('Connector authorization was cancelled', 'AbortError')
     }
@@ -82,7 +89,7 @@ export async function authorizeConnectorApp(
     checkCurrent()
     if (result.status === 'pending') continue
     if (result.status === 'success') {
-      window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
+      notifyConnectorAuthorizationChanged(scope)
       return
     }
     if (result.status === 'declined') {

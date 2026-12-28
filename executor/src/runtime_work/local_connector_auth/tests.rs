@@ -798,13 +798,18 @@ fn normalize_ok_status() {
         timeout_seconds: 45,
         tool: None,
     };
-    let result = normalize_status_response(&json!({"status": "ok", "hint": "ready"}), &spec, None);
+    let result = normalize_status_response(&json!({"status": "ok", "hint": "ready"}), &spec);
     assert_eq!(result.get("status").and_then(Value::as_str), Some("ok"));
     assert_eq!(result.get("rawStatus").and_then(Value::as_str), Some("ok"));
+    for status in ["scanned", "ok", "expired", "error", "cancelled"] {
+        let response =
+            normalize_status_response(&json!({"status": status, "qr_path": "deleted.png"}), &spec);
+        assert_eq!(response["status"], status);
+        assert!(read_qr_image(&response).unwrap().is_none());
+    }
     let recovering = normalize_status_response(
         &json!({"status":"recovering","localAvailable":true,"managedState":"recovering", "probeOutcome":"confirmed","account_id":"fixture:1","connection_id":"connection", "credential_expires_at":123,"credential":"must-stay-native"}),
         &spec,
-        None,
     );
     assert_eq!(recovering["status"], "recovering");
     assert_eq!(recovering["localAvailable"], true);

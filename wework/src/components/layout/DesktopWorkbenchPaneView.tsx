@@ -541,7 +541,9 @@ export function DesktopWorkbenchPaneView({
                 ref={rightWorkspacePanelRef}
                 showWorkbenchBackground={hasMainBackground && !rightPanelExpanded}
                 visible={paneVisible && workbenchVisible && rightPanelPresent}
-                renderTabsInAppTitlebar={!assistantSurface && !splitMode}
+                renderTabsInAppTitlebar={
+                  presentation === 'workbench' && !assistantSurface && !splitMode
+                }
                 expanded={rightPanelExpanded}
                 activeView={effectiveRightPanelView}
                 openTabs={effectiveRightPanelTabs}
@@ -628,6 +630,7 @@ export function DesktopWorkbenchPaneView({
                 browserStates={browserStates}
                 browserTransferSourceLabels={browserTransferSourceLabels}
                 onBrowserStateChange={updateBrowserState}
+                onBrowserPanelRequest={model.onBrowserPanelRequest}
                 onReloadSmartAppDevelopmentPreview={reloadSmartAppDevelopmentPreview}
                 onAddSmartAppDevelopmentPlugin={addSmartAppDevelopmentPlugin}
                 onVerifySmartAppDevelopmentPreview={verifySmartAppDevelopmentPreview}

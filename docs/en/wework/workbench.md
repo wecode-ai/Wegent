@@ -165,7 +165,11 @@ When checks fail, a merge conflict exists, or Merge Queue enters an abnormal sta
 
 In **Tasks → left sidebar → Project spaces**, unpinned projects from multiple devices appear under device headings by default, with this device first. A single device needs no heading. Pinned projects stay together at the top.
 
+The sidebar keeps showing the registered name when a remote device goes offline or remote control is turned off. Hover over the heading to read the full name. If the name cannot be determined, the heading reads “Unknown device”.
+
 Drag a project within its device group to change its position. To arrange projects across devices, open **…** next to **Project spaces** and clear **Group by device**. This option appears when there are multiple groups. It takes effect immediately and is saved on this device. Switching views keeps the saved order and leaves code folders in place. Creating a task, editing an existing project or reconnecting a device preserves the relative positions of existing projects.
+
+The **Tasks** section groups unpinned standalone tasks by device by default, with this device first. Delegated tasks stay with their parent even when they run elsewhere. When visible tasks span devices, open **…** next to **Tasks** and clear **Group by device** for a combined list. This choice is saved locally and is independent of project grouping. Drag to reorder tasks on the same device.
 
 Select a project name to expand or collapse its runtime tasks. Collapsed projects use a closed-folder icon; expanding a project changes the icon to an open folder so its state is easy to recognize.
 
@@ -339,7 +343,7 @@ Presets use each application's stable path-opening behavior. Terminal-only TUI t
 
 The right workspace displays project files, previews, and change reviews. Multi-root projects show a folder selector in the Files tab. Switching folders changes only the file-tree and preview root; it does not change the execution directory used by the task, terminal, or conversation.
 
-In a Markdown preview in the right-side Files tab, click a text link to an image or another file to open its file tab. Select the original Markdown tab to return to the document. Relative paths resolve from the current Markdown document’s directory, such as `./screenshot.png` or `../images/screenshot.png`, and load from the device that owns the tab. Missing files show a read error; retry or select the document again to continue browsing.
+In a Markdown preview in the right-side Files tab, click a text link to an image or another file to open its file tab. Select the original Markdown tab to return to the document. Relative paths resolve from the current Markdown document’s directory, such as `./screenshot.png` or `../images/screenshot.png`, and load from the device that owns the tab. A link such as `#features` jumps to a heading in the current preview. A link such as `README.md#features` opens the document at that heading. Encode a literal `#` in a filename as `%23`. Missing files show a read error; retry or select the document again to continue browsing.
 
 Selecting a writable plain text file opens it directly in the editor without a separate **Edit** action. Changes autosave after about three seconds, so the editor does not show a manual **Save** button; switching to or opening another tab saves immediately. If another program changes the file at the same time, the editor keeps your edits and offers **Reload** and **Overwrite with my version**, each after a confirmation. Markdown and HTML files open in rendered preview by default and switch to the editor through **Source**; read-only text and binary files remain in preview mode.
 

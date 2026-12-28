@@ -29,6 +29,7 @@ export const LOCAL_PLUGIN_SKILLS_CHANGED_EVENT = 'wework:local-plugin-skills-cha
 export const FOCUS_PLUGIN_TRIAL_COMPOSER_EVENT = 'wework:focus-plugin-trial-composer'
 
 interface PendingPluginTrial {
+  targetDeviceId?: string
   input: string
   pluginName: string
   templates: PluginPathComponent[]
@@ -56,6 +57,7 @@ interface PluginReferenceTrial {
 }
 
 interface PluginTrialOptions {
+  targetDeviceId?: string
   prompt?: string
   openInNewChat?: boolean
   reference?: PluginReferenceTrial
@@ -237,7 +239,8 @@ export function queuePluginTrial(
     input,
     pluginName: plugin.spec.displayName || plugin.spec.source.pluginKey,
     templates: pluginTrialTemplates(plugin, options.prompt),
-    app: pluginTrialApp(plugin),
+    targetDeviceId: options.targetDeviceId,
+    app: options.targetDeviceId ? undefined : pluginTrialApp(plugin),
     openInNewChat: options.openInNewChat === true,
   })
 }
@@ -258,22 +261,6 @@ export function queuePluginPromptTrial(
     pluginName,
     templates: pluginTrialTemplates(plugin, normalizedPrompt),
     app: pluginTrialApp(plugin),
-    openInNewChat,
-  })
-}
-
-export function queuePluginInputTrial(
-  plugin: InstalledPlugin,
-  input: string,
-  { openInNewChat = false, prompt }: PluginTrialOptions = {}
-): boolean {
-  const pluginName = plugin.spec.displayName || plugin.spec.source.pluginKey
-  const normalizedInput = input.trim()
-  if (!pluginName || !normalizedInput) return false
-  return queuePendingPluginTrial({
-    input: normalizedInput,
-    pluginName,
-    templates: pluginTrialTemplates(plugin, prompt ?? normalizedInput),
     openInNewChat,
   })
 }
@@ -324,6 +311,10 @@ export function consumePluginTrial(): PendingPluginTrial | null {
           ? payload.app
           : undefined,
       openInNewChat: payload.openInNewChat === true,
+      targetDeviceId:
+        typeof payload.targetDeviceId === 'string'
+          ? payload.targetDeviceId.trim() || undefined
+          : undefined,
       targetProject:
         payload.targetProject &&
         typeof payload.targetProject === 'object' &&

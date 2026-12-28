@@ -3,11 +3,13 @@
 
 //! Bind a scheduled coding session to a caller's already committed reservation.
 //! The caller chooses the title, prompt, repository, visibility and model.
-use super::{AppState, Deserialize, Serialize, StatusCode};
+use super::{Deserialize, Serialize, StatusCode};
 use crate::http_compat::FastApiError;
 use crate::responses::create::{publish_inserted_assistant_subtask_metrics, session};
+use crate::responses::dispatch::DispatchResources;
 use crate::task_creation::{TaskCrdInput, WorkspaceRepository};
 use crate::transaction_outcome::{self, Completion};
+use std::sync::Arc;
 use wegent_execution_preparation::{dependency, resolution};
 
 #[derive(Deserialize)]
@@ -38,7 +40,7 @@ struct Launched {
 
 #[brz_http_server::post("/uds/tasks/reserved-session", group = ipc, access = public)]
 async fn reserved_session(
-    #[inject(state)] state: &AppState,
+    #[inject(dispatch)] state: &Arc<DispatchResources>,
     input: ReservedSession,
 ) -> Result<Launched, FastApiError> {
     let unavailable =
@@ -55,17 +57,18 @@ async fn reserved_session(
             "Invalid reserved task",
         ));
     }
-    let team = resolution::team_by_id(&state.mysql, input.team_id)
+    let team = resolution::team_by_id(&state.requests.mysql, input.team_id)
         .await
         .map_err(dependency)?
         .ok_or_else(unavailable)?;
-    let resolvers = state.entity_resolvers.for_execution();
+    let resolvers = state.requests.entity_resolvers.for_execution();
     let directory = state
+        .requests
         .entity_resolvers
-        .execution_directory(state.erp.as_ref());
+        .execution_directory(state.requests.erp.as_ref());
     let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
+        &state.requests.mysql,
+        state.requests.redis.as_ref(),
         directory,
         &resolvers,
     );
@@ -158,18 +161,23 @@ async fn reserved_session(
         assistant_title: &assistant_title,
     });
     let setup = transaction_outcome::run(
-        &state.mysql,
+        &state.requests.mysql,
         async |tx| {
-            let setup =
-                session::setup_with_writes(state.task_store.as_ref(), tx, &setup_input, &writes)
-                    .await?;
+            let setup = session::setup_with_writes(
+                state.requests.task_store.as_ref(),
+                tx,
+                &setup_input,
+                &writes,
+            )
+            .await?;
             Ok(Completion::Commit(setup))
         },
         FastApiError::internal,
     )
     .await?;
     publish_inserted_assistant_subtask_metrics(
-        state,
+        state.requests.redis.as_ref(),
+        &state.requests.task_store,
         setup.task_id,
         setup.assistant_subtask_id,
         setup.assistant_created_at,

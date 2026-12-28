@@ -1,5 +1,4 @@
 import { IndependentIssueDialog } from './IndependentIssueDialog'
-import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,
@@ -41,6 +40,7 @@ import {
   setPersonalHomeScrollTop,
   usePersonalHomeIssues,
   usePersonalIssueSources,
+  type PersonalHomeActions,
   type PersonalHomeIssueOrder,
   type PersonalHomePendingItemList,
 } from '@wegent/collaboration/platform'
@@ -90,6 +90,7 @@ export function WeworkPersonalHome({
   projects,
   sources,
   draftScope = sources,
+  actions,
   createIssue,
   renderIssueDetail,
   onOpenProjectIssue,
@@ -106,6 +107,7 @@ export function WeworkPersonalHome({
   projects: CollaborationProject[]
   sources: SharedWorkspaceApi[]
   draftScope?: unknown
+  actions: PersonalHomeActions
   createIssue: ReactNode
   createdIssue?: {
     key: string
@@ -137,9 +139,7 @@ export function WeworkPersonalHome({
             taskMode
               ? '[data-testid="personal-home-task-content"]'
               : '[data-testid="collaboration-home-issue-content"]'
-          ) ??
-          region?.querySelector<HTMLElement>('[data-testid="collaboration-first-issue-create"]') ??
-          null
+          ) ?? null
         )
       },
     }),
@@ -233,10 +233,6 @@ export function WeworkPersonalHome({
         )
       : undefined
   const sidebarAriaWidth = sidebarWidth ?? defaultSidebarAriaWidth
-  const tabsViewport = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    revealWorkspaceTab(tabsViewport.current)
-  }, [activeTab, issueTabs.length])
   useLayoutEffect(() => {
     const root = viewport.current
     const panel = sidebar.current
@@ -429,6 +425,7 @@ export function WeworkPersonalHome({
           composerOpen={composerOpen}
           onToggleComposer={() => setComposerOpen(open => !open)}
           focusComposer={focusComposer}
+          actions={actions}
           createIssue={createIssue}
           setAssignedOnly={setAssignedOnly}
           setShowCompleted={setShowCompleted}
@@ -557,7 +554,6 @@ export function WeworkPersonalHome({
             render={<div className="contents" />}
           >
             <TabsList
-              ref={tabsViewport}
               aria-label={t('personalHome.workspaceTabs')}
               data-testid="personal-home-tabs"
               className="flex h-12 min-h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border px-3 lg:h-10 lg:min-h-10"

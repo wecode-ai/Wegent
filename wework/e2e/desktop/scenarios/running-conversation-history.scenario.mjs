@@ -1,4 +1,4 @@
-import { waitForWorkbenchTask } from '../modules/workspace-flows.mjs'
+import { waitForPersistedComposerInput, waitForWorkbenchTask } from '../modules/workspace-flows.mjs'
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
@@ -64,6 +64,7 @@ import {
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
+const EXPAND_WINDOW = '[data-testid="workspace-window-expand"]'
 const FIRST_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_FIRST'
 const FIRST_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_FIRST_COMPLETE'
 const SWITCH_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_SWITCH'
@@ -238,6 +239,75 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   const address = await waitForTaskAddress(control, taskId, timeoutMs)
   const moved = await moveTaskToProject(control, 'Task move target', address, timeoutMs)
   return { ...moved, projectId: workbench.currentProject.id }
+}
+
+async function verifyCompactConversationWindow(control, taskId, startedAt, record) {
+  await control.command('waitFor', EXPAND_WINDOW, { visible: true, enabled: true })
+  const titlebarVisibleMs = performance.now() - startedAt
+  await waitForWorkbenchTask(control, taskId, 'New window opened the wrong conversation')
+  await control.command('waitFor', COMPOSER_SELECTOR, { visible: true, enabled: true })
+  const composerReadyMs = performance.now() - startedAt
+  // This scenario deliberately delays transcript reads. Keep them separate from shell readiness.
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+    {
+      visible: true,
+      text: FIRST_COMPLETION,
+    }
+  )
+  await record('conversation-window-opened', {
+    titlebarVisibleMs,
+    composerReadyMs,
+    transcriptVisibleMs: performance.now() - startedAt,
+  })
+  await control.command('waitFor', '[data-testid="chrome-titlebar"]', {
+    text: FIRST_PROMPT,
+    visible: true,
+  })
+
+  const fullControls = [
+    'workspace-tab-strip',
+    'titlebar-notifications',
+    'desktop-sidebar',
+    'desktop-sidebar-hover-edge',
+    'desktop-sidebar-preview',
+    'workbench-main-header',
+  ]
+    .map(id => `[data-testid="${id}"]`)
+    .join(', ')
+  assert.equal(
+    Number(await control.command('getElementCount', fullControls)),
+    0,
+    'The conversation window mounted workbench controls before expansion'
+  )
+  const spacer = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-panel-spacer"]`
+  assert.equal(await control.command('getStyle', spacer, { value: 'width' }), '0px')
+}
+
+async function verifyConversationWindowExpansion(control, taskId, captureScreenshot) {
+  const draft = 'Continue in this window'
+  await control.command('fill', COMPOSER_SELECTOR, { value: draft })
+  await waitForPersistedComposerInput(control, draft, 'The compact window did not accept input')
+  await control.command('clickWhenEnabled', EXPAND_WINDOW)
+  await control.command('waitFor', '[data-tab-kind="task"][aria-selected="true"]', {
+    visible: true,
+  })
+  await control.command('waitFor', '[data-testid="desktop-sidebar"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="workbench-main-header"] [data-testid="toggle-right-workspace-panel-button"]',
+    { visible: true }
+  )
+  await control.command('waitFor', EXPAND_WINDOW, { visible: false })
+  await waitForWorkbenchTask(control, taskId, 'Expansion changed the selected conversation')
+  assert.equal(
+    await control.command('getValueWhenReady', COMPOSER_SELECTOR, { visible: true }),
+    draft
+  )
+  await captureScreenshot(control, 'running-conversation-history-00-expanded.png')
+  await control.command('fill', COMPOSER_SELECTOR, { value: '' })
+  await waitForPersistedComposerInput(control, '', 'The expanded window did not clear its draft')
 }
 
 async function waitForTaskAddress(control, taskId, timeoutMs) {
@@ -529,22 +599,35 @@ export function createDesktopScenario({
 
       const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
       const connected = control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS)
-      const [ready] = await Promise.all([connected, control.command('doubleClick', taskRow)])
+      let doubleClickStartedAt
+      const [ready] = await Promise.all([
+        connected,
+        control.command('doubleClick', taskRow, {
+          onStarted: () => {
+            doubleClickStartedAt = performance.now()
+          },
+        }),
+      ])
       assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
       const conversationWindow = {
         command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
       }
       control.activateWindow('main')
-      await waitForWorkbenchTask(
+      await verifyCompactConversationWindow(
         conversationWindow,
         taskId,
-        'New window opened the wrong conversation'
+        doubleClickStartedAt,
+        recordTranscriptRace
       )
       await waitForWorkbenchTask(control, taskId, 'Original window lost the selected conversation')
       for (const target of [control, conversationWindow]) {
         await target.command('waitFor', renameInput, { visible: false, timeoutMs: uiTimeoutMs })
       }
       await captureScreenshot(control, 'running-conversation-history-00-double-click.png', 'body')
+      await captureScreenshot(conversationWindow, 'running-conversation-history-00-compact.png')
+      await verifyConversationWindowExpansion(conversationWindow, taskId, captureScreenshot)
+      await control.command('waitFor', '[data-testid="workspace-tab-strip"]', { visible: true })
+      await control.command('waitFor', taskRow, { visible: true })
 
       const moved = await verifyMoveToProject(control, {
         taskId,

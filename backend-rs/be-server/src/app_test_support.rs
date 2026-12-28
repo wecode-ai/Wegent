@@ -44,14 +44,21 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     };
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
+        plugins: Default::default(),
+        devices: Default::default(),
         builtin_history: Default::default(),
         plugin_write_tracker: Arc::default(),
         recovery_mode: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
-        project_service: std::sync::OnceLock::new(),
-        completion_app: std::sync::OnceLock::new(),
+        completion_hooks: Default::default(),
+        queue_scan: Default::default(),
+        execution_queue: Default::default(),
+        execution_requests: Default::default(),
+        dispatch_resources: Default::default(),
         issue_page_cache: Default::default(),
+        public_feedback_channel: false,
         issue_creation_notices: Default::default(),
+        automation: Default::default(),
         issue_automation_events: Default::default(),
         callback_subscriptions: None,
         background_jobs: crate::background_jobs::BackgroundJobsClient::new(
@@ -97,7 +104,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         attachment_http: wegent_storage::minio_client::build_client().unwrap(),
         decision_http: wegent_model_decisions::build_client().unwrap(),
         model_discovery_http: crate::models_available::client().unwrap(),
-        image_http: crate::mcp::image::client().unwrap(),
+        image_http: wegent_mcp_apis::image_client().unwrap(),
         url_metadata_http: wegent_web_content::build_client().unwrap(),
         erp: Arc::new(crate::erp_provider::NoopErpProvider),
         issue_im_recipient: None,
@@ -141,3 +148,12 @@ pub(crate) const WEWORK_NOTIFICATIONS_DDL: &str = "CREATE TABLE wework_notificat
     is_read BOOLEAN NOT NULL,
     read_status_changed_at DATETIME(6) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+
+pub(crate) fn server_routes(
+    state: Arc<AppState>,
+) -> Result<brz_http_server::Router<crate::auth::AppAuthenticator>, brz_http_server::RegistryError>
+{
+    let mutations = state.completion_hooks().mutations.clone();
+    let project = crate::startup::routes::project_state(&state);
+    crate::startup::routes::server_routes(&state, project, mutations, state.onboarding_resources())
+}
