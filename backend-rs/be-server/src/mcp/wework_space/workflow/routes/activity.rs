@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use crate::{
     issue_assignment::repository,
     socketio::{device_pull::resume_profiles, device_pull_claim::same_runtime_device},
 };
 use brz_http_server::HttpResponse;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use wegent_project_coordination::{
     loop_tasks::task_binding::{TaskBindingInput, bind_on},
     project_chat_message::{MESSAGE_COLUMNS, MessageRow, message_view, runtime_activity_key},
@@ -87,8 +94,13 @@ fn manager_rounds_share_a_session_but_only_retries_share_an_activity() {
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/assignment-status")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn assignment_status(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     project_id: i64,
     #[auth] user: TransactionFlexibleUser,
     mut body: Value,
@@ -100,14 +112,19 @@ async fn assignment_status(
             "Runtime profiles require the owner's session",
         ));
     }
+    let lookup = ResourceLookup {
+        mysql,
+        redis: redis.as_ref(),
+        entity_resolvers: resolvers,
+    };
     let (row, changed, dispatch) = run(
-        &state.mysql,
+        mysql,
         async move |tx| {
             let actor = flexible_user_in_transaction(tx, user)
                 .await
                 .map_err(session_auth_error)?;
             let board = Board {
-                state,
+                lookup,
                 actor: &actor,
                 project: project_id,
             };
@@ -123,13 +140,14 @@ async fn assignment_status(
     .await?;
     let view = message_view(&row);
     if changed {
-        crate::project_activity_comments::publish_created_message(state.redis.as_ref(), &view)
-            .await;
+        crate::project_activity_comments::publish_created_message(redis.as_ref(), &view).await;
     }
     let mut result = json!({"message":view,"changed":changed});
     if let Some(run) = dispatch {
         result["runtime_profiles"] = resume_profiles(
-            state,
+            lookup,
+            auth_config,
+            erp.as_ref(),
             run.id,
             run.executor_owner_user_id,
             &run.runtime_device_id,
@@ -168,17 +186,16 @@ async fn apply(
         || run.runtime_device_id.is_empty()
         || run.runtime_task_id.is_empty()
         || (run.runtime_device_id != r.device
-            && !same_runtime_device(board.state, owner, &run.runtime_device_id, r.device)
+            && !same_runtime_device(board.lookup.mysql, owner, &run.runtime_device_id, r.device)
                 .await
                 .map_err(internal)?)
     {
         return Err(denied());
     }
-    let origin =
-        robot::authority::authorized_context_on(board.state, &mut &mut *tx, &run, Some(&issue))
-            .await
-            .map_err(internal)?
-            .ok_or_else(denied)?;
+    let origin = robot::authority::authorized_context_on(board.lookup, tx, &run, &issue)
+        .await
+        .map_err(internal)?
+        .ok_or_else(denied)?;
     let batch = coordination_key(
         "manager_assignment",
         &[&project, r.issue, r.dispatch, r.round],
@@ -388,7 +405,7 @@ async fn resume(
     if (base != r.runtime
         && crate::project_activity_comments::next_manager(base, r.round) != r.runtime)
         || !manager_round_finished(
-            &TransactionView::new(tx, &board.state.mysql),
+            &TransactionView::new(tx, board.lookup.mysql),
             &issue.cloud_project_id,
             r.issue,
             data,

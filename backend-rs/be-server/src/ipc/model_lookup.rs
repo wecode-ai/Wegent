@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Resolve Model identities without returning stored provider configuration.
-use super::{ApiError, ApiResult, AppState, Deserialize, Serialize, StatusCode};
+use super::{ApiError, ApiResult, Deserialize, Serialize, StatusCode};
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlService;
 use wegent_execution_preparation::{
     model_selection::model_category, resolution::model_by_name_namespace,
 };
@@ -52,7 +53,7 @@ fn unavailable(_: brz_mysql::MysqlError) -> ApiError {
 }
 
 #[brz_http_server::post("/uds/models/lookup", group = ipc, access = public)]
-async fn lookup(#[inject(state)] state: &AppState, input: Request) -> ApiResult<Resources> {
+async fn lookup(#[inject(mysql)] mysql: &MysqlService, input: Request) -> ApiResult<Resources> {
     const SELECT: &str =
         "SELECT id,user_id,name,namespace FROM kinds WHERE kind='Model' AND is_active IS TRUE";
     let identities: Vec<Identity> = match input {
@@ -61,7 +62,7 @@ async fn lookup(#[inject(state)] state: &AppState, input: Request) -> ApiResult<
             name,
             namespace,
         } => {
-            let model = model_by_name_namespace(&state.mysql, user_id, &name, &namespace)
+            let model = model_by_name_namespace(mysql, user_id, &name, &namespace)
                 .await
                 .map_err(unavailable)?;
             return Ok(Resources {
@@ -74,8 +75,7 @@ async fn lookup(#[inject(state)] state: &AppState, input: Request) -> ApiResult<
             if namespace.is_empty() || namespace.trim().eq_ignore_ascii_case("default") {
                 return Err(ApiError::bad_request("group namespace required"));
             }
-            state
-                .mysql
+            mysql
                 .fetch_all(
                     format!(
                         "{SELECT} AND name=? AND namespace=? AND namespace <> 'default' LIMIT 1"
@@ -96,8 +96,7 @@ async fn lookup(#[inject(state)] state: &AppState, input: Request) -> ApiResult<
                 let sql =
                     format!("{SELECT} AND user_id={user_id} AND (name,namespace) IN ({marks})");
                 rows.extend(
-                    state
-                        .mysql
+                    mysql
                         .fetch_all::<_, _, Identity>(sql, args)
                         .await
                         .map_err(unavailable)?,

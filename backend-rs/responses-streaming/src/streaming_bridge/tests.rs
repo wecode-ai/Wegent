@@ -206,7 +206,7 @@ impl BridgeHost for UnavailableHost {
         panic!("scripted bridge already holds a subscription")
     }
 
-    async fn settle_device_admission_failure(&self, _: &ExecutionRequest, _: &str) -> bool {
+    async fn settle_device_admission_failure(&self, _: DeviceAdmissionFailure<'_>) -> bool {
         false
     }
 
@@ -251,17 +251,16 @@ async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
         request_id: "test",
         target_url: Some(&url),
     };
-    let mut bridge = Bridge::new(
-        Box::new(UnavailableHost),
-        None,
-        &request,
-        input,
-        Mode::ChatShell,
-    )
-    .unwrap();
-    assert_eq!(bridge.url, url);
-    assert_eq!(bridge.body["subtask_id"], TEST_SUBTASK_ID);
-    assert_eq!(bridge.body["model_config"]["protocol"], "gpt-image");
+    let mut bridge = Bridge::chat_shell(Box::new(UnavailableHost), None, &request, input).unwrap();
+    let Mode::ChatShell {
+        url: target, body, ..
+    } = &bridge.mode
+    else {
+        panic!("image streams require a Chat Shell request");
+    };
+    assert_eq!(target, &url);
+    assert_eq!(body["subtask_id"], TEST_SUBTASK_ID);
+    assert_eq!(body["model_config"]["protocol"], "gpt-image");
 
     let event = json!({
         "type": "chunk",
@@ -300,14 +299,11 @@ fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync:
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let bridge = Bridge {
         host: Box::new(UnavailableHost),
-        http: HttpClient::builder().build().expect("client"),
-        url: String::new(),
-        body: Value::Null,
-        image_stream: false,
         request_id: "test".to_string(),
         task_id: TEST_TASK_ID,
         subtask_id: TEST_SUBTASK_ID,
         message_id: Some(2),
+        user_id: 7,
         redis: None,
         emitter: None,
         cancel_key: "chat:cancel:test".to_string(),

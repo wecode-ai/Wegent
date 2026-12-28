@@ -1,8 +1,12 @@
 //! Adopt an owner's portable roster using independently authorized project Agents.
 use super::{Definition, SessionUser, internal, storage, valid_definition};
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::http_compat::FastApiError;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_redis::RedisService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,7 +180,9 @@ pub(super) async fn refresh(
 
 #[brz_http_server::put("/api/v1/cloud-projects/:project_id/personal-team-bindings/:source_id")]
 pub(super) async fn adopt(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     #[auth] user: SessionUser,
     project_id: i64,
     source_id: &str,
@@ -207,7 +213,7 @@ pub(super) async fn adopt(
             continue;
         }
         if preview.teams.is_empty()
-            && authority::execution_priority(&state.mysql, &project, i64::from(user.0.id))
+            && authority::execution_priority(mysql, &project, i64::from(user.0.id))
                 .await
                 .map_err(project_access_error)?
                 > 1
@@ -217,7 +223,7 @@ pub(super) async fn adopt(
             ));
         }
         let agent = authority::agent(
-            &state.mysql,
+            mysql,
             &project,
             &body.member_agent_ids[role],
             i64::from(user.0.id),
@@ -226,15 +232,22 @@ pub(super) async fn adopt(
         .await
         .map_err(project_access_error)?;
         if !portable
-            .matches_config(state, &agent, &mut preview)
+            .matches_config(
+                ResourceLookup {
+                    mysql,
+                    redis: redis.as_ref(),
+                    entity_resolvers: resolvers,
+                },
+                &agent,
+                &mut preview,
+            )
             .await
             .map_err(internal)?
         {
             return Err(source_mismatch());
         }
     }
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| bind_on(&preview, tx, user.0.id, &project, &body, team).await)
         .await
         .map_err(internal)?

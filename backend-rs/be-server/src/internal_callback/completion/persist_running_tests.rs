@@ -181,7 +181,7 @@ async fn the_running_transition_locks_the_parent_task_on_its_shard_first() {
         let manager = crate::executor_manager::ExecutorManager::new("http://127.0.0.1:1")
             .expect("executor-manager client");
         let ctx = Completion {
-            app: None,
+            hooks: None,
             mysql: &mysql,
             redis: &redis,
             tables: tables(),
@@ -383,9 +383,10 @@ async fn verify_obsolete_dispatches(writer: &MysqlService, tables: Tables) -> an
             (),
         )
         .await?;
-    let rejected = crate::executor_binding::persist_binding(&app, 12, 43, 7, &binding)
-        .await
-        .unwrap_err();
+    let rejected =
+        crate::executor_binding::persist_binding(&app.mysql, &app.task_store, 12, 43, 7, &binding)
+            .await
+            .unwrap_err();
     assert_eq!(rejected.status(), http::StatusCode::GONE);
     let executor: Option<String> = writer
         .fetch_one("SELECT executor_name FROM subtasks WHERE id = 43", ())
@@ -394,7 +395,7 @@ async fn verify_obsolete_dispatches(writer: &MysqlService, tables: Tables) -> an
 
     let redis = NoRedis;
     let ctx = Completion {
-        app: None,
+        hooks: None,
         mysql: writer,
         redis: &redis,
         tables,
@@ -426,9 +427,10 @@ async fn verify_obsolete_dispatches(writer: &MysqlService, tables: Tables) -> an
             (),
         )
         .await?;
-    let rejected = crate::executor_binding::persist_binding(&app, 12, 42, 7, &binding)
-        .await
-        .unwrap_err();
+    let rejected =
+        crate::executor_binding::persist_binding(&app.mysql, &app.task_store, 12, 42, 7, &binding)
+            .await
+            .unwrap_err();
     assert_eq!(
         rejected.status(),
         http::StatusCode::GONE,
@@ -439,9 +441,16 @@ async fn verify_obsolete_dispatches(writer: &MysqlService, tables: Tables) -> an
             "UPDATE subtasks SET status = ?, result = JSON_OBJECT('value', 'original') WHERE id = 43",
             (status,)
         ).await?;
-        let rejected = crate::executor_binding::persist_binding(&app, 12, 43, 7, &binding)
-            .await
-            .unwrap_err();
+        let rejected = crate::executor_binding::persist_binding(
+            &app.mysql,
+            &app.task_store,
+            12,
+            43,
+            7,
+            &binding,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(rejected.status(), http::StatusCode::GONE);
         assert!(
             super::persist_completed_result(
@@ -468,7 +477,7 @@ async fn verify_obsolete_dispatches(writer: &MysqlService, tables: Tables) -> an
         .execute("UPDATE subtasks SET status = 'RUNNING' WHERE id = 43", ())
         .await?;
     assert_eq!(
-        crate::executor_binding::persist_binding(&app, 12, 43, 7, &binding)
+        crate::executor_binding::persist_binding(&app.mysql, &app.task_store, 12, 43, 7, &binding)
             .await
             .unwrap(),
         json!({"status": "bound"})

@@ -15,6 +15,7 @@ use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy)]
 pub struct IssueStore<'a> {
     pub mysql: &'a MysqlService,
     pub credential_key: &'a str,

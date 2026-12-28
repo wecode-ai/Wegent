@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    AppState, DateTime, FastApiError, References, RuntimeAccount, StatusCode, Targets, Utc, Value,
-    invalid, json,
+    DateTime, FastApiError, References, RuntimeAccount, StatusCode, Targets, Utc, Value, invalid,
+    json,
 };
+use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
 use chrono::{SecondsFormat, TimeDelta};
 use std::{
@@ -58,7 +59,7 @@ fn unavailable() -> FastApiError {
 }
 
 async fn search(
-    state: &AppState,
+    decision_http: &brz_http::Client,
     actor: &RuntimeAccount,
     repository: &str,
     start: DateTime<Utc>,
@@ -76,8 +77,7 @@ async fn search(
     let until = (end - TimeDelta::nanoseconds(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let q = format!("repo:{repository} is:pr created:{since}..{until} sort:created-desc");
     // The shared single-attempt client disables redirects and retries.
-    let mut response = state
-        .decision_http
+    let mut response = decision_http
         .post("https://api.github.com/graphql")
         .map_err(|_| unavailable())?
         .bearer_auth(token)
@@ -146,14 +146,15 @@ fn project(
 }
 
 pub(super) async fn references(
-    state: &AppState,
+    mysql: &MysqlService,
+    decision_http: &brz_http::Client,
     actor: &RuntimeAccount,
     targets: &Targets<'_>,
     repository: &str,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<(References, bool), FastApiError> {
-    let page = search(state, actor, repository, start, end).await?;
+    let page = search(decision_http, actor, repository, start, end).await?;
     let truncated = page["pageInfo"]["hasNextPage"]
         .as_bool()
         .ok_or_else(unavailable)?;
@@ -181,8 +182,7 @@ pub(super) async fn references(
         JOIN JSON_TABLE(?, '$[*]' COLUMNS(git_id BIGINT UNSIGNED PATH '$')) c
             ON CAST(c.git_id AS BINARY)=CAST(JSON_UNQUOTE(a.git_id) AS BINARY)
         WHERE u.is_active=TRUE AND JSON_TYPE(a.git_id) IN ('INTEGER','STRING') GROUP BY c.git_id HAVING COUNT(DISTINCT u.id)=1";
-    let rows: Vec<(u64, i32)> = state
-        .mysql
+    let rows: Vec<(u64, i32)> = mysql
         .with_transaction(async |tx| {
             tx.fetch_all(
                 IDS,

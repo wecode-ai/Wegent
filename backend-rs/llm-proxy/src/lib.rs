@@ -70,12 +70,7 @@ use route::InboundHeaders;
 
 use model_config::{resolve_llm_proxy_protocol, resolve_upstream_target, validate_model_access};
 
-/// Dependencies needed to resolve a Model for the authenticated caller.
-pub struct ModelLookup<'a> {
-    pub mysql: &'a brz_mysql::MysqlService,
-    pub redis: Option<&'a brz_redis::RedisService>,
-    pub entity_resolvers: &'a permissions::EntityResolvers,
-}
+pub use permissions::ResourceLookup as ModelLookup;
 
 pub type IssueGrantCheck<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = brz_mysql::MysqlResult<bool>> + Send + 'a>>;

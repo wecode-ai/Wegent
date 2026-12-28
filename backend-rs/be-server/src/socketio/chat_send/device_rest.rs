@@ -4,7 +4,11 @@
 
 //! Device chat REST transport. Only the persisted turn and AI dispatch are shared with Socket.IO.
 use super::*;
+use crate::task_store::TaskStore;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use wegent_task_views::ExecutorUser;
 
 #[derive(serde::Serialize)]
@@ -21,7 +25,7 @@ struct DeviceChatResponse {
 
 #[brz_http_server::post("/api/device-chat/tasks")]
 async fn create_device_chat_task(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(dispatch)] dispatch: &Arc<DispatchResources>,
     #[auth] user: ExecutorUser,
     body: Value,
 ) -> Result<DeviceChatResponse, FastApiError> {
@@ -30,12 +34,21 @@ async fn create_device_chat_task(
         apply_model_defaults(&mut payload, &user.preferences);
     }
     let user_id = i64::from(user.id);
-    let turn = handle::persist_turn(state, user_id, &user.user_name, payload, true, echo_task)
-        .await
-        .map_err(http_error)?;
+    let turn = handle::persist_turn(
+        &dispatch.requests,
+        &dispatch.hooks.mutations.views,
+        &dispatch.hooks.responses_dispatch,
+        user_id,
+        &user.user_name,
+        payload,
+        true,
+        echo_task,
+    )
+    .await
+    .map_err(http_error)?;
     let ai_triggered = turn.assistant_subtask_id != 0;
     if ai_triggered {
-        chat_trigger::schedule_device(state, &turn, user_id, echo_task == Some(turn.task_id))
+        chat_trigger::schedule_device(dispatch, &turn, user_id, echo_task == Some(turn.task_id))
             .await?;
     }
     Ok(DeviceChatResponse {
@@ -195,7 +208,8 @@ fn apply_model_defaults(payload: &mut ChatSendPayload, preferences: &str) {
 }
 
 pub(super) async fn scope(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     sql: &mut dyn RequestSql,
     user_id: i64,
     payload: &mut ChatSendPayload,
@@ -222,7 +236,7 @@ pub(super) async fn scope(
         is_subscription: false,
     };
     if let Some(id) = payload.task_id {
-        let tables = state.task_store.table_templates();
+        let tables = task_store.table_templates();
         let mut task = sql
             .fetch_optional_row(
                 RouteKey::Task(id as u64),
@@ -231,7 +245,8 @@ pub(super) async fn scope(
             )
             .await?;
         if task.is_none()
-            && crate::socketio::chat_task_join::can_access_task(state, user_id, id).await?
+            && crate::socketio::chat_task_join::can_access_task(mysql, task_store, user_id, id)
+                .await?
         {
             task = sql
                 .fetch_optional_row(
@@ -256,14 +271,18 @@ pub(super) async fn scope(
     Ok(Ok(scope))
 }
 
-pub(super) async fn selected_device(state: &AppState, user_id: i64) -> Option<String> {
+pub(super) async fn selected_device(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    user_id: i64,
+) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Selection {
         device_type: String,
         device_id: Option<String>,
     }
     if let Some(selection) = crate::devices::cache_manager_get::<Selection>(
-        state.redis.as_ref(),
+        redis,
         &format!("channel:user_device:{user_id}"),
     )
     .await
@@ -274,7 +293,7 @@ pub(super) async fn selected_device(state: &AppState, user_id: i64) -> Option<St
             _ => {}
         }
     }
-    let mut handle = &state.mysql;
+    let mut handle = mysql;
     let user = crate::user_reader::get_by_id_direct_on(&mut handle, user_id)
         .await
         .ok()??;
@@ -286,7 +305,8 @@ pub(super) async fn selected_device(state: &AppState, user_id: i64) -> Option<St
 }
 
 pub(super) async fn save_memory(
-    state: &AppState,
+    mysql: &MysqlService,
+    responses_dispatch: &Arc<crate::responses::dispatch::ResponsesDispatch>,
     turn: &ChatTurn,
     user_id: i64,
     user_name: &str,
@@ -294,7 +314,7 @@ pub(super) async fn save_memory(
 ) -> brz_mysql::MysqlResult<()> {
     use crate::responses::{create::memory_context, dispatch::DispatchJob};
     let messages = memory_context::build_loaded_context_messages(
-        &state.mysql,
+        mysql,
         history,
         &turn.message,
         user_id,
@@ -302,21 +322,19 @@ pub(super) async fn save_memory(
         turn.is_group_chat,
     )
     .await?;
-    let Some(team) = resolution::kind_by_id(&state.mysql, turn.team_id).await? else {
+    let Some(team) = resolution::kind_by_id(mysql, turn.team_id).await? else {
         return Ok(());
     };
-    state
-        .responses_dispatch
-        .submit(DispatchJob::MemorySave(memory_context::SaveRequest {
-            messages,
-            user_id: user_id.to_string(),
-            team_id: team.id.to_string(),
-            task_id: turn.task_id.to_string(),
-            subtask_id: turn.user_subtask_id.to_string(),
-            workspace_id: memory_context::workspace_id(&turn.task_json),
-            project_id: memory_context::metadata_project_id(Some(turn.project_id)),
-            is_group_chat: turn.is_group_chat,
-        }));
+    responses_dispatch.submit(DispatchJob::MemorySave(memory_context::SaveRequest {
+        messages,
+        user_id: user_id.to_string(),
+        team_id: team.id.to_string(),
+        task_id: turn.task_id.to_string(),
+        subtask_id: turn.user_subtask_id.to_string(),
+        workspace_id: memory_context::workspace_id(&turn.task_json),
+        project_id: memory_context::metadata_project_id(Some(turn.project_id)),
+        is_group_chat: turn.is_group_chat,
+    }));
     Ok(())
 }
 

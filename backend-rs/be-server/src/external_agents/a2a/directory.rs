@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{
-    AppState, FastApiError, SessionUser, database, hook, registered_endpoint, registration,
-};
+use super::{FastApiError, SessionUser, database, hook, registered_endpoint, registration};
 use crate::background_jobs::project::{authority, store::LIVE};
+use crate::config::AuthConfig;
 use brz_http_server::Query;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 
@@ -29,7 +29,8 @@ struct Candidate {
     api_log = false
 )]
 async fn directory(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[auth] user: SessionUser,
     project_id: i64,
     query: Query<DirectoryQuery>,
@@ -39,19 +40,19 @@ async fn directory(
     // A page may end at a private or revoked registration. Keep that
     // position opaque and bind it to the authenticated user and project.
     let scope = format!("a2a-directory:{project}:{actor}");
-    let key = &state.auth.jwt_key;
+    let key = &auth_config.jwt_key;
     let after = match query.0.after {
         None => String::new(),
         Some(token) => hook::unprotect(key, &scope, &token)
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .ok_or_else(|| super::super::invalid("Invalid A2A directory cursor"))?,
     };
-    let rows = candidates(state, actor, &project, &after).await?;
-    page(state, rows, &scope, &registration::allowed_origins())
+    let rows = candidates(mysql, actor, &project, &after).await?;
+    page(auth_config, rows, &scope, &registration::allowed_origins())
 }
 
 fn page(
-    state: &AppState,
+    auth_config: &AuthConfig,
     rows: Vec<Candidate>,
     scope: &str,
     origins: &str,
@@ -59,7 +60,7 @@ fn page(
     let next = if rows.len() > PAGE {
         let position = rows[PAGE - 1].position_id.as_bytes();
         Some(
-            hook::protect(&state.auth.jwt_key, scope, position)
+            hook::protect(&auth_config.jwt_key, scope, position)
                 .ok_or_else(FastApiError::internal)?,
         )
     } else {
@@ -73,7 +74,7 @@ fn page(
             if row.position_id != registration::config_id(&id) {
                 return None;
             }
-            let endpoint = registered_endpoint(state, &id, row.binding.as_deref()?)?;
+            let endpoint = registered_endpoint(auth_config, &id, row.binding.as_deref()?)?;
             let name = row.name?;
             endpoint
                 .approved(origins)
@@ -84,13 +85,12 @@ fn page(
 }
 
 async fn candidates(
-    state: &AppState,
+    mysql: &MysqlService,
     actor: i64,
     project: &str,
     after: &str,
 ) -> Result<Vec<Candidate>, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
             let access = match authority::execution_access_on(&mut &mut *tx, project, actor).await {
                 Ok(access) => access,
@@ -146,7 +146,7 @@ fn candidate_query() -> String {
 }
 
 #[cfg(test)]
-pub(crate) async fn verify_directory(state: &AppState) -> anyhow::Result<()> {
+pub(crate) async fn verify_directory(state: &crate::AppState) -> anyhow::Result<()> {
     let binding = hook::protect(
         &state.auth.jwt_key,
         "91007",
@@ -167,8 +167,8 @@ pub(crate) async fn verify_directory(state: &AppState) -> anyhow::Result<()> {
          VALUES ('Workspace',2001,'project_agent','91007','Developer','approved',7,NOW(),NOW(),NOW())", ()
     ).await?;
     let read = async |actor, origins: &str| {
-        let rows = candidates(state, actor, "1001", "").await.unwrap();
-        page(state, rows, "test", origins).unwrap()
+        let rows = candidates(&state.mysql, actor, "1001", "").await.unwrap();
+        page(&state.auth, rows, "test", origins).unwrap()
     };
     let origin = "https://agent.test";
     let empty = json!({"items":[],"nextCursor":null});

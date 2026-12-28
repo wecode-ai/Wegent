@@ -3,7 +3,13 @@
 
 //! GitHub and GitLab own the Issue. The local index only supports badges
 //! and native dispatch, so a normal human assignment does not add a task.
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use brz_mysql::MysqlService;
 use std::{collections::HashSet, sync::Arc};
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 
 use brz_http::RequestHttp;
 use brz_http_server::StatusCode;
@@ -34,7 +40,6 @@ use crate::{
     background_jobs::project::{authority, groups, store},
     http_compat::FastApiError,
     issue_assignment::{InitialAssignment, InitialEffects, initial_assignment},
-    state::AppState,
 };
 
 pub(super) struct Notices {
@@ -44,12 +49,16 @@ pub(super) struct Notices {
 }
 
 impl Notices {
-    pub(super) async fn deliver(self, state: &Arc<AppState>) {
+    pub(super) async fn deliver(
+        self,
+        queue: &Arc<QueueContext>,
+        issue_notices: &crate::cloud_projects::issue_creation::delivery::Queue,
+    ) {
         for notice in self.notices {
-            delivery::submit(state, notice);
+            delivery::submit(issue_notices, notice);
         }
         if let Some(effects) = self.effects {
-            effects.deliver(state, &self.project).await;
+            effects.deliver(queue, &self.project).await;
         }
     }
 }
@@ -117,7 +126,7 @@ pub(super) fn labels(
 
 /// Resolve the actor and assignee before making a non-idempotent provider call.
 async fn assignee(
-    state: &AppState,
+    mysql: &MysqlService,
     tx: &mut Tx,
     project: &ProjectRow,
     workspace: Option<i64>,
@@ -143,7 +152,7 @@ async fn assignee(
         .as_deref()
         .filter(|id| !id.is_empty())
     {
-        groups::authorize(&state.mysql, &project.id, group, i64::from(actor))
+        groups::authorize(mysql, &project.id, group, i64::from(actor))
             .await
             .map_err(|_| invalid("Collaboration group is not in this project"))?;
         return Ok(Some(format!("group:{group}")));
@@ -173,18 +182,24 @@ async fn assignee(
     Ok(None)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn create(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue_page_cache: &IssuePageCache,
     http: &RequestHttp<'_>,
     tx: &mut Tx,
     project_id: i64,
     actor: Arc<UserRow>,
     input: &Input,
 ) -> Result<(super::Created, Option<super::automation::Selection>), FastApiError> {
-    let draft = prepare(state, tx, project_id, &actor, input).await?;
+    let draft = prepare(lookup, tx, project_id, &actor, input).await?;
     let selected = draft.select(tx, project_id, input).await?;
-    let issue = draft.publish(state, http, input).await?;
-    let created = draft.record(state, tx, actor, input, issue).await?;
+    let issue = draft
+        .publish(auth_config, issue_page_cache, http, input)
+        .await?;
+    let created = draft.record(lookup, erp, tx, actor, input, issue).await?;
     Ok((created, selected))
 }
 
@@ -197,7 +212,7 @@ pub(super) struct Draft {
 }
 
 pub(super) async fn prepare(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     tx: &mut Tx,
     project_id: i64,
     actor: &UserRow,
@@ -229,7 +244,7 @@ pub(super) async fn prepare(
         .filter(|key| !key.is_empty())
         .ok_or_else(FastApiError::internal)?;
     let status = status(input)?;
-    let recipient = assignee(state, tx, &project, workspace, actor.id, input).await?;
+    let recipient = assignee(lookup.mysql, tx, &project, workspace, actor.id, input).await?;
     let tags = labels(
         input,
         actor.id,
@@ -268,7 +283,8 @@ impl Draft {
     }
     pub async fn publish(
         &self,
-        state: &AppState,
+        auth_config: &AuthConfig,
+        issue_page_cache: &IssuePageCache,
         http: &RequestHttp<'_>,
         input: &Input,
     ) -> Result<PageIssue, FastApiError> {
@@ -276,14 +292,14 @@ impl Draft {
         let body = with_parent(&input.description, input.parent_id.as_deref());
         let created = external_provider::create_issue(
             http,
-            &state.auth.jwt_key,
+            &auth_config.jwt_key,
             project,
             &input.title,
             &body,
             &self.tags,
         )
         .await?;
-        state.issue_page_cache.invalidate_project(&project.id);
+        issue_page_cache.invalidate_project(&project.id);
         let issue: PageIssue =
             serde_json::from_value(created).map_err(|_| FastApiError::internal())?;
         if issue.number() <= 0 {
@@ -294,7 +310,8 @@ impl Draft {
 
     pub async fn record(
         self,
-        state: &AppState,
+        lookup: ResourceLookup<'_>,
+        erp: &Arc<dyn ErpProvider + Send + Sync>,
         tx: &mut Tx,
         actor: Arc<UserRow>,
         input: &Input,
@@ -323,14 +340,14 @@ impl Draft {
                 notify_assignee: input.notify_assignee,
             };
             Some(
-                initial_assignment(tx, state, &project.id, &item_id, actor.id, assignment)
+                initial_assignment(tx, lookup, erp, &project.id, &item_id, actor.id, assignment)
                     .await
                     .map_err(HttpError::internal)??,
             )
         } else {
             None
         };
-        let item = project_issue(state, tx, &project, role, &actor, &issue).await?;
+        let item = project_issue(lookup.mysql, tx, &project, role, &actor, &issue).await?;
         let statuses = metadata
             .as_ref()
             .and_then(|m| m.0.as_object())
@@ -467,7 +484,7 @@ async fn participation(
 }
 
 async fn project_issue(
-    state: &AppState,
+    mysql: &MysqlService,
     tx: &mut Tx,
     project: &ProjectRow,
     role: &str,
@@ -512,7 +529,7 @@ async fn project_issue(
         } else if kind == Some("group") && !id.is_empty() {
             item.assignee_group_id = Some(id.into());
             item.assignee_group_name =
-                groups::authorize(&state.mysql, &project.id, id, i64::from(actor.id))
+                groups::authorize(mysql, &project.id, id, i64::from(actor.id))
                     .await
                     .ok()
                     .and_then(|g| g["name"].as_str().map(str::to_owned));
@@ -522,7 +539,8 @@ async fn project_issue(
 }
 
 pub(super) async fn refresh(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
     http: &RequestHttp<'_>,
     tx: &mut Tx,
     id: &str,
@@ -545,8 +563,8 @@ pub(super) async fn refresh(
     let role = role_for_priority(priority)
         .filter(|r| members::has_permission(r, "Viewer"))
         .ok_or_else(|| FastApiError::forbidden("Insufficient permission"))?;
-    let issue = get_issue(http, &state.auth.jwt_key, &project, number).await?;
-    let result = project_issue(state, tx, &project, role, actor, &issue).await?;
+    let issue = get_issue(http, &auth_config.jwt_key, &project, number).await?;
+    let result = project_issue(mysql, tx, &project, role, actor, &issue).await?;
     if !result.can_view_detail {
         return Err(missing());
     }

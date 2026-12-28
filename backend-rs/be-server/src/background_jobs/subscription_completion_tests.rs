@@ -362,7 +362,7 @@ async fn check_follower_delivery(card: bool) {
         error: Some("Data too long"),
     };
     let ctx = Completion {
-        app: Some(&app),
+        hooks: Some(app.completion_hooks()),
         mysql: &server.mysql,
         redis: &redis,
         tables: Tables {
@@ -545,7 +545,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
             error: None,
         };
         let ctx = Completion {
-            app: Some(&app),
+            hooks: Some(app.completion_hooks()),
             mysql: &mysql,
             redis: &redis,
             tables: Tables {
@@ -680,7 +680,7 @@ async fn inline_cleanup_follows_inbox_and_commits_before_notification_reload() {
         }
     });
     let ctx = Completion {
-        app: None,
+        hooks: None,
         mysql: &server.mysql,
         redis: &NoRedis::default(),
         tables: Tables {
@@ -736,7 +736,7 @@ async fn failed_older_attempt_checks_completed_parent_without_reloading_after_em
     })
     .await;
     let ctx = Completion {
-        app: None,
+        hooks: None,
         mysql: &server.mysql,
         redis: &NoRedis::default(),
         tables: Tables {

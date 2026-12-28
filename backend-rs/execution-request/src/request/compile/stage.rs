@@ -18,7 +18,7 @@ fn member<'a>(team: &'a Value, task: &Value) -> Result<&'a Value, FastApiError> 
 }
 
 pub(super) async fn resolve<'a>(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &'a BuildExecutionRequestInput<'_>,
 ) -> Result<(KindRow, Option<&'a str>), FastApiError> {
     let stage = member(&input.team.json.0, input.task_json).inspect_err(|_| {
@@ -45,10 +45,10 @@ pub(super) async fn resolve<'a>(
     })?;
     let namespace = reference["namespace"].as_str().unwrap_or("default");
     let mut cache = wegent_capabilities::task_skills::kinds::KindCacheStore::new(
-        state.mysql,
+        &state.mysql,
         state.kind_cache_redis.as_ref(),
-        state.erp,
-        state.entity_resolvers,
+        state.erp.as_ref(),
+        &state.entity_resolvers,
     );
     cache.use_kind_cache = state.kind_cache_redis.is_some();
     let row = cache

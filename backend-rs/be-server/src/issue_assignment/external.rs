@@ -8,8 +8,10 @@
 pub(super) mod labels;
 
 use brz_http::RequestHttp;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
 use serde_json::json;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::{
     board_snapshot::{external_provider as provider, repository::ProjectRow},
     cloud_projects::{members::ProjectEntityRow, role_for_priority},
@@ -40,34 +42,33 @@ enum NamedRecipient {
 }
 
 impl Saved {
-    pub(super) async fn response(
-        self,
-        state: &Arc<AppState>,
-    ) -> Result<LoopItemResponse, FastApiError> {
+    pub(super) async fn response(self, scan: &QueueScan) -> Result<LoopItemResponse, FastApiError> {
         if let Some(cancelled) = self.cancelled {
-            cancelled.publish(state).await;
+            cancelled.publish(scan).await;
         }
         if let Some(user) = self.effects.inbox_recipient {
-            let state = Arc::clone(state);
+            let queue = scan.queue.clone();
             tokio::spawn(async move {
-                super::push::assignments_changed(&state, [Some(user), None]).await;
+                super::push::assignments_changed(
+                    queue.redis.as_ref(),
+                    queue.socketio_redis.as_ref(),
+                    [Some(user), None],
+                )
+                .await;
             });
         }
         if let Some(notification) = self.effects.notification {
-            let state = Arc::clone(state);
-            tokio::spawn(async move {
-                notifications::deliver(&state, notification).await;
-            });
+            notifications::spawn_delivery(&scan.queue, notification);
         }
         if let Some(execution) = self.effects.queued {
-            crate::background_jobs::robot::wake_after_enqueue(state, execution).await;
+            crate::background_jobs::robot::wake_after_enqueue(&scan.queue, execution).await;
         }
         // Commit expires the provider project. Resolve its current key and
         // metadata before starting the independent notification delivery.
         let projected = async {
-            let project = refresh_project(state, &self.project.id).await?;
+            let project = refresh_project(&scan.queue.mysql, &self.project.id).await?;
             issue_response_with_on(
-                &mut &state.mysql,
+                &mut &scan.queue.mysql,
                 &project,
                 self.role,
                 self.actor.id,
@@ -81,7 +82,12 @@ impl Saved {
         }
         .await;
         if let Some(notice) = self.effects.human_notice {
-            crate::issue_notification::deliver(state, vec![notice]);
+            crate::issue_notification::deliver(
+                &scan.queue.mysql,
+                scan.queue.redis.as_ref(),
+                scan.queue.socketio_redis.as_ref(),
+                vec![notice],
+            );
         }
         let projected = projected.map_err(assignment_write_error)?;
         let mut response = projected.into_loop_items();
@@ -100,7 +106,7 @@ impl Saved {
     }
 }
 
-async fn refresh_project(state: &AppState, id: &str) -> MysqlResult<ProjectRow> {
+async fn refresh_project(mysql: &MysqlService, id: &str) -> MysqlResult<ProjectRow> {
     use wegent_backend_persistence::sql_support::quote_sql_literal;
     use wegent_project_coordination::cloud_projects::{LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN};
     let sql = format!(
@@ -108,8 +114,7 @@ async fn refresh_project(state: &AppState, id: &str) -> MysqlResult<ProjectRow> 
          WHERE loop_items.id = {} AND loop_items.resource_type IN ('project')",
         quote_sql_literal(id),
     );
-    state
-        .mysql
+    mysql
         .fetch_optional(sql, ())
         .await?
         .ok_or(MysqlError::RowNotFound)
@@ -289,7 +294,8 @@ fn apply_index(node: &mut store::Node, index: &store::Node) -> Result<(), FastAp
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn assign(
     tx: &mut Tx,
-    state: &Arc<AppState>,
+    scan: &QueueScan,
+    issue_page_cache: &IssuePageCache,
     http: &RequestHttp<'_>,
     actor: UserRow,
     project: ProjectRow,
@@ -354,7 +360,8 @@ pub(super) async fn assign(
     };
     let outcome = assign_locked(
         tx,
-        state,
+        scan,
+        issue_page_cache,
         http,
         actor,
         project,
@@ -380,7 +387,8 @@ pub(super) async fn assign(
 #[allow(clippy::too_many_arguments)]
 async fn assign_locked(
     tx: &mut Tx,
-    state: &Arc<AppState>,
+    scan: &QueueScan,
+    issue_page_cache: &IssuePageCache,
     http: &RequestHttp<'_>,
     actor: UserRow,
     project: ProjectRow,
@@ -393,7 +401,7 @@ async fn assign_locked(
     entity: ProjectEntityRow,
     index: store::Node,
 ) -> MysqlResult<Result<Saved, FastApiError>> {
-    let issue = match get_issue(http, &state.auth.jwt_key, &project, number).await {
+    let issue = match get_issue(http, &scan.queue.auth.jwt_key, &project, number).await {
         Ok(issue) => issue,
         Err(error) => return Ok(Err(error)),
     };
@@ -453,15 +461,22 @@ async fn assign_locked(
             )
             .await?
         }
-        AssigneeType::Agent | AssigneeType::Team => {
-            runner::resolve(tx, state, &scope, &node, input, runner::Origin::External)
-                .await?
-                .map(|target| Recipient::Runner(Box::new(target)))
-        }
+        AssigneeType::Agent | AssigneeType::Team => runner::resolve(
+            tx,
+            scan.queue.resource_lookup(),
+            &scan.queue.erp,
+            &scope,
+            &node,
+            input,
+            runner::Origin::External,
+        )
+        .await?
+        .map(|target| Recipient::Runner(Box::new(target))),
         AssigneeType::Group => {
             let project_node = repository::project_node(&mut &mut *tx, scope.project).await?;
             match groups::prepare_assignment(
-                state,
+                scan.queue.resource_lookup(),
+                &scan.queue.erp,
                 &project_node,
                 node.clone(),
                 &input.assignee_id,
@@ -475,7 +490,10 @@ async fn assign_locked(
                 Err(error)
                     if error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
                 {
-                    Err(runner::routing_error(tx, state, actor.id, error).await?)
+                    Err(
+                        runner::routing_error(tx, scan.queue.resource_lookup(), actor.id, error)
+                            .await?,
+                    )
                 }
                 Err(_) => Err(invalid("Collaboration group is not in this project")),
             }
@@ -500,7 +518,7 @@ async fn assign_locked(
     let write = if let Some(body) = edit {
         write_combined(
             http,
-            &state.auth.jwt_key,
+            &scan.queue.auth.jwt_key,
             &project,
             number,
             body,
@@ -521,7 +539,7 @@ async fn assign_locked(
             kind,
             &id,
         );
-        write_labels(http, &state.auth.jwt_key, &project, number, &labels).await
+        write_labels(http, &scan.queue.auth.jwt_key, &project, number, &labels).await
     };
     let issue = match write {
         Ok(issue) => issue,
@@ -538,11 +556,11 @@ async fn assign_locked(
         }
     }
     let cancelled = if edit.is_some() {
-        Some(archive::cancel_reassigned(tx, state, item_id).await?)
+        Some(archive::cancel_reassigned(tx, scan, item_id).await?)
     } else {
         None
     };
-    state.issue_page_cache.invalidate_project(&project.id);
+    issue_page_cache.invalidate_project(&project.id);
     // The shared page projection resolves user and agent labels. Team and
     // group names were just resolved during authorization. Only use them
     // when the provider actually returned this assignment.
@@ -565,7 +583,7 @@ async fn assign_locked(
     node.description = issue.description(&project.task_provider());
     let effects = persist(
         tx,
-        state,
+        &scan.queue.mysql,
         &scope,
         &actor,
         &entity,
@@ -673,7 +691,7 @@ async fn save_index(tx: &mut Tx, node: &store::Node, group: bool) -> MysqlResult
 #[allow(clippy::too_many_arguments)]
 async fn persist(
     tx: &mut Tx,
-    state: &AppState,
+    mysql: &MysqlService,
     scope: &Scope<'_>,
     actor: &UserRow,
     project: &ProjectEntityRow,
@@ -706,7 +724,7 @@ async fn persist(
             assignment.issue = node;
             save_index(tx, &assignment.issue, true).await?;
             groups::record_coordination_on(tx, project, assignment).await?;
-            return runner::finish_group(tx, state, project, assignment, input, None, changed)
+            return runner::finish_group(tx, mysql, project, assignment, input, None, changed)
                 .await;
         }
         Recipient::Human(id, _) => node.assignee_user_id = i64::from(*id),

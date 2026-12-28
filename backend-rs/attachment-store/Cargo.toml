@@ -1,0 +1,22 @@
+[package]
+name = "wegent-attachment-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wegent attachment metadata and payload storage"
+
+[dependencies]
+brz-http.workspace = true
+brz-json.workspace = true
+brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
+chrono = { workspace = true, features = ["std"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+wegent-backend-config.workspace = true
+wegent-crypto.workspace = true
+wegent-storage.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

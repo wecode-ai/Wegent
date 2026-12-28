@@ -1,10 +1,12 @@
 //! Calendar policy runs only after the candidate's device and collaboration checks.
 
 use brz_mysql::MysqlResult;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
+use wegent_project_notifications::IssueImRecipientResolver;
 
-use crate::AppState;
 use crate::background_jobs::{
     project::store,
     robot::{
@@ -64,15 +66,27 @@ pub(crate) async fn check_on(
     })
 }
 
-pub(crate) async fn eligible(app: &AppState, execution: &Execution) -> anyhow::Result<bool> {
-    match check_on(&mut &app.mysql, execution, Utc::now().naive_utc()).await? {
+pub(crate) async fn eligible(
+    mut mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    execution: &Execution,
+) -> anyhow::Result<bool> {
+    match check_on(&mut mysql, execution, Utc::now().naive_utc()).await? {
         Ok(true) => Ok(true),
         Ok(false) => {
-            robot::cancel(app, execution, NON_WORKDAY_NOTE).await?;
+            robot::cancel(
+                mysql,
+                redis,
+                issue_im_recipient,
+                execution,
+                NON_WORKDAY_NOTE,
+            )
+            .await?;
             Ok(false)
         }
         Err(error) => {
-            robot::defer_workday(app, execution, &error.to_string()).await?;
+            robot::defer_workday(mysql, execution, &error.to_string()).await?;
             tracing::warn!(execution_id=execution.id,%error,"Scheduled execution awaits workday calendar update");
             Ok(false)
         }

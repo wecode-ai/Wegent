@@ -4,6 +4,7 @@
 
 //! Owned runtime cleanup: prepare in a short transaction, delete without a
 //! connection, then commit flags only for the runtime references prepared.
+use crate::task_view_state::CompletionHooks;
 use brz_mysql::{FromMysqlCol, Json, Mysql, MysqlResult, MysqlRow, MysqlService, MysqlTransaction};
 use brz_redis::{Redis, RedisService};
 use serde_json::Value;
@@ -22,16 +23,17 @@ use super::super::{local_datetime, now_local};
 /// per-pass budget, so rejection, restart and HTTP/flag failures remain retryable
 /// without repeatedly reading retained ordinary chat rows or starving old IDs.
 impl CleanupJob {
-    pub(crate) async fn retry_pending(app: &crate::AppState) -> anyhow::Result<()> {
+    pub(crate) async fn retry_pending(hooks: &CompletionHooks) -> anyhow::Result<()> {
         use crate::task_store_maintenance::MaintenanceScan;
         use anyhow::Context;
         const CURSOR: &str = "wegent:completion-cleanup:cursor";
         const BUDGET: usize = 256;
-        let redis = app
+        let views = &hooks.mutations.views;
+        let redis = views
             .redis
             .as_ref()
             .context("completion cleanup retry requires Redis")?;
-        let templates = app.task_store.table_templates();
+        let templates = views.task_store.table_templates();
         let tables = Tables {
             tasks: templates.tasks,
             subtasks: templates.subtasks,
@@ -45,7 +47,7 @@ impl CleanupJob {
         });
         let (mut last_id, mut through_id) = saved.unwrap_or((0, 0));
         if through_id == 0 {
-            through_id = app
+            through_id = views
                 .task_store
                 .scan_maintenance_subtasks(&MaintenanceScan::CursorLatest)
                 .await?
@@ -57,7 +59,7 @@ impl CleanupJob {
         let mut scanned = 0;
         let started = std::time::Instant::now();
         while scanned < BUDGET && started.elapsed() < std::time::Duration::from_secs(8) {
-            let rows = app
+            let rows = views
                 .task_store
                 .scan_maintenance_subtasks(&MaintenanceScan::CompletionCleanup {
                     last_id,
@@ -80,7 +82,7 @@ impl CleanupJob {
                 scanned += 1;
                 let task_id: i64 = row.get_required("task_id")?;
                 let subtask_id: i64 = row.get_required("id")?;
-                let mysql = app
+                let mysql = views
                     .mysql
                     .route(crate::task_routing::ByTaskId(task_id as u64));
                 let plan = mysql
@@ -117,15 +119,15 @@ impl CleanupJob {
                     }
                 };
                 if let Some(plan) = plan
-                    && !app
+                    && !hooks
                         .responses_dispatch
                         .submit(DispatchJob::SubscriptionCleanup(Box::new(CleanupJob {
                             task_id,
                             subtask_id,
                             mysql,
                             tables,
-                            redis: app.redis.clone(),
-                            executor_manager: app.executor_manager.clone(),
+                            redis: views.redis.clone(),
+                            executor_manager: hooks.mutations.executor_manager.clone(),
                             plan,
                         })))
                 {
@@ -170,7 +172,7 @@ pub(super) fn submit<M: Mysql, R: Redis>(
     event: &TaskCompletedEvent<'_>,
     plan: CleanupPlan,
 ) {
-    let Some(app) = ctx.app else {
+    let Some(hooks) = ctx.hooks else {
         tracing::warn!(
             task_id = event.task_id,
             "runtime cleanup owner unavailable; administrative cleanup may be required"
@@ -180,15 +182,17 @@ pub(super) fn submit<M: Mysql, R: Redis>(
     let job = CleanupJob {
         task_id: event.task_id,
         subtask_id: event.subtask_id,
-        mysql: app
+        mysql: hooks
+            .mutations
+            .views
             .mysql
             .route(crate::task_routing::ByTaskId(event.task_id as u64)),
         tables: ctx.tables,
-        redis: app.redis.clone(),
+        redis: hooks.mutations.views.redis.clone(),
         executor_manager: ctx.executor_manager.clone(),
         plan,
     };
-    if !app
+    if !hooks
         .responses_dispatch
         .submit(DispatchJob::SubscriptionCleanup(Box::new(job)))
     {

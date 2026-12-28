@@ -2,16 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::config::AuthConfig;
+use crate::task_store::TaskStore;
 use crate::{
     auth::RuntimeAccount,
     board_snapshot::repository::{BoardSnapshotRepository, has_permission},
 };
+use brz_mysql::MysqlService;
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_view::TransactionView;
 use wegent_project_coordination::loop_tasks::task_binding::{bind_project_on, unlink_on};
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/tasks")]
 async fn bind_project_task(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     project_id: i64,
     #[auth] account: RuntimeAccount,
     body: LoopItemTaskBind,
@@ -31,8 +36,7 @@ async fn bind_project_task(
         metadata,
     };
     if let Some(id) = input.backend_task_id
-        && state
-            .task_store
+        && task_store
             .get_active_states_task_owned(id, user)
             .await
             .map_err(internal)?
@@ -41,9 +45,9 @@ async fn bind_project_task(
         return Err(FastApiError::not_found("Task not found"));
     }
     let row = run(
-        &state.mysql,
+        mysql,
         async |tx| {
-            let access = BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
+            let access = BoardSnapshotRepository::new(&TransactionView::new(tx, mysql))
                 .require_cloud_project_role(project_id, user)
                 .await
                 .map_err(internal)?
@@ -68,35 +72,60 @@ async fn bind_project_task(
 
 #[brz_http_server::delete("/api/v1/runtime-tasks/cloud-context")]
 async fn unbind_cloud_context(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
+    #[inject(auth_config)] auth: &AuthConfig,
     #[auth] account: RuntimeAccount,
     body: LoopItemTaskBind,
 ) -> Result<Response, FastApiError> {
-    unlink(state, None, account.id, &body).await
+    unlink(
+        IssueStore {
+            mysql,
+            credential_key: &auth.jwt_key,
+        },
+        http,
+        None,
+        account.id,
+        &body,
+    )
+    .await
 }
 
 #[brz_http_server::delete("/api/v1/loop-items/:item_id/tasks")]
 async fn unbind_item_task(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
+    #[inject(auth_config)] auth: &AuthConfig,
     item_id: &str,
     #[auth] account: RuntimeAccount,
     body: LoopItemTaskBind,
 ) -> Result<Response, FastApiError> {
-    unlink(state, Some(item_id), account.id, &body).await
+    unlink(
+        IssueStore {
+            mysql,
+            credential_key: &auth.jwt_key,
+        },
+        http,
+        Some(item_id),
+        account.id,
+        &body,
+    )
+    .await
 }
 
 async fn unlink(
-    state: &AppState,
+    issues: IssueStore<'_>,
+    http: &brz_http::Client,
     item: Option<&str>,
     user: i32,
     body: &LoopItemTaskBind,
 ) -> Result<Response, FastApiError> {
     body.validate()?;
     if let Some(id) = item {
-        ensure_binding_shadow(state, id, user).await?
+        ensure_binding_shadow(issues, http, id, user).await?
     }
     run(
-        &state.mysql,
+        issues.mysql,
         async |tx| {
             if let Some(id) = item {
                 let issue = item_on(&mut &mut *tx, id, true)

@@ -12,8 +12,8 @@
 //! everyone else serializes `admin_setup_completed: null`.
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use brz_json::{JsonProjection, OpaqueJson};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use serde::Deserialize;
@@ -258,22 +258,21 @@ where
     })
 }
 
-/// GET /api/users/welcome-config: the welcome-config free function,
-/// injecting the process-lifetime application state.
+/// GET /api/users/welcome-config.
 #[brz_http_server::get("/api/users/welcome-config")]
 async fn get_welcome_config(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] current_user: SessionUser,
 ) -> Result<WelcomeConfigResponse, FastApiError> {
-    welcome_config(state, current_user.0).await
+    welcome_config(mysql, current_user.0).await
 }
 
 /// Handler body for `GET /api/users/welcome-config`.
 async fn welcome_config(
-    state: &AppState,
+    mysql: &MysqlService,
     current_user: UserRow,
 ) -> Result<WelcomeConfigResponse, FastApiError> {
-    let config = system_config(&state.mysql, CHAT_SLOGAN_TIPS_CONFIG_KEY)
+    let config = system_config(mysql, CHAT_SLOGAN_TIPS_CONFIG_KEY)
         .await
         .map_err(|_| internal_error())?;
 
@@ -294,7 +293,7 @@ async fn welcome_config(
 
     // Admin users get the setup-wizard status; everyone else keeps `null`.
     let admin_setup_completed = if current_user.role == "admin" {
-        admin_setup_completed(&state.mysql).await?
+        admin_setup_completed(mysql).await?
     } else {
         None
     };

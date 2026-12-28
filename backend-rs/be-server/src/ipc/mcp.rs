@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{ApiError, ApiResult, AppState, Deserialize, Serialize, StatusCode};
+use super::{ApiError, ApiResult, Deserialize, Serialize, StatusCode};
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wegent_mcp_providers::mcp_user_service::enabled_provider_server;
 
 #[derive(Deserialize)]
@@ -37,11 +40,10 @@ fn configuration(preferences: &str, input: ConfigurationRequest) -> ApiResult<Co
 
 #[brz_http_server::post("/uds/mcp/configured", group = ipc, access = public)]
 async fn mcp_configured(
-    #[inject(state)] state: &AppState,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     input: ConfigurationRequest,
 ) -> ApiResult<Configuration> {
-    let user = state
-        .user_reader
+    let user = user_reader
         .get_by_id(input.user_id)
         .await
         .map_err(|_| unavailable())?
@@ -62,7 +64,8 @@ struct ConnectorReply {
 
 #[brz_http_server::post("/uds/mcp/connectors", group = ipc, access = public)]
 async fn connectors(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     input: ConnectorRequest,
 ) -> ApiResult<ConnectorReply> {
     if input.slugs.len() > 32
@@ -73,18 +76,16 @@ async fn connectors(
     {
         return Err(ApiError::bad_request("invalid connector selection"));
     }
-    let user = state
-        .user_reader
+    let user = user_reader
         .get_by_id(input.user_id)
         .await
         .map_err(|_| unavailable())?
         .ok_or_else(unavailable)?;
     let mut connectors = BTreeMap::new();
     for slug in input.slugs {
-        let status =
-            wegent_connector_apps::connector_status(&state.mysql, user.id, &user.role, &slug)
-                .await
-                .map_err(|_| unavailable())?;
+        let status = wegent_connector_apps::connector_status(mysql, user.id, &user.role, &slug)
+            .await
+            .map_err(|_| unavailable())?;
         connectors.insert(slug, status);
     }
     Ok(ConnectorReply { connectors })

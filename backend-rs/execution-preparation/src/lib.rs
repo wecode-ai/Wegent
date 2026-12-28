@@ -29,6 +29,7 @@ pub mod model_selection;
 pub mod provider_guidance;
 pub mod reasoning;
 pub mod resolution;
+pub mod shell;
 pub mod skills;
 pub mod subscription;
 pub mod subtask_bot;

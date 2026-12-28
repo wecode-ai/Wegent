@@ -5,10 +5,9 @@
 //! The collaboration editor reads and changes only the Team's public profile
 //! and its leader's supplemental prompt. Bot and Ghost settings stay private.
 use super::authorization::agent_access;
-use crate::{
-    auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError, state::AppState,
-};
+use crate::{auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError};
 use brz_http_server::{Response, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -120,12 +119,11 @@ fn unavailable() -> FastApiError {
 
 #[brz_http_server::get("/api/v1/collaboration-agents/:team_id/profile", api_log = false)]
 async fn read_profile(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
 ) -> Result<Profile, FastApiError> {
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| snapshot(tx, team_id, user.id, false).await)
         .await
         .map_err(internal_error)?
@@ -135,13 +133,13 @@ async fn read_profile(
 
 #[brz_http_server::patch("/api/v1/collaboration-agents/:team_id/profile", api_log = false)]
 async fn update_profile(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     team_id: i64,
     body: Profile,
 ) -> Result<Response, FastApiError> {
     body.validate()?;
-    state.mysql.with_transaction(async |tx| {
+    mysql.with_transaction(async |tx| {
         let Some(current) = snapshot(tx, team_id, user.id, true).await? else {
             return Ok(Err(unavailable()));
         };

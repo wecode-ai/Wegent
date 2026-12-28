@@ -74,6 +74,14 @@ pub fn revoked_cancellation(status: &str, note: &str) -> bool {
         && note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX)
 }
 
+/// Borrow either the nested selection or the legacy top-level selection.
+pub fn runtime_selection(intent: &Value) -> &Value {
+    intent
+        .get("runtime_selection")
+        .filter(|s| s.is_object())
+        .unwrap_or(intent)
+}
+
 impl Execution {
     pub fn intent(&self) -> Value {
         serde_json::from_str::<Value>(&self.execution_payload)
@@ -83,9 +91,9 @@ impl Execution {
     }
 
     pub fn selection(&self) -> Value {
-        let intent = self.intent();
+        let mut intent = self.intent();
         if intent["runtime_selection"].is_object() {
-            intent["runtime_selection"].clone()
+            intent["runtime_selection"].take()
         } else {
             intent
         }
@@ -93,9 +101,9 @@ impl Execution {
 
     pub fn context(&self) -> Value {
         self.intent()
-            .get("origin_context")
+            .get_mut("origin_context")
             .filter(|value| value.is_object())
-            .cloned()
+            .map(Value::take)
             .unwrap_or_else(|| json!({}))
     }
 

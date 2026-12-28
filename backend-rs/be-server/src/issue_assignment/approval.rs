@@ -3,6 +3,8 @@
 
 //! Resolve pending execution ownership while the Issue and execution are locked.
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::user_reader::UserByIdReader;
 use crate::{
     auth::SessionUser,
     background_jobs::robot::{
@@ -11,7 +13,9 @@ use crate::{
         projection,
     },
 };
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{Completion, run};
 use wegent_project_coordination::project_group_access::{
     authorized_definition_on, current_dispatch_id, member_id,
@@ -111,7 +115,7 @@ fn needs_runtime(row: &Execution) -> bool {
 
 async fn transition(
     tx: &mut Tx,
-    state: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     actor: i32,
     reject: Option<&str>,
@@ -124,7 +128,7 @@ async fn transition(
             reason
         };
         tx.execute("UPDATE loop_item_executions SET status='cancelled',approval_status='rejected',rejected_reason=?,execution_note=?,completed_at=?,observed_state='cancelled',observed_at=?,sync_state='in_sync',termination_reason='approval_rejected',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(reason,note,now,now,row.id)).await.map_err(failed)?;
-        return projection::terminal_on(tx, state, row, "cancelled", reason, note, now, true)
+        return projection::terminal_on(tx, mysql, row, "cancelled", reason, note, now, true)
             .await
             .map_err(failed);
     }
@@ -138,7 +142,7 @@ async fn transition(
     };
     tx.execute("UPDATE loop_item_executions SET status=?,queued_at=IF(status='queued',?,queued_at),approval_status='approved',approved_by_user_id=?,approved_at=?,execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,now,actor,now,note,row.id)).await.map_err(failed)?;
     let mut effects = projection::Effects::default();
-    if let Some(notice) = projection::notify_on(tx, state, row, status, note)
+    if let Some(notice) = projection::notify_on(tx, mysql, row, status, note)
         .await
         .map_err(failed)?
     {
@@ -148,7 +152,8 @@ async fn transition(
 }
 
 async fn decide(
-    state: &AppState,
+    queue: &QueueContext,
+    user_reader: &Arc<dyn UserByIdReader>,
     project: i64,
     id: &str,
     user: &UserRow,
@@ -167,7 +172,7 @@ async fn decide(
         ));
     }
     let actor = user.id;
-    let (latest,access,row,effects,recipients)=run(&state.mysql,async |tx|{
+    let (latest,access,row,effects,recipients)=run(&queue.mysql,async |tx|{
         let mut item=repository::item_on(&mut &mut *tx,id,true).await.map_err(failed)?.filter(|r|r.entity.cloud_project_id==project.to_string()).ok_or_else(||FastApiError::not_found("TODO not found"))?;
         let access=repository::require_access(&mut &mut *tx,&item,actor,None).await.map_err(HttpError::into_fastapi)?;
         if access.invited_only{return Err(forbidden())}
@@ -176,7 +181,7 @@ async fn decide(
         if item.entity.version!=values.version{return Err(conflict("TODO changed"))}
         if row.status!="pending_approval"{return Err(conflict("Run is not waiting for robot approval"))}
         let reason=(!approve).then_some(values.reason.as_deref().unwrap_or(""));
-        let effects=transition(tx,state,&row,actor,reason).await?;
+        let effects=transition(tx,&queue.mysql,&row,actor,reason).await?;
         if !approve {
             item=repository::item_on(&mut &mut *tx,id,true).await.map_err(failed)?.ok_or_else(||FastApiError::not_found("TODO not found"))?;
         }
@@ -188,7 +193,7 @@ async fn decide(
         Ok(Completion::Commit((latest,access,row,effects,recipients)))
     },FastApiError::internal).await?;
     queue_item_changes(
-        state.redis.clone(),
+        queue.redis.clone(),
         id,
         recipients,
         if approve {
@@ -197,64 +202,92 @@ async fn decide(
             "execution_rejected"
         },
     );
-    projection::publish(state, effects)
-        .await
-        .map_err(|_| FastApiError::internal())?;
+    projection::publish(
+        &queue.mysql,
+        queue.redis.as_ref(),
+        queue.recipient.as_deref(),
+        effects,
+    )
+    .await
+    .map_err(|_| FastApiError::internal())?;
     push::robot_creator(
-        state,
+        queue.redis.as_ref(),
+        queue.socketio_redis.as_ref(),
         &row.cloud_project_id,
         i64::from(actor),
         &row.agent_id,
     )
     .await;
     if approve && !needs_runtime(&row) {
-        robot::wake_after_enqueue(state, row.id).await
+        robot::wake_after_enqueue(queue, row.id).await
     }
-    project_response(state, &latest, user, &access).await
+    project_response(&queue.mysql, user_reader, &latest, user, &access).await
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/:item_id/approve")]
 async fn approve_cloud_projects(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     project_id: i64,
     item_id: &str,
     #[auth] user: SessionUser,
     body: Decision,
 ) -> Result<LoopItemResponse, FastApiError> {
-    decide(state, project_id, item_id, &user.0, body, true).await
+    decide(queue, user_reader, project_id, item_id, &user.0, body, true).await
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/:item_id/reject")]
 async fn reject_cloud_projects(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     project_id: i64,
     item_id: &str,
     #[auth] user: SessionUser,
     body: Decision,
 ) -> Result<LoopItemResponse, FastApiError> {
-    decide(state, project_id, item_id, &user.0, body, false).await
+    decide(
+        queue,
+        user_reader,
+        project_id,
+        item_id,
+        &user.0,
+        body,
+        false,
+    )
+    .await
 }
 
 #[brz_http_server::post("/api/v1/projects/:project_id/loop-items/:item_id/approve")]
 async fn approve_projects(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     project_id: i64,
     item_id: &str,
     #[auth] user: SessionUser,
     body: Decision,
 ) -> Result<LoopItemResponse, FastApiError> {
-    decide(state, project_id, item_id, &user.0, body, true).await
+    decide(queue, user_reader, project_id, item_id, &user.0, body, true).await
 }
 
 #[brz_http_server::post("/api/v1/projects/:project_id/loop-items/:item_id/reject")]
 async fn reject_projects(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     project_id: i64,
     item_id: &str,
     #[auth] user: SessionUser,
     body: Decision,
 ) -> Result<LoopItemResponse, FastApiError> {
-    decide(state, project_id, item_id, &user.0, body, false).await
+    decide(
+        queue,
+        user_reader,
+        project_id,
+        item_id,
+        &user.0,
+        body,
+        false,
+    )
+    .await
 }
 #[test]
 fn approval_routes_registered() {

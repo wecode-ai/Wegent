@@ -1,13 +1,13 @@
 //! Dispatch continues after the scheduler acknowledges task creation.
 use super::{context::ContextData, execution::mark_running, state};
 use crate::{
-    AppState,
     responses::create::{
         self,
         request::BuildExecutionRequestInput,
         resolution::{KindRow, TeamBots},
         session::ChatSessionSetup,
     },
+    responses::dispatch::DispatchResources,
 };
 use anyhow::Result;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 mod objects;
 
 pub(super) async fn submit(
-    app: &Arc<AppState>,
+    app: &Arc<DispatchResources>,
     data: ContextData,
     setup: ChatSessionSetup,
     bots: TeamBots,
@@ -28,8 +28,8 @@ pub(super) async fn submit(
         if let Err(error) = dispatch(&app, data, setup, bots, bot).await {
             let message = format!("Execution failed: {error}");
             if let Err(error) = state::transition(
-                &app.mysql,
-                app.redis.as_ref(),
+                &app.requests.mysql,
+                app.requests.redis.as_ref(),
                 id,
                 "FAILED",
                 None,
@@ -45,13 +45,15 @@ pub(super) async fn submit(
 }
 
 async fn dispatch(
-    app: &AppState,
+    app: &Arc<DispatchResources>,
     data: ContextData,
     setup: ChatSessionSetup,
     bots: TeamBots,
     bot: KindRow,
 ) -> Result<()> {
-    let Some(objects) = objects::load(app, &data, &setup).await? else {
+    let Some(objects) =
+        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?
+    else {
         return Ok(());
     };
     let member = &objects.team.json.0["spec"]["members"][0];
@@ -64,11 +66,11 @@ async fn dispatch(
     };
     let mut request = wegent_execution_preparation::subscription::scope(
         history,
-        app.mysql.clone(),
+        app.requests.mysql.clone(),
         data.subscription.user_id,
         objects.role.clone(),
         create::request::build_subscription_execution_request(
-            app,
+            &app.requests,
             &BuildExecutionRequestInput {
                 user_id: data.subscription.user_id,
                 task_owner_user_id: data.subscription.user_id,
@@ -129,11 +131,21 @@ async fn dispatch(
     let device = objects.task["spec"]["device_id"]
         .as_str()
         .filter(|id| !id.is_empty());
-    create::recover_executor_if_needed(app, &mut request, device, false).await?;
+    create::recover_executor_if_needed(
+        &app.requests.mysql,
+        &app.requests.task_store,
+        &app.hooks.mutations.views.attachment_http,
+        &app.hooks.mutations.executor_manager,
+        &mut request,
+        device,
+        false,
+    )
+    .await?;
     if let Some(device) = device {
+        let (task_id, subtask_id) = (request.task_id, request.subtask_id);
         if let Err(error) = create::seam::dispatch_chat_turn(
             app,
-            &mut request,
+            request,
             &request_id,
             None,
             Some(device),
@@ -141,23 +153,19 @@ async fn dispatch(
         )
         .await
         {
-            use crate::internal_callback::{completion, tables};
+            use crate::internal_callback::completion;
             let message = error.detail_message().unwrap_or("Device dispatch failed");
-            let Some(redis) = app.redis.as_ref() else {
+            let Some(redis) = app.requests.redis.as_ref() else {
                 anyhow::bail!("{message}");
             };
-            let ctx = completion::Completion {
-                app: Some(app),
-                mysql: &app.mysql,
-                redis,
-                tables: tables(app),
-                executor_manager: &app.executor_manager,
-            };
-            completion::reject_dispatch(&ctx, request.task_id, request.subtask_id, message).await?;
+            let ctx = app.hooks.completion(redis);
+            completion::reject_dispatch(&ctx, task_id, subtask_id, message).await?;
         }
     } else {
         mark_running(
-            app,
+            &app.requests.mysql,
+            app.requests.redis.as_ref(),
+            &app.requests.task_store,
             setup.task_id,
             setup.assistant_subtask_id,
             data.subscription.user_id,

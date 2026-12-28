@@ -5,8 +5,10 @@
 pub(crate) mod api;
 mod project;
 
-use crate::{issue_write_schema::json_literal, state::AppState};
+use crate::issue_write_schema::json_literal;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as mysql_literal,
@@ -85,11 +87,16 @@ impl Notification {
     }
 }
 
-pub(crate) fn deliver(state: &AppState, notices: Vec<Notification>) {
+pub(crate) fn deliver(
+    pool: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    notices: Vec<Notification>,
+) {
     for notice in notices {
-        let mysql = state.mysql.clone();
-        let redis = state.redis.clone();
-        let socketio = state.socketio_redis.clone();
+        let mysql = pool.clone();
+        let redis = optional_redis.cloned();
+        let socketio = socketio_redis.cloned();
         tokio::spawn(async move {
             let result = transaction_outcome::run(
                 &mysql,

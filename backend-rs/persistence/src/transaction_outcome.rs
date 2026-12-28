@@ -46,7 +46,13 @@ const ROLLBACK_REASON: &str = "transaction outcome rolled back";
 /// [`Completion::Rollback`] rolls back and still returns its value; a
 /// business error from the operation rolls back and is returned unchanged; a
 /// real database failure rolls back and is rendered by `database_error`.
-pub async fn run<M, T, E, F>(mysql: &M, operation: F, database_error: fn() -> E) -> Result<T, E>
+// Forward the operation directly: a transaction callback may itself contain
+// a large state machine, and these adapters have no work to do after it.
+pub fn run<M, T, E, F>(
+    mysql: &M,
+    operation: F,
+    database_error: fn() -> E,
+) -> impl Future<Output = Result<T, E>>
 where
     M: Mysql,
     T: Send,
@@ -59,23 +65,22 @@ where
         operation,
         database_error,
     )
-    .await
 }
 
 /// Apply options to this transaction only, preserving [`run`]'s rollback contract.
-pub async fn run_with_options<M, T, E, F>(
+pub fn run_with_options<M, T, E, F>(
     mysql: &M,
     options: MysqlTransactionOptions,
     operation: F,
     database_error: fn() -> E,
-) -> Result<T, E>
+) -> impl Future<Output = Result<T, E>>
 where
     M: Mysql,
     T: Send,
     E: Send,
     F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
 {
-    run_named(mysql, options, operation, database_error, type_name::<F>()).await
+    run_named(mysql, options, operation, database_error, type_name::<F>())
 }
 
 // The driver deadline covers the entire transaction, so cancellation can

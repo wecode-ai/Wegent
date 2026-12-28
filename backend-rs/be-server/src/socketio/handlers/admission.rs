@@ -4,6 +4,10 @@
 
 //! Authentication is business policy; the framework owns its session lifetime.
 
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -16,7 +20,7 @@ use crate::socketio::chat_session::{CLIENT_ORIGIN_WEWORK, ChatSession};
 use crate::socketio::device_lifecycle;
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::session::DeviceSession;
-use crate::state::AppState;
+
 use wegent_runtime_work::Ownership;
 
 #[derive(Debug)]
@@ -39,11 +43,13 @@ impl AuthenticatedUser {
 #[brz_socket_io::middleware]
 async fn authorize_jwt(
     #[payload] credential: Value,
-    #[inject(app)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(shutdown)] shutdown: &Arc<crate::shutdown_state::ShutdownState>,
 ) -> Result<AuthenticatedUser, ClientError> {
-    ensure_running(app)?;
+    ensure_running(shutdown)?;
     let token = token(&credential)?;
-    let identity = auth::verify_jwt(app, token)
+    let identity = auth::verify_jwt(mysql, auth_config, token)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     let _ = &credential;
@@ -72,11 +78,13 @@ fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<IpAddr> {
 #[brz_socket_io::middleware]
 async fn authorize_device(
     #[payload] credential: Value,
-    #[inject(app)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(shutdown)] shutdown: &Arc<crate::shutdown_state::ShutdownState>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
     #[context] context: &ConnectionContext,
 ) -> Result<AuthenticatedUser, ClientError> {
-    ensure_running(app)?;
+    ensure_running(shutdown)?;
     // Python's on_connect limits the Uvicorn-resolved REMOTE_ADDR before verifying
     // the token. Use the client as observed by the gateway for the same per-IP
     // budget, including when devices connect through the private listener.
@@ -87,7 +95,7 @@ async fn authorize_device(
             "Too many device connection attempts",
         ));
     }
-    let identity = auth::verify(app, token(&credential)?)
+    let identity = auth::verify(mysql, auth_config, token(&credential)?)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
@@ -99,11 +107,12 @@ async fn authorize_device(
 #[brz_socket_io::middleware]
 async fn authorize_runtime_read(
     #[payload] credential: Value,
-    #[inject(app)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(shutdown)] shutdown: &Arc<crate::shutdown_state::ShutdownState>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
     #[context] context: &ConnectionContext,
 ) -> Result<AuthenticatedUser, ClientError> {
-    ensure_running(app)?;
+    ensure_running(shutdown)?;
     let token = token(&credential)?;
     if !token.starts_with(auth::API_KEY_PREFIX) {
         return Err(ClientError::new(
@@ -118,7 +127,7 @@ async fn authorize_runtime_read(
             "Too many Runtime read connections",
         ));
     }
-    let identity = auth::verify_personal_api_key(&app.mysql, token)
+    let identity = auth::verify_personal_api_key(mysql, token)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
@@ -140,8 +149,8 @@ fn token(credential: &Value) -> Result<&str, ClientError> {
         .ok_or_else(|| ClientError::new("UNAUTHENTICATED", "Missing authentication token"))
 }
 
-fn ensure_running(app: &AppState) -> Result<(), ClientError> {
-    if app.shutdown.is_shutting_down() {
+fn ensure_running(shutdown: &Arc<crate::shutdown_state::ShutdownState>) -> Result<(), ClientError> {
+    if shutdown.is_shutting_down() {
         return Err(ClientError::new("SHUTTING_DOWN", "Server is shutting down"));
     }
     Ok(())
@@ -199,11 +208,21 @@ async fn runtime(#[auth] user: &AuthenticatedUser) -> Result<Accept<Ownership>, 
 async fn runtime_disconnected(
     #[session] session: &Ownership,
     #[auth] user: &AuthenticatedUser,
-    #[inject(app)] app: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
 ) -> Result<(), ClientError> {
     session
         .disconnect(
-            &crate::runtime_work::request_services(app),
+            &crate::runtime_work::request_services(
+                mysql,
+                redis.as_ref(),
+                auth_config,
+                socketio_rpc,
+                socketio_redis.as_ref(),
+            ),
             user.identity.user_id,
         )
         .await;
@@ -221,10 +240,10 @@ async fn chat_disconnected(#[auth] _user: &AuthenticatedUser) -> Result<(), Clie
 async fn device_disconnected(
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(task_mutations)] mutations: &wegent_task_mutations::TaskMutationsState,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<(), ClientError> {
-    device_lifecycle::disconnect(app, runtime, session, context.id()).await;
+    device_lifecycle::disconnect(mutations, runtime, session, context.id()).await;
     Ok(())
 }
 
