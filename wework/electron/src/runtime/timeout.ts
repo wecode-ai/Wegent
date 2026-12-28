@@ -1,10 +1,20 @@
+export const OPERATION_TIMEOUT_CODE = 'OPERATION_TIMEOUT'
+
 export class OperationTimeoutError extends Error {
-  readonly code = 'OPERATION_TIMEOUT'
+  readonly code = OPERATION_TIMEOUT_CODE
 
   constructor(message: string) {
     super(message)
     this.name = 'OperationTimeoutError'
   }
+}
+
+export function isOperationTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return (
+    error.name === 'OperationTimeoutError' ||
+    (error as { code?: unknown }).code === OPERATION_TIMEOUT_CODE
+  )
 }
 
 export function waitForSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

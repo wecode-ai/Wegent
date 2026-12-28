@@ -117,14 +117,68 @@ export async function optionalText(path: string): Promise<string | null> {
   }
 }
 
-export async function atomicReleaseWrite(path: string, value: string): Promise<void> {
+async function writeAtomicRelease(
+  path: string,
+  value: string,
+  signal?: AbortSignal,
+  onCommitted?: () => void
+): Promise<void> {
+  signal?.throwIfAborted()
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
     await writeFile(temporary, value, { mode: 0o600, flush: true })
+    signal?.throwIfAborted()
     await rename(temporary, path)
+    onCommitted?.()
   } finally {
     await rm(temporary, { force: true })
   }
+}
+
+export async function atomicReleaseWrite(
+  path: string,
+  value: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await writeAtomicRelease(path, value, signal)
+}
+
+/**
+ * Publish a marker owned by `value`. Only a marker committed by this attempt is
+ * removed after cancellation, so an attempt that fails before its rename cannot
+ * delete a marker another attempt already published.
+ */
+export async function publishOwnedMarker(
+  path: string,
+  value: string,
+  signal?: AbortSignal
+): Promise<void> {
+  return serializePathOperation(path, async () => {
+    signal?.throwIfAborted()
+    let committed = false
+    try {
+      await writeAtomicRelease(path, value, signal, () => {
+        committed = true
+      })
+    } catch (error) {
+      if (committed && signal?.aborted) await removeOwnedMarker(path, value).catch(() => undefined)
+      throw error
+    }
+    if (!signal?.aborted) return
+    await removeOwnedMarker(path, value)
+    signal.throwIfAborted()
+  })
+}
+
+async function removeOwnedMarker(path: string, value: string): Promise<void> {
+  let current: string
+  try {
+    current = await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (current === value) await rm(path, { force: true })
 }
 
 export class ReleaseStore {

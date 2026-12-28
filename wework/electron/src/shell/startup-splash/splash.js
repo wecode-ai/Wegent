@@ -574,29 +574,55 @@ function setActionPending(pending) {
   confirmationSubmit.disabled = pending
 }
 
+function isRecoveryTimeout(error) {
+  if (!error || typeof error !== 'object') return false
+  if (
+    error.name === 'TimeoutError' ||
+    error.name === 'OperationTimeoutError' ||
+    error.code === 'OPERATION_TIMEOUT'
+  )
+    return true
+  return typeof error.message === 'string' && /timed out/i.test(error.message)
+}
+
+function recoveryFailure(result) {
+  if (!result || typeof result !== 'object' || result.ok !== false) return null
+  const error = new Error(
+    typeof result.message === 'string' && result.message
+      ? result.message
+      : 'Startup recovery failed'
+  )
+  if (result.code === 'OPERATION_TIMEOUT') error.name = 'TimeoutError'
+  if (typeof result.code === 'string') error.code = result.code
+  return error
+}
+
 async function runRecoveryAction(action, ...args) {
   if (actionPending) return
   actionErrorElement.hidden = true
   setActionPending(true)
-  let timedOut = false
+  let rendererTimedOut = false
   try {
     const recovery = window.weworkStartupRecovery
     if (!recovery || typeof recovery[action] !== 'function') {
       throw new Error('Startup recovery is unavailable')
     }
-    await Promise.race([
+    const result = await Promise.race([
       Promise.resolve(recovery[action](...args)),
       new Promise((_resolve, reject) => {
         actionTimeoutTimer = window.setTimeout(() => {
-          timedOut = true
+          rendererTimedOut = true
           const error = new Error('Startup recovery request timed out')
           error.name = 'TimeoutError'
           reject(error)
         }, ACTION_TIMEOUT_MS)
       }),
     ])
-  } catch {
+    const failure = recoveryFailure(result)
+    if (failure) throw failure
+  } catch (error) {
     setActionPending(false)
+    const timedOut = rendererTimedOut || isRecoveryTimeout(error)
     actionErrorElement.textContent = timedOut
       ? pendingResetMode === 'recover' && canRepairData
         ? isChinese

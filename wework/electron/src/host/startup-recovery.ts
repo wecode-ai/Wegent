@@ -1,9 +1,37 @@
 import type { LocalJsonReadError } from '../runtime/local-json.js'
-import { runWithTimeout, waitForSignal } from '../runtime/timeout.js'
+import {
+  OPERATION_TIMEOUT_CODE,
+  isOperationTimeoutError,
+  runWithTimeout,
+  waitForSignal,
+} from '../runtime/timeout.js'
 
 export type StartupRecoveryMode = 'retry' | 'workbench' | 'renderer-state' | 'app-state'
 
 export const STARTUP_RECOVERY_OPERATION_TIMEOUT_MS = 60_000
+
+export type StartupRecoveryActionResult =
+  | { ok: true }
+  | {
+      ok: false
+      code: typeof OPERATION_TIMEOUT_CODE | 'STARTUP_RECOVERY_FAILED'
+      message: string
+    }
+
+export async function runStartupRecoveryAction(
+  operation: () => Promise<void>
+): Promise<StartupRecoveryActionResult> {
+  try {
+    await operation()
+    return { ok: true }
+  } catch (error) {
+    return {
+      ok: false,
+      code: isOperationTimeoutError(error) ? OPERATION_TIMEOUT_CODE : 'STARTUP_RECOVERY_FAILED',
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
 
 export interface StartupRecoveryOptions {
   timeoutMs?: number
@@ -36,6 +64,7 @@ export interface StartupRecoveryDependencies {
   ) => void
   relaunch: (signal?: AbortSignal) => void | Promise<void>
   shutdown: () => void
+  isShuttingDown?: () => boolean
 }
 
 export function assertStartupRecoverySender(senderId: number, splashWebContentsId: number | null) {
@@ -153,6 +182,7 @@ export class StartupRecoveryService {
       this.trackMutation(() => this.dependencies.relaunch(signal)),
       signal
     )
+    signal.throwIfAborted()
     this.dependencies.log('startup-recovery-relaunch', 'completed')
     this.dependencies.shutdown()
   }
@@ -181,6 +211,7 @@ export class StartupRecoveryService {
     try {
       signal.throwIfAborted()
       await this.awaitPendingMutation(signal)
+      if (this.dependencies.isShuttingDown?.()) throw new Error('The application is shutting down')
       await waitForSignal(
         this.trackMutation(() => this.dependencies.disablePlugin(name)),
         signal
@@ -198,6 +229,7 @@ export class StartupRecoveryService {
       this.trackMutation(() => this.dependencies.relaunch(signal)),
       signal
     )
+    signal.throwIfAborted()
     this.dependencies.log('startup-recovery-relaunch', 'completed')
     this.dependencies.shutdown()
   }

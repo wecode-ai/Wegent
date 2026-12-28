@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
 import { LocalJsonReadError } from '../runtime/local-json.js'
+import { OperationTimeoutError } from '../runtime/timeout.js'
+import {
+  ApplicationShutdownCoordinator,
+  type ApplicationShutdownDependencies,
+} from './application-shutdown.js'
 import { OpenAiCatalogStore } from './openai-catalog-store.js'
 import {
   assertStartupRecoverySender,
+  runStartupRecoveryAction,
   StartupRecoveryService,
   type StartupRecoveryDependencies,
   type StartupRecoveryOptions,
@@ -35,6 +41,7 @@ function createFixture(options?: StartupRecoveryOptions) {
     log: vi.fn(),
     relaunch: vi.fn(),
     shutdown: vi.fn(),
+    isShuttingDown: vi.fn(() => false),
   } satisfies StartupRecoveryDependencies
   return {
     dependencies,
@@ -188,6 +195,18 @@ describe('StartupRecoveryService', () => {
     expect(dependencies.shutdown).toHaveBeenCalledOnce()
   })
 
+  test('rejects plugin disable while shutdown is still in progress', async () => {
+    const { dependencies, recovery } = createFixture()
+    dependencies.isShuttingDown.mockReturnValue(true)
+
+    await expect(recovery.disablePlugin('@wegent/ai-fleet-defense')).rejects.toThrow(
+      'The application is shutting down'
+    )
+    expect(dependencies.disablePlugin).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+  })
+
   test('logs cleanup failures without relaunching', async () => {
     const { dependencies, recovery } = createFixture()
     dependencies.clearRuntimeFiles.mockRejectedValueOnce(new Error('storage unavailable'))
@@ -242,6 +261,91 @@ describe('StartupRecoveryService', () => {
     expect(dependencies.relaunch).toHaveBeenCalledOnce()
   })
 
+  test('waits for a stalled cleanup preparation before admitting a retry', async () => {
+    const { dependencies, recovery } = createFixture({ timeoutMs: 20 })
+    let finishPreparation: (() => void) | null = null
+    dependencies.prepareCleanup.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishPreparation = resolve
+        })
+    )
+
+    await expect(recovery.run('workbench')).rejects.toThrow('Startup recovery timed out')
+    expect(dependencies.prepareCleanup).toHaveBeenCalledOnce()
+    expect(dependencies.clearRuntimeFiles).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    await expect(recovery.disablePlugin('@wegent/ai-fleet-defense')).rejects.toThrow(
+      'Startup recovery plugin disable timed out'
+    )
+    expect(dependencies.prepareCleanup).toHaveBeenCalledOnce()
+    expect(dependencies.disablePlugin).not.toHaveBeenCalled()
+    expect(dependencies.clearRuntimeFiles).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    finishPreparation?.()
+    await recovery.run('workbench')
+    expect(dependencies.prepareCleanup).toHaveBeenCalledTimes(2)
+    expect(dependencies.clearRuntimeFiles).toHaveBeenCalledOnce()
+    expect(dependencies.relaunch).toHaveBeenCalledOnce()
+    expect(dependencies.shutdown).toHaveBeenCalledOnce()
+  })
+
+  test('keeps a timed-out shutdown teardown single-flight across recovery retries', async () => {
+    const { dependencies, recovery } = createFixture({ timeoutMs: 80 })
+    let finishStop: (() => void) | null = null
+    const shutdownDependencies: ApplicationShutdownDependencies = {
+      cancelStartupPresentation: vi.fn(),
+      stopServices: vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            finishStop = resolve
+          })
+      ),
+      closeStartupSplash: vi.fn(async () => undefined),
+      closeLocalStores: vi.fn(async () => undefined),
+      awaitReleaseConfirmation: vi.fn(async () => undefined),
+      onError: vi.fn(),
+    }
+    const coordinator = new ApplicationShutdownCoordinator(shutdownDependencies, {
+      stepTimeoutMs: 20,
+    })
+    dependencies.prepareCleanup.mockImplementation(() => coordinator.prepare(true))
+    dependencies.isShuttingDown.mockImplementation(() => coordinator.isShuttingDown)
+
+    await expect(recovery.run('workbench')).rejects.toThrow(
+      'Desktop services did not stop within 20ms'
+    )
+    expect(coordinator.isShuttingDown).toBe(true)
+    expect(shutdownDependencies.stopServices).toHaveBeenCalledOnce()
+    expect(dependencies.clearRuntimeFiles).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    await expect(recovery.disablePlugin('@wegent/ai-fleet-defense')).rejects.toThrow(
+      'The application is shutting down'
+    )
+    expect(dependencies.disablePlugin).not.toHaveBeenCalled()
+
+    await expect(recovery.run('workbench')).rejects.toThrow(
+      'Desktop services did not stop within 20ms'
+    )
+    expect(shutdownDependencies.stopServices).toHaveBeenCalledOnce()
+    expect(dependencies.clearRuntimeFiles).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    finishStop?.()
+    await recovery.run('workbench')
+    expect(shutdownDependencies.stopServices).toHaveBeenCalledOnce()
+    expect(dependencies.clearRuntimeFiles).toHaveBeenCalledOnce()
+    expect(dependencies.relaunch).toHaveBeenCalledOnce()
+    expect(dependencies.shutdown).toHaveBeenCalledOnce()
+  })
+
   test('waits for a stalled cleanup step before admitting a retry', async () => {
     const { dependencies, recovery } = createFixture({ timeoutMs: 20 })
     let finishCleanup: (() => void) | null = null
@@ -268,6 +372,62 @@ describe('StartupRecoveryService', () => {
     expect(dependencies.clearRuntimeFiles).toHaveBeenCalledTimes(2)
     expect(dependencies.relaunch).toHaveBeenCalledOnce()
     expect(dependencies.shutdown).toHaveBeenCalledOnce()
+  })
+
+  test('keeps a stalled app-state cleanup single-flight across timed-out retries', async () => {
+    const { dependencies, recovery } = createFixture({ timeoutMs: 20 })
+    let finishUserFiles: (() => void) | null = null
+    dependencies.clearUserFiles.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishUserFiles = resolve
+        })
+    )
+
+    await expect(recovery.run('app-state')).rejects.toThrow('Startup recovery timed out')
+    expect(dependencies.clearUserFiles).toHaveBeenCalledOnce()
+    expect(dependencies.rendererStorage.clear).not.toHaveBeenCalled()
+    expect(dependencies.preferences.clear).not.toHaveBeenCalled()
+    expect(dependencies.cloudCredentials.clear).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    await expect(recovery.run('app-state')).rejects.toThrow('Startup recovery timed out')
+    expect(dependencies.clearUserFiles).toHaveBeenCalledOnce()
+    expect(dependencies.rendererStorage.clear).not.toHaveBeenCalled()
+    expect(dependencies.preferences.clear).not.toHaveBeenCalled()
+    expect(dependencies.cloudCredentials.clear).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    finishUserFiles?.()
+    await recovery.run('app-state')
+    expect(dependencies.clearUserFiles).toHaveBeenCalledTimes(2)
+    expect(dependencies.rendererStorage.clear).toHaveBeenCalledOnce()
+    expect(dependencies.preferences.clear).toHaveBeenCalledOnce()
+    expect(dependencies.cloudCredentials.clear).toHaveBeenCalledOnce()
+    expect(dependencies.relaunch).toHaveBeenCalledOnce()
+    expect(dependencies.shutdown).toHaveBeenCalledOnce()
+  })
+
+  test('reports structured timeout and failure results for IPC callers', async () => {
+    await expect(runStartupRecoveryAction(async () => undefined)).resolves.toEqual({ ok: true })
+
+    await expect(
+      runStartupRecoveryAction(async () => {
+        throw new OperationTimeoutError('Startup recovery timed out')
+      })
+    ).resolves.toEqual({
+      ok: false,
+      code: 'OPERATION_TIMEOUT',
+      message: 'Startup recovery timed out',
+    })
+
+    await expect(
+      runStartupRecoveryAction(async () => {
+        throw new Error('disk full')
+      })
+    ).resolves.toEqual({ ok: false, code: 'STARTUP_RECOVERY_FAILED', message: 'disk full' })
   })
 
   test('shares one deadline across sequential recovery cleanup steps', async () => {

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
@@ -121,6 +121,32 @@ describe('startup recovery file boundaries', () => {
 
     expect(JSON.parse(await readFile(manifest, 'utf8')).plugins).toEqual({})
     expect(await readFile(join(root, 'data/tasks.db'), 'utf8')).toBe('tasks')
+  })
+
+  test('serializes concurrent plugin manifest writes without leaving temporary files', async () => {
+    const { paths } = await fixture()
+    await Promise.all([clearStartupUserFiles(paths), clearStartupUserFiles(paths)])
+
+    const manifest = JSON.parse(
+      await readFile(join(paths.capabilitiesHome, 'manifest-v2.json'), 'utf8')
+    )
+    expect(manifest.plugins).toEqual({})
+    expect(manifest.skills).toEqual({ skill: {} })
+    const files = await readdir(paths.capabilitiesHome)
+    expect(files.filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  test('serializes concurrent repairs of a damaged plugin manifest', async () => {
+    const { paths } = await fixture()
+    const manifestPath = join(paths.capabilitiesHome, 'manifest-v2.json')
+    await writeFile(manifestPath, 'damaged registry')
+
+    await Promise.all([clearStartupUserFiles(paths), clearStartupUserFiles(paths)])
+
+    expect(JSON.parse(await readFile(manifestPath, 'utf8')).plugins).toEqual({})
+    const files = await readdir(paths.capabilitiesHome)
+    expect(files.filter(name => name.includes('.corrupt-'))).toHaveLength(1)
+    expect(files.filter(name => name.endsWith('.tmp'))).toEqual([])
   })
 
   test('rejects an agent Home alias into personal data before deleting settings', async () => {

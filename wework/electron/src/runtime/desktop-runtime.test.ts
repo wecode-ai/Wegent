@@ -763,6 +763,41 @@ describe('DesktopRuntime lifecycle generation', () => {
     expect(runtime.state().ready).toBe(true)
   })
 
+  test('keeps an unfinished stop single-flight across repeated shutdown calls', async () => {
+    const runtime = createRuntime(EXTERNAL_DSH)
+    await runtime.start()
+    const previous = created[0]
+    previous.stopHang = deferred()
+    let secondResolved = false
+    try {
+      const first = runtime.stop()
+      await flush()
+      expect(previous.stopCalls).toBe(1)
+
+      const second = runtime.stop()
+      expect(second).toBe(first)
+      void second.then(() => {
+        secondResolved = true
+      })
+      await flush()
+      expect(previous.stopCalls).toBe(1)
+      expect(secondResolved).toBe(false)
+      expect(runtime.state().ready).toBe(false)
+
+      previous.stopHang.resolve()
+      await Promise.all([first, second])
+      expect(previous.stopCalls).toBe(1)
+      expect(secondResolved).toBe(true)
+
+      const settledRetry = runtime.stop()
+      expect(settledRetry).not.toBe(first)
+      await settledRetry
+      expect(previous.stopCalls).toBe(1)
+    } finally {
+      previous.stopHang?.resolve()
+    }
+  })
+
   test('passes the explicit verification identity to Core DSH and its managed executor', async () => {
     const createExecutor = vi.fn(() => new FakeExecutor())
     const runtime = createRuntime(

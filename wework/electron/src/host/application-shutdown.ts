@@ -28,6 +28,7 @@ export class ApplicationShutdownCoordinator {
   private servicesPromise: Promise<void> | null = null
   private serviceStop: Promise<void> | null = null
   private splashClosePromise: Promise<void> | null = null
+  private splashCloseOperation: Promise<void> | null = null
   private exitPromise: Promise<void> | null = null
   private readonly stepTimeoutMs: number
 
@@ -39,7 +40,9 @@ export class ApplicationShutdownCoordinator {
   }
 
   get isShuttingDown(): boolean {
-    return this.exiting || this.stoppingServices || this.servicesStopped
+    return (
+      this.exiting || this.stoppingServices || this.servicesStopped || this.serviceStop !== null
+    )
   }
 
   get isExiting(): boolean {
@@ -47,13 +50,32 @@ export class ApplicationShutdownCoordinator {
   }
 
   async prepare(keepStartupSplash = false): Promise<void> {
+    let serviceStopFailed = false
+    let serviceStopError: unknown
     try {
       await this.stopServicesOnce()
-    } finally {
-      if (!keepStartupSplash) {
+    } catch (error) {
+      serviceStopFailed = true
+      serviceStopError = error
+    }
+    let splashCloseFailed = false
+    let splashCloseError: unknown
+    if (!keepStartupSplash) {
+      try {
         await this.closeStartupSplashOnce()
+      } catch (error) {
+        splashCloseFailed = true
+        splashCloseError = error
       }
     }
+    if (serviceStopFailed && splashCloseFailed) {
+      throw new AggregateError(
+        [serviceStopError, splashCloseError],
+        'Desktop services did not stop and the startup splash did not close'
+      )
+    }
+    if (serviceStopFailed) throw serviceStopError
+    if (splashCloseFailed) throw splashCloseError
   }
 
   requestExit(exit: () => void): Promise<void> {
@@ -131,13 +153,26 @@ export class ApplicationShutdownCoordinator {
   private closeStartupSplashOnce(): Promise<void> {
     if (this.splashClosePromise) return this.splashClosePromise
     const attempt = this.runBoundedStep('Startup splash did not close', () =>
-      this.dependencies.closeStartupSplash()
+      this.startSplashClose()
     ).catch(error => {
       if (this.splashClosePromise === attempt) this.splashClosePromise = null
       throw error
     })
     this.splashClosePromise = attempt
     return attempt
+  }
+
+  private startSplashClose(): Promise<void> {
+    if (this.splashCloseOperation) return this.splashCloseOperation
+    const close = Promise.resolve().then(() => this.dependencies.closeStartupSplash())
+    this.splashCloseOperation = close
+    void close.then(
+      () => undefined,
+      () => {
+        if (this.splashCloseOperation === close) this.splashCloseOperation = null
+      }
+    )
+    return close
   }
 
   private runBoundedStep(description: string, operation: () => Promise<void>): Promise<void> {

@@ -1,10 +1,15 @@
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron')
 
+// Keep the structured host result intact across context isolation. The splash
+// renderer reconstructs the timeout Error so custom error properties survive.
+const invokeRecovery = (action: string, ...args: unknown[]): Promise<unknown> =>
+  ipcRenderer.invoke(`startup-recovery:${action}`, ...args)
+
 contextBridge.exposeInMainWorld('weworkStartupRecovery', {
-  retry: () => ipcRenderer.invoke('startup-recovery:retry'),
-  recoverWorkbench: () => ipcRenderer.invoke('startup-recovery:recover-workbench'),
-  resetAppState: () => ipcRenderer.invoke('startup-recovery:reset-app-state'),
-  disablePlugin: (name: string) => ipcRenderer.invoke('startup-recovery:disable-plugin', name),
+  retry: () => invokeRecovery('retry'),
+  recoverWorkbench: () => invokeRecovery('recover-workbench'),
+  resetAppState: () => invokeRecovery('reset-app-state'),
+  disablePlugin: (name: string) => invokeRecovery('disable-plugin', name),
 })
 
 contextBridge.exposeInMainWorld('weworkStartupProgress', {

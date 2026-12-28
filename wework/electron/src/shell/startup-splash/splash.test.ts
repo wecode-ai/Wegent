@@ -45,7 +45,12 @@ const selectors = [
   '#startup-status',
 ]
 
-async function loadSplash(retry: () => Promise<void>) {
+async function loadSplash(
+  recovery:
+    | ((...args: unknown[]) => Promise<unknown>)
+    | Record<string, (...args: unknown[]) => Promise<unknown>>,
+  options: { actionTimeoutMs?: number } = {}
+) {
   const listeners = new Map<string, (event?: unknown) => unknown>()
   const elements = new Map(
     selectors.map(selector => {
@@ -101,7 +106,7 @@ async function loadSplash(retry: () => Promise<void>) {
       querySelector: (selector: string) => elements.get(selector),
     },
     window: {
-      location: { search: '?actionTimeoutMs=20' },
+      location: { search: `?actionTimeoutMs=${options.actionTimeoutMs ?? 20}` },
       matchMedia: () => ({ matches: true }),
       createStartupBrandAnimation: () => brandAnimation,
       setTimeout: (callback: () => void, delay: number) => setTimeout(callback, delay),
@@ -116,7 +121,7 @@ async function loadSplash(retry: () => Promise<void>) {
       addEventListener: vi.fn((name: string, listener: (event?: unknown) => unknown) => {
         windowListeners.set(name, listener)
       }),
-      weworkStartupRecovery: { retry },
+      weworkStartupRecovery: typeof recovery === 'function' ? { retry: recovery } : recovery,
     },
   }
   const source = await readFile(resolve(import.meta.dirname, 'splash.js'), 'utf8')
@@ -124,6 +129,7 @@ async function loadSplash(retry: () => Promise<void>) {
   return {
     elements,
     brandAnimation,
+    windowListeners,
     click: (selector: string) => listeners.get(selector) as (() => unknown) | undefined,
     dispose: () => windowListeners.get('pagehide')?.(),
   }
@@ -169,6 +175,76 @@ test('allows a retry after the recovery IPC timeout is shown', async () => {
     void click()
     await vi.waitFor(() => expect(retry).toHaveBeenCalledTimes(2))
     expect(splash.elements.get('#startup-action-error')?.hidden).toBe(true)
+  } finally {
+    splash.dispose()
+  }
+})
+
+test('shows timeout guidance when the host deadline rejects before the renderer deadline', async () => {
+  const retry = vi.fn(async () => {
+    const error = new Error('Startup recovery timed out before completion')
+    error.name = 'TimeoutError'
+    throw error
+  })
+  const splash = await loadSplash(retry, { actionTimeoutMs: 60_000 })
+  try {
+    const click = splash.click('#startup-retry')!
+    void click()
+
+    await vi.waitFor(() => {
+      expect(splash.elements.get('#startup-action-error')?.hidden).toBe(false)
+    })
+    expect(splash.elements.get('#startup-action-error')?.textContent).toContain('操作超时')
+    expect(splash.elements.get('#startup-action-error')?.textContent).toContain('重试')
+    expect(splash.elements.get('#startup-retry')?.disabled).toBe(false)
+    expect(retry).toHaveBeenCalledOnce()
+  } finally {
+    splash.dispose()
+  }
+})
+
+test('uses file-repair timeout guidance when the host returns OPERATION_TIMEOUT', async () => {
+  const recoverWorkbench = vi.fn(async () => {
+    const error = Object.assign(new Error('Startup recovery timed out'), {
+      code: 'OPERATION_TIMEOUT',
+    })
+    throw error
+  })
+  const splash = await loadSplash({ recoverWorkbench }, { actionTimeoutMs: 60_000 })
+  try {
+    splash.windowListeners.get('wework-startup-error')?.({
+      detail: { dataFile: 'renderer-local-storage.json', canRepairData: true },
+    })
+    void splash.click('#startup-recover')!()
+    void splash.click('#startup-confirmation-submit')!()
+
+    await vi.waitFor(() => {
+      expect(splash.elements.get('#startup-action-error')?.hidden).toBe(false)
+    })
+    expect(splash.elements.get('#startup-action-error')?.textContent).toContain('文件修复超时')
+    expect(splash.elements.get('#startup-recover')?.disabled).toBe(false)
+    expect(recoverWorkbench).toHaveBeenCalledOnce()
+  } finally {
+    splash.dispose()
+  }
+})
+
+test('shows timeout guidance for a structured host timeout result', async () => {
+  const retry = vi.fn(async () => ({
+    ok: false,
+    code: 'OPERATION_TIMEOUT',
+    message: 'Startup recovery timed out',
+  }))
+  const splash = await loadSplash(retry, { actionTimeoutMs: 60_000 })
+  try {
+    void splash.click('#startup-retry')!()
+
+    await vi.waitFor(() => {
+      expect(splash.elements.get('#startup-action-error')?.hidden).toBe(false)
+    })
+    expect(splash.elements.get('#startup-action-error')?.textContent).toContain('操作超时')
+    expect(splash.elements.get('#startup-retry')?.disabled).toBe(false)
+    expect(retry).toHaveBeenCalledOnce()
   } finally {
     splash.dispose()
   }
