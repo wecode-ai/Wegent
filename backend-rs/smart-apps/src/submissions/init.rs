@@ -527,6 +527,15 @@ async fn initialize(
                 let id = result.last_insert_id as i64;
                 let (url, expires) =
                     marketplace_upload::issue_upload(Marketplace::SmartApp, id, uid).await?;
+                // The upload ticket expires from its issue time, so stamp the
+                // submission after issuance to align the receipt-free window.
+                let issued = chrono::Local::now().naive_local();
+                tx.execute(
+                    "UPDATE smart_app_submissions SET updated_at = ? WHERE smart_app_submissions.id = ?",
+                    (issued, id),
+                )
+                .await
+                .map_err(db)?;
                 Ok(Completion::Commit((app_id, id, url, expires, reclaimed)))
             },
             FastApiError::internal,
