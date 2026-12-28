@@ -61,6 +61,7 @@ import {
 } from 'lucide-react'
 
 type ClientForm = {
+  longLived?: boolean
   name: string
   clientType: OAuthClientType
   redirectUris: string
@@ -163,6 +164,7 @@ function Clients({ mode }: OAuthClientManagementProps) {
     const payload: OAuthClientCreateRequest = {
       name: form.name.trim(),
       client_type: form.clientType,
+      ...(form.longLived ? { long_lived: true } : {}),
       redirect_uris: redirectUris,
       description: form.description.trim(),
     }
@@ -580,6 +582,19 @@ function Clients({ mode }: OAuthClientManagementProps) {
                   </Select>
                 </Field>
               </div>
+            )}
+            {!editing && (
+              <Field label={t('oauth_clients.duration')}>
+                <select
+                  className="w-full rounded-md border bg-background p-2 min-h-11"
+                  data-testid="oauth-grant-duration"
+                  value={form.longLived ? 'long' : 'short'}
+                  onChange={e => setForm({ ...form, longLived: e.target.value === 'long' })}
+                >
+                  <option value="short">{t('oauth_clients.short')}</option>
+                  <option value="long">{t('oauth_clients.long')}</option>
+                </select>
+              </Field>
             )}
             {(!editing || tab === 'security') && (
               <Field label={t('oauth_clients.redirect_uris')}>

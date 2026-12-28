@@ -105,7 +105,7 @@ async fn token(
     let lifetime = match field(&fields, "grant_type")? {
         "authorization_code" => {
             exchange(mysql, redis.as_ref(), &fields, &client, &ah, &rh).await?;
-            3600
+            remaining(mysql, &ah).await?
         }
         "refresh_token" => rotate(mysql, &fields, &client, &ah, &rh).await?,
         _ => return Err(invalid("unsupported_grant_type")),
@@ -141,12 +141,15 @@ async fn exchange(
     mysql.execute(
         "DELETE FROM oauth_model_grants WHERE cleanup_after<=UTC_TIMESTAMP() ORDER BY cleanup_after LIMIT 32", ()
     ).await.map_err(internal)?;
+    let deadline = grant.deadline.as_deref();
+
     let issued = mysql.execute(
         "INSERT INTO oauth_model_sessions(grant_id,access_hash,refresh_hash,expires_at,refresh_until)
-         SELECT g.id,?,?,UTC_TIMESTAMP()+INTERVAL 1 HOUR,UTC_TIMESTAMP()+INTERVAL 30 DAY
+         SELECT g.id,?,?,LEAST(UTC_TIMESTAMP()+INTERVAL 1 HOUR,COALESCE(CAST(? AS DATETIME),'9999-12-31 23:59:59')),
+         LEAST(COALESCE(CAST(? AS DATETIME),UTC_TIMESTAMP()+INTERVAL 30 DAY),UTC_TIMESTAMP()+INTERVAL 30 DAY)
          FROM oauth_model_grants g JOIN users u ON u.id=g.user_id AND u.is_active=1
-         WHERE g.id=? AND g.user_id=? AND g.review_version=?",
-        (access,refresh,grant.id,grant.user_id,client.version.as_str())
+         WHERE g.id=? AND g.user_id=? AND g.review_version=? AND COALESCE(CAST(? AS DATETIME),g.cleanup_after)>UTC_TIMESTAMP()",
+        (access,refresh,deadline,deadline,grant.id,grant.user_id,client.version.as_str(),deadline)
     ).await.map_err(internal)?;
     if issued.rows_affected != 1 {
         return Err(invalid("invalid_grant"));
@@ -172,6 +175,9 @@ async fn rotate(
     if rotated.rows_affected != 1 {
         return Err(invalid("invalid_grant"));
     }
+    remaining(mysql, access).await
+}
+async fn remaining(mysql: &MysqlService, access: &str) -> Result<i64> {
     let (seconds,):(i64,) = mysql.fetch_optional(
         "SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),expires_at) FROM oauth_model_sessions WHERE access_hash=?",
         (access,)
@@ -246,8 +252,8 @@ async fn grants(
     // Order by both index columns so MySQL can stop at the first matching
     // session instead of sorting every session for the grant.
     let mut rows: Vec<Candidate> = mysql.fetch_all(format!(
-        "SELECT g.id,app.name,app.developer,DATE_FORMAT(s.refresh_until,'%Y-%m-%dT%H:%i:%sZ') expires
-         FROM (SELECT id,review_version FROM oauth_model_grants FORCE INDEX(idx_user_page)
+        "SELECT g.id,app.name,app.developer,DATE_FORMAT(IF(g.cleanup_after='9999-12-31 23:59:59',g.cleanup_after,s.refresh_until),'%Y-%m-%dT%H:%i:%sZ') expires
+         FROM (SELECT id,review_version,cleanup_after FROM oauth_model_grants FORCE INDEX(idx_user_page)
                WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 26) g
          LEFT JOIN LATERAL (SELECT k.name,owner.user_name developer {REVIEW}
               WHERE a.version=g.review_version AND a.status='approved') app ON TRUE
@@ -261,7 +267,7 @@ async fn grants(
     let next = (rows.len() > 25).then(|| rows[24].id);
     rows.truncate(25);
     let items: Vec<_> = rows.into_iter().filter_map(|row| {
-        Some(json!({"id":row.id,"name":row.name?,"developer":row.developer?,"expires":row.expires?}))
+        let expires=row.expires?;Some(json!({"id":row.id,"name":row.name?,"developer":row.developer?,"expires":(!expires.starts_with("9999-")).then_some(expires)}))
     }).collect();
     Ok(json!({"items":items,"next":next}))
 }

@@ -27,6 +27,8 @@ struct Registration {
     name: String,
     #[serde(default)]
     client_type: ClientType,
+    #[serde(default)]
+    long_lived: bool,
     redirect_uris: Vec<String>,
     description: Option<String>,
 }
@@ -159,6 +161,7 @@ async fn insert_client(
         "clientType":if confidential{"confidential"}else{"public"},
         "clientSecretHash":secret.as_ref().map(|s| hex_sha256(s.as_bytes())),
         "redirectUris":body.redirect_uris,
+        "longLivedModelGrant":body.long_lived,
         "tokenIssuerRef":{"kindId":issuer},
         "accessTtlSeconds":3600,"refreshTtlSeconds":2592000,"enabled":true,
         "description":body.description.as_deref().unwrap_or_default()

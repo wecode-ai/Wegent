@@ -853,6 +853,7 @@
       "model_description": "The app calls models through Wegent without receiving your model API key.",
       "developer": "Developer",
       "purpose": "Purpose",
+      "long_boundary": "Until you revoke access, this app can use your model quota even while you are away. Revoke under Settings → Authorized apps.",
       "model_boundary": "The app can keep calling models for up to 30 days, even when you are away. Revoke access anytime under Settings → Authorized apps."
     }
   },

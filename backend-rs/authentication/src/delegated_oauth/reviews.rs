@@ -12,6 +12,7 @@ struct Review {
     client_kind_id: i32,
     name: String,
     purpose: String,
+    long_lived: bool,
     status: String,
     version: String,
 }
@@ -56,7 +57,7 @@ async fn list(
         .fetch_all(
             format!(
                 "SELECT a.id,a.owner_id,u.user_name owner,a.client_kind_id,COALESCE(k.name,'') name,
-        a.purpose,CAST(a.version AS CHAR) version,CASE WHEN a.client_kind_id<>0 AND
+        a.purpose,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.spec.longLivedModelGrant'))='true',0) long_lived,CAST(a.version AS CHAR) version,CASE WHEN a.client_kind_id<>0 AND
         (d.version IS NULL OR d.version<>a.developer_version OR d.status<>'approved'
         OR SHA2(CAST(k.json AS CHAR),256)<>a.fingerprint) THEN 'expired' ELSE a.status END status
         FROM oauth_reviews a JOIN users u ON u.id=a.owner_id

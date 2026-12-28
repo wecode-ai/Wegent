@@ -86,7 +86,7 @@ curl "$WEGENT/api/external/oauth/delegated/token" \
   --data-urlencode "code_verifier=$VERIFIER"
 ```
 
-按 `expires_in` 管理访问令牌，最长一小时。刷新时提交 `grant_type=refresh_token`、`refresh_token` 和相同的客户端认证。刷新成功后原访问及刷新令牌同时失效，原子保存新令牌。首次签发满 30 天后需重新授权。每个用户分别保存令牌，不写入日志。通过服务端调用 userinfo 确认身份，以 Wegent 站点和 `sub` 绑定本地账号。此流程不签发 OIDC ID Token。
+按 `expires_in` 管理访问令牌，最长一小时。刷新时提交 `grant_type=refresh_token`、`refresh_token` 和相同的客户端认证。刷新成功后原访问及刷新令牌同时失效，原子保存新令牌。创建应用时默认短期授权（30 天），选择长期（`long_lived: true`）则直到用户撤销或审核失效。每个令牌会话最长 30 天，过期后重新登录。相同账号、应用和审核版本在授权有效期内免重复确认，重登不会延长短期授权。每个用户分别保存令牌，不写入日志。通过服务端调用 userinfo 确认身份，以 Wegent 站点和 `sub` 绑定本地账号。此流程不签发 OIDC ID Token。
 
 ```bash
 curl "$WEGENT/api/runtime-work/llm-responses-proxy/chat/completions" \
