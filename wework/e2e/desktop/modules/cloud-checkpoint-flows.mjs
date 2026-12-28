@@ -1,3 +1,4 @@
+import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
 import {
   runtimeProjectUiId,
   standaloneRuntimeProjectKey,
@@ -565,9 +566,11 @@ async function waitForGitCloneProject(control, previousProjectRows, targetPath, 
 }
 
 async function verifyPluginWorkspacePublication({ cloudEnvironment, control, workspacePath }) {
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await closeSidebarTools(control)
   let restoredBackendUrl = ''
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const rawConnection = await control.command('getLocalStorageItem', 'body', {

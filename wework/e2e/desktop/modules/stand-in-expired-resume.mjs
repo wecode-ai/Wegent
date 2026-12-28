@@ -1,3 +1,4 @@
+import { startTaskFromStandIn } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { timerSubscriptionEvents } from './conversation-event-model.mjs'
 import { readConversationEventReceipt } from './conversation-event-receipt.mjs'
@@ -203,11 +204,7 @@ export function createExpiredResumeStory() {
           await expectIdle(run.result, next.executionState.turnId)
         } else {
           await expectIdle(run.eventReply, eventTurn)
-          await control.command(
-            'clickWhenEnabled',
-            '[data-testid="workspace-tab-select-fixed-task"]'
-          )
-          await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+          await startTaskFromStandIn(control)
           await control.command('waitFor', ANSWER, { visible: false })
           await open()
           await expectIdle(run.eventReply, eventTurn)

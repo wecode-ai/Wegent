@@ -48,7 +48,7 @@ import {
 
 const USER = 9001
 const ROOT = '[data-testid="stand-in-overview"]'
-const PRIMARY = `${ROOT} [data-testid="stand-in-primary-open"]`
+const PRIMARY = '[data-testid="stand-in-role-selector"] [data-testid="stand-in-primary-open"]'
 const CHAT = `${ROOT} [data-testid="stand-in-conversation"]`
 const EDITOR = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const CARD = `${CHAT} [data-testid="stand-in-delegated-work"]`

@@ -51,6 +51,7 @@ import {
 } from '../modules/human-interaction-issue.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
+const TITLEBAR = '[data-testid="chrome-titlebar"]'
 const ORIGINAL = `${ACTIVE} [data-testid="desktop-workbench-surface"][aria-hidden="false"]`
 const COMPOSER = `${ACTIVE} [data-active-workbench-pane="true"] [data-testid="chat-message-input"][contenteditable="true"]`
 const PROMPT = 'HUMAN_INTERACTIONS_REVIEW'
@@ -129,13 +130,9 @@ async function verifyInputLayout(control, page) {
     key: process.platform === 'win32' ? 'Control+B' : 'Meta+B',
   })
   await waitForWidth(0)
-  await control.command(
-    'clickWhenEnabled',
-    `${frame} [data-testid="interactions-expand-sidebar"]`,
-    {
-      timeoutMs: 3000,
-    }
-  )
+  await control.command('clickWhenEnabled', `${TITLEBAR} [data-testid="expand-sidebar-button"]`, {
+    timeoutMs: 3000,
+  })
   await waitForWidth(initial)
   await verifyAlignment()
 }
@@ -1029,7 +1026,7 @@ export function createDesktopScenario({
         )
       }
       if (checkpoint === 'human-interactions-hidden') {
-        await control.command('waitFor', `${ORIGINAL} [data-testid="workbench-pane-task-title"]`, {
+        await control.command('waitFor', `${TITLEBAR} [data-testid="workbench-pane-task-title"]`, {
           text: HIDDEN_TASK_TITLE,
           visible: true,
           timeoutMs: uiTimeoutMs,

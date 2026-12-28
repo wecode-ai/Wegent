@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 
+// Each retained workspace owns a switcher. Wait for the current one to mount,
+// then confirm the destination's switcher after the active workspace changes.
+export async function selectDesktopView(control, view, timeoutMs) {
+  const selector = `${ACTIVE} [data-testid="desktop-views"] [data-tab-kind="${view}"]`
+  const options = { visible: true, timeoutMs }
+  const main = '[data-testid="workspace-tab-select-main-workspace"]'
+  const inactiveMain = `${main}[aria-selected="false"]`
+  if (Number(await control.command('getElementCount', inactiveMain)) > 0) {
+    await control.command('clickWhenEnabled', inactiveMain, options)
+    await control.command('waitFor', `${main}[aria-selected="true"]`, options)
+  }
+  await control.command('clickWhenEnabled', selector, options)
+  await control.command('waitFor', `${selector}[aria-selected="true"]`, options)
+}
+
 export async function verifyTaskNavigation(control, timeoutMs) {
   const ids = [
     'workspace-tab-add',

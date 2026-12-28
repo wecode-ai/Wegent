@@ -269,18 +269,26 @@ export async function verifyAppUpdateRetry(
       )
       const [closeBounds] = JSON.parse(await control.command('getElementMetrics', closeButton))
       assert.ok(closeBounds, 'The update error close button must be measurable after scrolling')
-      const x = Math.round(closeBounds.left + closeBounds.width / 2)
-      const y = Math.round(closeBounds.top + closeBounds.height / 2)
+      const centerX = Math.round(closeBounds.left + closeBounds.width / 2)
+      const centerY = Math.round(closeBounds.top + closeBounds.height / 2)
       assert.ok(
-        x >= 0 && x <= closeBounds.viewportWidth && y >= 0 && y <= closeBounds.viewportHeight,
-        `Close button center (${x}, ${y}) must stay inside the viewport`
+        centerX >= 0 &&
+          centerX < closeBounds.viewportWidth &&
+          centerY >= 0 &&
+          centerY < closeBounds.viewportHeight,
+        `Close button center (${centerX}, ${centerY}) must stay inside the viewport`
       )
+      // The single-row titlebar can end above the button center. Exercise the
+      // part of the button where window dragging would intercept a native click.
+      const left = Math.max(closeBounds.left, dragBounds.left, 0)
+      const right = Math.min(closeBounds.right, dragBounds.right, closeBounds.viewportWidth)
+      const top = Math.max(closeBounds.top, dragBounds.top, 0)
+      const bottom = Math.min(closeBounds.bottom, dragBounds.bottom, closeBounds.viewportHeight)
+      const x = Math.round((left + right) / 2)
+      const y = Math.round((top + bottom) / 2)
       assert.ok(
-        x >= dragBounds.left &&
-          x <= dragBounds.right &&
-          y >= dragBounds.top &&
-          y <= dragBounds.bottom,
-        `Close button center (${x}, ${y}) must overlap the workbench header drag region ${JSON.stringify(dragBounds)}`
+        x > left && x < right && y > top && y < bottom,
+        `Close button must expose a native click point inside the header drag region: ${JSON.stringify({ closeBounds, dragBounds })}`
       )
       await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
       const hitTarget = await command('Runtime.evaluate', {

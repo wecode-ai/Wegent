@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { createPlanningStory } from '../modules/stand-in-planning-story.mjs'
-import { openStandInActivity, openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInActivity,
+  openStandInDetails,
+  startTaskFromStandIn,
+} from '../modules/stand-in-profile-navigation.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -281,7 +285,7 @@ export function createDesktopScenario({
           null,
           'Pausing the primary stand-in must hide stale coordinator failures from processing status'
         )
-        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await startTaskFromStandIn(control, uiTimeoutMs)
         await control.command('waitFor', '[data-testid="stand-in-details-open"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,
@@ -305,7 +309,7 @@ export function createDesktopScenario({
           userId: USER,
         })
         assert.equal(resumedStatus.error?.code, 'coordination_stopped')
-        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await startTaskFromStandIn(control, uiTimeoutMs)
         await control.command('waitFor', '[data-testid="stand-in-details-open"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,

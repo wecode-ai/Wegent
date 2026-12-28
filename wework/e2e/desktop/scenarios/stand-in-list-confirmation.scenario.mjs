@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
 import { access, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -85,9 +86,9 @@ export function createDesktopScenario(options) {
   }
   async function prepareLocal(control) {
     await ensureExperimentalFeaturesEnabled(control)
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await selectDesktopView(control, 'board', uiTimeoutMs)
+    await selectDesktopView(control, 'task', uiTimeoutMs)
+    await selectDesktopView(control, 'assistant', uiTimeoutMs)
     await control.command('waitFor', ROOT)
     // Local file approvals must belong to the active account on the local device.
     const user = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
@@ -136,9 +137,9 @@ export function createDesktopScenario(options) {
     await reloadMainWindow(control)
   }
   async function openList(control, roleId, taskId) {
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await selectDesktopView(control, 'board', uiTimeoutMs)
+    await selectDesktopView(control, 'task', uiTimeoutMs)
+    await selectDesktopView(control, 'assistant', uiTimeoutMs)
     await control.command('waitFor', ROOT)
     await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${roleId}"]`, {
       visible: true,

@@ -1,13 +1,9 @@
+import { projectRefKey } from './standInProjects'
 import { standInRoleChoices } from './standInRoleChoices'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { createPortal } from 'react-dom'
-import {
-  roleSelectsProject,
-  standInRoleName,
-  type StandInRole,
-  type StandInTeam,
-} from '@/api/personalStandIn'
+import { standInRoleName, type StandInRole, type StandInTeam } from '@/api/personalStandIn'
 import { Tooltip } from '@/components/ui/tooltip'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -143,6 +139,47 @@ export function StandInNavigation({
   )
 }
 
+// A project snapshot owns the cache. Editing a role name or prompt does not
+// invalidate its project selection, and removed selections can be collected.
+function createProjectScopeLookup(projects: CollaborationProject[]) {
+  type Scope = { label: string; count: number }
+  const cache = new WeakMap<StandInRole['collaboration'], Scope>()
+  const positions = new Map(
+    projects.map((project, index) => [
+      projectRefKey({
+        id: project.id,
+        store: project.project_store === 'local' ? 'local' : 'cloud',
+      }),
+      index,
+    ])
+  )
+  let all: Scope | undefined
+  return (source: StandInRole['collaboration']) => {
+    const cached = cache.get(source)
+    if (cached) return cached
+    if (source.allProjects && !source.excludedProjects.length) {
+      return (all ??= {
+        label: projects.map(project => project.name).join(' · '),
+        count: projects.length,
+      })
+    }
+    const excluded = new Set(source.excludedProjects.map(projectRefKey))
+    const keys = source.allProjects ? positions.keys() : new Set(source.projects.map(projectRefKey))
+    const indices: number[] = []
+    for (const key of keys) {
+      const index = positions.get(key)
+      if (index !== undefined && !excluded.has(key)) indices.push(index)
+    }
+    if (!source.allProjects) indices.sort((a, b) => a - b)
+    const scope = {
+      label: indices.map(index => projects[index].name).join(' · '),
+      count: indices.length,
+    }
+    cache.set(source, scope)
+    return scope
+  }
+}
+
 function StandInRoleSelector({
   sidebar,
   inactive,
@@ -183,6 +220,16 @@ function StandInRoleSelector({
   )
   const roleTestId = (role: StandInRole) =>
     `stand-in-overview-role-${role.id}${repeatedIds.has(role.id) ? '-' + role.executionDeviceId : ''}`
+  const projectScope = useMemo(() => createProjectScopeLookup(projects), [projects])
+  const roleScope = (role: StandInRole) => {
+    const { label, count } = projectScope(role.collaboration)
+    const scope = [label, ...(role.connections ?? []).map(connection => connection.name)]
+      .filter(Boolean)
+      .join(' · ')
+    const tooltip =
+      scope || t(role.enabled ? 'standIn.workspace.receiving' : 'standIn.workspace.paused')
+    return { scope, count, tooltip }
+  }
   if (sidebar) {
     const row = (name: string, selected: boolean, role?: StandInRole) => {
       const count = unreadCount(role)
@@ -191,6 +238,7 @@ function StandInRoleSelector({
           key={role ? roleTestId(role) : '@primary'}
           testId={role ? roleTestId(role) : 'stand-in-primary-open'}
           label={name}
+          tooltip={role ? roleScope(role).tooltip : primaryHelp}
           selected={selected && !inactive}
           iconElement={
             role ? (
@@ -264,16 +312,7 @@ function StandInRoleSelector({
         </Tooltip>
         {roles.map((value, index) => {
           const name = standInRoleName(value, index, t('standIn.personal.unnamed_assistant'))
-          const selectedProjects = projects.filter(project =>
-            roleSelectsProject(value, {
-              id: project.id,
-              store: project.project_store === 'local' ? 'local' : 'cloud',
-            })
-          )
-          const scope = [
-            ...selectedProjects.map(project => project.name),
-            ...(value.connections ?? []).map(source => source.name),
-          ].join(' · ')
+          const { scope, count, tooltip } = roleScope(value)
           const selected =
             roleId === value.id && (!matchDevice || value.executionDeviceId === deviceId)
           return (
@@ -283,10 +322,7 @@ function StandInRoleSelector({
               key={`${value.migrationSource ?? value.executionDeviceId}:${value.id}`}
               data-testid={roleTestId(value)}
               aria-current={selected ? 'page' : undefined}
-              tooltip={
-                scope ||
-                t(value.enabled ? 'standIn.workspace.receiving' : 'standIn.workspace.paused')
-              }
+              tooltip={tooltip}
               onClick={() => chooseRole(value.id, value.executionDeviceId)}
             >
               <StandInIcon
@@ -300,7 +336,7 @@ function StandInRoleSelector({
               <span className="sr-only">{scope}</span>
               <span className="sr-only">
                 {t(value.enabled ? 'standIn.auto_on' : 'standIn.auto_off')}
-                {t('standIn.personal.connected_selected', { count: selectedProjects.length })}
+                {t('standIn.personal.connected_selected', { count })}
               </span>
             </StandInNavigationButton>
           )

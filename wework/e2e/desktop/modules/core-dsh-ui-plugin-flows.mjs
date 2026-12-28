@@ -1,3 +1,4 @@
+import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
 import { waitForSnapshot as waitForProcessExplorer } from './process-explorer-observation.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
@@ -99,7 +100,7 @@ const UI_PLUGINS = [
     directory: 'wework-ui-applications',
     slot: 'wework.route',
     contributions: ['applications.sites'],
-    navigation: { id: 'applications.navigation', testId: 'sites-button' },
+    navigation: { id: 'applications.navigation', testId: 'sites-button', overflow: true },
     route: '/sites',
     testId: 'sites-workspace',
   },
@@ -121,6 +122,7 @@ const UI_PLUGINS = [
     navigation: {
       id: 'cloud-work.navigation',
       testId: 'sidebar-cloud-connection-button',
+      overflow: true,
     },
     route: '/cloud-work',
     testId: 'cloud-work-page',
@@ -752,6 +754,7 @@ async function assertDemoPluginVisible(control) {
     'Demo shell-after component was not mounted'
   )
 
+  await openSidebarTools(control)
   await control.command('clickWhenEnabled', '[data-testid="dsh-extension-demo-navigation"]')
   await control.command('waitFor', '[data-testid="dsh-extension-demo-route"]')
   await control.command('click', '[data-testid="dsh-extension-demo-open-settings"]')
@@ -813,9 +816,13 @@ async function assertFeatureAbsent(control, plugin) {
 
 async function assertInstalledFeatureVisible(control, plugin) {
   if (plugin.navigation) {
+    await control.command('navigate', 'body', { value: '/' })
+    if (plugin.navigation.overflow) await openSidebarTools(control)
     await control.command('waitFor', `[data-testid="${plugin.navigation.testId}"]`, {
+      visible: true,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
+    if (plugin.navigation.overflow) await closeSidebarTools(control)
   }
   if (!plugin.route || !plugin.testId) return
   await control.command('navigate', 'body', { value: plugin.route })

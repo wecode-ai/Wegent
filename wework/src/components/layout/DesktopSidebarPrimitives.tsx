@@ -33,6 +33,7 @@ interface DesktopSidebarNavItemProps {
   icon?: ComponentType<LucideProps>
   iconElement?: ReactNode
   label: string
+  tooltip?: string
   badge?: ReactNode
   onClick: MouseEventHandler<HTMLButtonElement>
   selected?: boolean
@@ -45,6 +46,7 @@ export function DesktopSidebarNavItem({
   icon: Icon,
   iconElement,
   label,
+  tooltip,
   badge,
   onClick,
   selected,
@@ -56,6 +58,7 @@ export function DesktopSidebarNavItem({
       variant="unstyled"
       size="sm"
       type="button"
+      {...(tooltip && { tooltip })}
       data-testid={testId}
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
@@ -68,7 +71,7 @@ export function DesktopSidebarNavItem({
       )}
     >
       {iconElement ?? (Icon ? <Icon className="h-4 w-4 shrink-0 text-current" /> : null)}
-      <span className="truncate" title={label}>
+      <span className="truncate" title={tooltip ? undefined : label}>
         {label}
       </span>
       {badge}

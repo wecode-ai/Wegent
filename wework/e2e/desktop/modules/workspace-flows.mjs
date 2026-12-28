@@ -1082,22 +1082,21 @@ async function verifyDefaultTaskBoardAssociation(control) {
       text: 'workspace',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    const taskTabTestId = await control.command(
+    const taskTabId = await control.command(
       'getAttribute',
-      '[data-tab-kind="task"][aria-selected="true"]',
-      { value: 'data-testid' }
+      '[data-tab-kind="task"][aria-selected="true"]:not([inert] *)',
+      { value: 'data-tab-id' }
     )
-    assert.ok(
-      taskTabTestId,
-      'The active task tab identity was unavailable before association setup'
-    )
+    assert.ok(taskTabId, 'The active task tab identity was unavailable before association setup')
+    // The same task can move between the sidebar and the tab strip after reload.
+    const taskTabSelector = `[data-tab-kind="task"][data-tab-id="${taskTabId}"]:not([inert] *)`
 
     await control.command('waitFor', '[data-testid="project-space-context-pill"]', {
       text: '我的任务',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     await captureVerificationScreenshot(control, 'workspace-01-new-task.png')
-    return taskTabTestId
+    return taskTabSelector
   } finally {
     await ensureExperimentalFeaturesEnabled(control)
   }
@@ -1216,7 +1215,7 @@ async function verifyTrackedTaskBoardRunningStatus(
   }
 }
 
-async function verifyTrackedTaskRunningStatus(control, taskTabTestId) {
+async function verifyTrackedTaskRunningStatus(control, taskTabSelector) {
   const { activeBoardContentSelector, reviewColumnSelector, runningColumnSelector } =
     await verifyTrackedTaskBoardRunningStatus(control)
   const boardCardSelector = [
@@ -1269,8 +1268,8 @@ async function verifyTrackedTaskRunningStatus(control, taskTabTestId) {
     'Reloading left the active task Issue in the review column'
   )
 
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
-  await control.command('waitFor', `[data-testid="${taskTabTestId}"][aria-selected="true"]`, {
+  await control.command('click', taskTabSelector)
+  await control.command('waitFor', `${taskTabSelector}[aria-selected="true"]`, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('waitFor', '[data-testid="message-user"]', {
@@ -1313,8 +1312,8 @@ async function openBoardTaskPageByText(control, activeBoardContentSelector, text
   )
 }
 
-async function enrichTrackedDefaultIssueTitle(control, taskTabTestId, title) {
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+async function enrichTrackedDefaultIssueTitle(control, taskTabSelector, title) {
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', '[data-testid="work-item-guide-summary-title"]', {
     text: 'WEWORK_DESKTOP_E2E_TASK',
     visible: true,
@@ -1347,14 +1346,14 @@ async function enrichTrackedDefaultIssueTitle(control, taskTabTestId, title) {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 }
 
-async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
+async function verifyExplicitlyTrackedTask(control, taskTabSelector) {
   const issuePanel =
     '[data-testid="right-workspace-panel-shell"][aria-hidden="false"] [data-testid="work-item-context-panel"]'
   const comment = '从任务页 Issue 详情发送的动态在协作页保持一致'
@@ -1469,15 +1468,15 @@ async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
     'workspace-07-independent-tab.png',
     activeBoardContentSelector
   )
-  await verifyExistingTaskBoardAssociation(control, taskTabTestId)
+  await verifyExistingTaskBoardAssociation(control, taskTabSelector)
 }
 
 async function verifyExistingTaskBoardAssociation(
   control,
-  taskTabTestId,
+  taskTabSelector,
   { captureScreenshots = true } = {}
 ) {
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1546,7 +1545,7 @@ async function verifyExistingTaskBoardAssociation(
     }
   )
 
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1675,7 +1674,7 @@ async function verifyExistingTaskBoardAssociation(
       movedBoardContentSelector
     )
   }
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1747,7 +1746,7 @@ async function verifyExistingTaskBoardAssociation(
   // The final association displays a different Issue; finish its read before the draft baseline.
   await waitForViewedIssueRead(control, targetProjectName, existingTargetTitle)
   await verifyNewTaskBoardAssociation(control, targetProjectName, existingTargetTitle)
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
 }
 
 function workspaceTabIds(snapshot, kind) {

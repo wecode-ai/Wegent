@@ -745,7 +745,8 @@ export function createDesktopScenario({
       await narrowSideChatPanel(control, uiTimeoutMs)
       const narrowWidth = await assertTextAttachmentFits(control, uiTimeoutMs)
       assert.ok(narrowWidth < 360, 'The attachment regression did not exercise a narrow container')
-      const expandButton = `${ACTIVE_SURFACE} [data-testid="toggle-right-workspace-panel-expanded-button"]`
+      const expandButton =
+        '[data-testid="workbench-main-header"] [data-testid="toggle-right-workspace-panel-expanded-button"]'
       await control.command('click', expandButton)
       const expandedWidth = await assertTextAttachmentFits(control, uiTimeoutMs)
       assert.ok(expandedWidth > narrowWidth, 'The text attachment did not grow with its container')

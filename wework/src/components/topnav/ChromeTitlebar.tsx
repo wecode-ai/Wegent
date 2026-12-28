@@ -268,6 +268,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         'flex h-full shrink-0 items-center gap-1 pr-1.5',
         !sidebarCollapsed && 'workspace-rail-expanded'
       )}
+      data-testid="workspace-rail-header"
       style={{ width: sidebarCollapsed ? 'auto' : width }}
     >
       {children}

@@ -13,6 +13,7 @@ import {
   assertSurfaces,
   inventory,
   materializedPlugin,
+  openComposerPluginPicker,
   openPlugin,
   testId,
   until,
@@ -240,9 +241,8 @@ export async function createDesktopScenario({
     await control.command('waitFor', testId(`plugin-marketplace-actions-${pluginId}`), {
       timeoutMs: workbenchReadyTimeoutMs,
     })
-    await control.command('click', testId('new-chat-button'))
-    await control.command('click', testId('composer-plugin-picker-button'))
-    await control.command('waitFor', testId('composer-plugin-picker'))
+    await control.command('click', testId('new-chat-button'), { visible: true })
+    await openComposerPluginPicker(control)
     await assertInventory(control, slug, true, workbenchReadyTimeoutMs)
     const state = await inventory(control)
     assert.equal(
@@ -254,7 +254,7 @@ export async function createDesktopScenario({
       state.sharedInventory.installedPlugins.filter(plugin => plugin.pluginKey === slug).length,
       1
     )
-    await control.command('click', testId('composer-plugin-picker-button'))
+    await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
     await openPlugin(control, fixture)
     await assertSurfaces(control, fixture, true)
     evidence.push({

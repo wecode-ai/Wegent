@@ -13,7 +13,10 @@ import {
 } from '../modules/subagent-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { createNativeSubagentResumeStory } from '../modules/stand-in-native-subagent-resume.mjs'
-import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInSettings,
+  startTaskFromStandIn,
+} from '../modules/stand-in-profile-navigation.mjs'
 import {
   updateIssueAssistantDefinitions,
   verifyStandInRoleDeviceChange,
@@ -829,8 +832,7 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
-      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('click', '[data-testid="new-chat-button"]')
+      await startTaskFromStandIn(control)
       await control.command('waitFor', '[data-testid="stand-in-overview"]', {
         visible: false,
         timeoutMs: uiTimeoutMs,

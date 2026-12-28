@@ -3,6 +3,7 @@ import {
   submitProjectConversation,
   verifyCompletedProjectConversation,
 } from './project-conversation-flow.mjs'
+import { openComposerPluginPicker } from './plugin-regression-fixture.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
@@ -551,13 +552,7 @@ async function sendProjectAiCheckpointPrompt(
 async function waitForProjectComposerPlugin(control) {
   const itemTestId = `composer-plugin-picker-item-plugin:${PLUGIN_NAME}`
   const itemSelector = `[data-testid="${itemTestId}"]`
-  const snapshot = JSON.parse(await control.command('snapshot', 'body'))
-  if (!snapshot.testIds.includes('composer-plugin-picker')) {
-    await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  }
-  await control.command('waitFor', '[data-testid="composer-plugin-picker"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await openComposerPluginPicker(control)
   await control.command('fill', '[data-testid="composer-plugin-picker-search"]', {
     value: PLUGIN_DISPLAY_NAME,
   })
@@ -569,7 +564,7 @@ async function waitForProjectComposerPlugin(control) {
 
 async function selectRememberedTaskModel(control) {
   await selectE2EModel(control, REMEMBERED_TASK_MODEL_ID, REMEMBERED_TASK_MODEL_LABEL)
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
   await control.command('waitFor', '[data-testid="model-control-reasoning-high"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,
@@ -637,7 +632,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [REMEMBERED_TASK_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -884,7 +879,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -3201,13 +3196,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
 
-    let associatedTaskTabTestId = null
+    let associatedTaskTabSelector = null
     if (
       shouldRunDesktopCheckpoint('core-task-flow') ||
       shouldRunDesktopCheckpoint('task-board-association')
     ) {
       phase = 'project-space-default-association-setup'
-      associatedTaskTabTestId = await verifyDefaultTaskBoardAssociation(control)
+      associatedTaskTabSelector = await verifyDefaultTaskBoardAssociation(control)
     }
 
     if (MIXED_TOOL_TURNS_ONLY) {
@@ -3319,9 +3314,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       })
       const initialTaskRequest = initialTask.request
       taskRowTestId = initialTask.taskRowTestId
-      if (associatedTaskTabTestId) {
+      if (associatedTaskTabSelector) {
         phase = 'project-space-running-task-synchronized'
-        await verifyTrackedTaskRunningStatus(control, associatedTaskTabTestId)
+        await verifyTrackedTaskRunningStatus(control, associatedTaskTabSelector)
       }
       if (shouldRunDesktopCheckpoint('task-board-association')) {
         phase = 'project-space-task-board-association'
@@ -3331,11 +3326,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           text: COMPLETION_TEXT,
           timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
-        await verifyLocalBoardUnread(control, associatedTaskTabTestId)
+        await verifyLocalBoardUnread(control, associatedTaskTabSelector)
         phase = 'project-space-default-issue-context-enriched'
         await enrichTrackedDefaultIssueTitle(
           control,
-          associatedTaskTabTestId,
+          associatedTaskTabSelector,
           `WEWORK_DESKTOP_E2E_TASK ${DEFAULT_ISSUE_ADDITIONAL_CONTEXT}`
         )
         control.setScenario('checkpoint_task')
@@ -3368,7 +3363,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
             timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
           }
         )
-        await verifyExistingTaskBoardAssociation(control, associatedTaskTabTestId, {
+        await verifyExistingTaskBoardAssociation(control, associatedTaskTabSelector, {
           captureScreenshots: false,
         })
         phase = 'late-bound-project-space-attachment-tools'
@@ -3509,9 +3504,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         '0',
         'Private IM connects through stand-in settings instead of a task binding'
       )
-      if (associatedTaskTabTestId) {
+      if (associatedTaskTabSelector) {
         phase = 'project-space-selected-task-tracked'
-        await verifyExplicitlyTrackedTask(control, associatedTaskTabTestId)
+        await verifyExplicitlyTrackedTask(control, associatedTaskTabSelector)
       }
       if (MESSAGE_RESTORATION_ONLY) {
         await verifyFollowUpMessageRestoration({
