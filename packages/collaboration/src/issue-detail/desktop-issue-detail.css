@@ -593,10 +593,6 @@
 .desktop-issue-detail .task-detail-comment-bar {
   margin-top: auto;
   padding-top: 12px;
-  background: transparent;
-}
-
-.independent-issue-dialog .desktop-issue-detail .task-detail-comment-bar {
   border-radius: 0;
   background: rgb(var(--color-bg-base));
 }

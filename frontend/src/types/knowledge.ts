@@ -87,8 +87,6 @@ export interface KnowledgeBaseRetrievalProfile {
 export type ChunkStrategy = 'flat' | 'hierarchical' | 'semantic'
 export type FormatEnhancement = 'none' | 'file_aware'
 export type LegacySplitterType = 'sentence' | 'semantic' | 'smart'
-export type SplitterType = ChunkStrategy | LegacySplitterType
-
 export interface FlatChunkConfig {
   separator?: string
   chunk_size?: number
@@ -601,26 +599,6 @@ export interface DocumentContentReadResponse {
   index_status: DocumentIndexStatus
 }
 
-// Accessible Knowledge types (for AI integration)
-export interface AccessibleKnowledgeBase {
-  id: number
-  name: string
-  description: string | null
-  document_count: number
-  updated_at: string
-}
-
-export interface TeamKnowledgeGroup {
-  group_name: string
-  group_display_name: string | null
-  knowledge_bases: AccessibleKnowledgeBase[]
-}
-
-export interface AccessibleKnowledgeResponse {
-  personal: AccessibleKnowledgeBase[]
-  team: TeamKnowledgeGroup[]
-}
-
 // Document Summary types
 export interface DocumentSummary {
   short_summary?: string
@@ -673,32 +651,6 @@ export interface DocumentDetailResponse {
   summary?: DocumentSummary | null
 }
 
-// Web Scraper types
-export interface WebScrapeRequest {
-  url: string
-}
-
-export interface WebScrapeResponse {
-  title?: string
-  content: string
-  url: string
-  scraped_at: string
-  content_length: number
-  description?: string
-  success: boolean
-  error_code?:
-    | 'INVALID_URL_FORMAT'
-    | 'FETCH_FAILED'
-    | 'FETCH_TIMEOUT'
-    | 'PARSE_FAILED'
-    | 'EMPTY_CONTENT'
-    | 'AUTH_REQUIRED'
-    | 'SSRF_BLOCKED'
-    | 'CONTENT_TOO_LARGE'
-    | 'NOT_HTML'
-  error_message?: string
-}
-
 // Chunk types
 export interface ChunkItem {
   index: number
@@ -706,15 +658,6 @@ export interface ChunkItem {
   token_count: number
   start_position: number
   end_position: number
-}
-
-export interface ChunkResponse {
-  index: number
-  content: string
-  token_count: number
-  document_name: string
-  document_id: number
-  kb_id: number
 }
 
 export interface ChunkListResponse {
@@ -731,9 +674,6 @@ export interface ChunkListResponse {
 
 export type PermissionStatus = 'pending' | 'approved' | 'rejected'
 export type ReviewAction = 'approve' | 'reject'
-
-// Note: ROLE_DISPLAY_NAMES, ROLE_DISPLAY_NAMES_EN, and ROLE_HIERARCHY
-// are now defined in ./base-role.ts and should be imported from there
 
 // Permission Apply types
 export interface PermissionApplyRequest {
@@ -1084,9 +1024,4 @@ export interface KnowledgeFolderCreate {
 export interface KnowledgeFolderUpdate {
   name?: string
   parent_id?: number // 0 = root level, undefined = no change
-}
-
-/** Request to move a document to a folder */
-export interface DocumentMoveRequest {
-  folder_id: number // 0 = root level
 }

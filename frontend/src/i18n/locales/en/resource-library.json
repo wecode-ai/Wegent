@@ -311,12 +311,10 @@
     "remove_from_team_agent_confirm": "Remove “{{agent}}” from “{{group}}”? The source Agent will not be deleted."
   },
   "publish": {
-    "description": "Select an existing Agent or Skill and publish it to the marketplace",
-    "select_resource": "Select an existing capability"
+    "description": "Select an existing Agent or Skill and publish it to the marketplace"
   },
   "new_capability": {
     "description": "Choose the capability type. Set its publishing scope in the creation form.",
-    "core_resources": "Core capabilities",
     "common": "Common",
     "advanced": "Advanced",
     "advanced_description": "Models, executors, and retrievers",

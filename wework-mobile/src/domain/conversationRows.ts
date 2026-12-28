@@ -15,7 +15,8 @@ interface ProjectView {
   limit: number
 }
 
-const defaultView: ProjectView = { expanded: true, limit: previewLimit }
+const defaultView: ProjectView = { expanded: false, limit: previewLimit }
+const searchView: ProjectView = { expanded: true, limit: previewLimit }
 
 // Keep the leading conversations in place and index only the active rows beyond them.
 // The current conversation, if otherwise hidden, belongs at its original position.
@@ -71,7 +72,7 @@ function buildTree(
   const index = Math.floor((start + end) / 2)
   const group = groups[index]!
   positions.set(group.key, index)
-  const view = views.get(group.key) ?? defaultView
+  const view = views.get(group.key) ?? (searching ? searchView : defaultView)
   return counted({
     group,
     index,
@@ -82,37 +83,64 @@ function buildTree(
   })
 }
 
-function collectViews(node: ProjectNode | undefined, views: Map<string, ProjectView>) {
-  if (!node) return
-  if (node.view.expanded && node.view.limit === previewLimit) views.delete(node.group.key)
-  else views.set(node.group.key, node.view)
-  collectViews(node.left, views)
-  collectViews(node.right, views)
-}
-
 export interface ProjectRows {
   groups: ConversationListPresentation
+  scope: string
   views: ReadonlyMap<string, ProjectView>
+  search?: { query: string; views: ReadonlyMap<string, ProjectView> }
   positions: ReadonlyMap<string, number>
   pinned?: ProjectNode
   projects?: ProjectNode
 }
 
+// Snapshot only when rebuilding the tree, never on a project or section tap.
+// Retain choices for projects temporarily hidden by a device or search filter.
+function snapshotChoices(rows: ProjectRows) {
+  const views = new Map(rows.search?.views ?? rows.views)
+  const defaults = rows.search ? searchView : defaultView
+  function visit(node: ProjectNode | undefined) {
+    if (!node) return
+    if (node.view.expanded === defaults.expanded && node.view.limit === defaults.limit)
+      views.delete(node.group.key)
+    else views.set(node.group.key, node.view)
+    visit(node.left)
+    visit(node.right)
+  }
+  visit(rows.pinned)
+  visit(rows.projects)
+  return views
+}
+
 export function buildProjectRows(
   groups: ConversationListPresentation,
-  previous?: ProjectRows
+  previous?: ProjectRows,
+  query = '',
+  scope = ''
 ): ProjectRows {
-  // Preserve the choices for projects temporarily hidden by a device or search filter.
-  const views = new Map(previous?.views)
-  collectViews(previous?.pinned, views)
-  collectViews(previous?.projects, views)
+  const prior = previous?.scope === scope ? previous : undefined
+  const views = !prior
+    ? new Map<string, ProjectView>()
+    : prior.search
+      ? prior.views
+      : snapshotChoices(prior)
+  // Searching reveals all matches without overwriting normal expansion or preview limits.
+  const search = groups.searching
+    ? {
+        query,
+        views:
+          prior?.search?.query === query ? snapshotChoices(prior) : new Map<string, ProjectView>(),
+      }
+    : undefined
+  const current = search?.views ?? views
   const positions = new Map<string, number>()
   return {
     groups,
+    scope,
     views,
+    search,
     positions,
-    pinned: buildTree(groups.pinnedProjects, views, positions, groups.searching),
-    projects: buildTree(groups.projects, views, positions, groups.searching),
+    pinned: buildTree(groups.pinnedProjects, current, positions, groups.searching),
+    projects: buildTree(groups.projects, current, positions, groups.searching),
   }
 }
 
@@ -167,7 +195,12 @@ export function revealSelectedConversation(
 export type ConversationRow =
   | { type: 'project'; group: ConversationProjectGroup; expanded: boolean }
   | { type: 'preview'; group: ConversationProjectGroup; nextLimit?: number; less: boolean }
-  | { type: 'conversation'; conversation: ConversationItem }
+  | {
+      type: 'conversation'
+      conversation: ConversationItem
+      projectKey?: string
+      childIndex?: number
+    }
 
 function conversationIndex(node: ProjectNode, index: number): number {
   const { leading, firstActive, selected } = node.preview
@@ -206,6 +239,8 @@ export function projectRowAt(node: ProjectNode, offset: number): ConversationRow
     return {
       type: 'conversation',
       conversation: group.conversations[conversationIndex(node, local - 1)]!,
+      projectKey: group.key,
+      childIndex: local - 1,
     }
   const controls = view.expanded && (preview.more || preview.less)
   if (controls && local === children + 1)

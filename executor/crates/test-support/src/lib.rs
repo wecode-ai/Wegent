@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::ffi::{OsStr, OsString};
 use std::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -125,16 +126,31 @@ pub fn verify_codex_fixture_catalog(path: &std::path::Path) {
 }
 
 /// Restores one environment variable when a test finishes.
+/// Callers must serialize changes to the process environment.
+#[must_use = "keep the guard alive for the duration of the override"]
 pub struct ScalarEnv {
     key: &'static str,
-    previous: Option<String>,
+    previous: Option<OsString>,
 }
 
 impl ScalarEnv {
-    pub fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
+    fn capture(key: &'static str) -> Self {
+        Self {
+            key,
+            previous: std::env::var_os(key),
+        }
+    }
+
+    pub fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
+        let guard = Self::capture(key);
         std::env::set_var(key, value);
-        Self { key, previous }
+        guard
+    }
+
+    pub fn remove(key: &'static str) -> Self {
+        let guard = Self::capture(key);
+        std::env::remove_var(key);
+        guard
     }
 }
 

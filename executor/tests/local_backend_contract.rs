@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::{fs, os::unix::fs::PermissionsExt};
@@ -179,8 +180,7 @@ async fn local_backend_accepts_socketio_wrapped_registration_ack() {
 async fn local_backend_heartbeat_reports_running_tasks_capabilities_and_auth_files() {
     let _lock = ENV_LOCK.lock().await;
     let executor_home = temp_home("auth-report");
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", "");
     let codex_home = executor_home.join("codex");
     std::fs::create_dir_all(&codex_home).unwrap();
@@ -292,7 +292,7 @@ async fn local_backend_task_execute_handler_runs_agent_and_emits_events() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -338,7 +338,7 @@ async fn local_backend_task_execute_streams_claude_stdout_before_completion() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -392,7 +392,7 @@ async fn local_backend_task_execute_streams_claude_thinking_deltas_before_text()
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -438,7 +438,7 @@ async fn local_backend_task_execute_preserves_claude_assistant_block_order() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -497,7 +497,7 @@ async fn local_backend_preserves_claude_content_order_around_tool_use() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"##,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -565,7 +565,7 @@ async fn local_backend_task_execute_streams_claude_tool_use_blocks() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"##,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -633,7 +633,7 @@ async fn local_backend_task_execute_streams_large_claude_assistant_message() {
             claude_event
         ),
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let _chunk_chars = EnvGuard::set("WEGENT_EXECUTOR_STREAM_CHUNK_CHARS", "20");
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
@@ -1354,27 +1354,4 @@ fn write_fake_executable(name: &str, content: &str) -> std::path::PathBuf {
     permissions.set_mode(0o700);
     fs::set_permissions(&path, permissions).unwrap();
     path
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }

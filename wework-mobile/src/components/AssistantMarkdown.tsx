@@ -1,10 +1,11 @@
 import { useMarkdownStyle } from './useMarkdownStyle'
 import { useDiagramParts } from './useDiagramParts'
-import Ionicons from '@expo/vector-icons/Ionicons'
 import { MermaidDiagram } from './MermaidDiagram'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useMarkdownImages, useMarkdownSections, type MarkdownSection } from './useMarkdownImages'
+import { mobileTokens } from '@/mobileTokens'
 import { showErrorAlert } from '@/services/errorAlerts'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import * as Clipboard from 'expo-clipboard'
 import { memo, useCallback, useMemo, useRef } from 'react'
 import {
@@ -21,6 +22,7 @@ import { resolveVisualizationPath } from '../../../packages/chat-core/src/inline
 import {
   createStreamingVisualizationSplitter,
   type CodexInlineVisualization,
+  type CodexInlineVisualizationPart,
 } from '../../../packages/chat-core/src/codex-directives'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import {
@@ -67,6 +69,51 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
   },
 }
 
+// Directive metadata is not Markdown. Parse each text run independently so
+// brackets in a chart title cannot become part of a later link label.
+function createLinkReader() {
+  let through = 0
+  let anchor: CodexInlineVisualizationPart | undefined
+  let confirmed: ReturnType<typeof extractMarkdownLinks> = []
+  let tail = ''
+  let links = confirmed
+  const complete = (text: string) => text.slice(0, text.lastIndexOf(')') + 1)
+  return (parts: CodexInlineVisualizationPart[]) => {
+    // The splitter reuses confirmed objects only while the entire prefix matches.
+    const last = parts.at(-1)
+    const end = parts.length - (last?.kind === 'markdown' ? 1 : 0)
+    const text = last?.kind === 'markdown' ? last.content : ''
+    const source = complete(text)
+    if (anchor === parts[end - 1] && through === end && source === tail) return links
+    if (through > end || (through && parts[through - 1] !== anchor)) {
+      through = 0
+      confirmed = []
+      links = confirmed
+      tail = ''
+    }
+    const start = through
+    const appended: typeof confirmed = []
+    for (; through < end; through++) {
+      const part = parts[through]!
+      if (part.kind !== 'markdown') continue
+      const prose = complete(part.content)
+      if (through === start && prose === tail) {
+        // The former tail is now sealed by a chart. Reuse the published array.
+        confirmed = links
+        tail = ''
+      } else {
+        for (const link of extractMarkdownLinks(prose)) appended.push(link)
+      }
+    }
+    anchor = parts[end - 1]
+    if (!appended.length && source === tail) return links
+    if (appended.length) confirmed = confirmed.concat(appended)
+    tail = source
+    links = source ? confirmed.concat(extractMarkdownLinks(source)) : confirmed
+    return links
+  }
+}
+
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   children,
   galleryPaths,
@@ -84,14 +131,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   )
   const hasDefinitions = useMemo(() => hasMarkdownReferenceDefinitions(content), [content])
   const splitVisualizations = useMemo(createStreamingVisualizationSplitter, [])
-  const chunks = useMemo(
-    () =>
-      splitVisualizations(content, streaming).flatMap<string | CodexInlineVisualization>(part => {
-        if (part.kind === 'visualization') return [part]
-        return hasDefinitions ? [part.content] : splitStaticMarkdownChunks(part.content)
-      }),
-    [content, hasDefinitions, streaming, splitVisualizations]
-  )
+  const readLinks = useMemo(createLinkReader, [])
+  const { chunks, links } = useMemo(() => {
+    const parts = splitVisualizations(content, streaming)
+    const chunks = parts.flatMap<string | CodexInlineVisualization>(part => {
+      if (part.kind === 'visualization') return [part]
+      return hasDefinitions ? [part.content] : splitStaticMarkdownChunks(part.content)
+    })
+    return { chunks, links: readLinks(parts) }
+  }, [content, hasDefinitions, streaming, splitVisualizations, readLinks])
   const sections = useMarkdownSections(chunks, streaming, hasDefinitions, galleryPaths)
   const copyMessage = useCallback(() => {
     const text = latestContent.current
@@ -103,19 +151,31 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     )
   }, [onOutputCopied])
   const copyCode = useCallback(() => onOutputCopied?.('code_block'), [onOutputCopied])
-  const imageFileLinks = useMemo(() => {
+  const { imageFileLinks, githubLinks } = useMemo(() => {
     const images = new Map<string, { href: string; title: string }>()
-    for (const link of extractMarkdownLinks(content)) {
+    const github = new Map<string, { href: string; label: string }>()
+    for (const link of links) {
       const target = classifyMarkdownLink(link.href)
       if (
         target.kind === 'file' &&
         /\.(apng|avif|bmp|gif|ico|jpe?g|png|svg|tiff?|webp)(?:[?#]|$)/i.test(target.path)
-      )
+      ) {
         images.set(link.href, link)
+        continue
+      }
+      const match = link.href.match(
+        /^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/(\d+)(?:[/?#].*)?$/i
+      )
+      if (match) {
+        const kind = match[1]!.toLowerCase() === 'pull' ? 'PR' : 'Issue'
+        const num = match[2]!
+        const label = link.title.trim() || `${kind} #${num}`
+        github.set(link.href, { href: link.href, label })
+      }
     }
-    return [...images.values()]
-  }, [content])
-  const markdownStyle = useMarkdownStyle({ muted, conversation: true })
+    return { imageFileLinks: [...images.values()], githubLinks: [...github.values()] }
+  }, [links])
+  const markdownStyle = useMarkdownStyle({ muted, variant: 'conversation' })
 
   return (
     <>
@@ -138,6 +198,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           />
         )
       )}
+      {githubLinks.length ? <GitHubReferenceChips links={githubLinks} /> : null}
       {imageFileLinks.length ? <ImageFileLinks links={imageFileLinks} /> : null}
     </>
   )
@@ -325,6 +386,49 @@ const MarkdownPart = memo(function MarkdownPart({
   )
 })
 
+const GitHubReferenceChips = memo(
+  function GitHubReferenceChips({ links }: { links: { href: string; label: string }[] }) {
+    const filePreview = useMobileFilePreview()
+    const theme = useTheme()
+    const tokens = mobileTokens(theme.dark)
+    const chipBg = theme.dark ? 'rgba(110, 180, 255, 0.12)' : 'rgba(10, 102, 194, 0.065)'
+    const openUrl = (url: string) => {
+      if (filePreview) return filePreview.openLink(url)
+      void Linking.openURL(url).catch(error => showErrorAlert(error, { title: '无法打开链接' }))
+    }
+    return (
+      <View style={styles.githubChips}>
+        {links.map((link, index) => (
+          <Pressable
+            key={link.href}
+            accessibilityRole="link"
+            accessibilityLabel={`在 GitHub 中打开 ${link.label}`}
+            onPress={() => openUrl(link.href)}
+            style={({ pressed }) => [
+              styles.githubChip,
+              { backgroundColor: chipBg },
+              pressed && styles.githubChipPressed,
+            ]}
+            testID={`markdown-github-link-${index}`}
+          >
+            <Ionicons name="logo-github" size={12} color={tokens.accentInk} />
+            <Text numberOfLines={1} style={[styles.githubChipText, { color: tokens.accentInk }]}>
+              {link.label}
+            </Text>
+            <Ionicons name="open-outline" size={11} color={tokens.accentInk} />
+          </Pressable>
+        ))}
+      </View>
+    )
+  },
+  (before, after) =>
+    before.links === after.links ||
+    (before.links.length === after.links.length &&
+      before.links.every(
+        (link, i) => link.href === after.links[i]?.href && link.label === after.links[i]?.label
+      ))
+)
+
 function ImageFileLinks({ links }: { links: { href: string; title: string }[] }) {
   const filePreview = useMobileFilePreview()
   const theme = useTheme()
@@ -349,6 +453,24 @@ function ImageFileLinks({ links }: { links: { href: string; title: string }[] })
 
 const styles = StyleSheet.create({
   container: { width: '100%' },
+  githubChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: -2,
+    marginBottom: 8,
+  },
+  githubChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+    maxWidth: '100%',
+  },
+  githubChipPressed: { opacity: 0.72 },
+  githubChipText: { fontSize: 12, fontWeight: '500', letterSpacing: -0.1, flexShrink: 1 },
   expand: {
     alignSelf: 'flex-end',
     flexDirection: 'row',

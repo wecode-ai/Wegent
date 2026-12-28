@@ -3,7 +3,7 @@ import { beginMobileDiagnostic, recordMobileDiagnostic } from '@/services/mobile
 import type { DeviceInfo } from '@/types/runtime'
 import { withLocalRuntimeFileReferences } from '@/domain/localRuntimeFiles'
 import { unwrapLocalRuntimeResponse } from './runtimeRpcResult'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import { MobileRequestNotSentError, mobileAbortError, throwIfAborted } from './mobileAbort'
 
 export interface LocalRuntimeStatus {
   supported: boolean
@@ -19,6 +19,12 @@ export interface LocalRuntimeEvent {
   sequence: number
   generation: number
   event: Record<string, unknown>
+}
+
+interface ImportedFile {
+  importId: string
+  path: string
+  size: number
 }
 
 export interface NativeLocalRuntime {
@@ -40,8 +46,15 @@ export interface NativeLocalRuntime {
     accountScope: string
     uri: string
     name: string
-    skill?: string
+    skill: string
   }): Promise<{ path: string; size: number }>
+  importFileAsync(input: {
+    accountScope: string
+    uri: string
+    name: string
+    skill?: never
+  }): Promise<ImportedFile>
+  finishImports(accountScope: string, importIds: string[], keep: boolean): boolean
   getEventsAsync(input: { accountScope: string; afterSequence: number }): Promise<{
     events: LocalRuntimeEvent[]
     latestSequence: number
@@ -282,7 +295,7 @@ export class LocalRuntime {
     throwIfAborted(signal)
     throwIfAborted(this.lifetime.signal)
     if (!this.ownsDevice(deviceId) || this.current.state !== 'running')
-      throw new Error(this.current.error || '请先在设置中启动本机执行环境')
+      throw new MobileRequestNotSentError(this.current.error || '请先在设置中启动本机执行环境')
     const generation = this.current.generation
     return () => {
       throwIfAborted(signal)
@@ -365,10 +378,25 @@ export class LocalRuntime {
     guard()
   }
 
-  importFile(uri: string, name: string): Promise<{ path: string; size: number }> {
+  importFile(uri: string, name: string, signal?: AbortSignal): Promise<ImportedFile> {
+    throwIfAborted(signal)
+    throwIfAborted(this.lifetime.signal)
     if (this.current.state !== 'running' || this.current.accountScope !== this.accountScope)
       throw new Error('请先启动本机执行环境')
     return this.requireNative().importFileAsync({ accountScope: this.accountScope, uri, name })
+  }
+
+  discardImports(importIds: string[]): void {
+    this.requireNative().finishImports(this.accountScope, importIds, false)
+  }
+
+  finishImports(importIds: string[], generation: number, signal?: AbortSignal): void {
+    const cancelled = signal?.aborted || this.lifetime.signal.aborted
+    const keep =
+      !cancelled && this.current.generation === generation && this.current.state === 'running'
+    const accepted = this.requireNative().finishImports(this.accountScope, importIds, keep)
+    if (cancelled) throw mobileAbortError()
+    if (!keep || !accepted) throw new Error('导入期间本机执行环境已变化，请重新添加附件')
   }
 
   onStatus(listener: () => void): () => void {

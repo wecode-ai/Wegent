@@ -1,5 +1,3 @@
-import type { KeyboardEvent } from 'react'
-
 import { type ActionMenuItem } from '@/components/common/ActionMenu'
 
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -181,13 +179,6 @@ export function pruneProjectIdSet(values: Set<number>, projects: ProjectWithTask
   if (projects.length === 0) return values
   const projectIds = new Set(projects.map(project => project.id))
   return new Set([...values].filter(projectId => projectIds.has(projectId)))
-}
-
-export function handleSidebarRowKeyDown(event: KeyboardEvent<HTMLDivElement>, onOpen: () => void) {
-  if (event.key !== 'Enter' && event.key !== ' ') return
-
-  event.preventDefault()
-  onOpen()
 }
 
 export { getProjectDeviceId }

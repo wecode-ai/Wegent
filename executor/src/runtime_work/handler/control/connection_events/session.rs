@@ -47,7 +47,7 @@ pub(super) fn validate(record: &Value, link: &RuntimeTaskLink) -> Result<(), App
     if expected["engine"].as_str().is_none() || expected["id"].as_str().is_none_or(str::is_empty) {
         return Err(invalid("Event wait has no original native session binding"));
     }
-    if expected["engine"].as_str() != engine(link) {
+    if !ci::can_read_subscription(record, link) || expected["engine"].as_str() != engine(link) {
         return Err(changed());
     }
     if binding(link)? != *expected {
@@ -92,7 +92,16 @@ impl RuntimeWorkRpcHandler {
                     "The event wait was cancelled before execution",
                 ));
             }
-            if let Err(error) = validate(&record, link) {
+            let current = if record.get("ci_binding").is_some() {
+                Some(
+                    self.store
+                        .read_task(task, RuntimeTaskLink::event_identity_snapshot)
+                        .ok_or_else(ci::denied)?,
+                )
+            } else {
+                None
+            };
+            if let Err(error) = validate(&record, current.as_ref().unwrap_or(link)) {
                 if error.code == "native_session_changed" {
                     record["status"] = json!("cancelled");
                     record["error_code"] = json!(error.code);
@@ -173,7 +182,7 @@ mod tests {
             handler.save_event_subscription("wait",&record).unwrap();
             assert!(crate::runtime_work::conversation_sessions::bind_thread(&mut link, "replacement-thread", now_ms(), None));
             handler.store.upsert_task(link);
-            handler.collect_conversation_subscription("wait",record).await.unwrap();
+            handler.collect_conversation_subscription("wait",record,None).await.unwrap();
             let saved=event_store::transact(&handler.event_subscription_path(),|state|Ok(state["operations"]["wait"].clone())).unwrap();
             assert_eq!(saved["status"],"cancelled");
             assert_eq!(saved["error_code"],"native_session_changed");

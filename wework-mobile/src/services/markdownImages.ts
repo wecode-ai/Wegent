@@ -19,7 +19,8 @@ export function resolveMarkdownResource(
   return resolved.request
 }
 
-export function createMarkdownImageLoader(
+// Timeline attachments, Markdown images and visualizations share one queue.
+export function createBoundedImageLoader(
   store: MobileFileStore,
   enqueue = createMarkdownReadQueue()
 ) {
@@ -29,7 +30,11 @@ export function createMarkdownImageLoader(
     const controller = new AbortController()
     const readers = { count: 0, lease: undefined as MobileFileLease | undefined }
     const read = enqueue(controller.signal, async () => {
-      const lease = await store.acquire(request, { signal: controller.signal, complete: true })
+      const lease = await store.acquire(request, {
+        signal: controller.signal,
+        complete: true,
+        image: true,
+      })
       if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
         lease.invalidate()
         lease.release()
@@ -47,15 +52,8 @@ export function createMarkdownImageLoader(
   }
 
   // Markdown and tool output can subscribe to the same file in one render.
-  return async (
-    source: string | MobileFileRequest,
-    owner: MobileWorkspaceFileTarget | null,
-    apiBaseUrl: string,
-    signal: AbortSignal
-  ): Promise<MobileFileLease> => {
+  return async (request: MobileFileRequest, signal: AbortSignal): Promise<MobileFileLease> => {
     throwIfAborted(signal)
-    const request =
-      typeof source === 'string' ? resolveMarkdownResource(source, owner, apiBaseUrl) : source
     const key = mobileFileKey(request)
     const entry = pending.get(key) ?? start(key, request)
     entry.readers.count++
@@ -78,5 +76,22 @@ export function createMarkdownImageLoader(
     } finally {
       signal.removeEventListener('abort', release)
     }
+  }
+}
+
+export function createMarkdownImageLoader(
+  store: MobileFileStore,
+  loadRequest = createBoundedImageLoader(store)
+) {
+  return async (
+    source: string | MobileFileRequest,
+    owner: MobileWorkspaceFileTarget | null,
+    apiBaseUrl: string,
+    signal: AbortSignal
+  ) => {
+    throwIfAborted(signal)
+    const request =
+      typeof source === 'string' ? resolveMarkdownResource(source, owner, apiBaseUrl) : source
+    return loadRequest(request, signal)
   }
 }

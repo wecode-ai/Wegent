@@ -742,6 +742,30 @@ struct RuntimeAttachment {
     type_data: Value,
 }
 
+// Keep the caller's order and the query's one-row-per-authorized-ID semantics.
+fn ordered_attachments<'a>(
+    ids: &'a [i64],
+    rows: Vec<RuntimeAttachment>,
+) -> impl Iterator<Item = RuntimeAttachment> + 'a {
+    let mut ready: std::collections::HashMap<_, _> =
+        rows.into_iter().map(|row| (row.id, row)).collect();
+    ids.iter().filter_map(move |id| ready.remove(id))
+}
+
+#[test]
+fn requested_order_only_includes_available_attachments_once() {
+    let rows = [21, 22].map(|id| RuntimeAttachment {
+        id,
+        subtask_id: 1,
+        name: "image.png".into(),
+        type_data: json!({}),
+    });
+    let ordered: Vec<_> = ordered_attachments(&[22, 23, 21, 22], rows.into())
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(ordered, [22, 21]);
+}
+
 pub(super) async fn runtime_attachments(
     mysql: &MysqlService,
     owner: i64,
@@ -750,7 +774,7 @@ pub(super) async fn runtime_attachments(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let ids = ids
+    let query_ids = ids
         .iter()
         .map(i64::to_string)
         .collect::<Vec<_>>()
@@ -762,17 +786,16 @@ pub(super) async fn runtime_attachments(
     };
     let rows: Vec<RuntimeAttachment> = mysql.fetch_all(
             format!(
-                "SELECT {selected} \nFROM subtask_contexts \nWHERE subtask_contexts.id IN ({ids}) \
+                "SELECT {selected} \nFROM subtask_contexts \nWHERE subtask_contexts.id IN ({query_ids}) \
                  AND subtask_contexts.user_id = {owner} AND subtask_contexts.context_type = 'attachment' \
-                 AND subtask_contexts.status = 'ready' ORDER BY subtask_contexts.id ASC"
+                 AND subtask_contexts.status = 'ready'"
             ),
             (),
         ).await.map_err(|error| {
             tracing::error!(%error, "runtime attachment lookup failed");
             FastApiError::internal()
         })?;
-    Ok(rows
-            .into_iter()
+    Ok(ordered_attachments(ids, rows)
             .map(|row| {
                 json!({
                     "id": row.id,

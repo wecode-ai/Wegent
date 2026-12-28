@@ -14,6 +14,7 @@ pub(in crate::runtime_work::store) struct DatabaseChanges {
 pub(in crate::runtime_work::store) enum TaskRowChange {
     Deleted,
     Full(PersistedRuntimeTask),
+    CiRemovals(ci_waits::Removals),
     Delta {
         metadata: PersistedRuntimeTask,
         has_messages: bool,
@@ -25,6 +26,7 @@ pub(in crate::runtime_work::store) enum TaskRowChange {
 
 #[derive(Default)]
 struct TurnChanges {
+    ci_generations: Option<Vec<u64>>,
     clear_messages: bool,
     messages: BTreeSet<usize>,
     presentations: BTreeSet<usize>,
@@ -57,8 +59,8 @@ impl TaskDatabase {
                 "Runtime work SQLite generation moved backward during execution",
             ));
         }
-        let (plans, metadata_changed) = collect_plans(&tx, generation)?;
-        let collection = if metadata_changed {
+        let (plans, metadata_changed) = collect_plans(&tx, generation, current, index)?;
+        let mut collection = if metadata_changed {
             let bytes: Vec<u8> = tx
                 .query_row(
                     "SELECT collection_metadata FROM runtime_work_import WHERE version = ?1",
@@ -70,20 +72,27 @@ impl TaskDatabase {
         } else {
             None
         };
-        let native_visibility = native_restore::catalog_changes(&tx, plans.keys().cloned())?;
-        let tasks = plans
-            .into_iter()
-            .map(|(id, plan)| {
-                let change = match (plan, index.tasks.get(&id)) {
-                    (Some(plan), Some(previous)) if plan.fits(previous) => plan.read(&tx, &id)?,
-                    _ => match read_task_row(&tx, &id)? {
-                        Some(task) => TaskRowChange::Full(task),
-                        None => TaskRowChange::Deleted,
-                    },
-                };
-                Ok((id, change))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        let tasks = if let Some(plans) = plans {
+            plans
+                .into_iter()
+                .map(|(id, plan)| {
+                    let change = match (plan, index.tasks.get(&id)) {
+                        (Some(plan), Some(previous)) if plan.fits(previous) => {
+                            plan.read(&tx, &id, previous)?
+                        }
+                        _ => match read_task_row(&tx, &id)? {
+                            Some(task) => TaskRowChange::Full(task),
+                            None => TaskRowChange::Deleted,
+                        },
+                    };
+                    Ok((id, change))
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        } else {
+            recover_gap(&tx, index, collection.as_mut().expect("full collection"))?
+        };
+        let native_visibility =
+            native_restore::catalog_changes(&tx, tasks.iter().map(|(id, _)| id.clone()))?;
         tx.commit().map_err(io::Error::other)?;
         Ok(Some(DatabaseChanges {
             generation: current,
@@ -94,12 +103,40 @@ impl TaskDatabase {
     }
 }
 
-fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, bool)> {
+// A missing generation can hide additions, deletions or permission changes.
+// Use the bulk startup readers in the same snapshot instead of guessing IDs.
+fn recover_gap(
+    db: &Connection,
+    index: &RuntimeWorkIndex,
+    collection: &mut PersistedRuntimeWorkIndex,
+) -> io::Result<Vec<(String, TaskRowChange)>> {
+    read_export_rows(db, collection)?;
+    ci_removals::restore(db, collection, true)?;
+    let tasks = std::mem::take(&mut collection.tasks);
+    let mut changes = Vec::with_capacity(tasks.len());
+    for id in index.tasks.keys().filter(|id| !tasks.contains_key(*id)) {
+        changes.push((id.clone(), TaskRowChange::Deleted));
+    }
+    changes.extend(
+        tasks
+            .into_iter()
+            .map(|(id, task)| (id, TaskRowChange::Full(task))),
+    );
+    Ok(changes)
+}
+
+fn collect_plans(
+    db: &Connection,
+    generation: u64,
+    current: u64,
+    index: &RuntimeWorkIndex,
+) -> io::Result<(Option<TaskPlans>, bool)> {
     let mut plans = TaskPlans::new();
     let mut metadata_changed = false;
+    let mut last = generation;
     let mut query = db.prepare_cached(
         "SELECT c.task_ids, c.metadata_changed, t.clear_messages, t.message_ordinal, t.presentation_ordinal,
-                r.generation IS NOT NULL
+                r.generation IS NOT NULL, c.generation
          FROM runtime_work_changes c
          LEFT JOIN runtime_work_turn_changes t ON t.generation = c.generation
          LEFT JOIN runtime_work_turn_revisions r ON r.generation = c.generation
@@ -107,6 +144,11 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
     ).map_err(io::Error::other)?;
     let mut rows = query.query([generation]).map_err(io::Error::other)?;
     while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let next = row.get::<_, u64>(6).map_err(io::Error::other)?;
+        if next != last + 1 || next > current {
+            return Ok((None, true));
+        }
+        last = next;
         let (bytes, collection, clear): (Vec<u8>, bool, Option<bool>) = (
             row.get(0).map_err(io::Error::other)?,
             row.get(1).map_err(io::Error::other)?,
@@ -116,11 +158,23 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
         let mut ids: Vec<String> = serde_json::from_slice(&bytes)?;
         if let Some(clear) = clear.filter(|_| ids.len() == 1) {
             let id = ids.pop().expect("single task delta");
-            if let Some(plan) = plans
-                .entry(id)
-                .or_insert_with(|| Some(TurnChanges::default()))
-            {
+            if let Some(plan) = plans.entry(id).or_insert_with_key(|id| {
+                let ci_generations = index
+                    .tasks
+                    .get(id)
+                    .filter(|task| {
+                        task.local_task_id == *id
+                            && task.runtime_handle["delegatedCiWait"].is_object()
+                    })
+                    .map(|_| Vec::new());
+                Some(TurnChanges {
+                    ci_generations,
+                    ..Default::default()
+                })
+            }) {
                 plan.record(
+                    next,
+                    collection,
                     clear,
                     row.get(3).map_err(io::Error::other)?,
                     row.get(4).map_err(io::Error::other)?,
@@ -134,17 +188,27 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
             }
         }
     }
-    Ok((plans, metadata_changed))
+    if last != current {
+        return Ok((None, true));
+    }
+    Ok((Some(plans), metadata_changed))
 }
 
 impl TurnChanges {
     fn record(
         &mut self,
+        generation: u64,
+        collection: bool,
         clear: bool,
         message: Option<usize>,
         presentation: Option<usize>,
         replacement: bool,
     ) {
+        if collection || clear || replacement || message.is_some() || presentation.is_some() {
+            self.ci_generations = None;
+        } else if let Some(generations) = &mut self.ci_generations {
+            generations.push(generation);
+        }
         if clear {
             self.clear_messages = true;
             self.messages.clear();
@@ -179,7 +243,17 @@ impl TurnChanges {
             })
     }
 
-    fn read(self, db: &Connection, id: &str) -> io::Result<TaskRowChange> {
+    fn read(
+        self,
+        db: &Connection,
+        id: &str,
+        previous: &RuntimeTaskLink,
+    ) -> io::Result<TaskRowChange> {
+        if let Some(generations) = &self.ci_generations {
+            if let Some(changes) = ci_removals::read_changes(db, previous, generations)? {
+                return Ok(TaskRowChange::CiRemovals(changes));
+            }
+        }
         let Some((metadata, has_messages)) = read_task_metadata(db, id)? else {
             return Ok(TaskRowChange::Deleted);
         };

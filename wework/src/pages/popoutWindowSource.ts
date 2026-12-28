@@ -1,5 +1,5 @@
 import { setPopoutWindowMode } from '@/desktop/popoutWindow'
-import { isLocalStandaloneDevice } from '@/components/chat/composer/project-work-bar-utils'
+import { isLocalStandaloneDevice } from '@wegent/collaboration/controls/project-work-bar-utils'
 import { isOnlineDevice } from '@/lib/device-selection'
 import { isWeWorkExecutorVersionCompatible } from '@/lib/device-capabilities'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'

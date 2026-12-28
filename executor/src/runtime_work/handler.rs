@@ -314,9 +314,9 @@ use super::{
         RuntimeWorkspaceLink, SearchResultMatch,
     },
     runtime_handle_messages::{
-        append_runtime_handle_message, append_runtime_handle_user_message_presentation,
-        append_unique_transcript_messages, bind_runtime_handle_user_message_presentation_to_turn,
-        cached_messages, clear_completed_transcript_messages, clear_runtime_handle_messages,
+        append_runtime_handle_user_message_presentation, append_unique_transcript_messages,
+        bind_runtime_handle_user_message_presentation_to_turn, cached_messages,
+        clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
         merge_assistant_transcript_message, set_runtime_handle_messages,
         set_transcript_snapshot_messages, transcript_snapshot_message_refs,
@@ -721,6 +721,8 @@ pub struct RuntimeWorkRpcHandler {
     cloud_connection_observations: Arc<AtomicBool>,
     connection_dispatcher_started: Arc<AtomicBool>,
     connection_event_store_preparation_pending: Arc<AtomicBool>,
+    connection_event_recovery_deferred: Arc<AtomicBool>,
+    ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
@@ -762,6 +764,7 @@ struct ActiveLocalExecution {
     codex_turn: Option<CountedCodexTurn>,
     native_turn_settled: bool,
     settled: watch::Sender<()>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 enum ActiveLocalExecutionSettlement {
@@ -822,6 +825,7 @@ struct ActiveCodexTranscriptItems {
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
     guidance_references: HashMap<String, Value>,
+    running_commands: Arc<background_terminals::RunningCommands>,
 }
 
 #[derive(Clone)]
@@ -1224,7 +1228,7 @@ impl RuntimeWorkRpcHandler {
         let legacy_owner_replays =
             command_journal::restore_interrupted_turns(&store, &mut persisted_turns, &device_id);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
-        let command_journal = persisted_turns.commands;
+        let mut command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
@@ -1275,8 +1279,11 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        let removed_worktree_turn_count =
-            turns::remove_worktree_turns_after_restart(&worktrees, &mut queued_turns);
+        let removed_worktree_turn_count = turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut queued_turns,
+            &mut command_journal,
+        );
         if removed_worktree_turn_count > 0 {
             log_executor_event(
                 "persisted worktree turns removed after executor restart",
@@ -1413,6 +1420,8 @@ impl RuntimeWorkRpcHandler {
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),
             connection_dispatcher_started: Arc::new(AtomicBool::new(false)),
             connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
+            connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
@@ -1423,7 +1432,7 @@ impl RuntimeWorkRpcHandler {
             .queued_turns
             .clone();
         handler.project_quota_waits(&queued);
-        handler.prepare_connection_event_store();
+        handler.schedule_connection_event_indexes();
         handler.reconcile_command_recovery();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));

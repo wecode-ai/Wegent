@@ -276,7 +276,11 @@ fn creation_persists_the_resolved_origin_for_follow_up_ownership() {
         .build()
         .unwrap()
         .block_on(async {
-            let handler = RuntimeWorkRpcHandler::new("origin-concurrency", "/bin/false");
+            let mut handler = RuntimeWorkRpcHandler::new("origin-concurrency", "/bin/false");
+            super::super::tests::native_history_test_support::install_native_model_discovery(
+                &mut handler,
+                root.path(),
+            );
             for (id, nested_origin, top_origin, expected) in [
                 (
                     "agent",

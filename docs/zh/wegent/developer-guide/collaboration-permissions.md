@@ -127,9 +127,11 @@ Rust Socket.IO 取消请求在记录取消意图或投递取消事件之前，�
 
 手机与 PC 的个人项目、会话管理复用同一组 typed Runtime RPC：项目 upsert、重命名、移除、置顶，以及会话置顶、重命名、归档、归档列表、恢复与永久删除。Python HTTP、Rust Socket.IO、目标 Executor 均要求当前安装实例的个人远程任务同意；其他安装和项目只读授权不能代替。归档的 `cleanupWorktree` 仅由已解析任务 ID 查找受管工作树并保存快照；共享活跃工作树保留。清理失败返回 `accepted: true` 与独立 `cleanupError`，不能重新归档冒充恢复。继续禁止直接工作树删除、shell、终端和全局配置。归档列表中的设备标识投影到准确的登记路由，避免同名安装串线。三层权限矩阵、原生 Git 快照测试与现有 remote-task-access CI 检查点覆盖此链路；CP01–CP20 不变。
 
-个人任务的工作树能力查询和预检属于任务创建前的只读操作。Python HTTP、Rust Socket.IO 与目标 Executor 均要求目标电脑当前安装实例明确开启远程任务访问；项目转录读取授权和其他电脑的开关不能代替。预检的 `includeBranches` 仅返回所选源仓库的分支，执行固定 Git 查询；不开放 `device.execute_command`、工作树配置、直接创建或删除工作树。撤销开关立即拒绝后续检查。三层权限契约测试及现有 `remote-task-access` CI 场景覆盖 HTTP、Socket.IO、跨安装隔离和撤销；CP01–CP20 保持不变。
+个人任务的工作树能力查询和预检属于任务创建前的只读操作。Rust HTTP、Socket.IO 网关与目标 Executor 均要求目标电脑当前安装实例明确开启远程任务访问；项目转录读取授权和其他电脑的开关不能代替。预检的 `includeBranches` 仅返回所选源仓库的分支，执行固定 Git 查询；不开放 `device.execute_command`、工作树配置、直接创建或删除工作树。撤销开关立即拒绝后续检查。三层权限契约测试及现有 `remote-task-access` CI 场景覆盖 HTTP、Socket.IO、跨安装隔离和撤销；CP01–CP20 保持不变。
 
-手机读取桌面 APP 设备的文件与 Git 更改使用 `runtime.workspace.read`。服务端与目标 Executor 都要求当前安装实例开启远程任务访问；Executor 将根目录绑定到未归档任务的实际工作目录（含独立 worktree）或本机项目目录，并在解析符号链接后验证所读目录仍在该根目录内。只接受目录、文本、分片、搜索、固定 Git 查询及当前任务的历史变更读取；设备命令、文件写入、终端和范围外路径继续拒绝。关闭开关或切换安装实例会拒绝后续请求，CP01–CP20 不变。
+手机读取桌面 APP 设备的文件与 Git 更改使用 `runtime.workspace.read`。服务端与目标 Executor 都要求当前安装实例开启远程任务访问；Executor 将根目录绑定到未归档任务的实际工作目录（含独立 worktree）或本机项目目录，并在解析符号链接后验证所读目录仍在该根目录内。只接受目录、文本、分片、搜索、固定 Git 查询、当前任务的历史变更读取，以及当前未归档任务已记录附件的分片读取（`task_attachment_read_file_chunk`：严格限定规范路径位于该任务授权工作目录或 Executor 受管附件存储目录内，拒绝符号链接与范围外路径，响应仅返回文件名并隐藏宿主目录，且远程 RPC 入口会剥离调用方传入的本地附件路径键）；设备命令、文件写入、终端和范围外路径继续拒绝。关闭开关或切换安装实例会拒绝后续请求，CP01–CP20 不变。
+
+按用户明确授权，手机新建项目时可通过 `runtime.projects.browse_directories` 在目标桌面 APP 设备上只读浏览子目录以选择项目路径。Rust Socket.IO 网关与目标 Executor 均要求该安装实例当前开启个人远程任务访问，项目只读授权与其他安装不能替代；Executor 将浏览范围严格限制在当前用户主目录的规范路径内，只返回目录名与规范路径，过滤越界符号链接，不读取文件内容、不执行命令或写入文件。关闭授权立即拒绝后续浏览，CP01–CP20 保持不变。
 
 跨设备查看已开启远程任务访问的桌面 APP 设备对话时，输入框插件目录读取使用 `runtime.composer.catalog.read`，插件图标读取使用 `runtime.composer.plugin_image.read`。Rust Socket.IO 网关与目标 Executor 均要求目标电脑当前安装实例开启远程任务访问；项目只读授权和其他安装实例的开关不能替代它。`runtime.composer.catalog.read` 保持只读，不触发插件安装、同步或恢复已持久化的轮次；`runtime.composer.plugin_image.read` 复用已登记插件包校验，仅允许读取已注册插件目录内的真实图片文件（拒绝路径穿越、符号链接越界与非插件路径），设备命令继续拒绝。撤销开关后立即拒绝后续读取。两端策略测试与现有 `remote-task-access` CI 检查点覆盖同意、跨安装隔离、插件路径边界与撤销；CP01–CP20 不变。
 
@@ -454,6 +456,12 @@ sequenceDiagram
 助理会话、已绑定的事项会话及各级派发任务可通过 `wework_stand_in.list_models` 查询执行设备上的本地模型和账号可见的云端模型。调用时校验当前保存的任务命令和账号绑定，云端模型目录仅返回模型元数据。 派发前也可以用 `list_task_execution_options(kind="models")` 查询指定设备的同一目录，搜索词会同时过滤两份列表。
 
 本人从人工指派的 Issue 发起的个人会话可使用 `wework_control`，包括在原会话中订阅 PR 状态。工具注册和调用使用同一身份判断，调用时还校验 Runtime 保存的来源。该身份要求有效的项目、Issue 和人工指派绑定，显式派发角色及助理来源优先按各自权限处理。`dispatchId` 在人工指派中用于关联指派记录。PR 订阅仍须通过现有会话授权和连接资源校验。经用户明确授权，受限会话（包括独立事项、助理接单的事项、外部/委派/定时助理任务、项目智能体、协作小组及项目自动化派工）与非完整访问的 Antigravity（ACP）会话可挂载仅限当前会话作用域的 `wework_control` 连接事件子集（`list_connection_event_providers`、`list_connection_event_resources`、`subscribe_connection_events`、`list_connection_event_subscriptions`、`cancel_connection_event_subscription`），并按原生会话绑定（含 `Codex`、`ClaudeCode`、`Acp`）完成事件监听、唤醒续跑、刷新与云端恢复；跨会话个人控制工具、`invoke_capability`、临时连接启动与 `direct_configuration` 配置能力继续对受限会话拒绝，受限 Antigravity 会话亦不因挂载事件子集而放行本地文件或命令自动审批。事件载荷始终视为不可信数据，续跑沿用原会话绑定与既有执行权限，不提升权限。桌面 `project-assignment-notification` 检查点重启原生 Codex 后从 Issue 重新打开已有会话，经原生 MCP 创建订阅，再经已安装的测试连接源投递 PR 检查事件，验证原会话及绑定恢复。`collaboration-remote-group-coordinate` 检查点验证受委托的项目负责人在原生工具目录中仅能看到上述 5 个本会话事件工具而没有个人控制能力，且对其持久化会话发出的订阅取消请求按会话作用域校验。CP01–CP20 保持不变。
+
+助理接单的 Issue 和委派任务使用上述工具访问外部连接源时，只能在原会话中等待已授权的 GitHub 或 GitLab 事件（`git_wait`、`wait_for_event=true`）。助理接单的 Issue 会话同时保留原会话作用域的内置 `wework/timer` 定时唤醒能力（仍校验会话归属与当前云端任务权限，不放行外部连接源，也不向委派任务开放）。只有本人直接发起任务或经核验将 Issue 指派给自己时，新建一级专家任务才可通过 `delegate_role_task.ciChangeRequest` 显式授权一个 HTTPS PR 或 MR 地址。该任务即使没有工作目录也可等待这一项的检查或合并状态，已有仓库和其他绑定不能扩大范围。他人派单和消息里的链接不授予新的 Git 权限，续聊和嵌套委派不能另设目标。
+
+未指定目标时，只能等待任务已绑定的 PR/MR 或工作目录中已登记仓库的事件。Executor 在首个模型回合前，按 Git `origin` 的实例地址和仓库路径保存指纹。之后修改远端地址不能增加授权。订阅和唤醒时复核任务、设备、当前指派或委派尝试及目标资源。授权失效时拒绝续跑，不开放通用事件或个人控制权限。
+
+原生回合正常结束时若仍有等待，Executor 将结果记为 `waiting_ci`。父会话仍看到任务运行中，暂不接收最终结果。最后一项等待结束后，只有与当前委派尝试、回合和等待记录匹配的投递、取消或投递拒绝回执才能结算该结果。重复或过期回执不能完成新的尝试。CP01–CP20 保持不变。
 
 桌面取消或刷新云项目会话的事件监听时，运行时从当前设备连接取得登录上下文，并在变更订阅前校验会话来源与当前 Backend 授权。会话快照只提供会话身份和绑定信息。未连接或授权被拒绝时保留订阅状态。桌面取消的 IPC 回归覆盖断开连接、授权拒绝、登录凭据变更以及取消成功。CP01–CP20 保持不变。
 

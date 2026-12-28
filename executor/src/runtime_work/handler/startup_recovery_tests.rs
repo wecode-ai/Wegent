@@ -260,7 +260,7 @@ async fn restart_indexes_legacy_owner_input_after_restoring_missing_native_bindi
         .unwrap()
         .unwrap();
     let key = command.key();
-    handler.store.update_task(task, |link| {
+    handler.store.update_task_with_transcript(task, |link| {
         link.thread_id = Some("native-thread".into());
         link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(legacy);
         link.runtime_handle["origin"] =

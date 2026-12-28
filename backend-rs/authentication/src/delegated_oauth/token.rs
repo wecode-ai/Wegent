@@ -132,7 +132,7 @@ async fn exchange(
     {
         return Err(invalid("invalid_grant"));
     }
-    let grant = request.grant_id.ok_or_else(|| invalid("invalid_grant"))?;
+    let grant = request.grant.ok_or_else(|| invalid("invalid_grant"))?;
     // Revoked sessions lose their parent immediately. Reclaim their hashes in
     // bounded batches at expiry, independent of the number of devices revoked.
     mysql.execute(
@@ -145,8 +145,8 @@ async fn exchange(
         "INSERT INTO oauth_model_sessions(grant_id,access_hash,refresh_hash,expires_at,refresh_until)
          SELECT g.id,?,?,UTC_TIMESTAMP()+INTERVAL 1 HOUR,UTC_TIMESTAMP()+INTERVAL 30 DAY
          FROM oauth_model_grants g JOIN users u ON u.id=g.user_id AND u.is_active=1
-         WHERE g.id=? AND g.review_version=?",
-        (access,refresh,grant,client.version.as_str())
+         WHERE g.id=? AND g.user_id=? AND g.review_version=?",
+        (access,refresh,grant.id,grant.user_id,client.version.as_str())
     ).await.map_err(internal)?;
     if issued.rows_affected != 1 {
         return Err(invalid("invalid_grant"));
@@ -247,12 +247,12 @@ async fn grants(
     // session instead of sorting every session for the grant.
     let mut rows: Vec<Candidate> = mysql.fetch_all(format!(
         "SELECT g.id,app.name,app.developer,DATE_FORMAT(s.refresh_until,'%Y-%m-%dT%H:%i:%sZ') expires
-         FROM (SELECT id,review_version FROM oauth_model_grants FORCE INDEX(user_page)
+         FROM (SELECT id,review_version FROM oauth_model_grants FORCE INDEX(idx_user_page)
                WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 26) g
          LEFT JOIN LATERAL (SELECT k.name,owner.user_name developer {REVIEW}
               WHERE a.version=g.review_version AND a.status='approved') app ON TRUE
          LEFT JOIN LATERAL (
-             SELECT latest.refresh_until FROM oauth_model_sessions latest FORCE INDEX(grant_id)
+             SELECT latest.refresh_until FROM oauth_model_sessions latest FORCE INDEX(idx_grant_refresh)
              WHERE latest.grant_id=g.id
              ORDER BY latest.grant_id DESC,latest.refresh_until DESC LIMIT 1
          ) s ON s.refresh_until>UTC_TIMESTAMP()

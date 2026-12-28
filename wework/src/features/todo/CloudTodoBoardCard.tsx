@@ -26,7 +26,6 @@ import {
   createCollaborationTranslator,
   createIssueBoardCardLabels,
   IssueBoardCard,
-  IssueBoardCardContent,
   IssueCardTaskSummary,
   runtimeTaskProgress,
   runtimeToolActivityText,
@@ -59,52 +58,6 @@ export type BoardCardProgressDisplay = 'compact' | 'focused'
 function useBoardTranslate() {
   const { i18n } = useTranslation('common')
   return createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')
-}
-
-interface CloudTodoCardContentProps {
-  statusNames?: Record<string, string>
-  item: CloudLoopItem
-  goalBinding?: CloudTodoBoardTaskBinding
-  display: BoardCardDisplaySettings
-  /** Active robot names for the current project, used when the item only
-   * carries `assignee_agent_id` (local projects do not resolve the name). */
-  agentNames?: Record<string, string>
-}
-
-export function CloudTodoCardContent({
-  statusNames,
-  item,
-  goalBinding,
-  display,
-  agentNames,
-}: CloudTodoCardContentProps) {
-  const t = useBoardTranslate()
-  return (
-    <IssueBoardCardContent
-      item={{
-        ...item,
-        execution_state: goalBinding?.running ? 'running' : item.execution_state,
-        processing_actor:
-          standInProcessingActor(
-            goalBinding?.runtimeTask?.runtimeHandle,
-            goalBinding?.running === true
-          ) ?? item.processing_actor,
-      }}
-      reference={item.id}
-      display={display}
-      labels={{
-        ...createIssueBoardCardLabels(t),
-        ...(statusNames ? { statuses: statusNames } : {}),
-      }}
-      agentNames={agentNames}
-      translate={t}
-      goal={
-        goalBinding?.runtimeGoal
-          ? { bindingId: goalBinding.id, objective: goalBinding.runtimeGoal.objective }
-          : null
-      }
-    />
-  )
 }
 
 export interface CloudTodoBoardTaskBinding {

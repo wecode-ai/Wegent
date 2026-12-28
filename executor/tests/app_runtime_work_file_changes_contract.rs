@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -21,37 +22,12 @@ async fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().await
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 #[tokio::test]
 async fn runtime_transcript_preserves_assistant_file_changes_from_codex_items() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-file-changes-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-file-changes-home", "dir"),
     );
     let fake_codex = write_fake_codex(&temp_path("runtime-file-changes-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -85,9 +61,7 @@ async fn runtime_transcript_normalizes_codex_file_change_items_without_backend_s
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-codex-file-change-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-codex-file-change-home", "dir"),
     );
     let fake_codex =
         write_fake_file_change_codex(&temp_path("runtime-codex-file-change-log", "jsonl"));
@@ -147,9 +121,7 @@ async fn runtime_transcript_normalizes_codex_rich_turn_items() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-rich-transcript-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rich-transcript-home", "dir"),
     );
     let fake_codex = write_fake_rich_codex(&temp_path("runtime-rich-transcript-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -213,9 +185,7 @@ async fn runtime_transcript_preserves_codex_web_search_actions() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-web-search-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-web-search-home", "dir"),
     );
     let fake_codex = write_fake_web_search_codex(&temp_path("runtime-web-search-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -262,9 +232,7 @@ async fn runtime_transcript_keeps_interrupted_commentary_visible() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-interrupted-commentary-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interrupted-commentary-home", "dir"),
     );
     let fake_codex = write_fake_interrupted_commentary_codex(&temp_path(
         "runtime-interrupted-commentary-log",
@@ -307,9 +275,7 @@ async fn runtime_transcript_merges_multiple_codex_file_change_items_in_one_turn(
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-merged-file-changes-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-merged-file-changes-home", "dir"),
     );
     let fake_codex =
         write_fake_multi_patch_codex(&temp_path("runtime-merged-file-changes-log", "jsonl"));
@@ -365,9 +331,7 @@ async fn runtime_transcript_accumulates_codex_file_changes_and_uses_move_target_
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-accumulated-file-changes-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-accumulated-file-changes-home", "dir"),
     );
     let log_path = temp_path("runtime-accumulated-file-changes-log", "jsonl");
     let fake_codex = write_fake_accumulated_file_changes_codex(&log_path);

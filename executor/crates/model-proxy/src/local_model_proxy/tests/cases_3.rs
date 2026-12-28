@@ -43,17 +43,8 @@ async fn retries_rate_limited_model_requests_until_success() {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/chat/completions")),
             api_format: "openai-chat-completions".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -112,18 +103,8 @@ async fn returns_last_rate_limit_response_after_retry_budget_is_exhausted() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -189,18 +170,10 @@ async fn official_subscription_quota_errors_are_not_retried() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}/backend-api/codex"),
             request_url: Some(format!("http://{address}/backend-api/codex/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
             native_tool_search: true,
             native_namespace_tools: true,
-            api_key: String::new(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
             codex_request_mode: CodexRequestMode::Passthrough,
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -270,18 +243,10 @@ async fn forwards_official_response_headers() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}/backend-api/codex"),
             request_url: Some(format!("http://{address}/backend-api/codex/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
             native_tool_search: true,
             native_namespace_tools: true,
-            api_key: String::new(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
             codex_request_mode: CodexRequestMode::Passthrough,
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -340,18 +305,11 @@ async fn keeps_foreign_encrypted_history_sanitized_after_the_switch_request() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}/backend-api/codex"),
             request_url: Some(format!("http://{address}/backend-api/codex/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
             native_tool_search: true,
             native_namespace_tools: true,
-            api_key: String::new(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
             routing_model_id: Some("gpt-6.1-sol".to_owned()),
             codex_request_mode: CodexRequestMode::OfficialSubscription,
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     mark_model_switch(&token);
@@ -521,18 +479,11 @@ async fn restores_foreign_history_boundary_after_route_restart() {
     let upstream = LocalModelProxyUpstream {
         base_url: format!("http://{address}/backend-api/codex"),
         request_url: Some(format!("http://{address}/backend-api/codex/responses")),
-        api_format: "openai-responses".to_owned(),
-        convert_custom_tools: false,
         native_tool_search: true,
         native_namespace_tools: true,
-        api_key: String::new(),
-        default_headers: Vec::new(),
-        proxy_url: None,
-        model_id: None,
         routing_model_id: Some("gpt-6.1-sol".to_owned()),
         codex_request_mode: CodexRequestMode::OfficialSubscription,
-        max_output_tokens: None,
-        model_context_window: None,
+        ..test_upstream()
     };
     let switched_token = register("official-route-restart", upstream.clone());
     mark_model_switch(&switched_token);
@@ -653,18 +604,10 @@ async fn failed_model_switch_remains_pending_for_retry() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("gpt-5.6-luna".to_owned()),
             routing_model_id: Some("gpt-5.6-luna".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     {
@@ -680,18 +623,10 @@ async fn failed_model_switch_remains_pending_for_retry() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     assert_eq!(repeated_token, token);
@@ -760,17 +695,8 @@ async fn converts_successful_non_sse_response() {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/chat/completions")),
             api_format: "openai-chat-completions".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let mut headers = HeaderMap::new();
@@ -851,17 +777,8 @@ async fn chat_completion_bridge_preserves_mixed_assistant_tool_turns_end_to_end(
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/chat/completions")),
             api_format: "openai-chat-completions".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let response = handle(
@@ -952,17 +869,8 @@ async fn chat_completion_bridge_keeps_first_turn_compact_and_loads_apps_on_deman
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/chat/completions")),
             api_format: "openai-chat-completions".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -1166,17 +1074,8 @@ async fn responses_bridge_loads_apps_on_demand_and_preserves_results_end_to_end(
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/responses")),
             api_format: "responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 

@@ -31,6 +31,8 @@ pub struct Step {
 pub struct Condition {
     pub query: String,
     pub nonzero: bool,
+    /// Reuse this creation guard when a fresh schema already contains the table.
+    pub precreated_table: Option<String>,
 }
 
 /// A distribution may extend the embedded catalog before graph validation.

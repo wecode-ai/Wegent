@@ -8,13 +8,19 @@ use brz_redis::Redis;
 use url::Url;
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct Grant {
+    pub id: i64,
+    pub user_id: i32,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct Request {
     pub client_id: String,
     pub version: String,
     pub redirect_uri: String,
     pub challenge: String,
     state: String,
-    pub grant_id: Option<i64>,
+    pub grant: Option<Grant>,
 }
 
 fn cache(redis: Option<&RedisService>) -> Result<&RedisService> {
@@ -121,7 +127,7 @@ async fn authorize(
         redirect_uri,
         challenge: code_challenge,
         state,
-        grant_id: None,
+        grant: None,
     };
     let id = store(redis.as_ref(), "request", &request).await?;
     Ok(brz_http_server::Redirect::found(format!(
@@ -180,14 +186,20 @@ async fn consent(
         let grant = mysql
             .execute(
                 "INSERT INTO oauth_model_grants(user_id,review_version,cleanup_after)
-             VALUES(?,?,UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE)
-             ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),
-               cleanup_after=UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE",
+             VALUES(?,?,UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE) AS incoming
+             ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(oauth_model_grants.id),
+               cleanup_after=IF(oauth_model_grants.user_id=incoming.user_id
+                 AND oauth_model_grants.review_version=incoming.review_version,
+                 incoming.cleanup_after,oauth_model_grants.cleanup_after)",
                 (user.0.id, client.version.as_str()),
             )
             .await
             .map_err(internal)?;
-        request.grant_id = Some(grant.last_insert_id as i64);
+        // Bind the code to the consenting account independently of the upsert result.
+        request.grant = Some(Grant {
+            id: grant.last_insert_id as i64,
+            user_id: user.0.id,
+        });
         let code = store(redis.as_ref(), "code", &request).await?;
         url.query_pairs_mut().append_pair("code", &code);
     } else {

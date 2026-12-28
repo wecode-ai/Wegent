@@ -299,12 +299,12 @@ impl RuntimeWorkRpcHandler {
         let mut applied = false;
         let link = self
             .store
-            .update_task(&link.local_task_id, |current| {
-                if expected_title.is_some_and(|expected| current.title != expected) {
+            .update_task_title(&link.local_task_id, |current, updated_at| {
+                if expected_title.is_some_and(|expected| current.as_str() != expected) {
                     return;
                 }
-                current.title = title.clone();
-                current.updated_at = now_ms();
+                *current = title.clone();
+                *updated_at = now_ms();
                 applied = true;
             })
             .ok_or_else(|| {
@@ -1141,6 +1141,12 @@ impl RuntimeWorkRpcHandler {
                 .filter(|value| value.is_object()),
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
+        }
+        if !super::project_preparation::request_needs_preparation(&request) {
+            use super::control::connection_events::ci;
+            if let Some(keys) = ci::workspace_repositories(&request).await? {
+                link.runtime_handle[ci::REPOSITORIES] = keys;
+            }
         }
         if super::super::conversation_sessions::is_identity_conversation(&link)
             && link.runtime_handle["origin"]["type"] == "issue_dispatch"
@@ -2079,7 +2085,11 @@ impl RuntimeWorkRpcHandler {
         if let Some(receipt) = self.consume_cancelled_pending_send(&local_task_id, &payload) {
             return Ok(MessageDispatch::Completed(receipt));
         }
-        self.bind_stand_in_owner_command(&mut payload, activity);
+        // A bound Issue can receive both owner messages and native events.
+        // Keep the event's operation ID for Goal admission and cancellation.
+        if !from_event {
+            self.bind_stand_in_owner_command(&mut payload, activity);
+        }
         normalize_user_message_presentation(&mut payload)?;
         let settles_async_questions =
             super::async_questions::payload_settles_pending_async_questions(
@@ -2378,9 +2388,21 @@ impl RuntimeWorkRpcHandler {
             }
         }
         apply_runtime_payload_metadata(&mut request, &payload);
-        self.resolve_local_model_reference(&mut request, &local_task_id)?;
         if let Some(receipt) = self.prepare_resource_event_request(&local_task_id, &mut request)? {
             return Ok(MessageDispatch::Completed(receipt));
+        }
+        if let Err(error) = self.resolve_local_model_reference(&mut request, &local_task_id) {
+            // No native command has been admitted at this point. Report a definite
+            // rejection for a missing CI model, preserving uncertain transport errors.
+            if from_event
+                && super::control::connection_events::ci::is_ci_input(&request)
+                && error.code == "RUNNER_MODEL_UNAVAILABLE"
+            {
+                return Ok(MessageDispatch::Completed(json!({
+                    "accepted":false,"taskId":local_task_id,"code":error.code,"error":error.message
+                })));
+            }
+            return Err(error);
         }
         if let Some(link) = existing_link.as_ref() {
             super::mcp_apps::append_model_context(&mut request, link);
@@ -3353,44 +3375,44 @@ impl RuntimeWorkRpcHandler {
         old_client_message_id: Option<&str>,
         reverted: CodexThreadRevertResult,
     ) -> Result<(), AppIpcError> {
-        let updated = self
-            .store
-            .update_task_without_snapshot(local_task_id, |link| {
-                prune_reverted_turn_handle(
-                    &mut link.runtime_handle,
-                    before_turn_id,
-                    old_client_message_id,
-                );
-                if !link.runtime_handle.is_object() {
-                    link.runtime_handle = json!({});
-                }
-                if let Some(handle) = link.runtime_handle.as_object_mut() {
-                    handle.remove("cloudTranscript");
-                    match reverted.thread_path.as_deref() {
-                        Some(path) => {
-                            handle.insert("threadPath".to_owned(), json!(path));
+        let updated =
+            self.store
+                .update_task_without_snapshot_presentations(local_task_id, |link| {
+                    prune_reverted_turn_handle(
+                        &mut link.runtime_handle,
+                        before_turn_id,
+                        old_client_message_id,
+                    );
+                    if !link.runtime_handle.is_object() {
+                        link.runtime_handle = json!({});
+                    }
+                    if let Some(handle) = link.runtime_handle.as_object_mut() {
+                        handle.remove("cloudTranscript");
+                        match reverted.thread_path.as_deref() {
+                            Some(path) => {
+                                handle.insert("threadPath".to_owned(), json!(path));
+                            }
+                            None => {
+                                handle.remove("threadPath");
+                            }
                         }
-                        None => {
-                            handle.remove("threadPath");
+                        match reverted.previous_turn_id.as_deref() {
+                            Some(turn_id) => {
+                                handle.insert("lastTurnId".to_owned(), json!(turn_id));
+                            }
+                            None => {
+                                handle.remove("lastTurnId");
+                            }
                         }
                     }
-                    match reverted.previous_turn_id.as_deref() {
-                        Some(turn_id) => {
-                            handle.insert("lastTurnId".to_owned(), json!(turn_id));
-                        }
-                        None => {
-                            handle.remove("lastTurnId");
-                        }
+                    clear_transcript_snapshot_messages(&mut link.runtime_handle);
+                    clear_completed_transcript_messages(&mut link.runtime_handle);
+                    if let Some(state) = link.execution_state.as_mut() {
+                        state.latest_turn_id = reverted.previous_turn_id.clone();
+                        state.turn_id = None;
+                        state.request_turn_id = None;
                     }
-                }
-                clear_transcript_snapshot_messages(&mut link.runtime_handle);
-                clear_completed_transcript_messages(&mut link.runtime_handle);
-                if let Some(state) = link.execution_state.as_mut() {
-                    state.latest_turn_id = reverted.previous_turn_id.clone();
-                    state.turn_id = None;
-                    state.request_turn_id = None;
-                }
-            });
+                });
         if updated.is_none() {
             return Err(AppIpcError::new(
                 "task_not_found",
@@ -3508,12 +3530,8 @@ impl RuntimeWorkRpcHandler {
         if let Some(display) = presentation.as_mut() {
             display["guidance"] = json!(true);
             display["ensureVisible"] = json!(false);
-            self.store.update_task_without_snapshot(task, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    display.clone(),
-                );
-            });
+            self.store
+                .upsert_user_message_presentation(task, display.clone(), |_| {});
         }
         let mut result = self
             .deliver_guidance(guidance, None, owner_input, true, Some(input))
@@ -3521,13 +3539,14 @@ impl RuntimeWorkRpcHandler {
         match result["code"].as_str() {
             Some("no_active_turn" | "user_input_pending" | "conversation_context_mismatch") => {
                 if presentation.is_some() {
-                    self.store.update_task_without_snapshot(task, |link| {
-                        if let Some(messages) =
-                            link.runtime_handle["userMessagePresentations"].as_array_mut()
-                        {
-                            messages.retain(|message| message["clientUserMessageId"] != id);
-                        }
-                    });
+                    self.store
+                        .update_task_without_snapshot_presentations(task, |link| {
+                            if let Some(messages) =
+                                link.runtime_handle["userMessagePresentations"].as_array_mut()
+                            {
+                                messages.retain(|message| message["clientUserMessageId"] != id);
+                            }
+                        });
                 }
                 if let Some(command) = command {
                     self.persist_guidance_command(&command.key(), None).await?;
@@ -3537,13 +3556,12 @@ impl RuntimeWorkRpcHandler {
             _ if result["accepted"] == true => {
                 if let Some(mut presentation) = presentation {
                     presentation["turnId"] = result["turnId"].clone();
-                    self.store.update_task_without_snapshot(task, |link| {
-                        retain_stand_in_guidance_source(link, &result["turnId"], &presentation);
-                        append_runtime_handle_user_message_presentation(
-                            &mut link.runtime_handle,
-                            presentation,
-                        );
-                    });
+                    let source_display = presentation.clone();
+                    let turn_id = result["turnId"].clone();
+                    self.store
+                        .upsert_user_message_presentation(task, presentation, |link| {
+                            retain_stand_in_guidance_source(link, &turn_id, &source_display);
+                        });
                     emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
                 }
                 if let Some(command) = command {
@@ -3921,12 +3939,8 @@ impl RuntimeWorkRpcHandler {
             presentation["restoreContent"] = json!(true);
             presentation["guidance"] = json!(true);
             presentation["runtimeGuidance"] = json!(true);
-            self.store.update_task_without_snapshot(task_id, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            });
+            self.store
+                .upsert_user_message_presentation(task_id, presentation, |_| {});
         }
     }
 
@@ -4273,16 +4287,31 @@ impl RuntimeWorkRpcHandler {
         require_stopped: bool,
         role_attempt: Option<u64>,
     ) -> Result<Value, AppIpcError> {
+        let deadline = tokio::time::Instant::now() + stop_timeout;
+        let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
         self.check_role_stop_attempt(local_task_id, role_attempt)?;
+        // Capture before any stop signal: a settling turn clears its active items.
+        // Only paths below that stop the running turn act on it, so cancelling a
+        // queued message never ends the current turn's commands.
+        let stopping_terminals = self.stopping_turn_terminals(local_task_id);
         if let Some(message_id) = pending_client_user_message_id {
             return self
-                .cancel_client_message(local_task_id, message_id, role_attempt, stop_timeout)
+                .cancel_client_message(
+                    local_task_id,
+                    message_id,
+                    role_attempt,
+                    deadline,
+                    &stopping_terminals,
+                )
                 .await;
         }
         if let Err(error) = self.invalidate_stand_in_owner_request(local_task_id) {
             self.cancel_preparing_turn(local_task_id);
             self.request_active_turn_stop(local_task_id);
             self.resolve_pending_request_user_input_for_stop(local_task_id);
+            // The stop is out: end the commands it leaves running before failing.
+            self.finish_stopping_turn_terminals(local_task_id, &stopping_terminals, deadline)
+                .await;
             return Err(error);
         }
         let link = self.local_task_link(local_task_id).or_else(|| {
@@ -4345,20 +4374,31 @@ impl RuntimeWorkRpcHandler {
                         local_task_id,
                         thread_id,
                         "cancel_provider_terminal",
-                        PROVIDER_STATE_RECONCILIATION_TIMEOUT.min(stop_timeout),
+                        PROVIDER_STATE_RECONCILIATION_TIMEOUT.min(remaining()),
                     )
                     .await
                 {
-                    return Ok(self.cancel_task_response(local_task_id, link, None));
+                    let terminals_stopped = self
+                        .finish_stopping_turn_terminals(
+                            local_task_id,
+                            &stopping_terminals,
+                            deadline,
+                        )
+                        .await;
+                    return Ok(self.cancel_task_response(
+                        local_task_id,
+                        link,
+                        (!terminals_stopped).then_some(true),
+                    ));
                 }
             }
         }
-        let local_stop = self.abort_active_turn_with_timeout(local_task_id, stop_timeout);
+        let local_stop = self.abort_active_turn_with_timeout(local_task_id, remaining());
         let provider_stop = async {
             use super::archives::CodexInterruptOutcome;
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
                 (true, false, Some(thread_id)) => {
-                    tokio::time::timeout(stop_timeout, self.interrupt_codex_active_turn(thread_id))
+                    tokio::time::timeout_at(deadline, self.interrupt_codex_active_turn(thread_id))
                         .await
                         .unwrap_or(CodexInterruptOutcome::StillActive)
                 }
@@ -4372,7 +4412,13 @@ impl RuntimeWorkRpcHandler {
             super::archives::CodexInterruptOutcome::StillActive
             | super::archives::CodexInterruptOutcome::ReadFailed => true,
         };
-        let cleanup_pending = !local_stopped || provider_pending;
+        // `turn/interrupt` leaves a command running past its yield window alive
+        // as a background terminal; a stop must end the work it started. The
+        // send gate is still held, so no new turn can start a command meanwhile.
+        let terminals_stopped = self
+            .finish_stopping_turn_terminals(local_task_id, &stopping_terminals, deadline)
+            .await;
+        let cleanup_pending = !local_stopped || provider_pending || !terminals_stopped;
         if is_codex
             && !had_active_local_execution
             && provider_outcome == super::archives::CodexInterruptOutcome::Stopped
@@ -4410,7 +4456,8 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         message_id: &str,
         role_attempt: Option<u64>,
-        stop_timeout: Duration,
+        deadline: tokio::time::Instant,
+        stopping_terminals: &super::background_terminals::StoppingTurnTerminals,
     ) -> Result<Value, AppIpcError> {
         let mut cleanup_pending = false;
         if !self
@@ -4435,9 +4482,18 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map(|active| active.execution_id);
             if let Some(execution_id) = execution_id {
-                cleanup_pending = !self
-                    .abort_local_task_execution_with_timeout(task_id, execution_id, stop_timeout)
+                let stopped = self
+                    .abort_local_task_execution_with_timeout(
+                        task_id,
+                        execution_id,
+                        deadline.saturating_duration_since(tokio::time::Instant::now()),
+                    )
                     .await;
+                // Stopping the running message ends the commands its turn started.
+                let terminals_stopped = self
+                    .finish_stopping_turn_terminals(task_id, stopping_terminals, deadline)
+                    .await;
+                cleanup_pending = !stopped || !terminals_stopped;
             } else {
                 self.cancelled_pending_sends
                     .lock()
@@ -4447,7 +4503,7 @@ impl RuntimeWorkRpcHandler {
                     .insert(message_id.to_owned());
                 // A pre-dispatch cancellation settles an otherwise idle task.
                 // A different queued, preparing or running turn keeps ownership.
-                let _operation = self.turn_queue_operation.lock().await;
+                let operation = self.turn_queue_operation.lock().await;
                 if let Some(link) = self.local_task_link(task_id).filter(|link| {
                     !link.running
                         && link.completed_at.is_none()
@@ -4462,6 +4518,22 @@ impl RuntimeWorkRpcHandler {
                             .contains_key(task_id)
                 }) {
                     self.settle_cancelled_idle_task(task_id, runtime_session_id_from_link(&link));
+                }
+                // No running turn is affected: retry only a cleanup an earlier
+                // stop left pending, never an active turn's terminals.
+                let retained = (!self.is_busy_local_task(task_id))
+                    .then(|| self.retained_terminal_cleanup_thread(task_id))
+                    .flatten();
+                // The queue lock covers every task: never wait for Codex under it.
+                // The caller's send gate still keeps this task's own sends out.
+                drop(operation);
+                if retained.is_some() {
+                    let stopped = self
+                        .finish_cancelled_turn_terminals(task_id, retained.as_deref(), deadline)
+                        .await;
+                    // An automatic turn may have started meanwhile: do not
+                    // report a task that is running again as stopped.
+                    cleanup_pending = !stopped || self.is_busy_local_task(task_id);
                 }
             }
         }
@@ -4611,7 +4683,7 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
     ) {
         let presentation = user_message_presentation(payload);
-        let updated = self.store.update_task(local_task_id, |link| {
+        let apply_send_metadata = |link: &mut RuntimeTaskLink| {
             if link.thread_id.as_deref() != Some(thread_id) {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
@@ -4624,14 +4696,6 @@ impl RuntimeWorkRpcHandler {
             if !preserve_identity_thread {
                 link.thread_id = (!thread_id.is_empty()).then(|| thread_id.to_owned());
             }
-            clear_runtime_handle_messages(link);
-            if let Some(presentation) = presentation.clone() {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            }
-            apply_guidance_correction_presentation(&mut link.runtime_handle, payload);
             link.workspace_path = workspace_path.to_owned();
             link.ephemeral = link.ephemeral || request.ephemeral;
             if request.runtime_project_key.is_some() {
@@ -4653,8 +4717,30 @@ impl RuntimeWorkRpcHandler {
             if !super::automatic_turns::is_automatic_input(request) {
                 link.interaction_status = None;
             }
-        });
-        if updated.is_some() {
+        };
+        let updated = if guidance_correction(payload).is_none() {
+            self.store
+                .record_task_send(local_task_id, presentation.clone(), |link| {
+                    apply_send_metadata(link);
+                    !link.has_platform_history()
+                })
+                .is_some()
+        } else {
+            self.store
+                .update_task_without_snapshot_with_transcript(local_task_id, |link| {
+                    apply_send_metadata(link);
+                    clear_runtime_handle_messages(link);
+                    if let Some(presentation) = presentation.clone() {
+                        append_runtime_handle_user_message_presentation(
+                            &mut link.runtime_handle,
+                            presentation,
+                        );
+                    }
+                    apply_guidance_correction_presentation(&mut link.runtime_handle, payload);
+                })
+                .is_some()
+        };
+        if updated {
             return;
         }
 

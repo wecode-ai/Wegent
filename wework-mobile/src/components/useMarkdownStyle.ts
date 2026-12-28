@@ -1,3 +1,4 @@
+import { mobileTokens } from '@/mobileTokens'
 import { conversationBody } from './conversationLayout'
 import { useMemo } from 'react'
 import { StyleSheet } from 'react-native'
@@ -5,7 +6,7 @@ import { useTheme } from 'react-native-paper'
 import type { MarkdownStyle } from 'react-native-enriched-markdown'
 
 type MarkdownOptions = {
-  conversation?: boolean
+  variant?: 'conversation' | 'issue'
   muted?: boolean
   plainInlineCode?: boolean
   linkColor?: string
@@ -13,7 +14,7 @@ type MarkdownOptions = {
 }
 
 export function useMarkdownStyle({
-  conversation = false,
+  variant = 'issue',
   muted = false,
   plainInlineCode = false,
   linkColor,
@@ -21,77 +22,95 @@ export function useMarkdownStyle({
 }: MarkdownOptions = {}) {
   const theme = useTheme()
   return useMemo<MarkdownStyle>(() => {
+    const conversation = variant === 'conversation'
     const secondary =
       secondaryColor ??
       (conversation ? (theme.dark ? '#b0b0b8' : '#63636b') : theme.colors.onSurfaceVariant)
-    const { fontSize, lineHeight } = conversation
-      ? conversationBody
-      : { fontSize: muted ? 15 : 17, lineHeight: muted ? 23 : 27 }
-    const marginBottom = conversation ? (muted ? 6 : 8) : muted ? 8 : 12
     const textColor = muted ? secondary : theme.colors.onBackground
     const subtleSurface = theme.colors.elevation.level2
+    const body = conversation
+      ? conversationBody
+      : { fontSize: muted ? 15 : 17, lineHeight: muted ? 23 : 27 }
+    const paragraph = {
+      color: textColor,
+      ...body,
+      marginTop: 0,
+      marginBottom: conversation ? (muted ? 6 : 8) : muted ? 8 : 12,
+    }
+    const heading = (fontSize: number, lineHeight: number, marginBottom: number) => ({
+      color: textColor,
+      fontSize,
+      lineHeight,
+      marginBottom,
+      fontWeight: conversation ? ('700' as const) : ('600' as const),
+    })
+    const inlineCodeBg = theme.dark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.055)'
     return {
-      paragraph: {
-        color: textColor,
-        fontSize,
-        lineHeight,
-        marginTop: 0,
-        marginBottom,
-      },
+      paragraph,
       h1: {
-        color: textColor,
-        fontSize: muted ? 18 : 22,
-        lineHeight: muted ? 26 : 30,
-        fontWeight: '600',
+        ...(conversation
+          ? heading(muted ? 17 : 20, muted ? 24 : 27, 10)
+          : heading(muted ? 18 : 22, muted ? 26 : 30, 12)),
         marginTop: 8,
-        marginBottom: 12,
       },
       h2: {
-        color: textColor,
-        fontSize: muted ? 17 : 20,
-        lineHeight: muted ? 25 : 28,
-        fontWeight: '600',
+        ...(conversation
+          ? heading(muted ? 16 : 18, muted ? 23 : 25, 9)
+          : heading(muted ? 17 : 20, muted ? 25 : 28, 10)),
         marginTop: 8,
-        marginBottom: 10,
       },
       h3: {
-        color: textColor,
-        fontSize: muted ? 16 : 18,
-        lineHeight: muted ? 24 : 26,
-        fontWeight: '600',
+        ...(conversation
+          ? heading(muted ? 15 : 16.5, muted ? 22 : 23.5, 7)
+          : heading(muted ? 16 : 18, muted ? 24 : 26, 8)),
         marginTop: 6,
-        marginBottom: 8,
       },
-      h4: { color: textColor, fontSize: 17, lineHeight: 25, fontWeight: '600' },
-      h5: { color: textColor, fontSize: 16, lineHeight: 24, fontWeight: '600' },
+      h4: {
+        color: textColor,
+        fontSize: conversation ? 15.5 : 17,
+        lineHeight: conversation ? 22 : 25,
+        fontWeight: conversation ? '700' : '600',
+      },
+      h5: {
+        color: textColor,
+        fontSize: conversation ? 15 : 16,
+        lineHeight: conversation ? 21 : 24,
+        fontWeight: '600',
+      },
       h6: {
         color: secondary,
-        fontSize: 15,
-        lineHeight: 23,
+        fontSize: conversation ? 14 : 15,
+        lineHeight: conversation ? 20 : 23,
         fontWeight: '600',
       },
       strong: { color: textColor },
       em: { color: textColor },
       list: {
-        color: textColor,
-        fontSize,
-        lineHeight,
-        marginTop: 0,
-        marginBottom,
-        marginLeft: conversation ? 14 : 20,
-        markerMinWidth: conversation ? 12 : 16,
+        ...paragraph,
         gapWidth: conversation ? 5 : 8,
-        itemSpacing: muted ? 2 : conversation ? 3 : 6,
-        bulletSize: muted ? 4 : 5,
-        bulletColor: secondary,
         markerColor: secondary,
+        ...(conversation
+          ? {
+              marginLeft: 14,
+              markerMinWidth: 12,
+              itemSpacing: muted ? 2 : 3,
+              bulletSize: muted ? 3 : 3.2,
+              bulletColor: textColor,
+            }
+          : {
+              marginLeft: 20,
+              markerMinWidth: 16,
+              itemSpacing: muted ? 2 : 6,
+              bulletSize: muted ? 4 : 5,
+              bulletColor: secondary,
+            }),
       },
       code: {
         color: conversation ? textColor : theme.colors.onSurface,
         backgroundColor: plainInlineCode
           ? 'transparent'
           : conversation
-            ? theme.colors.elevation.level1
+            ? inlineCodeBg
             : subtleSurface,
         borderColor: plainInlineCode || conversation ? 'transparent' : theme.colors.outlineVariant,
         fontSize: conversation ? 13 : muted ? 14 : 15,
@@ -101,12 +120,12 @@ export function useMarkdownStyle({
         backgroundColor: subtleSurface,
         borderColor: theme.colors.outlineVariant,
         borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 10,
+        borderRadius: conversation ? 12 : 10,
         padding: 12,
-        fontSize: 14,
-        lineHeight: 21,
+        fontSize: conversation ? 13.5 : 14,
+        lineHeight: conversation ? 20 : 21,
         marginTop: 2,
-        marginBottom: 14,
+        marginBottom: conversation ? 12 : 14,
         syntaxColors: theme.dark
           ? {
               keyword: '#c792ea',
@@ -137,26 +156,29 @@ export function useMarkdownStyle({
         color: secondary,
         borderColor: theme.colors.outline,
         borderWidth: 3,
-        gapWidth: 12,
+        gapWidth: conversation ? 10 : 12,
         backgroundColor: theme.colors.elevation.level1,
-        borderRadius: 8,
+        borderRadius: conversation ? 10 : 8,
         padding: 10,
         marginTop: 0,
-        marginBottom,
-        fontSize,
-        lineHeight,
+        marginBottom: conversation ? paragraph.marginBottom : 12,
+        ...body,
       },
-      link: { color: linkColor ?? theme.colors.primary, underline: true },
+      link: {
+        color:
+          linkColor ?? (conversation ? mobileTokens(theme.dark).accentInk : theme.colors.primary),
+        underline: !conversation,
+      },
       thematicBreak: {
         color: theme.colors.outlineVariant,
         height: StyleSheet.hairlineWidth,
         marginTop: 8,
-        marginBottom: 14,
+        marginBottom: conversation ? 12 : 14,
       },
       table: {
         color: textColor,
-        fontSize: conversation ? fontSize : 15,
-        lineHeight: conversation ? lineHeight : 22,
+        fontSize: conversation ? body.fontSize : 15,
+        lineHeight: conversation ? body.lineHeight : 22,
         headerBackgroundColor: subtleSurface,
         headerTextColor: textColor,
         rowEvenBackgroundColor: theme.colors.background,
@@ -178,5 +200,5 @@ export function useMarkdownStyle({
       },
       image: { maxHeight: 320, resizeMode: 'contain', borderRadius: 10, marginBottom: 14 },
     }
-  }, [conversation, muted, plainInlineCode, linkColor, secondaryColor, theme.colors, theme.dark])
+  }, [variant, muted, plainInlineCode, linkColor, secondaryColor, theme.colors, theme.dark])
 }

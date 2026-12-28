@@ -7,25 +7,68 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use url::Url;
 
+async fn check_precreated_sessions(mysql: &brz_mysql::MysqlService) -> Result<()> {
+    let graph = super::graph::Graph::load()?;
+    let sessions = graph.get("c6286d1c45ab")?;
+    mysql
+        .with_transaction(async |tx| {
+            wegent_database_migrations::test_support::execute_revision(tx, sessions, false).await
+        })
+        .await?;
+    // Token rotation must never move the absolute refresh deadline.
+    mysql
+        .execute(
+            "ALTER TABLE oauth_model_sessions MODIFY refresh_until DATETIME NOT NULL
+         DEFAULT '1970-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP",
+            (),
+        )
+        .await?;
+    let error = super::upgrade(mysql).await.unwrap_err();
+    ensure!(error.to_string().contains("oauth_model_sessions"));
+    let count: i64 = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
+            (),
+        )
+        .await?;
+    ensure!(count == 1);
+    mysql
+        .execute(
+            "ALTER TABLE oauth_model_sessions MODIFY refresh_until DATETIME NOT NULL
+         DEFAULT '1970-01-01 00:00:00'",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL and Redis"]
 async fn delegated_oauth_permissions() -> Result<()> {
     wegent_identity::sensitive_data::use_test_key();
     super::isolated(async |mysql|{
+        check_precreated_sessions(mysql).await?;
         super::upgrade(mysql).await?;
-        super::downgrade(mysql,"b591ac08e2d4").await?;
-        mysql.execute("INSERT INTO oauth_model_grants(user_id, review_version, access_hash, refresh_hash, expires_at, refresh_until)
-            VALUES(3,'app','a','ra',NOW(),NOW()+INTERVAL 1 DAY),
-                  (3,'app','b','rb',NOW(),NOW()+INTERVAL 2 DAY),
-                  (4,'app','c','rc',NOW(),NOW()+INTERVAL 3 DAY)",()).await?;
+        // Simulate manual provisioning before the versioned upgrade.
+        mysql.execute("UPDATE alembic_version SET version_num='a48dce2fe173'",()).await?;
+        mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id DROP DEFAULT",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("ALTER TABLE oauth_reviews ALTER reviewer_id SET DEFAULT 0",()).await?;
+        mysql.execute("ALTER TABLE oauth_reviews CONVERT TO CHARACTER SET latin1",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("ALTER TABLE oauth_reviews CONVERT TO CHARACTER SET utf8mb4",()).await?;
+        // Even an invisible unique index participates in duplicate-key updates.
+        mysql.execute("CREATE UNIQUE INDEX uniq_review_only ON oauth_model_grants(review_version) INVISIBLE",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("DROP INDEX uniq_review_only ON oauth_model_grants",()).await?;
+        mysql.execute("CREATE INDEX idx_review_only ON oauth_model_grants(review_version)",()).await?;
+        // A longer unique key would allow duplicate grants for the same user and review.
+        mysql.execute("ALTER TABLE oauth_model_grants DROP INDEX uniq_user_review,
+            ADD UNIQUE KEY uniq_user_review(user_id,review_version,id DESC)",()).await?;
+        ensure!(super::upgrade(mysql).await.is_err());
+        mysql.execute("ALTER TABLE oauth_model_grants DROP INDEX uniq_user_review,
+            ADD UNIQUE KEY uniq_user_review(user_id,review_version)",()).await?;
         super::upgrade(mysql).await?;
-        let counts: (i64,i64) = mysql.fetch_one("SELECT COUNT(DISTINCT g.id), COUNT(*) FROM oauth_model_grants g
-            JOIN oauth_model_sessions s ON s.grant_id=g.id WHERE s.refresh_until<=g.cleanup_after",()).await?;
-        ensure!(counts==(2,3));
-        super::downgrade(mysql,"b591ac08e2d4").await?;
-        let restored: (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM oauth_model_grants WHERE
-            (user_id=3 AND access_hash IN ('a','b')) OR (user_id=4 AND access_hash='c')",()).await?;
-        ensure!(restored.0==3);
         super::downgrade(mysql,"a48dce2fe173").await?;
         super::upgrade(mysql).await?;
         for (id,role) in [(1,"admin"),(2,"user"),(3,"user")] {
@@ -147,6 +190,14 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             .await?)
         .await?;
     }
+    // A second developer's application must not reset the first developer's approval.
+    ok(http
+        .post(&forms)?
+        .bearer_auth(&user)
+        .json(&json!({"client_kind_id":0,"purpose":"independent"}))
+        .send()
+        .await?)
+    .await?;
     let confidential = register("server", "confidential", CALLBACK)
         .send()
         .await
@@ -227,7 +278,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             .as_u16()
             == 400
     );
-    let consent = async || -> Result<String> {
+    let consent = async |account: &str| -> Result<String> {
         let start = authorize(CALLBACK).send().await?;
         ensure!(
             start.status().as_u16() == 302,
@@ -237,12 +288,12 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
         );
         let id = param(start.headers()["location"].to_str()?, "request_id")?;
         let preview = format!("{oauth}/requests/{id}");
-        let info = ok(http.get(&preview)?.bearer_auth(&user).send().await?).await?;
+        let info = ok(http.get(&preview)?.bearer_auth(account).send().await?).await?;
         ensure!(info["developer"] == "account2" && info["purpose"] == "drafting");
         let approve = || {
             http.post(format!("{preview}/approve"))
                 .unwrap()
-                .bearer_auth(&user)
+                .bearer_auth(account)
         };
         let decision = ok(approve().send().await?).await?;
         ensure!(approve().send().await?.status().as_u16() == 400);
@@ -260,7 +311,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
         ])
     };
     let login = async || -> Result<Value> {
-        let code = consent().await?;
+        let code = consent(&user).await?;
         let tokens = ok(exchange(&code).send().await?).await?;
         ensure!(exchange(&code).send().await?.status().as_u16() == 400);
         Ok(tokens)
@@ -282,6 +333,24 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             .as_u16()
             == 401
     );
+    // An unexpected unique key added after provisioning must not cross account boundaries.
+    app.mysql
+        .execute(
+            "CREATE UNIQUE INDEX uniq_review_only ON oauth_model_grants(review_version)",
+            (),
+        )
+        .await?;
+    let conflict = consent(&dev).await?;
+    let rejected = exchange(&conflict).send().await?;
+    ensure!(rejected.status().as_u16() == 400);
+    ensure!(rejected.json::<Value>().await?["error"] == "invalid_grant");
+    app.mysql
+        .execute("DROP INDEX uniq_review_only ON oauth_model_grants", ())
+        .await?;
+    let independent = consent(&dev).await?;
+    let other = ok(exchange(&independent).send().await?).await?;
+    ensure!(ok(identity(&other["access_token"]).send().await?).await?["id"] == 2);
+    ensure!(ok(identity(access).send().await?).await?["id"] == 3);
     let proxy = |token: &Value| {
         http.post(format!(
             "{base}/runtime-work/llm-responses-proxy/chat/completions"
@@ -325,12 +394,26 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
             == json!({"calls":1,"tokens":17,"reported":1})
     );
     ensure!(ok(http.get(&stats)?.bearer_auth(&user).send().await?).await?["calls"] == 0);
+    let grant = grants[0]["id"].as_i64().context("grant id")?;
+    app.mysql
+        .execute(
+            "INSERT INTO oauth_model_usage(client_kind_id,grant_id,tokens,completed_at)
+         VALUES (77,?,-1,NOW()),(77,?,0,NOW())",
+            (grant, grant),
+        )
+        .await?;
+    let recent = ok(http.get(&records)?.bearer_auth(&user).send().await?).await?;
+    ensure!(recent[0]["tokens"] == 0 && recent[1].get("tokens") == Some(&Value::Null));
+    ensure!(
+        ok(http.get(&stats)?.bearer_auth(&dev).send().await?).await?
+            == json!({"calls":3,"tokens":17,"reported":2})
+    );
     let withdraw = format!("{base}/oauth-model-grants/{}", grants[0]["id"]);
     ok(http.delete(&withdraw)?.bearer_auth(&dev).send().await?).await?;
     for session in [&rotated, &second] {
         ensure!(ok(identity(&session["access_token"]).send().await?).await?["id"] == 3);
     }
-    let outstanding = consent().await?;
+    let outstanding = consent(&user).await?;
     ok(http.delete(&withdraw)?.bearer_auth(&user).send().await?).await?;
     ensure!(list().await? == json!({"items":[],"next":null}));
     let current = login().await?;

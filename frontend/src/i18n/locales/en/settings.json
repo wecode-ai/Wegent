@@ -71,7 +71,6 @@
     "personalResources": "Personal Resources",
     "groupResources": "Group Resources",
     "scopeLabel": "Current Scope",
-    "personalResourcesDescription": "Managing agents, models, executors, skills, and retrievers owned by you.",
     "groupResourcesDescription": "Select a group to manage shared resources in that group.",
     "groupResourcesDescriptionWithName": "Managing shared resources in \"{{groupName}}\".",
     "groupManagerDescription": "Manage groups, members, and permissions."

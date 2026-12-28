@@ -11,6 +11,7 @@
     "wework-mobile/src/domain/work*",
     "wework-mobile/src/domain/chatReducer*",
     "wework-mobile/src/domain/mobileMessageOrdering*",
+    "wework-mobile/src/domain/transcriptRows.ts",
     "wework-mobile/src/domain/modelSelection*",
     "packages/chat-core/src/runtime-model-selection*",
     "wework/e2e/desktop/scenarios/mobile-local-payload.scenario.mjs",

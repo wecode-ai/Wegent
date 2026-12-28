@@ -596,6 +596,8 @@ impl RuntimeWorkRpcHandler {
                                 && previous["pendingSideBoundary"].is_string());
                         let mut binding = json!({
                             "sessionId": session.session_id(),
+                            // A resumed session can reuse both client and command IDs.
+                            "turnGeneration": uuid::Uuid::new_v4().to_string(),
                             "modelId": model,
                             "availableCommands": initial_commands,
                         });
@@ -1030,7 +1032,7 @@ fn protected_turn(
     })
 }
 
-fn validate_acp_execution_policy(
+pub(super) fn validate_acp_execution_policy(
     request: &ExecutionRequest,
     direct_private_owner: bool,
     saved_policy_required: bool,

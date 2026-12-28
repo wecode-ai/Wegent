@@ -93,13 +93,6 @@ export function getImageFormat(extension: string): string {
 }
 
 /**
- * Check if a line is a code block delimiter
- */
-export function isCodeBlockDelimiter(line: string): boolean {
-  return line.trim().startsWith('```')
-}
-
-/**
  * Extract language from code block delimiter
  export function extractCodeLanguage(line: string): string {
    const trimmedLine = line.trim();

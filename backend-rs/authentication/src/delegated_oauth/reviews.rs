@@ -96,9 +96,13 @@ async fn submit(mysql: &MysqlService, owner: i32, body: Application) -> Result<(
     let version = nonce()?;
     // Reapplying always invalidates the previous decision and its grants.
     let result = if body.client_kind_id == 0 {
-        mysql.execute("INSERT INTO oauth_reviews(owner_id,client_kind_id,version,status,purpose)
-        VALUES (?,0,?,'pending',?) ON DUPLICATE KEY UPDATE id=VALUES(id), version=VALUES(version),status='pending',
-        purpose=VALUES(purpose),reviewer_id=NULL",(owner,version,purpose)).await
+        // Developer rows share the unique client lookup with wgo_ application IDs.
+        mysql.execute(
+            "INSERT INTO oauth_reviews(owner_id,client_kind_id,client_id,version,status,purpose)
+             VALUES (?,0,?,?,'pending',?) ON DUPLICATE KEY UPDATE id=VALUES(id),
+             version=VALUES(version),status='pending',purpose=VALUES(purpose),reviewer_id=0",
+            (owner, format!("dev:{owner}"), version, purpose),
+        ).await
     } else {
         mysql.execute("INSERT INTO oauth_reviews(owner_id,client_kind_id,client_id,fingerprint,developer_version,version,status,purpose)
         SELECT d.owner_id,k.id,JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.spec.clientId')),SHA2(CAST(k.json AS CHAR),256),d.version,?,'pending',?
@@ -106,7 +110,7 @@ async fn submit(mysql: &MysqlService, owner: i32, body: Application) -> Result<(
           AND k.namespace='system' AND k.id=? AND k.is_active=1 AND JSON_EXTRACT(k.json,'$.spec.enabled')=true
         WHERE d.owner_id=? AND d.client_kind_id=0 AND d.status='approved'
         ON DUPLICATE KEY UPDATE id=VALUES(id), fingerprint=VALUES(fingerprint), developer_version=VALUES(developer_version),
-        version=VALUES(version),status='pending',purpose=VALUES(purpose),reviewer_id=NULL",
+        version=VALUES(version),status='pending',purpose=VALUES(purpose),reviewer_id=0",
         (version,purpose,body.client_kind_id,owner)).await
     }.map_err(internal)?;
     if result.rows_affected == 0 {

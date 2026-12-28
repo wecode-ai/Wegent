@@ -48,14 +48,30 @@ export interface RuntimeTranscriptObservation {
   requestId: number
 }
 
+interface ActiveTurn {
+  id?: string
+  persistent?: boolean
+}
+
 export class RuntimeTaskLifecycleProjection {
-  private readonly activeTurns = new Map<string, string | null>()
+  private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
 
   snapshot(): ReadonlyMap<string, boolean> {
     return new Map(this.runningByTask)
+  }
+
+  isRunning(key: string, task?: RuntimeTaskSummary) {
+    return projectedRuntimeTaskRunning(task, this.runningByTask.get(key))
+  }
+
+  // An asynchronous answer can finish before its acceptance arrives.
+  captureTurnStart(address: RuntimeTaskAddress) {
+    const key = runtimeTaskKey(address)
+    const revision = this.revisionByTask.get(key)
+    return () => this.revisionByTask.get(key) === revision && this.executorStarted(address)
   }
 
   canGuideTurn(key: string, running: boolean, task?: RuntimeTaskSummary): boolean {
@@ -74,17 +90,27 @@ export class RuntimeTaskLifecycleProjection {
     )
   }
 
+  activeTurn(key: string): Readonly<ActiveTurn> | undefined {
+    return this.activeTurns.get(key)
+  }
+
   activeSubtaskId(address: RuntimeTaskAddress) {
-    return this.activeTurns.get(runtimeTaskKey(address)) ?? undefined
+    return this.activeTurn(runtimeTaskKey(address))?.id
   }
 
   isOtherTurn(address: RuntimeTaskAddress, turnId?: string): boolean {
     return isOtherRuntimeTurn(this.activeSubtaskId(address), turnId)
   }
 
-  executorStarted(address: RuntimeTaskAddress, turn: { id?: string } | null = {}): boolean {
+  executorStarted(address: RuntimeTaskAddress, turn: ActiveTurn | null = {}): boolean {
     const key = runtimeTaskKey(address)
-    if (turn) this.activeTurns.set(key, turn.id ?? this.activeTurns.get(key) ?? null)
+    if (turn) {
+      const previous = this.activeTurns.get(key)
+      const id = turn.id ?? previous?.id
+      const persistent = turn.persistent ?? (previous?.id === id ? previous?.persistent : undefined)
+      if (!previous || previous.id !== id || previous.persistent !== persistent)
+        this.activeTurns.set(key, { id, persistent })
+    }
     const changed = this.runningByTask.get(key) !== true
     this.advanceRevision(key)
     this.runningByTask.set(key, true)
@@ -136,8 +162,11 @@ export class RuntimeTaskLifecycleProjection {
     const currentRunning = this.runningByTask.get(transition.key)
     const hasCurrentRunning = this.runningByTask.has(transition.key)
     this.runningByTask.delete(transition.key)
-    const turnId = this.activeTurns.get(transition.key)
-    if (this.activeTurns.delete(transition.key)) this.activeTurns.set(nextKey, turnId ?? null)
+    const turn = this.activeTurns.get(transition.key)
+    if (turn) {
+      this.activeTurns.delete(transition.key)
+      this.activeTurns.set(nextKey, turn)
+    }
     this.revisionByTask.delete(transition.key)
     this.transcriptRequestByTask.delete(transition.key)
 
@@ -208,6 +237,20 @@ export class RuntimeTaskLifecycleProjection {
 
 export function runtimeTaskKey(address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>): string {
   return JSON.stringify([address.deviceId, address.taskId])
+}
+
+// One execution has one turn lifecycle, but its grants must not share reads or drafts.
+export function runtimeTranscriptKey(address: RuntimeTaskAddress): string {
+  const { projectSession, issueExecution } = address
+  if (!projectSession && !issueExecution) return runtimeTaskKey(address)
+  return JSON.stringify([
+    address.deviceId,
+    address.taskId,
+    projectSession?.projectId,
+    projectSession?.issueId,
+    issueExecution?.projectId,
+    issueExecution?.issueId,
+  ])
 }
 
 export function isRunningRuntimeEvent(name: string): boolean {

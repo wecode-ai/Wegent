@@ -11,6 +11,7 @@ import {
 } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
+import { mobileTokens } from '@/mobileTokens'
 import type { ChatMessage } from '@/types/runtime'
 import { conversationBody, conversationMetaColor } from './conversationLayout'
 
@@ -34,6 +35,7 @@ export function UserMessageBubble({
   onLongPress: (event: GestureResponderEvent) => void
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const layout = useContext(UserMessageLayout)
   const [fold, setFold] = useState<{ content: string; layout: string; expanded: boolean }>()
   const collapsible = fold?.layout === layout && fold.content === message.content
@@ -69,7 +71,7 @@ export function UserMessageBubble({
       onPress={press}
       style={({ pressed }) => [
         styles.bubble,
-        { backgroundColor: theme.colors.surfaceVariant },
+        { backgroundColor: tokens.userBubbleBg, borderColor: tokens.userBubbleBorder },
         pressed && styles.pressed,
       ]}
       testID={`message-${message.id}`}
@@ -78,7 +80,7 @@ export function UserMessageBubble({
         key={layout}
         numberOfLines={expanded ? undefined : collapsible ? previewLines : previewLines + 1}
         onTextLayout={collapsible ? undefined : measure}
-        style={conversationBody}
+        style={styles.text}
       >
         {message.content}
       </Text>
@@ -95,7 +97,14 @@ export function UserMessageBubble({
 }
 
 const styles = StyleSheet.create({
-  bubble: { paddingHorizontal: 13, paddingVertical: 9, borderRadius: 17, gap: 4 },
+  bubble: {
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+  },
+  text: { ...conversationBody, letterSpacing: -0.2, includeFontPadding: false },
   pressed: { opacity: 0.82 },
   toggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2 },
 })

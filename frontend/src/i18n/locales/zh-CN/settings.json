@@ -71,7 +71,6 @@
     "personalResources": "个人资源",
     "groupResources": "组资源",
     "scopeLabel": "当前范围",
-    "personalResourcesDescription": "正在管理你个人名下的智能体、模型、执行器、技能和检索引擎。",
     "groupResourcesDescription": "选择一个组后，可管理该组内的共享资源。",
     "groupResourcesDescriptionWithName": "正在管理「{{groupName}}」组内的共享资源。",
     "groupManagerDescription": "管理组、成员和权限。"
