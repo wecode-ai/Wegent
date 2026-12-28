@@ -63,6 +63,7 @@ Code uses CRD terms. In Chinese UI, `Team` is “智能体” and `Bot` is “�
 - Avoid repeated JSON serialization and deserialization, especially in hot paths. Reuse parsed data and convert to or from JSON only where required.
 - Every algorithm must have time complexity of `O(log n)` or better per operation.
 - Budget MySQL statements and rows examined per user operation. Reuse fetched rows, batch related keys, and verify query counts at different input sizes. An indexed lookup inside a per-item loop still incurs one database round trip per item.
+- Do not use `FORCE INDEX` or equivalent SQL hints to force a specific index. Let the database optimizer choose the index.
 - Favor cohesive modules, explicit interfaces, and standard practices. Split files over 1000 lines.
 - Delete dead code. Do not add compatibility shims or fallback paths without agreement; correct the primary path.
 - Fix defects discovered while working when they are in scope or block correctness.

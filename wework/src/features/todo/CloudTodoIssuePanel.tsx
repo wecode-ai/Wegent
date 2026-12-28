@@ -539,6 +539,29 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                   setSelectedItem(null)
                   setSelectedTaskBinding(null)
                 } else {
+                  const resolvedRuntime =
+                    address.runtime ??
+                    (typeof address.runtimeHandle?.runtime === 'string'
+                      ? address.runtimeHandle.runtime
+                      : undefined)
+                  const executionContext =
+                    resolvedRuntime ||
+                    address.threadId ||
+                    address.workspacePath ||
+                    address.workspaceKind ||
+                    address.worktreeId
+                      ? {
+                          ...(resolvedRuntime ? { runtime: resolvedRuntime } : {}),
+                          ...(address.threadId ? { threadId: address.threadId } : {}),
+                          ...(address.workspacePath
+                            ? { workspacePath: address.workspacePath }
+                            : {}),
+                          ...(address.workspaceKind
+                            ? { workspaceKind: address.workspaceKind }
+                            : {}),
+                          ...(address.worktreeId ? { worktreeId: address.worktreeId } : {}),
+                        }
+                      : undefined
                   setSelectedTaskBinding({
                     id: -Date.now(),
                     task_user_id: selectedItemProject?.current_user_id ?? user.id,
@@ -546,6 +569,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                     task_id: address.taskId,
                     task_title: null,
                     modelSelection: modelSelectionFromRuntimeHandle(address.runtimeHandle),
+                    ...(executionContext ? { executionContext } : {}),
                     work_item_id: selectedItem.id,
                   })
                 }

@@ -197,6 +197,7 @@ impl RuntimeWorkRpcHandler {
             self.check_project_archive(&link, expected)?;
         }
         let _archive_fence = self.begin_archive_fence(&link.local_task_id);
+        let stop_deadline = tokio::time::Instant::now() + stop_timeout;
         let stop_result = self
             .cancel_task_under_send_gate(
                 &link.local_task_id,
@@ -210,7 +211,13 @@ impl RuntimeWorkRpcHandler {
         if stop_result["accepted"] != true {
             return Ok(stop_result);
         }
-        if stop_result["cleanupPending"] == true || self.is_busy_local_task(&link.local_task_id) {
+        // Local cancellation can precede Codex's turn/completed notification.
+        // Keep the archive fence up while using the remaining stop budget.
+        if stop_result["cleanupPending"] == true
+            || !self
+                .wait_for_native_settlement(&send_gate, stop_deadline)
+                .await
+        {
             return Ok(archive_stop_timeout_response(&link));
         }
         // Revoke any unlaunched scheduler reservation handed out right before the archive

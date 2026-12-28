@@ -7,7 +7,7 @@ import {
 } from '@wegent/chat-core/runtime-device-identity'
 import type { RegisteredDeviceNames } from '@/types/devices'
 import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
-import { isRemoteTaskDevice } from './device-capabilities'
+import { isRemoteTaskDevice, isUsableDevice, isWeWorkCompatibleDevice } from './device-capabilities'
 import type {
   DeviceInfo,
   ProjectWithTasks,
@@ -30,6 +30,27 @@ interface CachedDeviceLookup {
   hasLocalDevice: boolean
 }
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+const taskTargetsByList = new WeakMap<DeviceInfo[], ReadonlySet<string>>()
+
+function canStartStandaloneTask(device: DeviceInfo) {
+  return (
+    (device.device_type === 'local' || isRemoteTaskDevice(device)) &&
+    isUsableDevice(device) &&
+    isWeWorkCompatibleDevice(device)
+  )
+}
+
+export function standaloneTaskTargets(devices: DeviceInfo[]) {
+  const cached = taskTargetsByList.get(devices)
+  if (cached) return cached
+  const targets = new Set<string>()
+  for (const device of devices) {
+    if (canStartStandaloneTask(device)) targets.add(device.device_id)
+  }
+  taskTargetsByList.set(devices, targets)
+  return targets
+}
+
 const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
 const registeredNamesByList = new WeakMap<readonly DeviceInfo[], RegisteredDeviceNames>()
@@ -153,7 +174,19 @@ export function mapWorkbenchDeviceMetadata(
   devices: DeviceInfo[],
   update: (device: DeviceInfo) => DeviceInfo
 ) {
-  const next = devices.map(update)
+  let targets = taskTargetsByList.get(devices)
+  const next = devices.map(device => {
+    const updated = update(device)
+    if (
+      targets &&
+      updated !== device &&
+      targets.has(device.device_id) !== canStartStandaloneTask(updated)
+    ) {
+      targets = undefined
+    }
+    return updated
+  })
+  if (targets) taskTargetsByList.set(next, targets)
   const index = deviceAliasIndexes.get(devices)
   if (index) deviceAliasIndexes.set(next, index)
   const registrations = registrationIndexes.get(devices)

@@ -127,7 +127,79 @@ test('keeps a selected department and member across scope switches and saves the
     {
       audience: 'custom',
       subjects: ['new-member'],
-      department_ids: ['7'],
+      department_targets: [{ entity_type: 'namespace', entity_id: '7', display_name: 'Team' }],
+      expected_revision_number: 1,
+    },
+    expect.any(String)
+  )
+  await waitFor(() => expect(screen.getByTestId('site-access-save')).toBeEnabled())
+})
+
+test('keeps a rejected department visible until removed and sends an explicit clear', async () => {
+  const f = source()
+  f.getSiteAccess.mockResolvedValue({
+    ...policy,
+    audience: 'custom',
+    subjects: ['member'],
+    department_sharing: true,
+    department_targets: [{ entity_type: 'namespace', entity_id: '7', display_name: 'Team' }],
+  })
+  f.updateSiteAccess.mockRejectedValueOnce(
+    new ApiError('denied', 403, 'PERMISSION_DENIED', {
+      details: { reason: 'department_selection_denied' },
+    })
+  )
+  render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
+  const remove = await screen.findByTestId('site-access-department-remove-7')
+  const save = screen.getByTestId('site-access-save')
+  fireEvent.click(save)
+  expect(await screen.findByText(/无法保存当前选择|selection could not be saved/i)).toBeVisible()
+  expect(remove).toBeVisible()
+  fireEvent.click(remove)
+  fireEvent.click(save)
+  expect(f.updateSiteAccess).toHaveBeenLastCalledWith(
+    site.siteid,
+    {
+      audience: 'custom',
+      subjects: ['member'],
+      department_targets: [],
+      expected_revision_number: 1,
+    },
+    expect.any(String)
+  )
+  await waitFor(() => expect(save).toBeEnabled())
+})
+
+test('keeps namespace and org_department targets distinct when their IDs match', async () => {
+  const f = source()
+  f.getSiteAccess.mockResolvedValue({ ...policy, department_sharing: true })
+  f.searchAccessDepartments.mockResolvedValue([
+    { id: 7, name: 'engineering/team', display_name: 'Team' },
+    { entity_type: 'org_department', id: '7', name: 'org/team', display_name: 'Org Team' },
+  ])
+
+  render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByTestId('site-access-audience-custom'))
+  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'team' } })
+  const external = await screen.findByTestId('site-access-search-org_department-7')
+  expect(external).toHaveTextContent('org/team')
+  expect(external).toHaveTextContent('#7')
+  fireEvent.click(external)
+  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'team' } })
+  fireEvent.click(await screen.findByTestId('site-access-search-department-7'))
+
+  expect(screen.getByTestId('site-access-department-remove-7')).toBeVisible()
+  expect(screen.getByTestId('site-access-org_department-remove-7')).toBeVisible()
+  fireEvent.click(screen.getByTestId('site-access-save'))
+  expect(f.updateSiteAccess).toHaveBeenCalledExactlyOnceWith(
+    site.siteid,
+    {
+      audience: 'custom',
+      subjects: [],
+      department_targets: [
+        { entity_type: 'org_department', entity_id: '7', display_name: 'Org Team' },
+        { entity_type: 'namespace', entity_id: '7', display_name: 'Team' },
+      ],
       expected_revision_number: 1,
     },
     expect.any(String)

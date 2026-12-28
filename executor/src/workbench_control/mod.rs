@@ -381,10 +381,33 @@ pub(crate) fn origin_restriction(origin: Option<&Value>) -> Option<&'static str>
         .or_else(|| issue_dispatch.then_some("type"))
 }
 
-fn is_personal_issue_assignment(origin: &Value) -> bool {
-    !["initiatedBy", "initiated_by", "standInId", "stand_in_id"]
+pub(crate) fn is_personal_issue_assignment(origin: &Value) -> bool {
+    origin["type"] == "issue_dispatch"
+        && !crate::task_runtime::mcp::is_independent_issue_origin(origin)
+        && ![
+            "initiatedBy",
+            "initiated_by",
+            "standInId",
+            "stand_in_id",
+            "dispatchRole",
+            "dispatch_role",
+            "executionId",
+            "execution_id",
+            "runId",
+            "run_id",
+            "sourceProvider",
+            "project_coordination",
+            "projectRobotExecutionId",
+            "project_robot_execution_id",
+            "collaborationGroupId",
+            "collaboration_group_id",
+            "trigger",
+            "conversationScope",
+        ]
         .into_iter()
         .any(|key| origin.get(key).is_some_and(|value| !value.is_null()))
+        && origin.get("publicConversation") != Some(&Value::Bool(true))
+        && origin.get("askBeforeAct") != Some(&Value::Bool(true))
         && [
             ("cloudProjectId", "cloud_project_id"),
             ("loopItemId", "loop_item_id"),

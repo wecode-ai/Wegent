@@ -147,6 +147,9 @@ mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
 mod command_approval;
+#[cfg(test)]
+pub(crate) mod stand_in_approval;
+#[cfg(not(test))]
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]
@@ -1269,7 +1272,8 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
     ) -> Result<Value, String> {
         let request = request.clone();
-        let mut launch_config = prepare_codex_fork_launch_config(self, &request, thread_id).await?;
+        let mut launch_config =
+            prepare_codex_fork_launch_config(self, &request, thread_id, None).await?;
         self.prepare_thread_policy(&request, &mut launch_config)
             .await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
@@ -3254,6 +3258,10 @@ async fn drive_codex_turn(
                 let mut thread_fields = task_fields(&request.task_id, &request.subtask_id);
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
+                let expected_reviewer = params
+                    .get("approvalsReviewer")
+                    .cloned()
+                    .unwrap_or_else(|| json!(stand_in_approval::native_reviewer(request)));
                 log_executor_event("codex shared thread request started", &thread_fields);
                 let (mut response, restarted) = client
                     .request_for_launch_config_with_recovery_decision(
@@ -3286,11 +3294,8 @@ async fn drive_codex_turn(
                         ("reviewer", response["approvalsReviewer"].to_string()),
                         ("workspace_roots", response["runtimeWorkspaceRoots"].to_string()),
                     ]);
-                    if external_review
-                        && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                            || response["approvalsReviewer"] != json!(stand_in_approval::native_reviewer(request)))
-                    {
-                        return Err("Codex did not apply the required source permissions and reviewer".into());
+                    if external_review {
+                        validate_external_review_response(request, &expected_reviewer, &response)?;
                     }
                 }
                 launch_config.plugins.inherit(&mut response);
@@ -5351,22 +5356,24 @@ fn build_codex_launch_config(request: &ExecutionRequest) -> Result<CodexLaunchCo
 fn build_codex_launch_config_for_fork(
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     // A fork owns its route even when the source is running or was opened after a restart.
     let route_scope = format!("fork:{source_thread_id}:{}", uuid::Uuid::new_v4());
-    build_codex_launch_config_with_route_scope(request, &route_scope, None)
+    build_codex_launch_config_with_route_scope(request, &route_scope, credentials)
 }
 
 async fn prepare_codex_fork_launch_config(
     client: &CodexAppServerClient,
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
     let _launch = crate::services::capability_activation::begin_execution().await;
     let owner = client.for_request(request)?;
     let _snapshot = owner.state.config_snapshot().await?;
-    build_codex_launch_config_for_fork(request, source_thread_id)
+    build_codex_launch_config_for_fork(request, source_thread_id, credentials)
 }
 
 fn build_codex_launch_config_with_route_scope(
@@ -7803,6 +7810,19 @@ fn insert_codex_runtime_permissions(
         "permissions".to_owned(),
         Value::String(codex_runtime_permission_profile(request).to_owned()),
     );
+}
+
+fn validate_external_review_response(
+    request: &ExecutionRequest,
+    expected_reviewer: &Value,
+    response: &Value,
+) -> Result<(), String> {
+    if response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
+        || response["approvalsReviewer"] != *expected_reviewer
+    {
+        return Err("Codex did not apply the required source permissions and reviewer".into());
+    }
+    Ok(())
 }
 
 fn insert_runtime_workspace_roots(

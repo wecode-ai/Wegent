@@ -403,14 +403,12 @@ fn is_kept_outcome_block(block: &Value) -> bool {
         || (kind == Some("image_generation") && block["status"] == "done")
 }
 
-/// Match conversationOutcomePresentation.ts: keep assistant_text items and the first
-/// pre-reply text block as independent bubbles, dropping later commentary blocks.
+/// Match the independent top-level replies in conversationOutcomePresentation.ts.
 fn projected_outcome_segment_search_regions(
     items: &[Value],
     status: &str,
     error: Option<&str>,
 ) -> Vec<SearchRegion> {
-    let mut has_reply = false;
     let mut outcome_items = Vec::new();
     for item in items {
         if item["type"] == "assistant_text" {
@@ -421,7 +419,6 @@ fn projected_outcome_segment_search_regions(
             let mut source = MappedSource::new(id, content);
             remove_codex_ui_directives(&mut source);
             if !source.text().trim().is_empty() {
-                has_reply = true;
                 outcome_items.push(OutcomeItem::Text { id, source });
             }
             continue;
@@ -434,7 +431,10 @@ fn projected_outcome_segment_search_regions(
             outcome_items.push(OutcomeItem::Block);
             continue;
         }
-        if has_reply || block["type"] != "text" {
+        if block["type"] != "text"
+            || block["parentToolUseId"].is_string()
+            || block["parent_tool_use_id"].is_string()
+        {
             continue;
         }
         let Some(id) = item["id"].as_str() else {
@@ -442,7 +442,6 @@ fn projected_outcome_segment_search_regions(
         };
         let content = block["content"].as_str().unwrap_or_default();
         if !content.trim().is_empty() {
-            has_reply = true;
             outcome_items.push(OutcomeItem::Text {
                 id,
                 source: MappedSource::new(id, content),

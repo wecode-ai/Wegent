@@ -169,7 +169,7 @@ The sidebar keeps showing the registered name when a remote device goes offline 
 
 Drag a project within its device group to change its position. To arrange projects across devices, open **…** next to **Project spaces** and clear **Group by device**. This option appears when there are multiple groups. It takes effect immediately and is saved on this device. Switching views keeps the saved order and leaves code folders in place. Creating a task, editing an existing project or reconnecting a device preserves the relative positions of existing projects.
 
-The **Tasks** section groups unpinned standalone tasks by device by default, with this device first. Delegated tasks stay with their parent even when they run elsewhere. When visible tasks span devices, open **…** next to **Tasks** and clear **Group by device** for a combined list. This choice is saved locally and is independent of project grouping. Drag to reorder tasks on the same device.
+The **Tasks** section groups unpinned standalone tasks by device by default, with this device first. Delegated tasks stay with their parent even when they run elsewhere. Even a single available device has its own heading. Click **+** beside a device, enter your request and send it to start a standalone task there without selecting a code project. Available local and cloud devices appear even before their first task. This choice leaves your personal default unchanged. Offline devices retain their task history without a **+** button. Open **…** next to **Tasks** and clear **Group by device** for a combined list. The **+** moves to the **Tasks** heading. Click it, choose a device, then enter and send your request. This choice is saved locally and is independent of project grouping. Drag to reorder tasks on the same device.
 
 Select a project name to expand or collapse its runtime tasks. Collapsed projects use a closed-folder icon; expanding a project changes the icon to an open folder so its state is easy to recognize.
 
@@ -369,7 +369,7 @@ When the conversation and right workspace are side by side, drag the divider or 
 
 ### Create a temporary chat directly
 
-Open **right workspace → new-tab menu → Temporary chat** to ask a separate question without selecting reply text first. This entry appears when the workbench supports temporary chats. The side chat has its own composer. Check drafts before closing or switching panels.
+Open **right workspace → new-tab menu → Temporary chat** to ask a separate question without selecting reply text first. This entry appears when the workbench supports temporary chats. The side chat has its own composer. You can send images without text in your first message or a follow-up. Check drafts before closing or switching panels.
 
 When the main chat is editable, hover over a message you sent or a completed reply in the side chat and choose **Add to main chat draft** next to Copy below the message. To forward just one sentence, select it and choose the same action. The text starts on a new line after any existing draft. Both drafts are preserved. An expanded side chat returns to split view so you can edit the main draft before sending.
 

@@ -279,6 +279,9 @@ impl RuntimeWorkRpcHandler {
             let _ = previous.cancel.send(());
         }
         let link = self.store.update_task(&local_task_id, |link| {
+            if link.runtime != "codex" {
+                super::lifecycle::clear_preparation_failure(link);
+            }
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
             // The ordering timestamp can be ahead of the wall clock on rapid

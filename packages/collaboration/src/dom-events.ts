@@ -391,6 +391,10 @@ export function useFocusRequest(
   ]);
 }
 
+interface ScrollTargetOptions extends ScrollIntoViewOptions {
+  container?: "all" | "nearest";
+}
+
 /** Scroll a native descendant only for an explicit navigation request. */
 export function useScrollRequest(
   target: RefObject<HTMLElement | null>,
@@ -404,12 +408,8 @@ export function useScrollRequest(
     container,
     animationFrame = false,
     onScroll,
-  }: {
+  }: ScrollTargetOptions & {
     enabled?: boolean;
-    block?: ScrollLogicalPosition;
-    inline?: ScrollLogicalPosition;
-    behavior?: ScrollBehavior;
-    container?: "all" | "nearest";
     animationFrame?: boolean;
     onScroll?(phase: "before" | "after", target: HTMLElement | null): void;
   } = {},
@@ -427,12 +427,11 @@ export function useScrollRequest(
           : (target.current?.querySelector<HTMLElement>(selector) ?? null);
       observer.current?.("before", node);
       if (!enabled) return;
-      node?.scrollIntoView?.({
-        block,
-        ...(inline ? { inline } : {}),
-        ...(behavior ? { behavior } : {}),
-        ...(container ? { container } : {}),
-      });
+      const options: ScrollTargetOptions = { block };
+      if (inline) options.inline = inline;
+      if (behavior) options.behavior = behavior;
+      if (container) options.container = container;
+      node?.scrollIntoView?.(options);
       observer.current?.("after", node);
     };
     if (!animationFrame || !enabled) {

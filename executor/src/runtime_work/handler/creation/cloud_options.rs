@@ -1,7 +1,11 @@
 //! Apply the non-secret model options emitted by the Wework model selector.
 use super::*;
 
-pub(super) fn apply(config: &mut Value, options: &Value, runtime: &str) -> Result<(), AppIpcError> {
+pub(in crate::runtime_work::handler) fn apply(
+    config: &mut Value,
+    options: &Value,
+    runtime: &str,
+) -> Result<(), AppIpcError> {
     for (option, field) in [
         ("weworkCloudModelContextWindow", "model_context_window"),
         ("weworkCloudModelMaxOutputTokens", "max_output_tokens"),

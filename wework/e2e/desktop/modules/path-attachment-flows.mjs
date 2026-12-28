@@ -1346,6 +1346,7 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
 
 export async function verifySideChatImageSubmission({
   control,
+  verifyImageOnly = false,
   expectedCompletionText = COMPLETION_TEXT,
   taskRowTestId,
 }) {
@@ -1369,7 +1370,6 @@ export async function verifySideChatImageSubmission({
     DEFAULT_STEP_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
-  control.setScenario('side_chat_attachment')
   const visibleEntryPoint = async () => {
     const [newTabCount, chatOptionCount] = await Promise.all([
       control
@@ -1442,6 +1442,37 @@ export async function verifySideChatImageSubmission({
     'Opening a side chat changed the launcher panel width'
   )
 
+  if (verifyImageOnly) {
+    control.setScenario('side_chat_image_only')
+    for (const turn of [1, 2]) {
+      const filename = `side-image-${turn}.png`
+      await control.command('dropFile', sideComposerSelector, {
+        filename,
+        mimeType: 'image/png',
+        value: IMAGE_ARTIFACT_BASE64,
+      })
+      assert.equal(await control.command('getValue', sideComposerSelector), '')
+      const [request] = await Promise.all([
+        control.awaitNextScenarioRequest('side_chat_image_only', MODEL_REQUEST_TIMEOUT_MS),
+        control.command('clickWhenEnabled', sideSendButtonSelector, {
+          visible: true,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        }),
+      ])
+      assert.ok(
+        lastUserMessageParts(request.body).some(part => part.text?.includes(filename)),
+        `The latest side-chat turn did not contain ${filename}`
+      )
+      assert.deepEqual(readSingleModelImage(request.body, filename).bytes, ORIGINAL_IMAGE_BYTES)
+      await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
+        text: `Side image received ${turn}`,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      assert.equal(control.scenarioRequests.get('side_chat_image_only').length, turn)
+    }
+  }
+
+  control.setScenario('side_chat_attachment')
   await control.command('dropFile', sideComposerSelector, {
     filename: SIDE_CHAT_FILENAME,
     mimeType: 'image/png',
@@ -1464,6 +1495,11 @@ export async function verifySideChatImageSubmission({
   )
   await captureVerificationScreenshot(control, '02-side-chat-attachment-isolated.png')
 
+  assert.equal(await control.command('getValue', sideComposerSelector), '')
+  await control.command('waitFor', `${sideSendButtonSelector}:enabled`, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_PROMPT })
   assert.equal(
     await control.command('getValue', sideComposerSelector),
@@ -1507,7 +1543,7 @@ export async function verifySideChatImageSubmission({
 async function verifySideChatAttachmentIsolation(options) {
   const { control } = options
   const { sideChatSelector, sideComposerSelector, sideSendButtonSelector } =
-    await verifySideChatImageSubmission(options)
+    await verifySideChatImageSubmission({ ...options, verifyImageOnly: true })
   control.setScenario('side_chat_guidance')
   await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_GUIDANCE_INITIAL })
   await control.command('clickWhenEnabled', sideSendButtonSelector, {

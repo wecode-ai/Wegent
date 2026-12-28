@@ -80,6 +80,7 @@ impl Round {
 }
 
 struct Grant {
+    runner: i64,
     row: Execution,
     batch: i64,
     reply: bool,
@@ -208,6 +209,7 @@ async fn grant(
                 return Ok(None);
             }
             Ok(Some(Grant {
+                runner: runner.id,
                 row,
                 batch,
                 reply: reply.is_some(),
@@ -282,7 +284,7 @@ async fn registered(
     Ok(finished.then_some((id, batch["manager_reply_execution_id"].as_i64())))
 }
 
-async fn online(
+pub(super) async fn online(
     optional_redis: Option<&RedisService>,
     cmd: &PullCommand<'_>,
     socket: &str,
@@ -313,7 +315,7 @@ pub(super) async fn refresh(
     data: &Value,
 ) -> Value {
     let denied = json!({"success":false,"code":"permission_denied"});
-    let Ok(cmd) = pull_command(session, data) else {
+    let Ok(mut cmd) = pull_command(session, data) else {
         return denied;
     };
     let Ok(r) = serde_json::from_value::<Round>(data["params"].clone()) else {
@@ -330,9 +332,15 @@ pub(super) async fn refresh(
         Ok(None) => return denied,
         Err(_) => return json!({"success":false,"code":"profiles_unavailable"}),
     };
+    cmd.device_model_auth = data["params"]["device_model_auth"] == true;
+    cmd.resume_activity = Some(wegent_identity::runtime_model_auth::ManagerActivity {
+        message: manager_resume_id(&r.dispatch_id, &r.round_id),
+        task: r.runtime_task_id.clone(),
+    });
     let mut prepared =
         ClaimPreparation::profile_template(first.row.runtime_task_id.clone(), first.row.id);
     prepared.intent = first.row.intent();
+    prepared.runner = Some(first.runner);
     // Compile outside the Issue lock, then fence the response against a concurrent reassignment.
     let Ok(payload) = compile_request(
         lookup,
@@ -351,7 +359,8 @@ pub(super) async fn refresh(
         Ok(None) => return denied,
         Err(_) => return json!({"success":false,"code":"profiles_unavailable"}),
     };
-    if first.row.id != last.row.id
+    if first.runner != last.runner
+        || first.row.id != last.row.id
         || first.batch != last.batch
         || first.dispatch_version != last.dispatch_version
         || first.row.version != last.row.version

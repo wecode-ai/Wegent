@@ -185,7 +185,8 @@ where
             .transport
             .call(
                 RUNTIME_TASK_PULL_EVENT,
-                json!({"runner_catalog": catalog, "dispatch_protocol_version": 2}),
+                json!({"runner_catalog": catalog, "dispatch_protocol_version": 2,
+                    "device_model_auth": self.config.auth_token.starts_with("wg-")}),
                 timeout,
             )
             .await?;

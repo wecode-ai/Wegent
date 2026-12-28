@@ -1488,11 +1488,6 @@ impl CodexNotificationEventMapper {
                 item_id,
                 text,
             })) => {
-                let item_id = item_id.or_else(|| {
-                    (process_kind == "assistant_message" && codex_phase_is_process(resolved_phase))
-                        .then(|| output_item_id_fallback.map(str::to_owned))
-                        .flatten()
-                });
                 let replaces_item_id = item_id
                     .as_deref()
                     .filter(|item_id| {

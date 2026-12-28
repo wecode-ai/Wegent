@@ -656,10 +656,14 @@ pub(super) fn collect_assistant_message(
     options: TranscriptBuildOptions,
 ) {
     if let Some(content) = extract_text(item) {
-        match assistant_message_phase(item, fold_commentary, unphased_process) {
+        let phase = assistant_message_phase_name(item);
+        match assistant_message_phase(item, phase.as_deref(), fold_commentary, unphased_process) {
             AssistantMessagePhase::Process => {
+                let (_, block_type) =
+                    crate::runtime_work::notification_mapping::agent_process_kind(phase.as_deref());
                 assistant.blocks.push(process_text_block(
                     item,
+                    block_type,
                     content,
                     fallback_timestamp,
                     turn_status,
@@ -670,9 +674,7 @@ pub(super) fn collect_assistant_message(
                 let native_final = item["id"]
                     .as_str()
                     .filter(|id| !id.trim().is_empty())
-                    .filter(|_| {
-                        assistant_message_phase_name(item).as_deref() == Some("finalanswer")
-                    });
+                    .filter(|_| phase.as_deref() == Some("finalanswer"));
                 if let Some(part) = assistant
                     .assistant_parts
                     .iter_mut()
@@ -725,10 +727,11 @@ enum AssistantMessagePhase {
 
 fn assistant_message_phase(
     item: &Value,
+    phase: Option<&str>,
     fold_commentary: bool,
     unphased_process: bool,
 ) -> AssistantMessagePhase {
-    match assistant_message_phase_name(item).as_deref() {
+    match phase {
         Some("analysis") => AssistantMessagePhase::Process,
         Some("commentary") if fold_commentary => AssistantMessagePhase::Process,
         None if unphased_process
@@ -751,6 +754,7 @@ pub(super) fn normalized_phase_or_status(value: String) -> String {
 
 fn process_text_block(
     item: &Value,
+    block_type: &str,
     content: String,
     fallback_timestamp: i64,
     turn_status: &str,
@@ -766,7 +770,7 @@ fn process_text_block(
         };
     let mut block = json!({
         "id": item_id(item, "text"),
-        "type": "text",
+        "type": block_type,
         "content": content,
         "status": if streaming { "streaming" } else { "done" },
         "timestamp": item_timestamp(item).unwrap_or(fallback_timestamp),

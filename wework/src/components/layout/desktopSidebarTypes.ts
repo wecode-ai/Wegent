@@ -74,7 +74,7 @@ export interface DesktopSidebarProps {
   onToggleSidebar?: () => void
   onNewChat: () => void
   onOpenStandIn?: MouseEventHandler<HTMLButtonElement>
-  onStartStandaloneChat: () => void
+  onStartStandaloneChat: (deviceId?: string) => void
   onOpenLocalHarnessSession?: (sessionId: string) => void
   onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
   onOpenSearch?: () => void

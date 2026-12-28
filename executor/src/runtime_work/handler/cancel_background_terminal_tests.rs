@@ -229,7 +229,8 @@ async fn turn_with_late_command(
     statuses: &'static [&'static str],
 ) -> (RuntimeWorkRpcHandler, PathBuf) {
     let (handler, root) = running_turn(label, "completed");
-    // A live turn already has an initialized server. Keep PowerShell startup outside the stop budget.
+    // A turn that emits command events already has an initialized app-server.
+    // Keep fixture startup outside the stop deadline.
     handler.codex_app_server.ensure_started().await.unwrap();
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     let (cancel_tx, cancel_rx) = oneshot::channel();

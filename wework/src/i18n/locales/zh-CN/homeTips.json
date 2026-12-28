@@ -1255,7 +1255,7 @@
     {
       "id": "groupProjectsByDevice",
       "module": "sidebar",
-      "text": "在侧栏「任务」或「项目空间」旁点「…」，可分别切换「按设备分组」。列表中有多台设备的内容时才会显示这个选项。"
+      "text": "点侧栏「任务」下设备名旁的「＋」，可在该设备上新建独立任务。在「…」里关闭「按设备分组」后，点「任务」旁的「＋」选择设备。"
     },
     {
       "id": "issueTeamQuestion",
@@ -1291,6 +1291,11 @@
       "id": "assistantCommandApproval",
       "module": "assistants",
       "text": "在管理助理 → 运行环境 → 任务默认权限中选择完整访问，可设置由你或 AI 审核高危命令。确认自动执行后，外部事件也可能触发无需审核的命令。"
+    },
+    {
+      "id": "copySidebarTaskInfo",
+      "module": "sidebar",
+      "text": "将鼠标悬停在左侧栏的任务上，卡片中有设备名且设备 ID 与名称不同时，点击 ID 行的复制按钮即可复制完整 ID。两者相同时，直接复制设备名即可。"
     }
   ]
 }

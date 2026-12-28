@@ -406,11 +406,14 @@ pub(crate) fn runtime_origin(runtime_handle: &Value) -> Option<&Value> {
         })
 }
 
-pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
-    if runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
+pub(super) fn stored_group_execution(runtime_handle: &Value) -> bool {
+    runtime_handle.pointer("/executionRequest/task_data/project_group_execution")
         == Some(&Value::Bool(true))
         || runtime_origin(runtime_handle).is_some_and(ExecutionRequest::project_group_origin)
-    {
+}
+
+pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
+    if stored_group_execution(runtime_handle) {
         // A generic personal send does not grant its login or model session to this group.
         if !request.project_group_execution() {
             request.auth_token = None;
@@ -512,11 +515,20 @@ pub(crate) enum ExternalWorkKind {
 }
 
 pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalWorkKind> {
-    external_work_kind_from_origin(
-        request.extra.get("origin"),
-        request.extra.contains_key("standInDelegation")
-            || scheduled_continuation(request).is_some(),
-    )
+    let origin = request.extra.get("origin");
+    let delegated_or_scheduled = request.extra.contains_key("standInDelegation")
+        || scheduled_continuation(request).is_some();
+    if let Some(kind) = external_work_kind_from_origin(origin, delegated_or_scheduled) {
+        return Some(kind);
+    }
+    if origin.is_some_and(|origin| origin["type"] == "issue_dispatch")
+        && (request.project_group_execution()
+            || request.extra.get("source").is_some_and(|v| !v.is_null())
+            || request.extra.contains_key("automation_info"))
+    {
+        return Some(ExternalWorkKind::Project);
+    }
+    None
 }
 
 pub(crate) fn saved_execution_origin(runtime_handle: &Value) -> (Option<&Value>, bool) {
@@ -556,7 +568,9 @@ pub(crate) fn external_work_kind_from_origin(
     ) || uses_calendar_connection_policy(origin)
     {
         Some(ExternalWorkKind::Message)
-    } else if origin["type"] == "issue_dispatch" {
+    } else if origin["type"] == "issue_dispatch"
+        && !crate::workbench_control::is_personal_issue_assignment(origin)
+    {
         Some(ExternalWorkKind::Project)
     } else {
         None

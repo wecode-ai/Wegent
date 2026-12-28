@@ -1,5 +1,6 @@
 //! Actual transaction/queue persistence; resource admission is covered separately.
 use super::*;
+use crate::project_coordination::mysql_tests::selects;
 use brz_mysql::MysqlService;
 use wegent_project_coordination::project_group_access::authorize_on;
 
@@ -53,19 +54,6 @@ async fn count(mysql: &MysqlService) -> i64 {
         .await
         .unwrap();
     row.get_required("count").unwrap()
-}
-
-// This fixture owns one connection, so the session counter covers the entire batch.
-async fn selects(mysql: &MysqlService) -> u64 {
-    let rows: Vec<brz_mysql::MysqlRow> = mysql
-        .fetch_all("SHOW SESSION STATUS LIKE 'Com_select'", ())
-        .await
-        .unwrap();
-    rows[0]
-        .get_required::<String>("Value")
-        .unwrap()
-        .parse()
-        .unwrap()
 }
 
 async fn verify_profile_batch(mysql: &MysqlService, plan: &groups::GroupAssignment) {
@@ -212,6 +200,7 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     }
     let enabled = persist_binding(
         mysql,
+        None,
         7,
         "1001",
         "101",
@@ -223,6 +212,41 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     let project = store::get(mysql, "project", "1001").await.unwrap().unwrap();
     let mut context = json!({"projectId":"1001","groupId":"101","userId":7,"deviceId":"device","generation":enabled["binding"]["generation"],"groupVersion":1,"inputDigest":"digest"});
 
+    {
+        use wegent_project_execution::binding::require_claimed_device_on;
+        let mut query = mysql;
+        let record = require_execution_binding_on(
+            &mut query,
+            &project.id,
+            7,
+            &json!({"project_coordination":context}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(record, 40);
+        require_claimed_device_on(&mut query, &project, 7, &context, record)
+            .await
+            .unwrap();
+        assert!(
+            require_claimed_device_on(&mut query, &project, 7, &context, 41)
+                .await
+                .is_err()
+        );
+        mysql
+            .execute("UPDATE kinds SET is_active=false WHERE id=40", ())
+            .await
+            .unwrap();
+        assert!(
+            require_claimed_device_on(&mut query, &project, 7, &context, record)
+                .await
+                .is_err()
+        );
+        mysql
+            .execute("UPDATE kinds SET is_active=true WHERE id=40", ())
+            .await
+            .unwrap();
+    }
     let resource_plan = assignment(issue(mysql, "ISSUE-RESOURCES").await, &context);
     verify_profile_batch(mysql, &resource_plan).await;
     verify_team_batch(mysql, &resource_plan.issue).await;
@@ -453,6 +477,7 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
 
     persist_binding(
         mysql,
+        None,
         7,
         "1001",
         "101",
