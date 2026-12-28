@@ -25,6 +25,7 @@ import {
 import { ConnectionRow, StandInConnectionCatalog } from './StandInConnectionCatalog'
 import { AssistantConnectorMarket } from './AssistantConnectorMarket'
 import { ConnectionScopeNavigation } from './connectionScopeNavigation'
+import { ConnectionScopeRow } from './ConnectionScopeList'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { ConnectionFixedTrigger } from './ConnectionScopeFields'
 import { StandInConnectionHeader } from './StandInConnectionHeader'
@@ -535,28 +536,30 @@ export function StandInConnectionSettings({
                     onChange={onChange}
                     onReady={model.reload}
                   />
+                ) : provider.id !== EMAIL_PROVIDER &&
+                  !(
+                    provider.availability.status === 'unchecked' &&
+                    (loading || (matches && state.accountLoading))
+                  ) ? (
+                  <UnavailableSourceConnections
+                    role={role}
+                    providerId={provider.id}
+                    disabled={disabled || loading}
+                    onChange={onChange}
+                  />
                 ) : null}
-                {provider.id !== EMAIL_PROVIDER &&
-                  !['ready', 'auth_required'].includes(provider.availability.status) && (
-                    <UnavailableSourceConnections
-                      role={role}
-                      providerId={provider.id}
-                      disabled={disabled || loading}
-                      onChange={onChange}
-                    />
-                  )}
               </>
-            ) : (
+            ) : !loading ? (
               <div className="space-y-3">
-                {!loading && <p role="status">{t('standIn.workspace.connection_unavailable')}</p>}
+                <p role="status">{t('standIn.workspace.connection_unavailable')}</p>
                 <UnavailableSourceConnections
                   role={role}
                   providerId={view}
-                  disabled={disabled || loading}
+                  disabled={disabled}
                   onChange={onChange}
                 />
               </div>
-            )}
+            ) : null}
           </>
         ) : (
           <>
@@ -656,35 +659,25 @@ function UnavailableSourceConnections({
   return (
     <section className="space-y-2">
       <h4 className="text-sm font-medium">{t('standIn.workspace.connection_scope')}</h4>
-      {rows.map(source => (
-        <div
-          key={JSON.stringify([source.profile, source.kind, source.id])}
-          className="flex items-center gap-2"
-        >
-          <span className="min-w-0 flex-1 break-words text-sm">
-            {source.name}
-            <span className="block text-text-muted">
-              {source.configurationSummary ??
-                t('standIn.workspace.connection_default_configuration')}
-            </span>
-          </span>
-          <ControlButton
-            variant="unstyled"
-            type="button"
+      <ul className="divide-y divide-border">
+        {rows.map(source => (
+          <ConnectionScopeRow
+            key={JSON.stringify([source.profile, source.kind, source.id])}
+            name={source.name}
+            description={
+              source.configurationSummary ?? t('standIn.workspace.connection_default_configuration')
+            }
+            removeTestId={`stand-in-disconnect-${source.providerId}-${source.id}`}
             disabled={disabled}
-            data-testid={`stand-in-disconnect-${source.providerId}-${source.id}`}
-            onClick={() =>
+            onRemove={() =>
               onChange({
                 ...role,
                 connections: (role.connections ?? []).filter(row => row !== source),
               })
             }
-            className="min-h-11 shrink-0 px-2 text-sm underline"
-          >
-            {t('standIn.workspace.remove_connection', { name: source.name })}
-          </ControlButton>
-        </div>
-      ))}
+          />
+        ))}
+      </ul>
     </section>
   )
 }
