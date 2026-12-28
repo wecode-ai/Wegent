@@ -11,6 +11,8 @@ use url::Url;
 pub(super) struct Grant {
     pub id: i64,
     pub user_id: i32,
+    #[serde(default)]
+    pub deadline: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,7 +162,7 @@ async fn preview(
     let (request, client) = current(mysql, redis.as_ref(), &id, false).await?;
     private(
         json!({"request_id":id,"client_id":request.client_id,"client_name":client.name,
-        "developer":client.developer,"purpose":client.purpose,"scope":SCOPE,"redirect_uri":request.redirect_uri}),
+        "developer":client.developer,"purpose":client.purpose,"long_lived":client.spec()?["longLivedModelGrant"]==true,"scope":SCOPE,"redirect_uri":request.redirect_uri}),
     )
 }
 
@@ -175,6 +177,38 @@ async fn consent(
     id: String,
     decision: String,
 ) -> Result<HttpResponse<Value>> {
+    if decision == "resume" {
+        let (mut request, client) = current(mysql, redis.as_ref(), &id, false).await?;
+        // Long consent survives individual session expiry. Short grants retain the original deadline.
+        let existing: Option<(i64, String)> = mysql
+            .fetch_optional(
+                "SELECT g.id,CAST(IF(g.cleanup_after='9999-12-31 23:59:59',g.cleanup_after,s.refresh_until) AS CHAR) FROM oauth_model_grants g
+             LEFT JOIN oauth_model_sessions s ON s.grant_id=g.id
+             WHERE g.user_id=? AND g.review_version=? AND (g.cleanup_after='9999-12-31 23:59:59' OR s.refresh_until>UTC_TIMESTAMP())
+             ORDER BY s.refresh_until DESC LIMIT 1",
+                (user.0.id, client.version.as_str()),
+            )
+            .await
+            .map_err(internal)?;
+        let Some((grant_id, deadline)) = existing else {
+            return private(
+                json!({"request_id":id,"client_id":request.client_id,"client_name":client.name,
+            "developer":client.developer,"purpose":client.purpose,"long_lived":client.spec()?["longLivedModelGrant"]==true,"scope":SCOPE,"redirect_uri":request.redirect_uri}),
+            );
+        };
+        request = read(redis.as_ref(), "request", &id, true).await?;
+        request.grant = Some(Grant {
+            id: grant_id,
+            user_id: user.0.id,
+            deadline: Some(deadline),
+        });
+        let mut url = callback(&client.spec()?, &request.redirect_uri)?;
+        let code = store(redis.as_ref(), "code", &request).await?;
+        url.query_pairs_mut()
+            .append_pair("code", &code)
+            .append_pair("state", &request.state);
+        return private(json!({"redirect_url":url.as_str()}));
+    }
     if !matches!(decision.as_str(), "approve" | "deny") {
         return Err(invalid("invalid_request"));
     }
@@ -186,12 +220,12 @@ async fn consent(
         let grant = mysql
             .execute(
                 "INSERT INTO oauth_model_grants(user_id,review_version,cleanup_after)
-             VALUES(?,?,UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE) AS incoming
+             VALUES(?,?,IF(?,'9999-12-31 23:59:59',UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE)) AS incoming
              ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(oauth_model_grants.id),
                cleanup_after=IF(oauth_model_grants.user_id=incoming.user_id
                  AND oauth_model_grants.review_version=incoming.review_version,
                  incoming.cleanup_after,oauth_model_grants.cleanup_after)",
-                (user.0.id, client.version.as_str()),
+                (user.0.id, client.version.as_str(),client.spec()?["longLivedModelGrant"]==true),
             )
             .await
             .map_err(internal)?;
@@ -199,6 +233,7 @@ async fn consent(
         request.grant = Some(Grant {
             id: grant.last_insert_id as i64,
             user_id: user.0.id,
+            deadline: None,
         });
         let code = store(redis.as_ref(), "code", &request).await?;
         url.query_pairs_mut().append_pair("code", &code);

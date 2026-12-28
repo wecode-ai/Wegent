@@ -6,7 +6,7 @@ sidebar_position: 1
 
 [English](#local-memory-capsule-example)
 
-需要 Node.js 22 及以上版本和一套运行在本机的 Wegent 测试服务。示例应用与模拟服务仅监听本机。示例使用临时会话，令牌到期或应用重启后需要重新授权。
+需要 Node.js 22.13 及以上版本和一套运行在本机的 Wegent 测试服务。示例应用与模拟服务仅监听本机。会话在本机加密保存并自动刷新。退出登录后再登录，有效授权无需重复确认。短期授权为 30 天，长期授权直到撤销。
 
 1. 按[接入指南](../../docs/zh/wegent/developer-guide/model-delegation.md)完成开发者审核，创建保密应用，登记回调 `http://127.0.0.1:39483/callback`，再申请模型权限并通过审核。
 2. 在仓库外的私有目录准备 `client.env`，分别设置 `WEGENT_URL`（后端根地址，不含末尾斜线或 /api）、`WEGENT_CLIENT_ID` 和 `WEGENT_CLIENT_SECRET`。仅交给示例应用服务端。
@@ -25,10 +25,10 @@ node --env-file=/path/to/client.env examples/memory-capsule/server.mjs
 
 ## Local Memory Capsule example
 
-Run Node.js 22 or later and Wegent on the same host. Follow the [integration guide](../../docs/en/wegent/developer-guide/model-delegation.md) to obtain developer approval, register a confidential client with callback `http://127.0.0.1:39483/callback`, and obtain model permission approval.
+Run Node.js 22.13 or later and Wegent on the same host. Follow the [integration guide](../../docs/en/wegent/developer-guide/model-delegation.md) to obtain developer approval, register a confidential client with callback `http://127.0.0.1:39483/callback`, and obtain model permission approval.
 
 Keep two private files outside the repository. Give only the app server a `client.env` containing `WEGENT_URL` (backend origin without a trailing slash), `WEGENT_CLIENT_ID` and `WEGENT_CLIENT_SECRET`. Give only the mock provider a `models.json` mapping unique synthetic keys to test usernames. For each test user configure a personal OpenAI Chat Completions model named `capsule-draft` with that user's synthetic key, model ID `capsule-sim` and base URL `http://127.0.0.1:39484/v1`.
 
 For live generation configure a personal Chat Completions model named `deepseek` in Wegent. Keep the real key in Wegent. Use matching credential encryption settings for model storage and the gateway. Only the second command is needed for live generation. The DeepSeek button sends the text to the configured model, consumes personal quota and displays reported token usage. Check provider billing for charges. A failure never triggers a simulated response.
 
-For simulation run both commands above in separate terminals from the repository root. Sign in at [Memory Capsule](http://127.0.0.1:39483/) in two separate browser sessions. Use the free simulation button in each session, revoke one user's grant in Wegent and repeat. Only the other user's [counter](http://127.0.0.1:39484/stats) should increase. Counters reset on provider restart. The provider uses a template and incurs no model charges. App sessions are in memory and require new consent on expiry or restart.
+For simulation run both commands above in separate terminals from the repository root. Sign in at [Memory Capsule](http://127.0.0.1:39483/) in two separate browser sessions. Use the free simulation button in each session, revoke one user's grant in Wegent and repeat. Only the other user's [counter](http://127.0.0.1:39484/stats) should increase. Counters reset on provider restart. The provider uses a template and incurs no model charges. Local sessions are encrypted and refreshed on demand. Signing out does not withdraw consent.
