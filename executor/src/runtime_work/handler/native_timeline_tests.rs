@@ -839,6 +839,7 @@ async fn native_timeline_keeps_inflight_items_separate_from_historical_page_orde
         turn_id: "current".into(),
         items: BTreeMap::new(),
         item_positions: Default::default(),
+        running_commands: Default::default(),
     };
     for item in [
         json!({"id":"old-cached","type":"agentMessage","text":"Old cache","lifecycleCompleted":true}),

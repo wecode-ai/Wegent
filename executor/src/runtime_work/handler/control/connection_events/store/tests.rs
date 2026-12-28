@@ -1011,7 +1011,9 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         let receipts = store.pending_assignment_receipts().unwrap();
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].1["dispatch"]["state"], state);
-        store.complete_assignment_receipt(&receipts[0].0).unwrap();
+        store
+            .complete_assignment_receipt(&receipts[0].0, &receipts[0].1)
+            .unwrap();
         handler
             .queue_assignment_runtime_states("https://backend.invalid", 7, &store)
             .unwrap();
