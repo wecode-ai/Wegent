@@ -7,17 +7,21 @@ struct Node<T> {
     seq: i64,
     value: T,
     height: u8,
+    deadline: i64,
+    earliest: i64,
     size: usize,
     left: Option<Box<Node<T>>>,
     right: Option<Box<Node<T>>>,
 }
 
 impl<T> Node<T> {
-    fn new(seq: i64, value: T) -> Box<Self> {
+    fn new(seq: i64, value: T, deadline: i64) -> Box<Self> {
         Box::new(Self {
             seq,
             value,
             height: 1,
+            deadline,
+            earliest: deadline,
             size: 1,
             left: None,
             right: None,
@@ -28,6 +32,11 @@ impl<T> Node<T> {
         let left_h = height(&self.left);
         let right_h = height(&self.right);
         self.height = 1 + left_h.max(right_h);
+        self.earliest = self
+            .left
+            .iter()
+            .chain(&self.right)
+            .fold(self.deadline, |at, child| at.min(child.earliest));
         self.size = 1 + size(&self.left) + size(&self.right);
     }
 }
@@ -80,15 +89,21 @@ fn rebalance<T>(mut node: Box<Node<T>>) -> Box<Node<T>> {
     node
 }
 
-fn insert_node<T>(node: Option<Box<Node<T>>>, seq: i64, value: T) -> Box<Node<T>> {
+fn insert_node<T>(node: Option<Box<Node<T>>>, seq: i64, value: T, deadline: i64) -> Box<Node<T>> {
     let Some(mut current) = node else {
-        return Node::new(seq, value);
+        return Node::new(seq, value, deadline);
     };
     match seq.cmp(&current.seq) {
-        Ordering::Less => current.left = Some(insert_node(current.left.take(), seq, value)),
-        Ordering::Greater => current.right = Some(insert_node(current.right.take(), seq, value)),
+        Ordering::Less => {
+            current.left = Some(insert_node(current.left.take(), seq, value, deadline))
+        }
+        Ordering::Greater => {
+            current.right = Some(insert_node(current.right.take(), seq, value, deadline))
+        }
         Ordering::Equal => {
             current.value = value;
+            current.deadline = deadline;
+            current.update();
             return current;
         }
     }
@@ -212,6 +227,32 @@ impl<T> Default for OrderQueue<T> {
     }
 }
 
+impl OrderQueue<()> {
+    pub(super) fn schedule(&mut self, seq: i64, at: i64) {
+        self.root = Some(insert_node(self.root.take(), seq, (), at));
+    }
+
+    // Skip whole subtrees before their first deadline. A simultaneous reset never
+    // needs to promote every queued request just to fill a single available slot.
+    pub(super) fn due_after(&self, after: Option<i64>, now: i64) -> Option<i64> {
+        fn find(node: &Node<()>, after: Option<i64>, now: i64) -> Option<i64> {
+            if node.earliest > now {
+                return None;
+            }
+            if after.is_none_or(|last| node.seq > last) {
+                if let Some(seq) = node.left.as_deref().and_then(|left| find(left, after, now)) {
+                    return Some(seq);
+                }
+                if node.deadline <= now {
+                    return Some(node.seq);
+                }
+            }
+            find(node.right.as_deref()?, after, now)
+        }
+        find(self.root.as_deref()?, after, now)
+    }
+}
+
 impl<T> OrderQueue<T> {
     pub(super) const INITIAL_SEQ: i64 = INITIAL_SEQ;
 
@@ -227,21 +268,21 @@ impl<T> OrderQueue<T> {
     pub(super) fn push_back(&mut self, value: T) -> i64 {
         let seq = self.next_back;
         self.next_back += 1;
-        self.root = Some(insert_node(self.root.take(), seq, value));
+        self.root = Some(insert_node(self.root.take(), seq, value, i64::MIN));
         seq
     }
 
     pub(super) fn push_front(&mut self, value: T) -> i64 {
         self.next_front -= 1;
         let seq = self.next_front;
-        self.root = Some(insert_node(self.root.take(), seq, value));
+        self.root = Some(insert_node(self.root.take(), seq, value, i64::MIN));
         seq
     }
 
     pub(super) fn insert_with_seq(&mut self, seq: i64, value: T) {
         self.next_front = self.next_front.min(seq);
         self.next_back = self.next_back.max(seq.saturating_add(1));
-        self.root = Some(insert_node(self.root.take(), seq, value));
+        self.root = Some(insert_node(self.root.take(), seq, value, i64::MIN));
     }
 
     pub(super) fn pop_front(&mut self) -> Option<(i64, T)> {
@@ -285,7 +326,6 @@ impl<T> OrderQueue<T> {
         Some(&current.value)
     }
 
-    #[cfg(test)]
     pub(super) fn back_seq(&self) -> Option<i64> {
         let mut current = self.root.as_deref()?;
         while let Some(right) = current.right.as_deref() {

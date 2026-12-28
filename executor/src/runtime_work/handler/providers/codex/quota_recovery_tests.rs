@@ -268,6 +268,42 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
 }
 
 #[test]
+fn simultaneous_quota_expiry_selects_only_due_fifo_turns() {
+    let future = now_ms() + 3_600_000;
+    for count in [16, 4096] {
+        let turns = std::iter::once(queued_wait("later", future))
+            .chain((0..count).map(|i| queued_wait(&i.to_string(), 0)))
+            .collect();
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), turns);
+        assert_eq!(scheduler.next_quota_wake(i64::MIN).0, Some(0));
+        assert_eq!(scheduler.next_quota_wake(0).0, Some(future));
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert_eq!(scheduler.peek_available_seqs().len(), 1);
+            assert_eq!(scheduler.available(RuntimeTaskKind::Personal), 0);
+        }
+        eprintln!(
+            "{count} simultaneous quota resets, 1000 peek and available pairs: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(scheduler.take_available()[0].local_task_id, "0");
+        assert_eq!(scheduler.finish("0")[0].local_task_id, "1");
+
+        let turns = (0..count).map(|_| queued_wait("busy", 0)).collect();
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), turns);
+        scheduler.enqueue_forced(queued_wait("busy", 0));
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert!(scheduler.peek_available_seqs().is_empty());
+            assert_eq!(scheduler.available(RuntimeTaskKind::Personal), 1);
+        }
+        eprintln!("{count} simultaneous quota resets for a busy task, 1000 peek and available pairs: {:?}",start.elapsed());
+        assert_eq!(scheduler.finish("busy").len(), 1);
+        assert_eq!(scheduler.finish("busy").len(), 1);
+    }
+}
+
+#[test]
 fn quota_wait_reserves_queue_capacity_only_when_ready_and_obeys_the_limit_on_resume() {
     for (kind, origin) in [
         (RuntimeTaskKind::Personal, Value::Null),

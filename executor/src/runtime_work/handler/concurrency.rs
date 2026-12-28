@@ -251,6 +251,7 @@ struct QueuedTask {
     // Ordered sequence keys preserve FIFO position and first-entry visibility without scans.
     seqs: std::collections::BTreeSet<i64>,
     local_seqs: std::collections::BTreeSet<i64>,
+    quota_seqs: std::collections::BTreeSet<i64>,
 }
 
 #[derive(Clone, Default)]
@@ -420,6 +421,13 @@ impl QueuedTurns {
             .insert(seq);
         let task = self.tasks.entry(task_id.clone()).or_default();
         task.seqs.insert(seq);
+        if self.turns[&seq]
+            .request
+            .extra
+            .contains_key(quota_recovery::MARKER)
+        {
+            task.quota_seqs.insert(seq);
+        }
         if let Some(command_id) = platform_command {
             self.platform_keys
                 .entry((task_id, command_id))
@@ -442,6 +450,7 @@ impl QueuedTurns {
         }
         if let Some(task) = self.tasks.get_mut(&turn.local_task_id) {
             task.seqs.remove(&seq);
+            task.quota_seqs.remove(&seq);
             if turn.platform_command.is_none() {
                 task.local_seqs.remove(&seq);
             }
@@ -524,9 +533,33 @@ impl QueuedTurns {
             .collect()
     }
 
+    pub(super) fn first_position(&self, id: &str) -> Option<(usize, &SpawnTurnRequest)> {
+        let seq = *self.tasks.get(id)?.seqs.first()?;
+        Some((self.order.rank_of_seq(seq)?, self.turns.get(&seq)?))
+    }
+
+    pub(super) fn quota_seqs(&self, task: &str) -> Vec<i64> {
+        self.tasks
+            .get(task)
+            .map(|entry| entry.quota_seqs.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn tail_entry(&self) -> (String, i64, SpawnTurnRequest) {
+        let seq = self.order.back_seq().expect("turn just appended");
+        let turn = &self.turns[&seq];
+        let pair = (turn.local_task_id.clone(), turn.request.subtask_id.clone());
+        let ordinal = self.task_subtasks[&pair].len() - 1;
+        (
+            json!([pair.0, pair.1, ordinal]).to_string(),
+            seq,
+            turn.clone(),
+        )
+    }
+
     pub(super) fn first_quota_wait_for_task(&self, task_id: &str) -> Option<Value> {
         let task = self.tasks.get(task_id)?;
-        task.seqs
+        task.quota_seqs
             .iter()
             .find_map(|seq| super::quota_recovery::wait_projection(self.turns.get(seq)?))
     }
@@ -945,7 +978,6 @@ impl RuntimeTurnScheduler {
     }
 
     fn ready_count(&mut self, kind: RuntimeTaskKind, slots: usize) -> usize {
-        self.queued_turns.wake_due(now_ms());
         let mut tasks = HashSet::new();
         self.ready_heads(std::array::from_fn(|i| i == kind as usize))
             .filter(|(seq, _)| {
@@ -1126,9 +1158,16 @@ impl RuntimeTurnScheduler {
 
     pub(super) fn peek_available_seqs_where(
         &mut self,
+        eligible: impl FnMut(i64, &SpawnTurnRequest) -> bool,
+    ) -> Vec<i64> {
+        self.peek_available_seqs_at(now_ms(), eligible)
+    }
+
+    fn peek_available_seqs_at(
+        &self,
+        now: i64,
         mut eligible: impl FnMut(i64, &SpawnTurnRequest) -> bool,
     ) -> Vec<i64> {
-        self.queued_turns.wake_due(now_ms());
         let mut active_by_kind = self.active_counts_by_kind();
         let limits = self.limits_by_kind();
         let open = std::array::from_fn(|kind| active_by_kind[kind] < limits[kind]);
@@ -1136,7 +1175,7 @@ impl RuntimeTurnScheduler {
         let mut pending_sessions = HashSet::new();
         let mut admitted_seqs = Vec::new();
         let mut seen = HashSet::new();
-        let mut streams = self.ready_heads(open);
+        let mut streams = self.ready_heads_at(open, now);
         while let Some((seq, kind)) = streams.next() {
             let turn = &self.queued_turns.turns[&seq];
             if !seen.insert((kind, &turn.local_task_id)) {

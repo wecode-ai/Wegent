@@ -548,8 +548,7 @@ fn quota_deadlines_restore_fifo_across_tasks_without_polling_waiting_turns() {
     scheduler.enqueue_queued(turn("second", Value::Null));
     scheduler.enqueue_queued(turn("first", Value::Null));
     let before = scheduler.peek_available_seqs();
-    scheduler.queued_turns.wake_due(deadline);
-    let after = scheduler.peek_available_seqs();
+    let after = scheduler.peek_available_seqs_at(deadline, |_, _| true);
     assert_eq!(after.len(), 2);
     assert_eq!(before.len(), 2);
     assert!(after[0] < before[0]);
@@ -590,4 +589,69 @@ fn disconnected_account_queue_keeps_slots_free_and_wakes_in_original_order() {
         assert_eq!(before.len(), 2);
         assert!(after[0] < after[1] && after[1] < before[0]);
     }
+}
+
+#[test]
+fn restored_turn_leaves_no_head_when_credentials_change_before_removal() {
+    let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), VecDeque::new());
+    let mut restored = turn("issue", Value::Null);
+    restored
+        .request
+        .extra
+        .insert(RESTORED_TURN_MARKER.into(), json!(true));
+    restored.request.extra.insert(
+        "savedRoleGrantAccount".into(),
+        json!({"controlUserId": 1, "issueIdentity": "issue"}),
+    );
+    scheduler.enqueue_queued(restored);
+    let seq = scheduler.first_local_seq("issue").unwrap();
+    // Reproduce the registration predicate changing without sleeping until token expiry.
+    let request = &mut scheduler.queued_turns.turns.get_mut(&seq).unwrap().request;
+    let registration = ControlConnectionReadiness::AwaitingRegistration;
+    assert!(!registration.waits_for(request));
+    request.auth_token = Some("needs-refresh".into());
+    assert!(registration.waits_for(request));
+    scheduler.queued_turns.remove_by_seq(seq).unwrap();
+    assert_eq!(scheduler.available(RuntimeTaskKind::Personal), 1);
+    assert!(scheduler.peek_available_seqs().is_empty());
+}
+
+#[test]
+fn registration_wait_uses_each_restored_credential_expiry() {
+    let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
+    scheduler.bind_backend_device_route(Some(Arc::new(Mutex::new(None))));
+    for (id, claims) in [
+        ("first", "eyJleHAiOjQxMDI0NDQ4MDB9"),
+        ("second", "eyJleHAiOjQxMDI0NDQ4MDJ9"),
+    ] {
+        let mut restored = turn(id, Value::Null);
+        restored.request.auth_token = Some(format!("header.{claims}.signature"));
+        restored
+            .request
+            .extra
+            .insert(RESTORED_TURN_MARKER.into(), json!(true));
+        restored
+            .request
+            .extra
+            .insert("compiledContinuationAccount".into(), json!({}));
+        restored.request.extra.insert(
+            "savedRoleGrantAccount".into(),
+            json!({"controlUserId":1,"issueIdentity":"issue"}),
+        );
+        scheduler.enqueue_queued(restored);
+    }
+    let first = scheduler.first_local_seq("first").unwrap();
+    let second = scheduler.first_local_seq("second").unwrap();
+    let expiry = 4_102_444_800_000;
+    let ready = |now| {
+        scheduler
+            .ready_heads_at([true; 3], now)
+            .map(|(seq, _)| seq)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ready(expiry - 1), [first, second]);
+    assert_eq!(ready(expiry), [second]);
+    assert!(ready(expiry + 2000).is_empty());
+    scheduler.bind_backend_device_route(None);
+    assert_eq!(scheduler.peek_available_seqs(), [first, second]);
 }

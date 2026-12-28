@@ -8,6 +8,8 @@ use std::sync::atomic::Ordering;
 use wegent_protocol::chat_errors::error_info;
 
 mod ci_queue;
+mod reservation;
+use reservation::ReservationDelta;
 #[path = "providers/codex/session.rs"]
 mod codex_session;
 mod issue_role_launch;
@@ -44,24 +46,33 @@ fn project_admitted_turn(link: &mut RuntimeTaskLink, turn: &SpawnTurnRequest) {
 }
 
 fn needs_restored_issue_credentials(request: &ExecutionRequest) -> bool {
-    let credentials = [
+    restored_credential_expiry(request)
+        .is_some_and(|expiry| expiry <= chrono::Utc::now().timestamp())
+}
+
+pub(super) fn restored_credential_expiry(request: &ExecutionRequest) -> Option<i64> {
+    if request.extra.get(RESTORED_TURN_MARKER) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let compiled = request
+        .extra
+        .contains_key(super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT);
+    [
         request.auth_token.as_deref(),
         request.runtime_auth_token.as_deref(),
         request.skill_identity_token.as_deref(),
-    ];
-    request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true))
-        && credentials
-            .into_iter()
-            .flatten()
-            .filter(|token| !token.trim().is_empty())
-            .any(|token| {
-                !request
-                    .extra
-                    .contains_key(super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT)
-                    || crate::plugin_account_auth::local_http::token_claims(token)
-                        .and_then(|claims| claims["exp"].as_i64())
-                        .is_some_and(|expiry| expiry <= chrono::Utc::now().timestamp())
-            })
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|token| !token.trim().is_empty())
+    .filter_map(|token| {
+        if !compiled {
+            return Some(i64::MIN);
+        }
+        crate::plugin_account_auth::local_http::token_claims(token)
+            .and_then(|claims| claims["exp"].as_i64())
+    })
+    .min()
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -1319,21 +1330,6 @@ impl RuntimeWorkRpcHandler {
                 )),
             );
         }
-        if turn.request.extra.contains_key("standInSchedule") {
-            let mut scheduler = self
-                .turn_scheduler
-                .lock()
-                .expect("runtime turn scheduler lock should not be poisoned");
-            if queue_only
-                || !scheduler.has_capacity(&turn)
-                || scheduler.has_ready_queued_kind(turn.task_kind())
-            {
-                return Err(AppIpcError::new(
-                    "runtime_schedule_capacity",
-                    "Scheduled work cannot enter a delayed queue; retry when execution capacity is available",
-                ));
-            }
-        }
         let journaled_goal = self.turn_runs_active_goal(&turn);
         if !journaled_goal {
             command_journal::bind_recovery_command(&mut turn);
@@ -1401,7 +1397,7 @@ impl RuntimeWorkRpcHandler {
             .clone()
             .map(|scope| (local_task_id.clone(), scope));
         self.store.refresh_index_from_disk_if_changed();
-        let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
+        let (delta, turn_to_start, mut admission_diagnostics) = {
             let lifecycle_guard = self
                 .stand_in_lifecycle_gate
                 .lock()
@@ -1419,30 +1415,42 @@ impl RuntimeWorkRpcHandler {
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
-            let previous = scheduler.clone();
-            if let Some((key, binding)) = delivery {
-                scheduler.insert_platform_turn(key, binding);
-            }
             scheduler.refresh_automatic_waits(
                 &self.store,
                 turn.is_automatic_input().then_some(local_task_id.as_str()),
             );
-            if turn.platform_command.is_none()
-                && !turn.request.extra.contains_key(quota_recovery::MARKER)
+            // Check and reserve against one refreshed scheduler snapshot. A schedule
+            // must retry at its source rather than enter the delayed queue.
+            let scheduled =
+                delivery.is_none() && turn.request.extra.contains_key("standInSchedule");
+            if scheduled
+                && (queue_only
+                    || !scheduler.has_capacity(&turn)
+                    || scheduler.automatic_waits(&turn)
+                    || scheduler.has_ready_queued_kind(turn.task_kind()))
             {
-                scheduler.retain_queued_for_task(&local_task_id, |queued| {
-                    !queued.request.extra.contains_key(quota_recovery::MARKER)
-                });
+                return Err(AppIpcError::new(
+                    "runtime_schedule_capacity",
+                    "Scheduled work cannot enter a delayed queue; retry when execution capacity is available",
+                ));
             }
+            let mut delta = ReservationDelta::begin(
+                &mut scheduler,
+                &turn,
+                delivery,
+                self.queue_reconciled.load(Ordering::Acquire),
+            );
             let kind = turn.task_kind();
             let task_reserved = scheduler.session_reserved(&turn);
             let active_kind_count = scheduler.active(kind);
             let kind_limit = scheduler.settings.limit(kind);
-            let ready_predecessor = scheduler.has_ready_queued_kind(kind);
+            let ready_predecessor = !scheduled && scheduler.has_ready_queued_kind(kind);
             let quota_ready = quota_recovery::is_ready(&turn, now_ms());
             let automatic_input =
                 turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true));
-            let turn_to_start = if queue_only {
+            let turn_to_start = if scheduled {
+                Some(scheduler.enqueue_forced(turn))
+            } else if queue_only {
                 scheduler.enqueue_queued(turn);
                 None
             } else if admission == TurnAdmission::Forced
@@ -1471,23 +1479,16 @@ impl RuntimeWorkRpcHandler {
                     "automaticInput": automatic_input,
                 })
             });
-            let queued_turns = scheduler.queued_turns.snapshot_with_seq();
-            (previous, turn_to_start, queued_turns, admission_diagnostics)
+            delta.finish(&scheduler, &local_task_id, turn_to_start.as_ref());
+            (delta, turn_to_start, admission_diagnostics)
         };
         if let Some(diagnostics) = admission_diagnostics.as_mut() {
             // Read ownership without the scheduler mutex, before persistence
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        super::dispatch::boxed_rpc(|| {
-            self.commit_reserved_turns_with_owner(
-                previous,
-                queued_turns,
-                turn_to_start.as_slice(),
-                scoped_owner,
-            )
-        })
-        .await?;
+        super::dispatch::boxed_rpc(|| self.commit_reservation(delta, &local_task_id, scoped_owner))
+            .await?;
         Ok((turn_to_start, admission_diagnostics))
     }
 
@@ -4399,6 +4400,14 @@ impl RuntimeWorkRpcHandler {
                 .persist_turn_queue(remaining, Some(previous), &delta.starting)
                 .await;
         }
+        self.persist_queue_delta(delta, None).await
+    }
+
+    async fn persist_queue_delta(
+        &self,
+        delta: &mut AdmittedQueueDelta,
+        scoped_owner: Option<(String, stand_in_tasks::ScopedFollowupAdmission)>,
+    ) -> Result<(), AppIpcError> {
         for turn in &delta.starting {
             self.queue_isolation
                 .check(&turn.local_task_id)
@@ -4490,7 +4499,8 @@ impl RuntimeWorkRpcHandler {
                     .map(|owner| (turn.local_task_id.clone(), owner.clone()))
             })
             .collect();
-        self.commit_queue_changes(changes).await?;
+        self.commit_queue_changes_with_owner(changes, scoped_owner)
+            .await?;
         for turn in &delta.starting {
             if turn.request.extra.contains_key(quota_recovery::MARKER) {
                 let durable_dispatch = quota_recovery::recheck_key(turn).is_some()
@@ -4580,6 +4590,7 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
+    #[cfg(test)]
     async fn commit_reserved_turns_with_owner(
         &self,
         previous: RuntimeTurnScheduler,

@@ -988,6 +988,38 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn scheduled_automatic_input_rechecks_wait_and_never_enters_delayed_queue() {
+        let (handler, root) = isolated_runtime_work_handler("schedule-wait-admission");
+        let mut turn = automatic_turn();
+        turn.request
+            .extra
+            .insert("standInSchedule".into(), json!({"runId":"run"}));
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: turn.local_task_id.clone(),
+            status: "active".into(),
+            interaction_status: Some("waitingForUserInput".into()),
+            ..Default::default()
+        });
+        let _operation = handler.turn_queue_operation.lock().await;
+        let result = handler
+            .reserve_authorized_turn(
+                turn,
+                super::super::turns::TurnAdmission::Normal,
+                false,
+                None,
+            )
+            .await;
+        assert_eq!(result.err().unwrap().code, "runtime_schedule_capacity");
+        assert!(handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn automatic_input_queued_before_a_question_stays_queued_after_the_current_turn_finishes()
     {
         let (mut handler, root) = isolated_runtime_work_handler("automatic-queue-question");
