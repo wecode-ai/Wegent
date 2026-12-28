@@ -6,7 +6,7 @@ use crate::http_compat::FastApiError;
 use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
 use brz_mysql::FromMysqlRow;
 use brz_mysql::MysqlService;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -55,8 +55,17 @@ enum Purpose {
 #[derive(Deserialize)]
 struct Lookup {
     username: String,
-    department_ids: Vec<String>,
+    department_targets: Vec<Target>,
     purpose: Purpose,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    entity_type: String,
+    entity_id: String,
+    #[serde(default)]
+    display_name: String,
 }
 
 #[derive(FromMysqlRow)]
@@ -83,13 +92,17 @@ impl Department {
     }
 }
 
-fn parse_ids(ids: &[String]) -> Option<BTreeSet<i64>> {
-    if ids.is_empty() || ids.len() > 100 {
+fn parse_ids(ids: &[Target]) -> Option<BTreeSet<i64>> {
+    if ids.is_empty() || ids.len() > 20 {
         return None;
     }
     let parsed: BTreeSet<i64> = ids
         .iter()
-        .map(|id| {
+        .map(|target| {
+            if target.entity_type != "namespace" {
+                return None;
+            }
+            let id = &target.entity_id;
             let value = id.parse::<i64>().ok()?;
             (value > 0 && id == &value.to_string()).then_some(value)
         })
@@ -102,8 +115,8 @@ async fn lookup(
     #[inject(mysql)] mysql: &MysqlService,
     #[auth] _service: SitesDirectoryService,
     body: Lookup,
-) -> Result<BTreeMap<String, String>, FastApiError> {
-    let ids = parse_ids(&body.department_ids)
+) -> Result<Vec<Target>, FastApiError> {
+    let ids = parse_ids(&body.department_targets)
         .filter(|_| !body.username.is_empty() && body.username.len() <= 255)
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites directory lookup")
@@ -116,13 +129,21 @@ async fn lookup(
         .await
         .map_err(directory_error)?;
     let Some(actor) = actor else {
-        return Ok(BTreeMap::new());
+        return Ok(Vec::new());
     };
     let departments = load_departments(mysql, ids).await?;
-    if matches!(body.purpose, Purpose::Visit) {
-        return visit_departments(mysql, actor.id, departments).await;
-    }
-    selectable_departments(mysql, actor.id, departments).await
+    let matched = match body.purpose {
+        Purpose::Select => selectable_departments(mysql, actor.id, departments).await?,
+        Purpose::Visit => visit_departments(mysql, actor.id, departments).await?,
+    };
+    Ok(matched
+        .into_iter()
+        .map(|(entity_id, display_name)| Target {
+            entity_type: "namespace".into(),
+            entity_id,
+            display_name,
+        })
+        .collect())
 }
 
 async fn load_departments(
@@ -155,7 +176,7 @@ async fn visit_departments(
         .fetch_all(
             "SELECT n.name FROM resource_members m JOIN namespace n ON n.id = m.resource_id
          WHERE m.resource_type = 'Namespace' AND m.entity_type = 'user'
-           AND m.entity_id = ? AND m.status = 'approved' AND n.is_active = true
+           AND m.entity_id = ? AND m.status IN ('approved', 'APPROVED') AND n.is_active = true
            AND n.level IN ('group', 'organization')",
             (user_id.to_string(),),
         )
@@ -237,7 +258,19 @@ mod tests {
 
     #[test]
     fn validates_unique_canonical_ids_and_the_scoped_token() {
-        let ids = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let ids = |values: &[&str]| {
+            values
+                .iter()
+                .map(|id| Target {
+                    entity_type: "namespace".into(),
+                    entity_id: id.to_string(),
+                    display_name: String::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut other = ids(&["7"]);
+        other[0].entity_type = "unknown".into();
+        assert!(parse_ids(&other).is_none());
         assert!(parse_ids(&ids(&["1", "42"])).is_some());
         assert!(parse_ids(&ids(&["1", "1"])).is_none());
         assert!(parse_ids(&ids(&["01"])).is_none());

@@ -8,7 +8,7 @@ The access dialog keeps its four scopes. In **Applications → Sites → Site ro
 
 Department grants store Wegent namespace IDs. The gateway checks active approved membership across the entire department subtree. Members who join later receive access automatically. Individually selected usernames retain their own grant. Individual and department grants apply independently. Removing one grant leaves any other applicable grant in effect. Department grants authorize site visits. The site owner and collaborators retain their management permissions.
 
-Sites Platform commits the policy revision, active production snapshot update, idempotency receipt, and audit in one MySQL transaction. Preview and historical deployments keep their own snapshots and resolve the membership of referenced departments live. The ingress positive cache expires after 30 seconds. New department grants require directory validation. Visits that depend on a department grant fail if the directory is unavailable.
+Sites Platform commits the policy revision, active production snapshot update, idempotency receipt, and audit in one MySQL transaction. Preview and historical deployments keep their own snapshots and resolve the membership of referenced departments live. The ingress positive cache expires after 30 seconds. Saving revalidates every selected department, including retained entries. You must own each department or be an approved direct member, even if it appears in search results. Visits that depend on a department grant fail if the directory is unavailable.
 
 ## Local verification
 

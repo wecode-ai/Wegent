@@ -254,6 +254,14 @@ def verify_search(
     } == {ids[0]: marker, ids[3]: f"{marker}-other"}
 
 
+def department(identifier: str) -> dict[str, str]:
+    return {
+        "entity_type": "namespace",
+        "entity_id": identifier,
+        "display_name": "Engineering" if identifier == "10" else "Design",
+    }
+
+
 def verify_membership(
     client: httpx.Client,
     marker: str,
@@ -268,19 +276,26 @@ def verify_membership(
     def lookup(
         name: str, departments: list[str], purpose: str = "visit"
     ) -> dict[str, str]:
-        return check(
+        result = check(
             client.post(
                 path,
                 headers=headers,
                 json={
                     "username": name,
-                    "department_ids": departments,
+                    "department_targets": [department(i) for i in departments],
                     "purpose": purpose,
                 },
             )
         )
 
-    request = {"username": names[0], "department_ids": [parent], "purpose": "select"}
+        assert all(t["entity_type"] == "namespace" for t in result)
+        return {t["entity_id"]: t["display_name"] for t in result}
+
+    request = {
+        "username": names[0],
+        "department_targets": [department(parent)],
+        "purpose": "select",
+    }
     check(client.post(path, json=request), 401)
     assert lookup(names[0], [parent, child], "select") == {
         parent: marker,
@@ -373,8 +388,7 @@ def verify_access_success(
         "target": "inner",
         "audience": "custom",
         "subjects": ["A.b_-", "z+1"],
-        "department_ids": ["10", "7"],
-        "department_names": {"10": "Engineering", "7": "Design"},
+        "department_targets": [department("10"), department("7")],
         "department_sharing": True,
         "revision_number": 3,
         "created_by": owner,
@@ -392,7 +406,7 @@ def verify_access_success(
         payload={
             "audience": "custom",
             "subjects": [" z+1 ", "A.b_-"],
-            "department_ids": ["7", "10"],
+            "department_targets": [department("7"), department("10")],
             "expected_revision_number": 2,
         },
     )
@@ -405,7 +419,7 @@ def verify_access_success(
         "target": "inner",
         "audience": "custom",
         "subjects": "A.b_-,z+1",
-        "department_ids": ["10", "7"],
+        "department_targets": [department("10"), department("7")],
         "expected_revision_number": 2,
     }
     assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 200, request_id)
@@ -455,7 +469,7 @@ def verify_access_passthrough(
             key=key,
             payload={
                 "audience": "custom",
-                "department_ids": ["7", "10"],
+                "department_targets": [department("7"), department("10")],
                 "expected_revision_number": 2,
             },
         )
@@ -468,7 +482,7 @@ def verify_access_passthrough(
             "username": owner,
             "target": "inner",
             "audience": "custom",
-            "department_ids": ["10", "7"],
+            "department_targets": [department("10"), department("7")],
             "expected_revision_number": 2,
         }
         assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", status, request_id)

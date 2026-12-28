@@ -9,6 +9,7 @@ use crate::http_compat::{
     FastApiError,
     validation::{Issue, Rule, issues, lax_i64, optional, required},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 // Keep u64 acceptance local to Sites so shared `Rule::Integer` callers that
@@ -199,7 +200,7 @@ fn validate_fields(input: &mut Value, username: &str, errors: &mut Vec<Value>) -
     ));
     let fields = input.as_object()?;
     let subjects = normalize(input, "subjects", 1000, errors);
-    let departments = normalize(input, "department_ids", 100, errors);
+    let departments = normalize(input, "department_targets", 20, errors);
     // Model-level validation errors must retain the uncoerced input.
     let mut revision = json!({"expected_revision_number":input["expected_revision_number"]});
     errors.extend(issues(
@@ -231,7 +232,7 @@ fn reject_unknown_fields(fields: &serde_json::Map<String, Value>, errors: &mut V
     for (field, value) in fields {
         if !matches!(
             field.as_str(),
-            "audience" | "subjects" | "department_ids" | "expected_revision_number"
+            "audience" | "subjects" | "department_targets" | "expected_revision_number"
         ) {
             let mut error = json!({"type":"extra_forbidden","loc":["body",field],"msg":"Extra inputs are not permitted"});
             // `_sanitize_validation_errors` omits inputs for `json` locations so a
@@ -256,7 +257,7 @@ fn payload(
         payload["subjects"] = subjects;
     }
     if !departments.is_null() {
-        payload["department_ids"] = departments;
+        payload["department_targets"] = departments;
     }
     if !revision.is_null() {
         payload["expected_revision_number"] = revision;
@@ -287,14 +288,42 @@ fn normalize(input: &Value, field: &str, limit: usize, errors: &mut Vec<Value>) 
         }));
         return Value::Null;
     }
+    if !personal {
+        let mut targets = std::collections::BTreeMap::new();
+        for (i, item) in list.iter().enumerate() {
+            let Ok(target) = super::DepartmentTarget::deserialize(item) else {
+                errors.push(value_error(
+                    json!(["body", field, i]),
+                    item,
+                    "Invalid department target",
+                ));
+                return Value::Null;
+            };
+            let id = &target.entity_id;
+            if id.len() > 19
+                || id.starts_with('0')
+                || !id.bytes().all(|b| b.is_ascii_digit())
+                || id.parse::<i64>().is_err()
+                || target.display_name.chars().nth(100).is_some()
+                || target.display_name.trim().is_empty()
+                || targets.insert(target.entity_id, item).is_some()
+            {
+                errors.push(value_error(
+                    loc,
+                    raw,
+                    "Expected unique positive namespace IDs and names",
+                ));
+                return Value::Null;
+            }
+        }
+        return json!(targets.into_values().collect::<Vec<_>>());
+    }
     let mut values = Vec::with_capacity(list.len());
     for (i, item) in list.iter().enumerate() {
         if let Some(s) = item.as_str() {
-            values.push(if personal {
-                s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-            } else {
-                s
-            });
+            values.push(
+                s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)),
+            );
         } else {
             errors.push(json!({"type":"string_type","loc":["body",field,i],"msg":"Input should be a valid string","input":item}));
         }
@@ -302,59 +331,45 @@ fn normalize(input: &Value, field: &str, limit: usize, errors: &mut Vec<Value>) 
     if values.len() != list.len() {
         return Value::Null;
     }
-    if let Err(message) = check_values(&mut values, personal) {
+    if let Err(message) = check_values(&mut values) {
         errors.push(value_error(loc, raw, message));
         return Value::Null;
     }
-    if personal {
-        if values.is_empty() {
-            Value::Null
-        } else {
-            Value::String(values.join(","))
-        }
+    if values.is_empty() {
+        Value::Null
     } else {
-        json!(values)
+        Value::String(values.join(","))
     }
 }
 
-fn check_values(values: &mut [&str], personal: bool) -> Result<(), &'static str> {
+fn check_values(values: &mut [&str]) -> Result<(), &'static str> {
     for value in values.iter() {
-        if personal {
-            if !(1..=255).contains(&value.len())
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-            {
-                return Err("subjects must contain valid site account names");
-            }
-        } else if !(1..=19).contains(&value.len())
-            || value.starts_with('0')
-            || !value.bytes().all(|b| b.is_ascii_digit())
+        if !(1..=255).contains(&value.len())
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
         {
-            return Err("department_ids must contain positive namespace IDs");
+            return Err("subjects must contain valid site account names");
         }
     }
     values.sort_unstable();
     if values.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(if personal {
-            "subjects must be unique"
-        } else {
-            "department_ids must be unique"
-        });
+        return Err("subjects must be unique");
     }
     Ok(())
 }
 
 fn policy_error(input: &Value) -> Option<&'static str> {
     let custom = input["audience"] == "custom";
-    let grants = ["subjects", "department_ids"]
+    let grants = ["subjects", "department_targets"]
         .iter()
         .any(|field| input[*field].as_array().is_some_and(|ids| !ids.is_empty()));
     if custom && !grants {
-        Some("subjects or department_ids are required for custom access")
+        Some("subjects or department_targets are required for custom access")
     } else if !custom && grants {
-        Some("subjects and department_ids are accepted only for custom access")
-    } else if !input["department_ids"].is_null() && input["expected_revision_number"].is_null() {
+        Some("subjects and department_targets are accepted only for custom access")
+    } else if !input["department_targets"].is_null() && input["expected_revision_number"].is_null()
+    {
         Some("expected_revision_number is required for department access")
     } else {
         None

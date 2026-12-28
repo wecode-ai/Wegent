@@ -149,7 +149,7 @@
   "access_member_username_invalid": "{{name}} 的用户名格式不受站点支持。",
   "access_remove_department": "移除部门 {{name}}",
   "access_remove_member": "移除成员 {{name}}",
-  "access_departments_limit": "最多可选择 100 个部门。",
+  "access_departments_limit": "最多可选择 20 个部门。",
   "access_department_selection_denied": "无法保存当前选择，请检查你对站点和所选部门的访问权限。",
   "access_directory_unavailable": "暂时无法连接部门目录，请稍后重试。",
   "access_targets_required": "请选择成员或部门，或切换到「仅项目成员」。",

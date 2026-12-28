@@ -5,7 +5,6 @@
 
 mod update;
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use brz_http_server::{HttpResponse, StatusCode};
@@ -36,6 +35,20 @@ enum Audience {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DepartmentKind {
+    Namespace,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DepartmentTarget {
+    entity_type: DepartmentKind,
+    entity_id: String,
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AccessPolicy {
     id: String,
@@ -44,9 +57,7 @@ struct AccessPolicy {
     audience: Audience,
     subjects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    department_ids: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    department_names: Option<BTreeMap<String, String>>,
+    department_targets: Option<Vec<DepartmentTarget>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     department_sharing: Option<bool>,
     revision_number: NonZeroU64,
@@ -226,8 +237,8 @@ mod tests {
                 size += n;
             }
             let mut snapshot = policy();
-            snapshot["department_ids"] = json!(["7"]);
-            snapshot["department_names"] = json!({"7": "Engineering"});
+            snapshot["department_targets"] =
+                json!([{"entity_type":"namespace","entity_id":"7","display_name":"Engineering"}]);
             snapshot["department_sharing"] = json!(true);
             let body = snapshot.to_string();
             let response = format!(
@@ -244,8 +255,8 @@ mod tests {
         };
         let ((), response) = tokio::join!(serve, fetch_policy(&client, "a/b", "reader"));
         let mut expected = policy();
-        expected["department_ids"] = json!(["7"]);
-        expected["department_names"] = json!({"7": "Engineering"});
+        expected["department_targets"] =
+            json!([{"entity_type":"namespace","entity_id":"7","display_name":"Engineering"}]);
         expected["department_sharing"] = json!(true);
         expected["created_at"] = json!("2025-02-03T04:05:06.100000Z");
         assert_eq!(serde_json::to_value(response.unwrap()).unwrap(), expected);
@@ -263,7 +274,7 @@ mod tests {
     fn policy_rejects_unknown_fields_invalid_targets_and_invalid_revisions() {
         for (field, value) in [
             ("extra", json!(true)),
-            ("department_ids", json!([7])),
+            ("department_targets", json!([7])),
             ("revision_number", json!(0)),
             ("target", json!("outer")),
             ("audience", json!("other")),
