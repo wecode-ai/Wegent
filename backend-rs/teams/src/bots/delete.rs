@@ -13,6 +13,7 @@ use crate::{
 };
 use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
+use brz_redis::Redis;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use wegent_backend_persistence::{
@@ -47,6 +48,14 @@ async fn delete_bot(
     Ok(json!({"message":"Bot deleted successfully"}))
 }
 
+#[derive(FromMysqlRow)]
+struct DeletedGhost {
+    id: i64,
+    user_id: i64,
+    namespace: String,
+    name: String,
+}
+
 async fn delete_components(
     state: &TeamsState,
     bot: &BotRow,
@@ -56,7 +65,7 @@ async fn delete_components(
     let (name, namespace) = ghost
         .filter(|(name, _)| !name.is_empty())
         .ok_or_else(FastApiError::unhandled)?;
-    transaction_outcome::run(
+    let deleted_ghost = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let removed = tx
@@ -76,23 +85,52 @@ async fn delete_components(
             if removed.rows_affected == 0 {
                 return Err(FastApiError::not_found("Bot not found"));
             }
-            // Legacy scopes Ghost ownership by the Bot namespace, even
-            // when the reference names a different namespace.
-            let mut sql =
-                "DELETE FROM kinds WHERE kind='Ghost' AND name=? AND namespace=? AND is_active=1"
-                    .to_string();
-            if bot.namespace.is_empty() || bot.namespace == "default" {
-                sql.push_str(&format!(" AND user_id={caller}"));
-            }
-            sql.push_str(" LIMIT 1");
-            tx.execute(sql, (name.as_str(), namespace.as_str()))
-                .await
-                .map_err(db)?;
-            Ok(Completion::Commit(()))
+            let ghost = delete_ghost(tx, bot, caller, &name, &namespace).await?;
+            Ok(Completion::Commit(ghost))
         },
         FastApiError::unhandled,
     )
-    .await
+    .await?;
+    if let Some(redis) = &state.redis {
+        let mut keys = crate::create::keys("Bot", bot.id, bot.user_id, &bot.namespace, &bot.name);
+        if let Some(ghost) = deleted_ghost {
+            keys.extend(crate::create::keys(
+                "Ghost",
+                ghost.id,
+                ghost.user_id,
+                &ghost.namespace,
+                &ghost.name,
+            ));
+        }
+        if let Err(error) = redis.del_many(keys).await {
+            tracing::warn!(%error, "Bot and Ghost cache invalidation failed");
+        }
+    }
+    Ok(())
+}
+
+async fn delete_ghost(
+    tx: &mut impl MysqlTransaction,
+    bot: &BotRow,
+    caller: i64,
+    name: &str,
+    namespace: &str,
+) -> Result<Option<DeletedGhost>, FastApiError> {
+    // Lock the actual row so the deleted identity and cache keys agree,
+    // including group Ghosts created by a different user.
+    let mut sql = "SELECT id,user_id,namespace,name FROM kinds WHERE kind='Ghost' AND name=? AND namespace=? AND is_active=1".to_string();
+    if bot.namespace.is_empty() || bot.namespace == "default" {
+        sql.push_str(&format!(" AND user_id={caller}"));
+    }
+    sql.push_str(" LIMIT 1 FOR UPDATE");
+    let ghost: Option<DeletedGhost> = tx
+        .fetch_optional(sql, (name, namespace))
+        .await
+        .map_err(db)?;
+    if let Some(row) = &ghost {
+        tx.execute("DELETE FROM kinds WHERE id=? AND user_id=? AND namespace=? AND name=? AND kind='Ghost'", (row.id,row.user_id,row.namespace.as_str(),row.name.as_str())).await.map_err(db)?;
+    }
+    Ok(ghost)
 }
 
 #[derive(FromMysqlRow)]
