@@ -15,6 +15,7 @@ use wegent_identity::marketplace_upload::{self, Marketplace};
 use wegent_storage::{minio_client, plugin_package::plugin_storage_config};
 mod assets;
 mod cancel;
+mod cleanup;
 mod complete;
 mod init;
 mod targets;
@@ -40,7 +41,7 @@ fn storage_error<T>(_: T) -> FastApiError {
     )
 }
 
-const FIELDS: &str = "id smart_app_id owner_user_id version status staging_storage_key sha256 size_bytes metadata_json error_message created_at updated_at artifact_uploaded_at";
+const FIELDS: &str = "id smart_app_id owner_user_id version status staging_storage_key sha256 size_bytes metadata_json error_message created_at updated_at artifact_uploaded_at cleanup_keys_json";
 fn columns(table: &str, fields: &str, aliases: bool) -> String {
     fields
         .split_whitespace()

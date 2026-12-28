@@ -36,6 +36,7 @@ async fn cancel(
     let key: String = row.get_at(5).map_err(db)?;
     let Json(metadata): Json<Value> = row.get_at(8).map_err(db)?;
     Storage::discard_staging_with_prefix(staging_keys(&key, &metadata), "smart-apps/staging/");
+    cleanup::flush_deferred_cleanup(state, row.get_at::<i64>(1).map_err(db)?).await;
     Ok(json!({
         "id": submission_id,
         "smartAppId": row.get_at::<i64>(1).map_err(db)?,

@@ -1,0 +1,21 @@
+{
+  "revision": "c7e2a4f9b1d6",
+  "parents": [
+    "b9d6f4c2a8e1"
+  ],
+  "source": "20261228_c7e2a4f9b1d6_add_smart_app_submission_cleanup_keys",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE smart_app_submissions ADD COLUMN cleanup_keys_json JSON NOT NULL COMMENT 'Persistent object keys created by a failed publication awaiting reference-safe cleanup' DEFAULT ('[]')"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE smart_app_submissions DROP COLUMN cleanup_keys_json"
+      ]
+    }
+  ]
+}

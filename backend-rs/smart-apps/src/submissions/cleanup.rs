@@ -1,0 +1,413 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reference-safe cleanup for persistent objects written by failed publications.
+use super::*;
+use wegent_python_compat::json_compat::python_json_value;
+use wegent_storage::plugin_package::Storage;
+
+fn is_referenced(release_exists: bool, icon: &str, screenshots: &[Value], key: &str) -> bool {
+    if key.starts_with("smart-apps/releases/") {
+        return release_exists;
+    }
+    icon == key || screenshots.iter().any(|item| item.as_str() == Some(key))
+}
+
+/// Keys from `keys` that no release or catalog row references right now.
+fn unreferenced_keys(
+    keys: &[String],
+    release_exists: bool,
+    icon: &str,
+    screenshots: &[Value],
+) -> Vec<String> {
+    keys.iter()
+        .filter(|key| !is_referenced(release_exists, icon, screenshots, key))
+        .cloned()
+        .collect()
+}
+
+async fn delete_objects(
+    storage: &Storage,
+    keys: &[String],
+    deadline: std::time::Instant,
+) -> Vec<String> {
+    let mut remaining = Vec::new();
+    for key in keys {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let deleted = !left.is_zero()
+            && matches!(
+                tokio::time::timeout(left, storage.delete(key)).await,
+                Ok(Ok(()))
+            );
+        if !deleted {
+            remaining.push(key.clone());
+        }
+    }
+    remaining
+}
+
+async fn store_cleanup_keys(
+    tx: &mut impl MysqlTransaction,
+    submission_id: i64,
+    keys: &[String],
+) -> Result<(), FastApiError> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let row: Option<MysqlRow> = tx
+        .fetch_optional(
+            "SELECT smart_app_submissions.cleanup_keys_json FROM smart_app_submissions WHERE smart_app_submissions.id = ? FOR UPDATE",
+            (submission_id,),
+        )
+        .await
+        .map_err(db)?;
+    let mut merged: Vec<String> = row
+        .and_then(|row| row.get_at::<Json<Value>>(0).ok())
+        .and_then(|Json(value)| value.as_array().cloned())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    for key in keys {
+        if !merged.iter().any(|existing| existing == key) {
+            merged.push(key.clone());
+        }
+    }
+    tx.execute(
+        "UPDATE smart_app_submissions SET cleanup_keys_json = ? WHERE smart_app_submissions.id = ?",
+        (python_json_value(&json!(merged)), submission_id),
+    )
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Delete persistent objects created by a failed publication attempt once
+/// nothing references them. While another submission for the app is pending,
+/// the keys stay on the failed submission so a later flush deletes whatever
+/// the retry did not reuse. The app row lock keeps a retry from starting to
+/// use the keys mid-cleanup.
+pub(super) async fn discard_failed_publication(
+    state: &SmartAppsState,
+    app_id: i64,
+    submission_id: i64,
+    version: &str,
+    keys: &[String],
+) {
+    let storage = Storage::new().ok();
+    discard_failed_publication_with(
+        &state.mysql,
+        app_id,
+        submission_id,
+        version,
+        keys,
+        storage.as_ref(),
+    )
+    .await;
+}
+
+async fn discard_failed_publication_with(
+    mysql: &brz_mysql::MysqlService,
+    app_id: i64,
+    submission_id: i64,
+    version: &str,
+    keys: &[String],
+    storage: Option<&Storage>,
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let _ = transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let app: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_apps.icon_storage_key, smart_apps.screenshots_json FROM smart_apps WHERE smart_apps.id = ? FOR UPDATE",
+                    (app_id,),
+                )
+                .await
+                .map_err(db)?;
+            let Some(app) = app else {
+                return Ok(Completion::Rollback(()));
+            };
+            let pending: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.id <> ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
+                    (app_id, submission_id),
+                )
+                .await
+                .map_err(db)?;
+            let release: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_app_releases.id FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
+                    (app_id, version),
+                )
+                .await
+                .map_err(db)?;
+            let icon: String = app.get_at(0).map_err(db)?;
+            let Json(screenshots): Json<Value> = app.get_at(1).map_err(db)?;
+            let screenshots = screenshots.as_array().map(Vec::as_slice).unwrap_or_default();
+            let candidates = unreferenced_keys(keys, release.is_some(), &icon, screenshots);
+            let remaining = match (storage, pending.is_some()) {
+                (Some(storage), false) => {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    delete_objects(storage, &candidates, deadline).await
+                }
+                _ => candidates,
+            };
+            if !remaining.is_empty() {
+                store_cleanup_keys(tx, submission_id, &remaining).await?;
+            }
+            Ok(Completion::Commit(()))
+        },
+        FastApiError::unhandled,
+    )
+    .await;
+}
+
+/// Delete deferred keys from earlier failed publications once the app has no
+/// pending submission, so a retry can no longer reuse them.
+pub(super) async fn flush_deferred_cleanup(state: &SmartAppsState, app_id: i64) {
+    let storage = Storage::new().ok();
+    flush_deferred_cleanup_with(&state.mysql, app_id, storage.as_ref()).await;
+}
+
+async fn flush_deferred_cleanup_with(
+    mysql: &brz_mysql::MysqlService,
+    app_id: i64,
+    storage: Option<&Storage>,
+) {
+    let _ = transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let app: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_apps.icon_storage_key, smart_apps.screenshots_json FROM smart_apps WHERE smart_apps.id = ? FOR UPDATE",
+                    (app_id,),
+                )
+                .await
+                .map_err(db)?;
+            let Some(app) = app else {
+                return Ok(Completion::Rollback(()));
+            };
+            let pending: Option<MysqlRow> = tx
+                .fetch_optional(
+                    "SELECT smart_app_submissions.id FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND smart_app_submissions.status IN ('uploading', 'scanning') LIMIT 1",
+                    (app_id,),
+                )
+                .await
+                .map_err(db)?;
+            if pending.is_some() {
+                return Ok(Completion::Rollback(()));
+            }
+            let rows: Vec<MysqlRow> = tx
+                .fetch_all(
+                    "SELECT smart_app_submissions.id, smart_app_submissions.version, smart_app_submissions.cleanup_keys_json FROM smart_app_submissions WHERE smart_app_submissions.smart_app_id = ? AND JSON_LENGTH(smart_app_submissions.cleanup_keys_json) > 0",
+                    (app_id,),
+                )
+                .await
+                .map_err(db)?;
+            if rows.is_empty() {
+                return Ok(Completion::Rollback(()));
+            }
+            let icon: String = app.get_at(0).map_err(db)?;
+            let Json(screenshots): Json<Value> = app.get_at(1).map_err(db)?;
+            let screenshots = screenshots.as_array().map(Vec::as_slice).unwrap_or_default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            for row in rows {
+                let id: i64 = row.get_at(0).map_err(db)?;
+                let version: String = row.get_at(1).map_err(db)?;
+                let Json(keys): Json<Value> = row.get_at(2).map_err(db)?;
+                let keys: Vec<String> = keys
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let release: Option<MysqlRow> = tx
+                    .fetch_optional(
+                        "SELECT smart_app_releases.id FROM smart_app_releases WHERE smart_app_releases.smart_app_id = ? AND smart_app_releases.version = ? LIMIT 1",
+                        (app_id, version.as_str()),
+                    )
+                    .await
+                    .map_err(db)?;
+                let candidates = unreferenced_keys(&keys, release.is_some(), &icon, screenshots);
+                let remaining = match storage {
+                    Some(storage) => delete_objects(storage, &candidates, deadline).await,
+                    None => candidates,
+                };
+                tx.execute(
+                    "UPDATE smart_app_submissions SET cleanup_keys_json = ? WHERE smart_app_submissions.id = ?",
+                    (python_json_value(&json!(remaining)), id),
+                )
+                .await
+                .map_err(db)?;
+            }
+            Ok(Completion::Commit(()))
+        },
+        FastApiError::unhandled,
+    )
+    .await;
+}
+
+#[test]
+fn failed_publication_cleanup_keeps_referenced_objects() {
+    let icon = "smart-apps/assets/1/icon-abc.png";
+    let screenshot = "smart-apps/assets/1/screenshot-1-def.png";
+    let screenshots = vec![json!(screenshot)];
+    let release = "smart-apps/releases/1/1.0.0/abcdef.zip";
+    assert!(!is_referenced(false, icon, &screenshots, release));
+    assert!(is_referenced(true, icon, &screenshots, release));
+    assert!(is_referenced(false, icon, &screenshots, icon));
+    assert!(is_referenced(false, icon, &screenshots, screenshot));
+    assert!(!is_referenced(
+        false,
+        icon,
+        &screenshots,
+        "smart-apps/assets/1/icon-new.png"
+    ));
+}
+
+async fn serve_object_deletes() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = std::sync::Arc::clone(&deleted);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            let recorded = std::sync::Arc::clone(&recorded);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.is_err() {
+                    return;
+                }
+                loop {
+                    let mut header = String::new();
+                    match reader.read_line(&mut header).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) if header == "\r\n" => break,
+                        Ok(_) => {}
+                    }
+                }
+                if let Some(path) = line.split_whitespace().nth(1) {
+                    recorded.lock().unwrap().push(path.to_owned());
+                }
+                let mut socket = reader.into_inner();
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            });
+        }
+    });
+    (endpoint, deleted, server)
+}
+
+#[tokio::test]
+async fn failed_publication_defers_cleanup_until_the_retry_settles() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Sql};
+
+    let (endpoint, deleted, server) = serve_object_deletes().await;
+    let storage = Storage::with_config(wegent_storage::minio_client::MinioConfig {
+        endpoint,
+        access_key: "test".into(),
+        secret_key: "test".into(),
+        bucket: "plugins".into(),
+        region: "us-east-1".into(),
+    })
+    .unwrap();
+    let pending = Arc::new(AtomicBool::new(true));
+    let pending_in_fixture = Arc::clone(&pending);
+    let keys = vec![
+        "smart-apps/releases/1/1.0.0/abc.zip".to_owned(),
+        "smart-apps/assets/1/icon-new.png".to_owned(),
+    ];
+    let stored = serde_json::to_string(&keys).unwrap();
+    let db = MysqlRows::start_results_with_text_updates(move |sql| {
+        if sql.contains("FROM smart_apps") {
+            let row = vec![
+                (
+                    "smart_apps_icon_storage_key",
+                    Sql::Text("smart-apps/assets/1/icon-old.png".into()),
+                ),
+                ("smart_apps_screenshots_json", Sql::Text("[]".into())),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        if sql.contains("smart_app_submissions") && sql.contains("status IN") {
+            let schema = vec![("smart_app_submissions_id", Sql::I64(10))];
+            let rows = if pending_in_fixture.load(Ordering::SeqCst) {
+                vec![schema.clone()]
+            } else {
+                vec![]
+            };
+            return (schema, rows);
+        }
+        if sql.contains("FROM smart_app_releases") {
+            return (vec![("smart_app_releases_id", Sql::I64(1))], vec![]);
+        }
+        if sql.contains("smart_app_submissions.cleanup_keys_json")
+            && sql.contains("smart_app_submissions.version")
+        {
+            let row = vec![
+                ("smart_app_submissions_id", Sql::I64(9)),
+                ("smart_app_submissions_version", Sql::Text("1.0.0".into())),
+                (
+                    "smart_app_submissions_cleanup_keys_json",
+                    Sql::Text(stored.clone()),
+                ),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        if sql.contains("SELECT smart_app_submissions.cleanup_keys_json") {
+            let row = vec![(
+                "smart_app_submissions_cleanup_keys_json",
+                Sql::Text("[]".into()),
+            )];
+            return (row.clone(), vec![row]);
+        }
+        (vec![], vec![])
+    })
+    .await;
+
+    discard_failed_publication_with(&db.mysql, 1, 9, "1.0.0", &keys, Some(&storage)).await;
+    assert!(
+        deleted.lock().unwrap().is_empty(),
+        "cleanup must wait while a retry is pending"
+    );
+    assert!(
+        db.requests()
+            .iter()
+            .any(|query| query.sql.contains("SET cleanup_keys_json = ?")),
+        "deferred keys must be retained on the failed submission"
+    );
+
+    pending.store(false, Ordering::SeqCst);
+    flush_deferred_cleanup_with(&db.mysql, 1, Some(&storage)).await;
+    let deleted = deleted.lock().unwrap().clone();
+    assert_eq!(
+        deleted.len(),
+        2,
+        "settled retry must release deferred objects: {deleted:?}"
+    );
+    assert!(deleted.iter().any(|path| path.ends_with("abc.zip")));
+    assert!(deleted.iter().any(|path| path.ends_with("icon-new.png")));
+    server.abort();
+}

@@ -54,6 +54,15 @@ impl Storage {
             http: minio_client::build_client()?,
         })
     }
+
+    /// Build a client for an explicit configuration whose endpoint already
+    /// carries its scheme.
+    pub fn with_config(config: MinioConfig) -> Result<Self> {
+        Ok(Self {
+            config,
+            http: minio_client::build_client()?,
+        })
+    }
     /// Remove only superseded staging objects, after the catalog transaction commits.
     /// Slow storage must not hold up an approved release or delay the upload ticket.
     pub fn discard_staging(keys: Vec<String>) {
