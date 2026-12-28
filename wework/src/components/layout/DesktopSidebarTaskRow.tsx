@@ -14,7 +14,7 @@ import {
 import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
-import { TextInputDialog } from '@/components/common/TextInputDialog'
+import { SidebarTaskRenameContext } from './sidebarTaskRenameContext'
 import {
   Archive,
   ArrowDown,
@@ -150,7 +150,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
   onSetRuntimeTaskPinned,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
   priorityReason,
   priorityLayout = false,
@@ -176,7 +175,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
   onMarkRuntimeTaskRead?: (address: RuntimeTaskAddress) => void
   onSetRuntimeTaskPinned?: (data: RuntimeTaskPinRequest) => Promise<void>
-  onRenameRuntimeTask?: (address: RuntimeTaskAddress, title: string) => Promise<void> | void
   onArchiveRuntimeTask?: (
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
@@ -196,7 +194,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     base: boolean
     value: boolean
   } | null>(null)
-  const [renameOpen, setRenameOpen] = useState(false)
+  const requestRename = useContext(SidebarTaskRenameContext)
   const [forceStarting, setForceStarting] = useState(false)
   const [queueReordering, setQueueReordering] = useState(false)
   const [movePending, setMovePending] = useState(false)
@@ -368,7 +366,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     }
   }
   const renameLabel = t('workbench.rename_chat')
-  const renameDisabled = !workspace.available || !onRenameRuntimeTask
+  const renameDisabled = !workspace.available || !requestRename
 
   return (
     <>
@@ -664,7 +662,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                   aria-label={renameLabel}
                   onClick={event => {
                     event.stopPropagation()
-                    setRenameOpen(true)
+                    requestRename?.({ address: taskAddress, title: task.title })
                   }}
                   className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
                 >
@@ -872,7 +870,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               icon: Edit3,
               testId: `runtime-local-task-menu-rename-${task.taskId}`,
               disabled: renameDisabled,
-              onSelect: () => setRenameOpen(true),
+              onSelect: () => requestRename?.({ address: taskAddress, title: task.title }),
             },
           ]}
           afterExtensions={[
@@ -884,23 +882,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               onSelect: scheduleArchive,
             },
           ]}
-        />
-      )}
-      {renameOpen && (
-        <TextInputDialog
-          open
-          title={renameLabel}
-          label={t('workbench.chat_name', '会话名称')}
-          description={t('workbench.rename_chat_description', '保持简短且易于识别')}
-          initialValue={task.title}
-          confirmLabel={t('workbench.save', '保存')}
-          cancelLabel={t('workbench.cancel', '取消')}
-          inputTestId={`rename-runtime-local-task-input-${task.taskId}`}
-          confirmTestId={`confirm-rename-runtime-local-task-${task.taskId}`}
-          onClose={() => setRenameOpen(false)}
-          onSubmit={title => {
-            if (workspace.available) return onRenameRuntimeTask?.(taskAddress, title)
-          }}
         />
       )}
       {archiveNoticeOpen &&

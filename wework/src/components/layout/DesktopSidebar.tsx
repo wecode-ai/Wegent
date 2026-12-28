@@ -1,3 +1,4 @@
+import { SidebarTaskRenameProvider } from './SidebarTaskRename'
 import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTree'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { SidebarDeviceList } from './SidebarDeviceList'
@@ -49,7 +50,11 @@ import { runtimeSidebarScrollMetrics } from '@/features/workbench/runtimeSidebar
 import { isRuntimeTaskSelected } from './runtimeTaskSidebarHelpers'
 
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
-import { getRuntimeTaskSortableId, getRuntimeTaskSplitGroup } from './desktopSidebarHelpers'
+import {
+  getDesktopSidebarStorageScope,
+  getRuntimeTaskSortableId,
+  getRuntimeTaskSplitGroup,
+} from './desktopSidebarHelpers'
 import { DesktopSidebarProjectList } from './DesktopSidebarProjectList'
 import type { SidebarProject } from './sidebarDeviceGroups'
 import { ProjectItem } from './DesktopSidebarProjectItem'
@@ -62,6 +67,17 @@ import { useDesktopSidebarModel } from './useDesktopSidebarModel'
 const delegationGroupId = (group: RuntimeSidebarDelegationGroup) => group.key
 
 export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebarProps) {
+  return (
+    <SidebarTaskRenameProvider
+      scope={getDesktopSidebarStorageScope(props.user)}
+      onRename={props.onRenameRuntimeTask}
+    >
+      <DesktopSidebarContent {...props} />
+    </SidebarTaskRenameProvider>
+  )
+})
+
+function DesktopSidebarContent(props: DesktopSidebarProps) {
   const model = useDesktopSidebarModel(props)
   const {
     nowMs,
@@ -122,7 +138,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
     onOpenRuntimeTask,
-    onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
     pinnedTaskItems,
@@ -227,7 +242,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
       onRenameProject={openProjectEditor}
       onOpenRuntimeTask={onOpenRuntimeTask}
       onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-      onRenameRuntimeTask={onRenameRuntimeTask}
       onArchiveRuntimeTask={onArchiveRuntimeTask}
       projectArchives={model.projectArchives}
       onArchiveProjectConversations={onArchiveProjectConversations}
@@ -465,7 +479,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     stateDeviceId={item.projectStateDeviceId}
                     onOpenRuntimeTask={onOpenRuntimeTask}
                     onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                    onRenameRuntimeTask={onRenameRuntimeTask}
                     onArchiveRuntimeTask={onArchiveRuntimeTask}
                     onSetRuntimeTaskPinned={
                       onSetRuntimeTaskPinned ? setRuntimeTaskPinnedOptimistically : undefined
@@ -555,7 +568,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                 ? setRuntimeTaskPinnedOptimistically
                                 : undefined
                             }
-                            onRenameRuntimeTask={onRenameRuntimeTask}
                             onArchiveRuntimeTask={onArchiveRuntimeTask}
                           />
                         )}
@@ -855,7 +867,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                       }
                                       onOpenRuntimeTask={onOpenRuntimeTask}
                                       onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                                      onRenameRuntimeTask={onRenameRuntimeTask}
                                       onArchiveRuntimeTask={onArchiveRuntimeTask}
                                       onSetRuntimeTaskPinned={
                                         onSetRuntimeTaskPinned
@@ -894,7 +905,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                     stateDeviceId={workspace.deviceId}
                                     onOpenRuntimeTask={onOpenRuntimeTask}
                                     onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                                    onRenameRuntimeTask={onRenameRuntimeTask}
                                     onArchiveRuntimeTask={onArchiveRuntimeTask}
                                     onSetRuntimeTaskPinned={
                                       onSetRuntimeTaskPinned
@@ -942,4 +952,4 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
       </div>
     </DesktopSidebarFrame>
   )
-})
+}
