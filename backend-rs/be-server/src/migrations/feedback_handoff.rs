@@ -86,7 +86,7 @@ async fn delayed_creation_preserves_a_newer_assignment() -> Result<()> {
         mysql.execute(
             "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.dispatch_target.id','8') WHERE id='source'", (),
         ).await?;
-        assert_eq!(state.process_issue_automation("source-event").await?, 1);
+        assert_eq!(state.automation().process_issue_automation("source-event").await?, 1);
         let (status,): (String,) = mysql.fetch_one(
             "SELECT status FROM loop_items WHERE resource_type='automation_run' AND parent_id='source'", (),
         ).await?;
@@ -112,14 +112,14 @@ async fn candidate_requires_current_dual_authority_and_keeps_one_event_across_re
         // the durable event is committed, without awaiting destination work.
         let (sender, mut inbox) = tokio::sync::mpsc::channel(2);
         state.issue_automation_events.sender.set(sender).unwrap();
-        let deliver = || handoff_feedback(&state,&event,"source","authorized");
+        let deliver = || handoff_feedback(state.resource_lookup(),&state.erp,&state.issue_automation_events.sender,&event,"source","authorized");
         // The original rule creator still has both grants, its current editor does not.
         assert_eq!(deliver().await?, FeedbackHandoff::Unavailable);
         mysql.execute("UPDATE resource_members SET role='Maintainer' WHERE resource_type='CloudProject' AND entity_type='user' AND entity_id='8' AND resource_id=1001",()).await?;
         mysql.execute("UPDATE resource_members SET role='Viewer' WHERE resource_type='CloudProject' AND entity_type='user' AND entity_id='8' AND resource_id=1002",()).await?;
         assert_eq!(deliver().await?, FeedbackHandoff::Unavailable);
         mysql.execute("UPDATE resource_members SET role='Developer' WHERE resource_type='CloudProject' AND entity_type='user' AND entity_id='8' AND resource_id=1002",()).await?;
-        assert_eq!(handoff_feedback(&state,&event,"source","previous").await?, FeedbackHandoff::Stale);
+        assert_eq!(handoff_feedback(state.resource_lookup(),&state.erp,&state.issue_automation_events.sender,&event,"source","previous").await?, FeedbackHandoff::Stale);
         mysql.execute("UPDATE loop_items SET status='disabled' WHERE id='hook'",()).await?;
         assert_eq!(deliver().await?, FeedbackHandoff::Unavailable);
         mysql.execute("UPDATE loop_items SET status='active' WHERE id='hook'",()).await?;
@@ -130,7 +130,7 @@ async fn candidate_requires_current_dual_authority_and_keeps_one_event_across_re
         }
         let (count,):(i64,)=mysql.fetch_one("SELECT COUNT(*) FROM loop_items WHERE cloud_project_id='1002' AND resource_type='task'",()).await?;
         assert_eq!(count,0);
-        let (first,second)=tokio::join!(Box::pin(state.process_issue_automation("source-event")),Box::pin(deliver()));
+        let (first,second)=tokio::join!(Box::pin(state.automation().process_issue_automation("source-event")),Box::pin(deliver()));
         assert_eq!((first?,second?),(1,FeedbackHandoff::Delivered));
         let (source,):(Json<Value>,)=mysql.fetch_one("SELECT metadata FROM loop_items WHERE id='source'",()).await?;
         assert_eq!(source.0["last_feedback_handoff_status"],"delivered");
@@ -151,7 +151,7 @@ async fn candidate_requires_current_dual_authority_and_keeps_one_event_across_re
         let (status,):(String,)=mysql.fetch_one("SELECT status FROM loop_items WHERE cloud_project_id='1002' AND resource_type='incoming_event'",()).await?;
         assert_eq!(status,"queued");
         inbox.close();
-        dispatch_events(std::sync::Arc::downgrade(&state),inbox).await;
+        dispatch_events(std::sync::Arc::downgrade(state.automation()),inbox).await;
         let events: Vec<(String, Json<Value>)> = mysql.fetch_all("SELECT status,metadata FROM loop_items WHERE cloud_project_id='1002' AND resource_type='incoming_event'",()).await?;
         assert_eq!(events.len(),1);
         assert_eq!(events[0].0,"processed");
@@ -219,7 +219,7 @@ async fn seed_classifier(mysql: &MysqlService) -> Result<()> {
 #[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
 async fn unlabelled_feedback_needs_the_original_live_dispatch_and_cannot_be_reclassified()
 -> Result<()> {
-    use crate::background_jobs::project::{AutomationGateway, runtime_rpc};
+    use crate::background_jobs::project::runtime_rpc;
     use wegent_project_polling::PendingEvents;
     use wegent_runtime_execution::execution_aggregate::set_automation_run_status;
     isolated(async |mysql| {
@@ -227,7 +227,7 @@ async fn unlabelled_feedback_needs_the_original_live_dispatch_and_cannot_be_recl
         let state = project_app(mysql).await?;
         let (sender, mut inbox) = tokio::sync::mpsc::channel(1);
         state.issue_automation_events.sender.set(sender).unwrap();
-        assert_eq!(state.process_issue_automation("source-event").await?,1);
+        assert_eq!(state.automation().process_issue_automation("source-event").await?,1);
         let (run_id,status,reason,run):(String,String,String,Json<Value>)=mysql.fetch_one(
             "SELECT id,status,COALESCE(description,''),metadata FROM loop_items WHERE resource_type='automation_run' AND parent_id='source'",()).await?;
         assert_eq!(status,"queued","{reason}");
@@ -254,17 +254,15 @@ async fn unlabelled_feedback_needs_the_original_live_dispatch_and_cannot_be_recl
         let (started,):(Json<Value>,)=mysql.fetch_one("SELECT metadata FROM loop_items WHERE id=?",(run_id.as_str(),)).await?;
         assert_eq!(started.0["first_started_at"],first_start.and_utc().to_rfc3339());
         let user = mysql.fetch_one(crate::user_reader::USER_BY_ID_QUERY,(7_i64,)).await?;
-        let wire = runtime_rpc::direct_execution_with_offer(
-            &state,&user,&task,&device,"Classify",None,None,false,&Default::default(),None,Some(id)
-        ).await?;
+        let wire = runtime_rpc::direct_execution(state.resource_lookup(),&state.auth, runtime_rpc::DirectExecution { user: &user, task_id: &task, device_id: &device, message: "Classify", selection: None, device_manager_execution_id: None, project_group_execution: false, offer: &Default::default(), issue_run: None, feedback_execution_id: Some(id) }).await?;
         let token = wire["auth_token"].as_str().unwrap();
         let principal=||triage::Principal::verify(&state.auth,token).unwrap();
-        let ordinary=runtime_rpc::direct_execution(&state,&user,&task,&device,"Other",None,None,false).await?;
+        let ordinary=runtime_rpc::direct_execution(state.resource_lookup(),&state.auth, runtime_rpc::DirectExecution { user: &user, task_id: &task, device_id: &device, message: "Other", selection: None, device_manager_execution_id: None, project_group_execution: false, offer: &Default::default(), issue_run: None, feedback_execution_id: None }).await?;
         assert!(triage::Principal::verify(&state.auth,ordinary["auth_token"].as_str().unwrap()).is_none());
         assert!(triage::Principal::verify(&state.auth,&format!("{token}x")).is_none());
         let body=json!({"execution_id":id,"task_id":task,"device_id":device,
             "area":"assistant","symptom":"failed","evidence":"steps"});
-        let submit=|input:Value|Box::pin(triage::classify(&state,principal(),"1001","root",serde_json::from_value(input).unwrap()));
+        let submit=|input:Value|Box::pin(triage::classify(&state.mysql,&state.redis,&state.entity_resolvers,&state.erp,&state.issue_automation_events.sender,principal(),"1001","root",serde_json::from_value(input).unwrap()));
         for (field,bad) in [("execution_id",json!(id+1)),("device_id",json!("other")),("task_id",json!("other")),("area",json!("private"))] {
             let mut invalid=body.clone();
             invalid[field]=bad;
@@ -302,21 +300,21 @@ async fn unlabelled_feedback_needs_the_original_live_dispatch_and_cannot_be_recl
         assert!(submit(changed).await.is_err());
         assert_eq!(inbox.len(),1);
         assert_eq!(inbox.try_recv().unwrap(),"busy");
-        let gateway = AutomationGateway::new(&state);
+        let gateway = state.automation();
         let scheduler = wegent_project_scheduler::Scheduler {
             mysql: &state.mysql,
             credential_key: "fixture",
-            host: &gateway,
+            host: gateway.as_ref(),
         };
         let candidates = wegent_project_scheduler::NativeRecovery::default().ready(&scheduler).await?;
         let (target,):(String,)=mysql.fetch_one("SELECT id FROM loop_items WHERE resource_type='incoming_event' AND cloud_project_id='1002'",()).await?;
         assert_eq!(candidates, [target]);
-        assert_eq!(AutomationGateway::new(&state).process_pending().await?,1);
+        assert_eq!(state.automation().process_pending().await?,1);
         let (status,):(String,)=mysql.fetch_one("SELECT status FROM loop_items WHERE resource_type='incoming_event' AND cloud_project_id='1002'",()).await?;
         assert_eq!(status,"processed");
         // A recovered original event must retain the accepted classification.
         mysql.execute("UPDATE loop_items SET status='received' WHERE id='source-event'",()).await?;
-        assert_eq!(state.process_issue_automation("source-event").await?,1);
+        assert_eq!(state.automation().process_issue_automation("source-event").await?,1);
         let (source,):(Json<Value>,)=mysql.fetch_one("SELECT metadata FROM loop_items WHERE id='source'",()).await?;
         assert_eq!(source.0["last_feedback_handoff_status"],"delivered");
         let (run,):(Json<Value>,)=mysql.fetch_one("SELECT metadata FROM loop_items WHERE resource_type='automation_run' AND parent_id='source'",()).await?;
@@ -346,7 +344,6 @@ async fn unlabelled_feedback_needs_the_original_live_dispatch_and_cannot_be_recl
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
 async fn feedback_retry_reuses_assignment_but_only_enqueues_one_new_execution() -> Result<()> {
-    use crate::background_jobs::project::AutomationGateway;
     use wegent_project_scheduler::{NativeRecovery, Scheduler, process_native};
     isolated(async |mysql| {
         seed_classifier(mysql).await?;
@@ -354,7 +351,7 @@ async fn feedback_retry_reuses_assignment_but_only_enqueues_one_new_execution() 
         let scheduler = Scheduler {
             mysql: &state.mysql,
             credential_key: "fixture",
-            host: &AutomationGateway::new(&state),
+            host: state.automation().as_ref(),
         };
         // Unrelated deliveries must neither starve recovery nor be claimed by it.
         mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,source,parent_id,status,title,description,metadata,created_at,updated_at) \

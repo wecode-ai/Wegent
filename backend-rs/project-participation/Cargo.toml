@@ -11,7 +11,8 @@ test-support = ["dep:anyhow"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
-async-trait.workspace = true
+brz-http.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
@@ -29,6 +30,8 @@ wegent-identity.workspace = true
 wegent-project-coordination.workspace = true
 wegent-project-notifications.workspace = true
 wegent-socket-events.workspace = true
+wegent-task-store.workspace = true
+wegent-task-views.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

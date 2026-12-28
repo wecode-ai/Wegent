@@ -221,14 +221,6 @@ export function detectUrls(text: string): DetectedUrl[] {
 }
 
 /**
- * Check if text contains any URLs that could be rendered specially.
- */
-export function hasRenderableUrls(text: string): boolean {
-  const urls = detectUrls(text)
-  return urls.length > 0
-}
-
-/**
  * Extract only image URLs from text.
  */
 export function extractImageUrls(text: string): string[] {

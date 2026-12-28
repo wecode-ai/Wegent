@@ -5,13 +5,18 @@ import {
   FlatList,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   View,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import {
+  Action,
+  Glass,
+  styles as localStyles,
   Page as SettingsPage,
   Group as SettingsGroup,
   Segment,
@@ -26,6 +31,7 @@ import type { LocalRuntime, LocalRuntimeProfile, LocalRuntimeStatus } from '@/se
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
 import { phoneLocalModels, type PhoneLocalModel } from '@/services/phoneLocalModels'
 import { AuthorizationScreen } from './AuthorizationScreen'
+import { BackendAccountConnectedView } from './BackendAccountConnectedView'
 import { LocalRuntimeSettings } from './LocalRuntimeSettings'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useReplyPredictionPreference } from '@/hooks/useReplyPredictionPreference'
@@ -58,12 +64,10 @@ export function SettingsRow({
   disabled?: boolean
 }) {
   const theme = useTheme()
-  const c = useLocalColors()
+  const tokens = mobileTokens(theme.dark)
   return (
     <View>
-      {separator && (
-        <View style={[styles.separator, { backgroundColor: theme.colors.outlineVariant }]} />
-      )}
+      {separator && <View style={[styles.separator, { backgroundColor: tokens.separator }]} />}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ disabled }}
@@ -73,7 +77,7 @@ export function SettingsRow({
         style={({ pressed }) => [
           styles.row,
           disabled && { opacity: 0.45 },
-          pressed && { backgroundColor: c.outlineVariant },
+          pressed && { backgroundColor: tokens.rowHighlight },
         ]}
       >
         {tint ? (
@@ -81,20 +85,31 @@ export function SettingsRow({
             <Ionicons name={icon} size={19} color="#fff" />
           </View>
         ) : (
-          <Ionicons name={icon} size={21} color={icon === 'add' ? c.link : c.onSurface} />
+          <Ionicons
+            name={icon}
+            size={21}
+            color={icon === 'add' ? tokens.accentInk : theme.colors.onSurface}
+          />
         )}
         <View style={styles.rowLabel}>
-          <Text variant="bodyLarge" style={icon === 'add' ? { color: c.link } : undefined}>
+          <Text
+            variant="bodyLarge"
+            style={icon === 'add' ? { color: tokens.accentInk } : undefined}
+          >
             {label}
           </Text>
           {subtitle && (
-            <Text variant="bodySmall" style={{ color: c.muted }}>
+            <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
               {subtitle}
             </Text>
           )}
         </View>
         {detail && (
-          <Text variant="bodyMedium" numberOfLines={1} style={{ color: c.muted, maxWidth: '47%' }}>
+          <Text
+            variant="bodyMedium"
+            numberOfLines={1}
+            style={{ color: theme.colors.onSurfaceVariant, maxWidth: '47%' }}
+          >
             {detail}
           </Text>
         )}
@@ -121,25 +136,28 @@ export function SettingsAction({
   secondary?: boolean
   destructive?: boolean
 }) {
-  const theme = useLocalColors()
+  const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <Pressable
       accessibilityRole="button"
       testID={testID}
+      accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
       style={[
         styles.action,
         {
           opacity: disabled ? 0.45 : 1,
-          backgroundColor: secondary || destructive ? theme.card : theme.onSurface,
+          backgroundColor: secondary || destructive ? tokens.cardSurface : tokens.primaryFill,
+          borderColor: secondary || destructive ? tokens.cardBorder : tokens.primaryFill,
         },
       ]}
     >
       <Text
         variant="labelLarge"
         style={{
-          color: destructive ? theme.error : secondary ? theme.link : theme.surface,
+          color: destructive ? tokens.danger : secondary ? tokens.accentInk : tokens.primaryInk,
           fontWeight: '600',
         }}
       >
@@ -235,13 +253,34 @@ type SettingsProps = {
 
 export function SettingsScreen(props: SettingsProps) {
   const [tab, select] = useState<(typeof settingsTabs)[number]>('phone')
+  const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
+  const insets = useSafeAreaInsets()
   return (
-    <SettingsPage
-      title="设置"
-      scroll={tab !== 'remote'}
-      onBack={props.onClose}
-      close
-      tabs={
+    <View
+      style={[
+        styles.screen,
+        {
+          backgroundColor: tokens.canvasMist,
+          paddingTop: Platform.OS === 'ios' ? 10 : insets.top + 8,
+        },
+      ]}
+    >
+      <View style={styles.homeHeader}>
+        {Platform.OS === 'ios' && (
+          <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+        )}
+        <View style={styles.titleRow}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.largeTitle, { color: theme.colors.onBackground }]}
+          >
+            设置
+          </Text>
+          <Glass>
+            <Action id="close-settings" label="完成" onPress={props.onClose} />
+          </Glass>
+        </View>
         <Segment
           id="settings-tab"
           items={settingsTabs}
@@ -249,29 +288,45 @@ export function SettingsScreen(props: SettingsProps) {
           value={tab}
           onChange={select}
         />
-      }
-    >
-      {tab === 'phone' && <PhoneSettings {...props} />}
-      {tab === 'remote' && <RemoteSettings {...props} />}
-      {tab === 'general' && (
-        <>
-          <ReplyPredictionSettings />
-          <SettingsGroup title="隐私">
-            <TelemetryPrivacySettings />
-            <SettingsRow
-              icon="shield-checkmark-outline"
-              tint="#3478db"
-              label="隐私政策"
-              onPress={props.onPrivacy}
-              testID="settings-privacy-policy"
-            />
-          </SettingsGroup>
-          <SettingsGroup title="诊断">
-            <DiagnosticsSettings />
-          </SettingsGroup>
-        </>
+      </View>
+      {tab === 'remote' ? (
+        <RemoteSettings {...props} />
+      ) : (
+        <ScrollView
+          testID="settings-page-scroll"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[localStyles.content, { paddingBottom: insets.bottom + 24 }]}
+        >
+          {tab === 'phone' ? (
+            <PhoneSettings {...props} />
+          ) : (
+            <GeneralSettings onPrivacy={props.onPrivacy} />
+          )}
+        </ScrollView>
       )}
-    </SettingsPage>
+    </View>
+  )
+}
+
+function GeneralSettings({ onPrivacy }: Pick<SettingsProps, 'onPrivacy'>) {
+  return (
+    <>
+      <ReplyPredictionSettings />
+      <SettingsGroup title="隐私">
+        <TelemetryPrivacySettings />
+        <SettingsRow
+          icon="shield-checkmark-outline"
+          tint="#3478db"
+          label="隐私政策"
+          onPress={onPrivacy}
+          testID="settings-privacy-policy"
+        />
+      </SettingsGroup>
+      <SettingsGroup title="诊断">
+        <DiagnosticsSettings />
+      </SettingsGroup>
+    </>
   )
 }
 
@@ -529,6 +584,9 @@ export function BackendLoginScreen({
   auth: WegentAuthState
   onClose: () => void
 }) {
+  const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
+  const insets = useSafeAreaInsets()
   const [error, setError] = useState<unknown>(null)
   const mounted = useRef(true)
   useEffect(() => {
@@ -538,53 +596,56 @@ export function BackendLoginScreen({
     }
   }, [])
   useEffect(() => () => auth.cancelLogin(), [auth.cancelLogin])
-  if (auth.user && auth.config)
+
+  const topHeaderOffset = Platform.OS === 'ios' ? 10 : insets.top + 8
+
+  if (auth.user && auth.config) {
     return (
-      <SettingsPage title="Wegent 账号" onBack={onClose}>
-        <SettingsGroup title="已连接">
-          <View style={styles.accountDetails}>
-            <Text variant="titleMedium">{auth.user.full_name || auth.user.user_name}</Text>
-            <Text selectable variant="bodyMedium">
-              {auth.config.backendUrl}
-            </Text>
-          </View>
-        </SettingsGroup>
-        <SettingsAction
-          testID="disconnect-backend"
-          destructive
-          onPress={() => {
-            void auth
-              .logout()
-              .then(() => {
-                if (mounted.current) onClose()
-              })
-              .catch(cause => setError(cause))
-          }}
-        >
-          退出 Wegent 登录
-        </SettingsAction>
-        {error != null && <ErrorNotice error={error} testID="backend-logout-error" />}
-      </SettingsPage>
+      <BackendAccountConnectedView
+        backendUrl={auth.config.backendUrl}
+        error={error}
+        fullName={auth.user.full_name}
+        onBack={onClose}
+        onDisconnect={() => {
+          void auth
+            .logout()
+            .then(() => {
+              if (mounted.current) onClose()
+            })
+            .catch(cause => setError(cause))
+        }}
+        userName={auth.user.user_name}
+      />
     )
+  }
+
   return (
-    <SettingsPage
-      title="登录 Wegent"
-      keyboard
-      close
-      backID="backend-login-close"
-      scrollID="authorization-form-scroll"
-      onBack={() => {
-        auth.cancelLogin()
-        onClose()
-      }}
-    >
+    <View style={[styles.screen, { backgroundColor: tokens.canvasMist }]}>
       <AuthorizationScreen
         {...auth}
         backendUrl={auth.backendUrl}
         onBackendUrlChange={auth.setBackendUrl}
         onAuthorize={auth.login}
       />
-    </SettingsPage>
+      <View pointerEvents="box-none" style={[styles.loginHeaderOverlay, { top: topHeaderOffset }]}>
+        {Platform.OS === 'ios' ? (
+          <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+        ) : null}
+        <View style={styles.loginBackRow}>
+          <Glass>
+            <Action
+              icon="chevron-back"
+              label="关闭登录"
+              onPress={() => {
+                auth.cancelLogin()
+                onClose()
+              }}
+              id="backend-login-close"
+            />
+          </Glass>
+        </View>
+      </View>
+    </View>
   )
 }
 
@@ -596,24 +657,49 @@ export const settingsStyles = StyleSheet.create({
 })
 
 const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  homeHeader: { gap: 10, paddingHorizontal: 16, paddingBottom: 10 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  grabber: { width: 36, height: 4, borderRadius: 2, alignSelf: 'center' },
+  largeTitle: {
+    fontSize: 34,
+    lineHeight: 40,
+    fontWeight: '700',
+    letterSpacing: -0.8,
+    paddingHorizontal: 4,
+    marginBottom: -2,
+    includeFontPadding: false,
+  },
   tile: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    minHeight: 56,
-    paddingHorizontal: 18,
-    paddingVertical: 13,
+    gap: 12,
+    minHeight: 54,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
   },
   rowLabel: { flex: 1, gap: 3 },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: 62, marginRight: 20 },
+  separator: { height: StyleSheet.hairlineWidth, marginLeft: 58, marginRight: 16 },
   action: {
     borderRadius: 24,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 20,
     paddingVertical: 14,
     minHeight: 48,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  accountDetails: { padding: 20, gap: 10 },
+  loginHeaderOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    paddingHorizontal: 16,
+  },
+  loginBackRow: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
 })

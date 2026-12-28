@@ -1,0 +1,56 @@
+diff --git a/react-native.js b/react-native.js
+--- a/react-native.js
++++ b/react-native.js
+@@ -297,5 +297,9 @@ function listenPosition$(ctx, key, cb) {
+   }
+   setListeners.add(cb);
+-  return () => setListeners.delete(cb);
++  return () => {
++    const removed = setListeners.delete(cb);
++    if (removed && setListeners.size === 0) positionListeners.delete(key);
++    return removed;
++  };
+ }
+ function notifyPosition$(ctx, key, value) {
+diff --git a/react-native.mjs b/react-native.mjs
+--- a/react-native.mjs
++++ b/react-native.mjs
+@@ -276,5 +276,9 @@ function listenPosition$(ctx, key, cb) {
+   }
+   setListeners.add(cb);
+-  return () => setListeners.delete(cb);
++  return () => {
++    const removed = setListeners.delete(cb);
++    if (removed && setListeners.size === 0) positionListeners.delete(key);
++    return removed;
++  };
+ }
+ function notifyPosition$(ctx, key, value) {
+diff --git a/react-native.web.js b/react-native.web.js
+--- a/react-native.web.js
++++ b/react-native.web.js
+@@ -307,5 +307,9 @@ function listenPosition$(ctx, key, cb) {
+   }
+   setListeners.add(cb);
+-  return () => setListeners.delete(cb);
++  return () => {
++    const removed = setListeners.delete(cb);
++    if (removed && setListeners.size === 0) positionListeners.delete(key);
++    return removed;
++  };
+ }
+ function notifyPosition$(ctx, key, value) {
+diff --git a/react-native.web.mjs b/react-native.web.mjs
+--- a/react-native.web.mjs
++++ b/react-native.web.mjs
+@@ -286,5 +286,9 @@ function listenPosition$(ctx, key, cb) {
+   }
+   setListeners.add(cb);
+-  return () => setListeners.delete(cb);
++  return () => {
++    const removed = setListeners.delete(cb);
++    if (removed && setListeners.size === 0) positionListeners.delete(key);
++    return removed;
++  };
+ }
+ function notifyPosition$(ctx, key, value) {

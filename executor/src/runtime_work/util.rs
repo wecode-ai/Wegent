@@ -41,13 +41,24 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .extra
             .insert("resource_event_keys".into(), keys.clone());
     }
-    if let Some(mode) = payload
-        .pointer("/modelOptions/commandApproval")
-        .or_else(|| payload.pointer("/modelSelection/options/commandApproval"))
+    let options = &payload["modelOptions"];
+    let selection = &payload["modelSelection"]["options"];
+    if let Some(mode) = options
+        .get("commandApproval")
+        .or_else(|| selection.get("commandApproval"))
     {
         request
             .extra
             .insert("runtime_command_approval".into(), mode.clone());
+    } else if options
+        .get("permissionMode")
+        .or_else(|| selection.get("permissionMode"))
+        .is_some()
+    {
+        // A composer selection carries the default reviewer even when it was omitted on disk.
+        request
+            .extra
+            .insert("runtime_command_approval".into(), json!("ai"));
     }
     // Conversation privacy belongs to this send, never to the task's immutable origin.
     request.extra.remove("conversationContext");
@@ -1408,6 +1419,31 @@ mod tests {
             &json!({"executionRequest": request})
         ));
         assert_eq!(request.extra["origin"], origin);
+    }
+
+    #[test]
+    fn restricted_composer_defaults_and_legacy_automation_keep_review() {
+        for options in [
+            json!({"permissionMode":"read-only"}),
+            json!({"permissionMode":"read-only","commandApproval":"automatic"}),
+        ] {
+            let mut request: ExecutionRequest =
+                serde_json::from_value(json!({"runtime_permission_profile":":read-only"})).unwrap();
+            apply_runtime_payload_metadata(&mut request, &json!({"modelOptions":options}));
+            assert_eq!(
+                request.extra["runtime_command_approval"],
+                options
+                    .get("commandApproval")
+                    .cloned()
+                    .unwrap_or(json!("ai"))
+            );
+            assert_eq!(
+                crate::agents::codex_runtime_approval_policy(&request)["granular"]
+                    ["request_permissions"],
+                false
+            );
+            assert!(!crate::agents::CodexApprovalPolicy::resolve(&request).automatic_commands);
+        }
     }
 
     #[test]

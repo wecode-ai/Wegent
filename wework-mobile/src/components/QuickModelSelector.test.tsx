@@ -8,6 +8,7 @@ import { QuickModelSelector } from './QuickModelSelector'
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('expo-blur', () => ({ BlurView: 'BlurView' }))
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn(async () => undefined) }))
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
@@ -43,7 +44,10 @@ vi.mock('react-native-reanimated', () => {
     useAnimatedStyle: (factory: () => object) => factory(),
     useDerivedValue: (factory: () => number) => ({ value: factory() }),
     useSharedValue: (value: number) => ({ value }),
+    withRepeat: (value: number) => value,
+    withSequence: (...values: number[]) => values[0] ?? 0,
     withSpring: (value: number) => value,
+    withTiming: (value: number) => value,
   }
 })
 vi.mock('./ModelControlSurface', () => ({ ModelControlSurface: 'ModelControlSurface' }))
@@ -117,5 +121,143 @@ describe('QuickModelSelector', () => {
       })
     )
     expect(props.onSelectEffort).toHaveBeenCalledWith('high')
+    await act(() => element('quick-reasoning-slider').props.onResponderRelease())
+    expect(props.onSelectEffort).toHaveBeenCalledOnce()
+  })
+
+  it('adjusts between the highest fixed effort and persistent mode without wrapping', async () => {
+    const onTogglePersistent = vi.fn()
+    const props = await render({
+      effort: 'ultra',
+      efforts: ['low', 'ultra'],
+      supportsPersistent: true,
+      onTogglePersistent,
+    })
+    const slider = () => element('quick-reasoning-slider').props
+    const adjust = (actionName: string) =>
+      act(() => slider().onAccessibilityAction({ nativeEvent: { actionName } }))
+    for (const cycle of [1, 2]) {
+      expect(slider().accessibilityValue).toMatchObject({ now: 2, max: 3 })
+      await adjust('increment')
+      expect(onTogglePersistent).toHaveBeenCalledTimes(cycle)
+      await act(() => renderer.update(<QuickModelSelector {...props} effort="persistent" />))
+      expect(slider().accessibilityValue).toMatchObject({ now: 3, max: 3, text: '持续' })
+      await adjust('increment')
+      expect(onTogglePersistent).toHaveBeenCalledTimes(cycle)
+      expect(props.onSelectEffort).toHaveBeenCalledTimes(cycle - 1)
+      await adjust('decrement')
+      expect(props.onSelectEffort).toHaveBeenLastCalledWith('ultra')
+      await act(() => renderer.update(<QuickModelSelector {...props} />))
+    }
+    await act(() => renderer.update(<QuickModelSelector {...props} supportsPersistent={false} />))
+    expect(slider().accessibilityValue).toMatchObject({ now: 2, max: 2 })
+    await adjust('increment')
+    expect(onTogglePersistent).toHaveBeenCalledTimes(2)
+    expect(props.onSelectEffort).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards interrupted exit swipes and commits exactly once in either release order', async () => {
+    const onTogglePersistent = vi.fn()
+    await render({
+      effort: 'persistent',
+      efforts: ['low', 'ultra'],
+      supportsPersistent: true,
+      onTogglePersistent,
+    })
+    const toggle = element('quick-persistent-toggle').props
+    for (const first of ['cancel', 'press', 'end']) {
+      const before = onTogglePersistent.mock.calls.length
+      await act(() => toggle.onTouchStart({ nativeEvent: { pageX: 100 } }))
+      await act(() => toggle.onTouchMove({ nativeEvent: { pageX: 40 } }))
+      expect(onTogglePersistent).toHaveBeenCalledTimes(before)
+      if (first === 'cancel') {
+        await act(() => toggle.onTouchCancel())
+        expect(onTogglePersistent).not.toHaveBeenCalled()
+        continue
+      }
+      if (first === 'press') await act(() => toggle.onPress())
+      await act(() => toggle.onTouchEnd())
+      if (first === 'end') await act(() => toggle.onPress())
+      expect(onTogglePersistent).toHaveBeenCalledTimes(before + 1)
+    }
+  })
+
+  it('toggles persistent mode and exits persistent mode when selecting an effort on the slider', async () => {
+    const onTogglePersistent = vi.fn()
+    const props = await render({
+      effort: 'ultra',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'ultra'],
+      label: 'GPT-6.3-Astra',
+      supportsPersistent: true,
+      onTogglePersistent,
+    })
+    expect(element('quick-model-effort').props.children).toBe('Ultra')
+    await act(() => element('quick-persistent-toggle').props.onPress())
+    expect(onTogglePersistent).toHaveBeenCalledOnce()
+
+    await act(() =>
+      renderer.update(
+        <QuickModelSelector
+          {...props}
+          effort="persistent"
+          efforts={['low', 'medium', 'high', 'xhigh', 'ultra']}
+          supportsPersistent
+          onTogglePersistent={onTogglePersistent}
+        />
+      )
+    )
+    expect(element('quick-model-effort').props.children).toBe('持续')
+    await act(() =>
+      element('quick-reasoning-slider').props.onLayout({
+        nativeEvent: { layout: { width: 300 } },
+      })
+    )
+    await act(() =>
+      element('quick-reasoning-slider').props.onResponderGrant({
+        nativeEvent: { locationX: 268, pageX: 268 },
+      })
+    )
+    expect(props.onSelectEffort).not.toHaveBeenCalled()
+    await act(() => element('quick-reasoning-slider').props.onResponderRelease())
+    expect(props.onSelectEffort).toHaveBeenCalledWith('ultra')
+  })
+
+  it('activates persistent mode by dragging right past Ultra onto ∞ and releasing', async () => {
+    const onTogglePersistent = vi.fn()
+    const props = await render({
+      effort: 'ultra',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'ultra'],
+      label: 'GPT-6.3-Astra',
+      supportsPersistent: true,
+      onTogglePersistent,
+    })
+    await act(() =>
+      element('quick-reasoning-slider').props.onLayout({
+        nativeEvent: { layout: { width: 260 } },
+      })
+    )
+    for (const cancel of [true, true, false]) {
+      await act(() =>
+        element('quick-reasoning-slider').props.onResponderGrant({
+          nativeEvent: { locationX: 230, pageX: 250 },
+        })
+      )
+      await act(() =>
+        element('quick-reasoning-slider').props.onResponderMove({
+          nativeEvent: { pageX: 315 },
+        })
+      )
+      expect(element('quick-model-effort').props.children).toBe('持续')
+      expect(element('quick-persistent-hint').props.children).toBe('松开以开启持续模式')
+      if (cancel) {
+        await act(() => element('quick-reasoning-slider').props.onResponderTerminate())
+        expect(element('quick-model-effort').props.children).toBe('Ultra')
+        expect(onTogglePersistent).not.toHaveBeenCalled()
+        expect(props.onSelectEffort).not.toHaveBeenCalled()
+      }
+    }
+    await act(() => element('quick-reasoning-slider').props.onResponderRelease())
+    expect(onTogglePersistent).toHaveBeenCalledOnce()
+    expect(props.onSelectEffort).not.toHaveBeenCalled()
   })
 })

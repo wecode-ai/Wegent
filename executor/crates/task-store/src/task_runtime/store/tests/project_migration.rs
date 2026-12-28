@@ -5,17 +5,11 @@ fn migration_issue(store: &LocalTaskStore, project: &str) -> LoopItem {
         .create_task(
             project,
             TaskCreate {
-                milestone_id: None,
                 title: "Shared work".into(),
                 description: "Shared description".into(),
                 status: "inbox".into(),
                 priority: "medium".into(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap()

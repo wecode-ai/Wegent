@@ -278,7 +278,7 @@ const ProviderRow = memo(function ProviderRow({
         onClose={() => open(undefined)}
         onPress={() => onEdit(p.id)}
         width={126}
-        background={c.card}
+        backgroundColor={c.card}
         actions={editing ? <View /> : buttons(p)}
       >
         {onPress => (

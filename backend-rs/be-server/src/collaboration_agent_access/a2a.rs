@@ -10,10 +10,17 @@ mod tasks;
 pub(super) mod tests;
 
 use super::{
-    AppState, FastApiError, StatusCode,
+    FastApiError, StatusCode,
     group_assistants::{self as evidence, directory, valid_id},
 };
 use crate::auth::RuntimeAccount;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
+use crate::socketio_rpc::SocketIoRpc;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
@@ -175,10 +182,34 @@ struct TaskId {
     id: String,
 }
 
+#[cfg(test)]
+use crate::AppState;
+
+/// Shared by the request and asynchronous A2A deliveries.
+pub(crate) struct DeliveryResources {
+    pub mysql: MysqlService,
+    pub redis: Option<RedisService>,
+    pub resolvers: EntityResolvers,
+    pub auth: AuthConfig,
+    pub decision_http: brz_http::Client,
+    pub erp: Arc<dyn ErpProvider + Send + Sync>,
+    pub socketio_rpc: Option<Arc<SocketIoRpc>>,
+}
+
+impl DeliveryResources {
+    fn resource_lookup(&self) -> ResourceLookup<'_> {
+        ResourceLookup {
+            mysql: &self.mysql,
+            redis: self.redis.as_ref(),
+            entity_resolvers: &self.resolvers,
+        }
+    }
+}
+
 #[brz_http_server::post("/api/v1/collaboration-agents/a2a", api_log = false)]
 #[tracing::instrument(skip_all, name = "collaboration.a2a")]
 async fn rpc(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(a2a_delivery)] state: &Arc<DeliveryResources>,
     #[auth] actor: RuntimeAccount,
     body: Request,
 ) -> Result<Value> {
@@ -197,7 +228,15 @@ async fn rpc(
             if !valid_id(&id) {
                 return Err(invalid());
             }
-            tasks::get(state, &actor, &id, body.method == "CancelTask").await?
+            tasks::get(
+                state.resource_lookup(),
+                &state.auth,
+                &state.decision_http,
+                &actor,
+                &id,
+                body.method == "CancelTask",
+            )
+            .await?
         }
         _ => return Err(invalid()),
     };

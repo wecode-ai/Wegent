@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, Deserialize, Serialize};
+use super::{Deserialize, Serialize};
+use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
+use brz_mysql::MysqlService;
 use wegent_identity::auth::{get_current_user, session_auth_error};
 use wegent_identity::task_token::{extract_token_from_header, verify_mcp_task_token};
 
@@ -16,10 +18,11 @@ struct SessionIdentity {
 // verifier here, including its active-account check and bearer challenge.
 #[brz_http_server::post("/uds/auth/session", group = ipc, access = public)]
 async fn session(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[header("authorization")] authorization: Option<&str>,
 ) -> Result<SessionIdentity, FastApiError> {
-    let user = get_current_user(&state.auth, &state.mysql, authorization)
+    let user = get_current_user(auth_config, mysql, authorization)
         .await
         .map_err(session_auth_error)?;
     Ok(SessionIdentity {
@@ -67,12 +70,12 @@ fn task_identity(claims: serde_json::Value) -> Option<TaskIdentity> {
 
 #[brz_http_server::post("/uds/auth/task", group = ipc, access = public)]
 async fn task(
-    #[inject(state)] state: &AppState,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[header("authorization")] authorization: Option<&str>,
 ) -> Result<TaskIdentity, FastApiError> {
     authorization
         .and_then(extract_token_from_header)
-        .and_then(|token| verify_mcp_task_token(&state.auth, token).ok())
+        .and_then(|token| verify_mcp_task_token(auth_config, token).ok())
         .and_then(|(claims, _)| task_identity(claims))
         .ok_or_else(|| FastApiError::unauthorized("Could not validate credentials"))
 }

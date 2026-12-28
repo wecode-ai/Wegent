@@ -144,34 +144,3 @@ export function useUrlMetadata(url: string): UseUrlMetadataResult {
 export function clearMetadataCache(): void {
   metadataCache.clear()
 }
-
-/**
- * Prefetch metadata for a URL without waiting for result.
- */
-export function prefetchUrlMetadata(url: string): void {
-  if (!url || !url.startsWith('http') || metadataCache.has(url) || pendingRequests.has(url)) {
-    return
-  }
-
-  const request = apiClient
-    .get<UrlMetadata>(`/utils/url-metadata?url=${encodeURIComponent(url)}`)
-    .then(result => {
-      metadataCache.set(url, result)
-      pendingRequests.delete(url)
-      return result
-    })
-    .catch(() => {
-      const failedResult: UrlMetadata = {
-        url,
-        title: null,
-        description: null,
-        favicon: null,
-        success: false,
-      }
-      metadataCache.set(url, failedResult)
-      pendingRequests.delete(url)
-      return failedResult
-    })
-
-  pendingRequests.set(url, request)
-}

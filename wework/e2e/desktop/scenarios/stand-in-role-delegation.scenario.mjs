@@ -1030,8 +1030,12 @@ export function createDesktopScenario({
         )
         await openStandInSettings(control)
         await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
-        const manualReview = '[data-testid="stand-in-manual-tool-review"]'
-        await control.command('clickWhenEnabled', `${manualReview}[aria-checked="false"]`)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
+        )
+        await control.command('waitFor', '[data-testid="command-approval-ai"][aria-current="true"]')
+        await control.command('clickWhenEnabled', '[data-testid="command-approval-manual"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
         await control.command('waitFor', '[data-testid="stand-in-saved"]')
         assert.deepEqual(

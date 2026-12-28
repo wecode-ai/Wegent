@@ -1,14 +1,13 @@
 import type { Attachment, RuntimeAttachment, RuntimeUploadAsset } from '@/types/runtime'
 
-// Only the native picker can supply a phone URI. Transcript metadata can come from another device.
-const pickedImages = new WeakSet<Attachment>()
+type DraftAttachment = Attachment & { previewUri?: string }
 
 export function composerAttachment(
   upload: RuntimeAttachment,
   asset: RuntimeUploadAsset
-): Attachment {
+): DraftAttachment {
   const filename = asset.name || upload.filename
-  const attachment: Attachment = {
+  return {
     id: upload.id,
     filename,
     file_size: upload.fileSize,
@@ -18,14 +17,23 @@ export function composerAttachment(
     created_at: new Date().toISOString(),
     ...(upload.localPath ? { local_path: upload.localPath } : {}),
     ...(upload.workspaceFile ? { workspace_file: upload.workspaceFile } : {}),
+    ...(asset.mimeType.startsWith('image/')
+      ? { previewUri: asset.uri, local_preview_url: asset.uri }
+      : {}),
   }
-  if (asset.mimeType.startsWith('image/')) {
-    attachment.local_preview_url = asset.uri
-    pickedImages.add(attachment)
-  }
-  return attachment
 }
 
-export function pickedImageUri(attachment: Attachment) {
-  return pickedImages.has(attachment) ? attachment.local_preview_url : undefined
+export function appendComposerAttachments(
+  current: DraftAttachment[],
+  uploaded: RuntimeAttachment[],
+  assets: RuntimeUploadAsset[]
+) {
+  const ids = new Set(current.map(item => item.id))
+  const additions: DraftAttachment[] = []
+  for (const [index, upload] of uploaded.entries()) {
+    if (ids.has(upload.id)) continue
+    ids.add(upload.id)
+    additions.push(composerAttachment(upload, assets[index]!))
+  }
+  return additions.length ? [...current, ...additions] : current
 }

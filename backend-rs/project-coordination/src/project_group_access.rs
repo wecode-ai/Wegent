@@ -217,6 +217,45 @@ pub async fn authorize_snapshot_on(
 // same binding if an older group still references the Team rather than its Agent.
 const TEAM_KEY: &str = "CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))";
 
+/// Match agent IDs first. For unresolved Team aliases, probe only the
+/// first active binding before fetching its potentially large metadata.
+pub(crate) fn group_agent_statement(
+    project: &str,
+    ids: &std::collections::BTreeSet<String>,
+    by_team: bool,
+    columns: &str,
+) -> (String, Vec<String>) {
+    let scope =
+        format!("cloud_project_id=? AND resource_type='chat_agent' AND status='active' AND {LIVE}");
+    if by_team {
+        let requests = vec!["SELECT ? AS requested_team"; ids.len()].join(" UNION ALL ");
+        let params = ids
+            .iter()
+            .cloned()
+            .chain(std::iter::once(project.to_owned()))
+            .collect();
+        let sql = format!(
+            "SELECT {TEAM_KEY} AS member_key, {columns} FROM ({requests}) requested
+             JOIN loop_items ON loop_items.id=(
+                 SELECT id FROM loop_items binding WHERE {scope}
+                 AND {TEAM_KEY}=requested.requested_team ORDER BY id LIMIT 1
+             )"
+        );
+        (sql, params)
+    } else {
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let params = std::iter::once(project.to_owned())
+            .chain(ids.iter().cloned())
+            .collect();
+        (
+            format!(
+                "SELECT id AS member_key, {columns} FROM loop_items WHERE {scope} AND id IN ({placeholders})"
+            ),
+            params,
+        )
+    }
+}
+
 /// An Issue reply is reauthorized against the whole dispatch, including the
 /// leader and stage assignees. Never open a wait for a recipient who cannot
 /// see one of those Agents. The dispatch itself has already been authorized.
@@ -243,25 +282,17 @@ pub async fn can_answer_on(
         .map(i64::from);
     // Older groups may refer to a Team rather than a project Agent. Resolve
     // exact matches first, just like resolve_agent_on, then batch any Team IDs.
-    for field in ["id", TEAM_KEY] {
+    for by_team in [false, true] {
         if ids.is_empty() {
             break;
         }
-        let placeholders = vec!["?"; ids.len()].join(",");
-        let params = std::iter::once(project.to_owned())
-            .chain(ids.iter().cloned())
-            .collect::<Vec<_>>();
-        let rows: Vec<(String, Option<i64>)> = query
-            .fetch_all(
-                format!(
-                    "SELECT {field},CASE WHEN BINARY metadata->>'$.visibility'='private'
-               THEN COALESCE(created_by_user_id,0) END FROM loop_items
-             WHERE cloud_project_id=? AND resource_type='chat_agent' AND status='active'
-             AND {LIVE} AND {field} IN ({placeholders}) ORDER BY id"
-                ),
-                params,
-            )
-            .await?;
+        let (sql, params) = group_agent_statement(
+            project,
+            &ids,
+            by_team,
+            "CASE WHEN BINARY metadata->>'$.visibility'='private' THEN COALESCE(created_by_user_id,0) END",
+        );
+        let rows: Vec<(String, Option<i64>)> = query.fetch_all(sql, params).await?;
         for (id, owner) in rows {
             if ids.remove(&id) && owner.is_some() && owner != sole_recipient {
                 return Ok(false);

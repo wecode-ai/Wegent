@@ -20,24 +20,19 @@ pub(super) fn view(body: &Value) -> Value {
     result
 }
 pub(super) async fn execute(
-    state: &AppState,
+    service: &wegent_project_coordination::ProjectState,
     user: &UserRow,
     c: &Context,
     name: &str,
     a: &Value,
 ) -> ToolResult<Value> {
-    let service = state
-        .project_service
-        .get()
-        .and_then(std::sync::Weak::upgrade)
-        .ok_or("Board data unavailable")?;
     let result = match name {
         "create_space" => {
             if c.task_id.is_some() {
                 return Err("Board Tasks cannot create project spaces");
             }
             let body = json!({"name":a["name"],"description":a["description"].as_str().unwrap_or_default(),"project_key":a["project_key"].as_str().filter(|s|!s.is_empty())});
-            cloud_projects::create_for_user(&service, user, &body).await
+            cloud_projects::create_for_user(service, user, &body).await
         }
         "update_space" => {
             let id = c.project_id(a["space_id"].as_str().unwrap_or_default())?;
@@ -53,7 +48,7 @@ pub(super) async fn execute(
             if body.get("membership_mode").is_some() && c.member_management_restricted {
                 return Err("Issue dispatch does not grant project member management");
             }
-            cloud_projects::update_project(&service, &id.to_string(), user, body)
+            cloud_projects::update_project(service, &id.to_string(), user, body)
                 .await
                 .and_then(|v| {
                     serde_json::to_value(v)
@@ -74,7 +69,7 @@ pub(super) async fn execute(
                 ));
             }
             return Ok(
-                cloud_projects::members::edit_member(&service, id, user.id, a, remove)
+                cloud_projects::members::edit_member(service, id, user.id, a, remove)
                     .await
                     .unwrap_or_else(|e| match e.status() {
                         StatusCode::FORBIDDEN => {

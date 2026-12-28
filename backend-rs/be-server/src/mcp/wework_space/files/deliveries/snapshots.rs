@@ -27,7 +27,7 @@ impl Board<'_> {
         }
         let selection: Selection = serde_json::from_value(args["chat_selection"].clone())
             .map_err(|_| "Invalid chat selection")?;
-        let mut mysql = &self.state.mysql;
+        let mut mysql = self.mysql;
         let ids = &selection.message_ids;
         let rows = match (selection.mode.as_str(), selection.count, ids.len()) {
             ("all", None, 0) => fetch_history(

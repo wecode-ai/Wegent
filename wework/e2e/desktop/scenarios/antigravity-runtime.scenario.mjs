@@ -317,6 +317,20 @@ export function createDesktopScenario({
       )
     },
   }
+  const diagnostics = {
+    id: 'diagnostics_instance',
+    prompt: 'Read the running Wework instance diagnostics using the diagnostics service.',
+    completion: 'Diagnostics instance checked',
+    server: 'wework_diagnostics',
+    tool: 'get_instance',
+    args: () => ({}),
+    verify: result => {
+      assert.ok(
+        result.includes('instanceId') && result.includes('executorPid'),
+        'The diagnostics tool must return the running Wework instance metadata'
+      )
+    },
+  }
   const externalPath = join(executorHome, 'outside-workspace.txt')
   const token = randomBytes(12).toString('hex')
   const externalFiles = [
@@ -340,7 +354,7 @@ export function createDesktopScenario({
   const scopedEvents = createAntigravityScopedEventFixture(externalPath)
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
-    [devices, ...desktopToolChecks, ...externalFiles],
+    [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
     scopedEvents
   )
   let modelProxy
@@ -776,6 +790,11 @@ export function createDesktopScenario({
           completionText: devices.completion,
           timeoutMs: modelResponseTimeoutMs,
         })
+        await verifyToolResult(control, {
+          send: () => sendTask(diagnostics.prompt),
+          completionText: diagnostics.completion,
+          timeoutMs: modelResponseTimeoutMs,
+        })
       }
       const automaticCommand = async () => {
         const automaticLeaf = `antigravity-automatic-${nonce}.txt`
@@ -1200,47 +1219,132 @@ export function createDesktopScenario({
 
       const profilesRoot = join(executorHome, 'runtime-work', 'antigravity-profiles')
       const profilesBeforeLogin = new Set(await readdir(profilesRoot))
-      const startedLogin = await rpc(
-        'runtime.runner.acp_provider.auth.start',
-        { executable },
-        25_000
-      )
-      assert.ok(startedLogin.flowId, 'Real Antigravity login flow must return a flowId')
-      let cancelledLogin
-      try {
-        const awaitingLogin = await until(
-          () => rpc('runtime.runner.acp_provider.auth.status', { flowId: startedLogin.flowId }),
-          status => status.status === 'awaiting_code' || status.status === 'failed',
-          'Real Antigravity CLI login did not reach awaiting_code',
-          25_000
-        )
+      const antigravityBinDir = join(executorHome, 'antigravity-bin')
+      const browserLaunchLog = join(executorHome, 'antigravity-browser-launches.log')
+      const openShim = join(antigravityBinDir, 'open')
+      const xdgOpenShim = join(antigravityBinDir, 'xdg-open')
+      const quoteShell = value => "'" + value.replaceAll("'", "'\\''") + "'"
+      const recorderShim = `#!/bin/sh\nprintf '%s\\n' "$*" >> ${quoteShell(browserLaunchLog)}\n`
+      const readBrowserLaunches = async () =>
+        (await readFile(browserLaunchLog, 'utf8').catch(() => ''))
+          .split(/\r?\n/)
+          .map(line => line.trim())
+          .filter(Boolean)
+      const assertGoogleOAuthUrl = value => {
+        const parsed = new URL(value)
+        assert.equal(parsed.origin, 'https://accounts.google.com')
+        assert.equal(parsed.pathname, '/o/oauth2/auth')
         assert.equal(
-          awaitingLogin.status,
-          'awaiting_code',
-          'Real Antigravity CLI login failed: ' + JSON.stringify(awaitingLogin)
-        )
-        const authUrl = new URL(awaitingLogin.authorizationUrl)
-        assert.equal(authUrl.origin, 'https://accounts.google.com')
-        assert.equal(authUrl.pathname, '/o/oauth2/auth')
-        assert.equal(
-          authUrl.searchParams.get('redirect_uri'),
+          parsed.searchParams.get('redirect_uri'),
           'https://antigravity.google/oauth-callback'
         )
-        const profilesDuringLogin = await readdir(profilesRoot)
-        assert.ok(
-          profilesDuringLogin.some(
-            name => name.startsWith('profile-') && !profilesBeforeLogin.has(name)
-          ),
-          'Real Antigravity sign-in must stage credentials in a dedicated profile-* directory'
-        )
-      } finally {
-        cancelledLogin = await rpc(
-          'runtime.runner.acp_provider.auth.cancel',
-          { flowId: startedLogin.flowId },
-          uiTimeoutMs
-        )
       }
-      assert.equal(cancelledLogin.status, 'cancelled')
+
+      await Promise.all([
+        rm(browserLaunchLog, { force: true }),
+        writeFile(openShim, recorderShim, { mode: 0o700 }),
+        writeFile(xdgOpenShim, recorderShim, { mode: 0o700 }),
+      ])
+      try {
+        const startedLogin = await rpc(
+          'runtime.runner.acp_provider.auth.start',
+          { executable },
+          25_000
+        )
+        assert.ok(startedLogin.flowId, 'Real Antigravity login flow must return a flowId')
+        let cancelledLogin
+        try {
+          const awaitingLogin = await until(
+            () => rpc('runtime.runner.acp_provider.auth.status', { flowId: startedLogin.flowId }),
+            status => status.status === 'awaiting_code' || status.status === 'failed',
+            'Real Antigravity CLI login did not reach awaiting_code',
+            25_000
+          )
+          assert.equal(
+            awaitingLogin.status,
+            'awaiting_code',
+            'Real Antigravity CLI login failed: ' + JSON.stringify(awaitingLogin)
+          )
+          assertGoogleOAuthUrl(awaitingLogin.authorizationUrl)
+          const profilesDuringLogin = await readdir(profilesRoot)
+          const loginProfile = profilesDuringLogin.find(
+            name => name.startsWith('profile-') && !profilesBeforeLogin.has(name)
+          )
+          assert.ok(
+            loginProfile,
+            'Real Antigravity sign-in must stage credentials in a dedicated profile-* directory'
+          )
+          const loginLogs = await readAntigravityProfileLogs(join(profilesRoot, loginProfile))
+          assert.match(
+            loginLogs,
+            /Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set/,
+            'Real Antigravity sign-in must keep isolated file-based token storage'
+          )
+          // Negative observation window: confirm `agy acp --login` does not launch a browser itself.
+          await new Promise(resolve => setTimeout(resolve, 500))
+        } finally {
+          cancelledLogin = await rpc(
+            'runtime.runner.acp_provider.auth.cancel',
+            { flowId: startedLogin.flowId },
+            uiTimeoutMs
+          )
+        }
+        assert.equal(cancelledLogin.status, 'cancelled')
+        assert.deepEqual(
+          await readBrowserLaunches(),
+          [],
+          'Real Antigravity CLI login must not open a system browser itself'
+        )
+
+        if (process.platform === 'linux') {
+          await control.command('clickWhenEnabled', testId('antigravity-login'))
+          try {
+            await control.command('waitFor', testId('antigravity-login-code'), {
+              visible: true,
+              timeoutMs: 25_000,
+            })
+            assert.equal(
+              Number(await control.command('getElementCount', testId('antigravity-login-error'))),
+              0
+            )
+            await until(
+              readBrowserLaunches,
+              launches => launches.length > 0,
+              'Clicking Antigravity sign-in did not open the system browser',
+              uiTimeoutMs
+            )
+            // Negative observation window: confirm the UI sign-in does not open a second tab.
+            await new Promise(resolve => setTimeout(resolve, 500))
+          } finally {
+            if (
+              Number(
+                await control.command('getElementCount', testId('antigravity-login-cancel'), {
+                  visible: true,
+                })
+              ) > 0
+            ) {
+              await control.command('clickWhenEnabled', testId('antigravity-login-cancel'))
+            }
+          }
+          await control.command('waitFor', testId('antigravity-login-code'), {
+            visible: false,
+            timeoutMs: uiTimeoutMs,
+          })
+          const uiLaunches = await readBrowserLaunches()
+          assert.equal(
+            uiLaunches.length,
+            1,
+            `Clicking Antigravity sign-in must open exactly one Google OAuth page; got ${JSON.stringify(uiLaunches)}`
+          )
+          assertGoogleOAuthUrl(uiLaunches[0])
+        }
+      } finally {
+        await Promise.all([
+          rm(openShim, { force: true }),
+          rm(xdgOpenShim, { force: true }),
+          rm(browserLaunchLog, { force: true }),
+        ])
+      }
 
       await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
       const reconnected = await rpc(

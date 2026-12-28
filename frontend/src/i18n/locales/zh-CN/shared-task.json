@@ -4,7 +4,6 @@
   "login": "登录",
   "read_only_view": "只读视图",
   "login_prompt": "登录以将此任务复制到您的工作区并继续对话。",
-  "continue_prompt": "点击上方按钮将此任务复制到您的工作区并继续对话。",
   "want_to_continue": "想要继续这个对话吗？",
   "copy_and_chat": "将此任务复制到您的工作区并继续聊天",
   "shared_task": "分享的任务",

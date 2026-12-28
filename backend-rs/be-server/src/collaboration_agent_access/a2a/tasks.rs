@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 use std::time::Duration;
 
 static CAPACITY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
@@ -17,8 +20,8 @@ fn key(actor: i32, id: &str) -> String {
 fn context_key(actor: i32, id: &str) -> String {
     format!("a2a:{{{actor}}}:context:{id}")
 }
-fn redis(state: &AppState) -> Result<&brz_redis::RedisService> {
-    state.redis.as_ref().ok_or_else(FastApiError::internal)
+fn require_redis(redis: Option<&RedisService>) -> Result<&RedisService> {
+    redis.ok_or_else(FastApiError::internal)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,8 +60,11 @@ impl Receipt {
     }
 }
 
-async fn load<T: serde::de::DeserializeOwned>(state: &AppState, key: &str) -> Result<Option<T>> {
-    let raw: Option<String> = redis(state)?
+async fn load<T: serde::de::DeserializeOwned>(
+    redis: Option<&RedisService>,
+    key: &str,
+) -> Result<Option<T>> {
+    let raw: Option<String> = require_redis(redis)?
         .get(key)
         .await
         .map_err(|_| FastApiError::internal())?;
@@ -66,8 +72,8 @@ async fn load<T: serde::de::DeserializeOwned>(state: &AppState, key: &str) -> Re
         .transpose()
 }
 
-pub(super) async fn active(state: &AppState, actor: i32, id: &str) -> Result<()> {
-    let receipt: Receipt = load(state, &key(actor, id))
+pub(super) async fn active(redis: Option<&RedisService>, actor: i32, id: &str) -> Result<()> {
+    let receipt: Receipt = load(redis, &key(actor, id))
         .await?
         .ok_or_else(unavailable)?;
     if receipt.status != WORKING {
@@ -77,23 +83,25 @@ pub(super) async fn active(state: &AppState, actor: i32, id: &str) -> Result<()>
 }
 
 pub(super) async fn get(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    decision_http: &brz_http::Client,
     actor: &RuntimeAccount,
     id: &str,
     cancel: bool,
 ) -> Result<Value> {
     let k = key(actor.id, id);
-    let mut receipt: Receipt = load(state, &k).await?.ok_or_else(unavailable)?;
+    let mut receipt: Receipt = load(lookup.redis, &k).await?.ok_or_else(unavailable)?;
     if cancel && receipt.status == WORKING {
         let old = encode(&receipt)?;
         receipt.status = CANCELED.into();
-        if !finish(state, actor.id, id, &old, &receipt, None).await? {
-            receipt = load(state, &k).await?.ok_or_else(unavailable)?;
+        if !finish(lookup.redis, actor.id, id, &old, &receipt, None).await? {
+            receipt = load(lookup.redis, &k).await?.ok_or_else(unavailable)?;
         }
     }
     if receipt.status == COMPLETED {
         let route = receipt.route.as_ref().ok_or_else(unavailable)?;
-        let resolved = registry::resolve(state, actor, route).await?;
+        let resolved = registry::resolve(lookup, auth_config, decision_http, actor, route).await?;
         if receipt.scope != digest(&(route, resolved))? {
             return Err(unavailable());
         }
@@ -111,7 +119,7 @@ if ARGV[4]~='' then redis.call('SET',KEYS[2],ARGV[4],'EX',1800) end
 redis.call('DEL',KEYS[3])
 return 1"#;
 async fn finish(
-    state: &AppState,
+    redis: Option<&RedisService>,
     actor: i32,
     id: &str,
     old: &str,
@@ -123,7 +131,7 @@ async fn finish(
     let l = format!("{c}:working");
     let updated = encode(receipt)?;
     let history = ctx.map(encode).transpose()?.unwrap_or_default();
-    let changed: i64 = redis(state)?
+    let changed: i64 = require_redis(redis)?
         .eval(
             FINISH,
             [k.as_str(), c.as_str(), l.as_str()],
@@ -142,7 +150,7 @@ redis.call('SET',KEYS[1],ARGV[1],'EX',300)
 return 1"#;
 
 pub(super) async fn submit(
-    state: &Arc<AppState>,
+    state: &Arc<DeliveryResources>,
     actor: RuntimeAccount,
     message: Message,
 ) -> Result<Value> {
@@ -151,16 +159,31 @@ pub(super) async fn submit(
     let request = digest(&(&route, &text, &message.context_id))?;
     let k = key(actor.id, &id);
     let conflict = || FastApiError::detail(StatusCode::CONFLICT, "A2A request or context conflict");
-    if let Some(previous) = load::<Receipt>(state, &k).await? {
+    if let Some(previous) = load::<Receipt>(state.redis.as_ref(), &k).await? {
         if previous.digest != request {
             return Err(conflict());
         }
-        return get(state, &actor, &id, false).await;
+        return get(
+            state.resource_lookup(),
+            &state.auth,
+            &state.decision_http,
+            &actor,
+            &id,
+            false,
+        )
+        .await;
     }
     let permit = CAPACITY
         .try_acquire()
         .map_err(|_| FastApiError::detail(StatusCode::TOO_MANY_REQUESTS, "A2A capacity reached"))?;
-    let recipients = registry::resolve(state, &actor, &route).await?;
+    let recipients = registry::resolve(
+        state.resource_lookup(),
+        &state.auth,
+        &state.decision_http,
+        &actor,
+        &route,
+    )
+    .await?;
     let scope = digest(&(&route, &recipients))?;
     let resume = message.context_id.is_some();
     let context = match message.context_id {
@@ -170,7 +193,9 @@ pub(super) async fn submit(
     let c = context_key(actor.id, &context);
     let l = format!("{c}:working");
     let (mut ctx, previous) = if resume {
-        let ctx: Context = load(state, &c).await?.ok_or_else(unavailable)?;
+        let ctx: Context = load(state.redis.as_ref(), &c)
+            .await?
+            .ok_or_else(unavailable)?;
         if ctx.scope != scope {
             return Err(unavailable());
         }
@@ -194,7 +219,7 @@ pub(super) async fn submit(
         results: None,
     };
     let pending = encode(&receipt)?;
-    let reserved: i64 = redis(state)?
+    let reserved: i64 = require_redis(state.redis.as_ref())?
         .eval(
             RESERVE,
             [k.as_str(), c.as_str(), l.as_str()],
@@ -203,11 +228,21 @@ pub(super) async fn submit(
         .await
         .map_err(|_| FastApiError::internal())?;
     if reserved == 0 {
-        let old: Receipt = load(state, &k).await?.ok_or_else(unavailable)?;
+        let old: Receipt = load(state.redis.as_ref(), &k)
+            .await?
+            .ok_or_else(unavailable)?;
         if old.digest != receipt.digest {
             return Err(conflict());
         }
-        return get(state, &actor, &id, false).await;
+        return get(
+            state.resource_lookup(),
+            &state.auth,
+            &state.decision_http,
+            &actor,
+            &id,
+            false,
+        )
+        .await;
     }
     if reserved != 1 {
         return Err(conflict());
@@ -246,9 +281,16 @@ pub(super) async fn submit(
             receipt.status = FAILED.into();
         }
         let next = receipt.results.is_some().then_some(&ctx);
-        if finish(&state, actor.id, &id, &pending, &receipt, next)
-            .await
-            .is_err()
+        if finish(
+            state.redis.as_ref(),
+            actor.id,
+            &id,
+            &pending,
+            &receipt,
+            next,
+        )
+        .await
+        .is_err()
         {
             tracing::error!(task=%id,"Unable to store A2A receipt")
         }

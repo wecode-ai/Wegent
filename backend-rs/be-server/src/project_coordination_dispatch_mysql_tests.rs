@@ -55,6 +55,134 @@ async fn count(mysql: &MysqlService) -> i64 {
     row.get_required("count").unwrap()
 }
 
+// This fixture owns one connection, so the session counter covers the entire batch.
+async fn selects(mysql: &MysqlService) -> u64 {
+    let rows: Vec<brz_mysql::MysqlRow> = mysql
+        .fetch_all("SHOW SESSION STATUS LIKE 'Com_select'", ())
+        .await
+        .unwrap();
+    rows[0]
+        .get_required::<String>("Value")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+async fn verify_profile_batch(mysql: &MysqlService, plan: &groups::GroupAssignment) {
+    use wegent_project_coordination::project_profile::GroupProfiles;
+
+    mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,status,metadata,created_by_user_id,version)
+        VALUES ('helper','chat_agent','1001','active',JSON_OBJECT('authorization_version',2),7,1)", ()).await.unwrap();
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role)
+        VALUES ('Workspace',2001,'project_agent','helper','approved','Developer')", ()).await.unwrap();
+    let mut group = plan.group.clone();
+    let mut input = plan.admission.clone().unwrap();
+    input.context["dispatch_role"] = json!("member");
+    let mut costs = Vec::new();
+    for count in [1, 2] {
+        let before = selects(mysql).await;
+        let batch = GroupProfiles::prepare(mysql, &plan.issue, &group, 7)
+            .await
+            .unwrap();
+        assert_eq!(batch.members().len(), count);
+        for member in batch.members() {
+            let agent = member.agent();
+            input.agent_id.clone_from(&agent.id);
+            let request = batch.build(1, &input).await.unwrap();
+            assert_eq!(request["cloudProjectId"], "1001");
+        }
+        costs.push(selects(mysql).await - before);
+        group["members"] = json!([{"kind":"agent","id":"helper"},{"kind":"agent","id":"leader"}]);
+    }
+    assert_eq!(costs, [5, 5]);
+    mysql.execute("UPDATE resource_members SET status='rejected'
+        WHERE resource_type='Workspace' AND resource_id=2001 AND entity_type='project_agent' AND entity_id='helper'", ()).await.unwrap();
+    let denied = GroupProfiles::prepare(mysql, &plan.issue, &group, 7)
+        .await
+        .err()
+        .unwrap();
+    assert!(denied.to_string().contains("authorization is revoked"));
+}
+
+async fn verify_team_batch(mysql: &MysqlService, issue: &store::Node) {
+    use wegent_project_coordination::project_profile::GroupProfiles;
+
+    mysql.execute("CREATE TABLE namespace (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, is_active BOOL)", ()).await.unwrap();
+    mysql
+        .execute(
+            "INSERT INTO kinds (id,user_id,name,kind,is_active,json) VALUES
+        (2010,7,'Shared','Team',true,JSON_OBJECT()), (2011,7,'Scoped','Team',true,JSON_OBJECT())",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,status,metadata,created_by_user_id) VALUES
+        ('agent-a','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2010,'authorization_version',1),7),
+        ('agent-b','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2010,'visibility','private'),8),
+        ('agent-c','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2011,'authorization_version',3),7)", ()).await.unwrap();
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role) VALUES
+        ('Team',2010,'workspace','2001','approved','Developer'), ('Team',2011,'project','1001','approved','Developer'),
+        ('Team',2011,'workspace','2001','approved','Developer')", ()).await.unwrap();
+    let mut group = json!({"leader":{"kind":"agent","id":2010},"members":[]});
+    for count in [1, 2] {
+        let before = selects(mysql).await;
+        let batch = GroupProfiles::prepare(mysql, issue, &group, 7)
+            .await
+            .unwrap();
+        assert_eq!(batch.members().len(), count);
+        let first = batch.members().next().unwrap();
+        assert_eq!(first.agent().id, "agent-a");
+        assert_eq!(first.team().unwrap().id, 2010);
+        assert!(first.aliases().contains("2010"));
+        assert_eq!(selects(mysql).await - before, 6);
+        group["members"] = json!([{"kind":"agent","id":2011},{"kind":"agent","id":"agent-a"}]);
+    }
+    // A workspace grant can never replace a revoked project-only grant.
+    mysql
+        .execute(
+            "UPDATE resource_members SET status='pending' WHERE resource_type='Team'
+        AND resource_id=2011 AND entity_type='project'",
+            (),
+        )
+        .await
+        .unwrap();
+    let revoked = GroupProfiles::prepare(mysql, issue, &group, 7)
+        .await
+        .err()
+        .unwrap();
+    assert!(revoked.to_string().contains("authorization is revoked"));
+
+    // With no workspace grant, only an unversioned binding created by the
+    // Team owner can authorize this legacy Team. The selected alias stays put.
+    group["members"] = json!([]);
+    mysql
+        .execute(
+            "DELETE FROM resource_members WHERE resource_type='Team' AND resource_id=2010
+        AND entity_type='workspace' AND entity_id='2001'",
+            (),
+        )
+        .await
+        .unwrap();
+    let denied = GroupProfiles::prepare(mysql, issue, &group, 7)
+        .await
+        .err()
+        .unwrap();
+    assert!(denied.to_string().contains("authorization is revoked"));
+    mysql
+        .execute(
+            "UPDATE loop_items SET created_by_user_id=7 WHERE id='agent-b'",
+            (),
+        )
+        .await
+        .unwrap();
+    let before = selects(mysql).await;
+    let authorized = GroupProfiles::prepare(mysql, issue, &group, 7)
+        .await
+        .unwrap();
+    assert_eq!(authorized.members().next().unwrap().agent().id, "agent-a");
+    assert_eq!(selects(mysql).await - before, 7);
+}
+
 pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     mysql
         .execute(
@@ -96,6 +224,8 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     let mut context = json!({"projectId":"1001","groupId":"101","userId":7,"deviceId":"device","generation":enabled["binding"]["generation"],"groupVersion":1,"inputDigest":"digest"});
 
     let resource_plan = assignment(issue(mysql, "ISSUE-RESOURCES").await, &context);
+    verify_profile_batch(mysql, &resource_plan).await;
+    verify_team_batch(mysql, &resource_plan.issue).await;
     mysql
         .with_transaction(async |tx| {
             let mut query = &mut *tx;

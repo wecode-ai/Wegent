@@ -13,20 +13,19 @@ use crate::{
     auth::SessionUser,
     http_compat::FastApiError,
     json_compat::{python_str, python_truthy},
-    state::AppState,
 };
 use serde_json::{Value, json};
 pub(crate) use transport::client;
 
 #[brz_http_server::post("/api/models/fetch-available-models")]
 async fn fetch_available_models(
-    #[inject(state)] state: &AppState,
+    #[inject(model_discovery_http)] model_discovery_http: &brz_http::Client,
     #[auth] _user: SessionUser,
     #[header("content-type")] content_type: Option<&str>,
     body: &[u8],
 ) -> Result<Value, FastApiError> {
     let request = body_dict(content_type, body)?;
-    Ok(discover(&state.model_discovery_http, &request).await)
+    Ok(discover(model_discovery_http, &request).await)
 }
 
 fn body_dict(content_type: Option<&str>, bytes: &[u8]) -> Result<Value, FastApiError> {

@@ -33,13 +33,13 @@
 //! `RequestValidationError` handler body
 //! (`app/core/exceptions.py::validation_exception_handler`).
 use brz_http_server::StatusCode;
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisBytes, RedisKey2};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::http_compat::FastApiError;
 use crate::json_compat::python_str;
-use crate::state::AppState;
 
 /// `CLI_SESSION_KEY_PREFIX` (`app.api.endpoints.oidc`).
 const CLI_SESSION_KEY_PREFIX: &str = "cli_login_session:";
@@ -55,11 +55,11 @@ struct CliPollResponse {
 }
 
 /// GET /api/auth/oidc/cli-poll: the source's free function, injecting the
-/// process-lifetime application state. The source declares no authentication
+/// provider dependencies. The source declares no authentication
 /// dependency, so the route is public.
 #[brz_http_server::get("/api/auth/oidc/cli-poll", access = public)]
 async fn cli_poll_token(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
     session_id: Option<String>,
 ) -> Result<CliPollResponse, FastApiError> {
     // FastAPI binds the required `session_id` query parameter before the
@@ -67,7 +67,7 @@ async fn cli_poll_token(
     let Some(session_id) = session_id else {
         return Err(missing_session_id());
     };
-    let session = read_session(state.redis.as_ref(), &session_id).await;
+    let session = read_session(redis.as_ref(), &session_id).await;
     poll_from_stored(session.as_deref())
 }
 

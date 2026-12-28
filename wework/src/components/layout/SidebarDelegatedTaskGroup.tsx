@@ -413,7 +413,6 @@ export interface SidebarDelegatedTaskGroupProps {
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
   onMarkRuntimeTaskRead?: (address: RuntimeTaskAddress) => void
   onSetRuntimeTaskPinned?: (data: RuntimeTaskPinRequest) => Promise<void>
-  onRenameRuntimeTask?: (address: RuntimeTaskAddress, title: string) => Promise<void> | void
   onArchiveRuntimeTask?: (
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
@@ -439,7 +438,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
   onSetRuntimeTaskPinned,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
 }: SidebarDelegatedTaskGroupProps) {
   const { t } = useTranslation('common')
@@ -568,7 +566,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
         onOpenRuntimeTask={onOpenRuntimeTask}
         onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-        onRenameRuntimeTask={onRenameRuntimeTask}
         onArchiveRuntimeTask={onArchiveRuntimeTask}
       />
       {shouldMountOrphans ? (
@@ -609,7 +606,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                   onOpenRuntimeTask={onOpenRuntimeTask}
                   onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
                   onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                  onRenameRuntimeTask={onRenameRuntimeTask}
                   onArchiveRuntimeTask={onArchiveRuntimeTask}
                 />
               </div>
@@ -663,7 +659,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                       onOpenRuntimeTask={onOpenRuntimeTask}
                       onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
                       onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                      onRenameRuntimeTask={onRenameRuntimeTask}
                       onArchiveRuntimeTask={onArchiveRuntimeTask}
                     />
                   </div>
@@ -707,7 +702,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                 onOpenRuntimeTask={onOpenRuntimeTask}
                 onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
                 onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                onRenameRuntimeTask={onRenameRuntimeTask}
                 onArchiveRuntimeTask={onArchiveRuntimeTask}
               />
             )

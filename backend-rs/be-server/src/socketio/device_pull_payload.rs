@@ -2,27 +2,28 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::device_pull_claim::{
-    ClaimPreparation, QUEUE_EXECUTION_COLUMNS, QueueExecutionRow, same_runtime_device,
-};
+use super::device_pull_claim::{ClaimPreparation, QUEUE_EXECUTION_COLUMNS, same_runtime_device};
 use crate::background_jobs::project::{
-    agents, authority, groups, profile, queue, routing, runtime_rpc, store,
+    agents, authority, profile, queue, routing, runtime_rpc, store,
 };
-use crate::state::AppState;
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
+
+use crate::erp_provider::ErpProvider;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use wegent_project_coordination::project_execution::dispatch;
+use wegent_project_coordination::project_execution::{Execution, dispatch, runtime_selection};
 
 /// Compile a queued execution using the same profile and transient
 /// authentication path as a direct Runtime request.
 pub(super) async fn compile_request(
-    app: &AppState,
+    mut lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &dyn ErpProvider,
     command: &super::device_pull::PullCommand<'_>,
-    row: &QueueExecutionRow,
+    row: &Execution,
     prepared: &mut ClaimPreparation,
 ) -> anyhow::Result<Value> {
-    let execution = row.execution();
     if row.execution_payload.trim_start().starts_with('{')
         && prepared.intent.as_object().is_none_or(|o| o.is_empty())
     {
@@ -34,7 +35,7 @@ pub(super) async fn compile_request(
     let mut selection = if prepared.intent["runtime_selection"].is_object() {
         prepared.intent["runtime_selection"].clone()
     } else {
-        execution.selection()
+        row.selection()
     };
     let context = prepared
         .intent
@@ -59,7 +60,7 @@ pub(super) async fn compile_request(
             || request.as_object().is_none_or(|request| request.is_empty())
             || (!continuing && request.get("message").is_none()))
     {
-        let issue = store::get(&app.mysql, "task", &row.loop_item_id)
+        let issue = store::get(lookup.mysql, "task", &row.loop_item_id)
             .await?
             .context("Issue execution task is unavailable")?;
         let agent_id = if group_dispatch {
@@ -74,14 +75,14 @@ pub(super) async fn compile_request(
             json!({})
         } else {
             let agent = authority::agent(
-                &app.mysql,
+                lookup.mysql,
                 &row.cloud_project_id,
                 agent_id,
                 row.assigner_user_id,
                 true,
             )
             .await?;
-            agents::compile(app, &agent, row.assigner_user_id).await?
+            agents::compile(lookup, erp, &agent, row.assigner_user_id).await?
         };
         if group_dispatch && !selection["runner_routing"].is_object() {
             for field in ["model", "model_type", "model_options"] {
@@ -89,7 +90,7 @@ pub(super) async fn compile_request(
             }
         }
         request = profile::build(
-            &app.mysql,
+            lookup.mysql,
             &issue,
             row.id,
             &queue::Admission {
@@ -114,7 +115,7 @@ pub(super) async fn compile_request(
         prepared.profile = dispatch::take_profile(&mut prepared.intent, row.id);
     } else if context["dispatch_protocol_version"] == 2 {
         dispatch::hydrate_profile(
-            &app.mysql,
+            lookup.mysql,
             &row.cloud_project_id,
             &row.loop_item_id,
             &context,
@@ -132,7 +133,7 @@ pub(super) async fn compile_request(
         }
         if frozen && !continuing {
             let instruction = dispatch::assignment_instruction(
-                &app.mysql,
+                lookup.mysql,
                 &row.cloud_project_id,
                 &row.loop_item_id,
                 &row.agent_id,
@@ -141,7 +142,7 @@ pub(super) async fn compile_request(
             .await?;
             let issue = if request["runtime"] == "acp" {
                 Some(
-                    store::get(&app.mysql, "task", &row.loop_item_id)
+                    store::get(lookup.mysql, "task", &row.loop_item_id)
                         .await?
                         .context("Issue unavailable")?,
                 )
@@ -161,7 +162,7 @@ pub(super) async fn compile_request(
         } else if continuing && context["comment_sha256"].is_string() {
             request["message"] = json!(
                 dispatch::reply(
-                    &app.mysql,
+                    lookup.mysql,
                     &row.cloud_project_id,
                     &row.loop_item_id,
                     &context
@@ -171,7 +172,7 @@ pub(super) async fn compile_request(
         }
     }
     // A rejected claim must not start a detached manager.
-    let actor = runtime_rpc::dispatch_actor(&execution, &context, command.owner_user_id);
+    let actor = runtime_rpc::dispatch_actor(row, &context, command.owner_user_id);
     let manager_dispatch_id = if group_dispatch {
         Some(row.id)
     } else if continuing && context["dispatch_role"] == "manager" {
@@ -183,7 +184,7 @@ pub(super) async fn compile_request(
         None
     };
     let offer = crate::loop_item_executions::agent_offer::checked_on(
-        &mut &app.mysql,
+        &mut lookup.mysql,
         &row.cloud_project_id,
         &row.agent_id,
         &selection["runner_routing"],
@@ -191,7 +192,8 @@ pub(super) async fn compile_request(
     .await?
     .context("Project agent resources are no longer available")?;
     let mut payload = compile_wire(
-        app,
+        lookup,
+        auth_config,
         command,
         &context,
         request,
@@ -205,57 +207,94 @@ pub(super) async fn compile_request(
             row.assigner_user_id,
             row.id,
         ),
-        (context["feedback_classification"] == true
-            && execution.owns_automation_run()
-            && !continuing)
+        (context["feedback_classification"] == true && row.owns_automation_run() && !continuing)
             .then_some(row.id),
     )
     .await?;
-    if group_dispatch {
-        let members = dispatch_profiles(app, command, row, prepared, &selection, &context).await?;
-        return Ok(json!({
-            "dispatchProtocolVersion":context["dispatch_protocol_version"].as_i64().unwrap_or(1), "dispatchKind": "collaboration_group", "dispatchTaskId": prepared.runtime_task_id,
-            "managerRuntimeRequest": payload, "memberRuntimeProfiles": members
-        }));
-    }
-    if let Some(dispatch_id) = manager_dispatch_id {
-        let dispatch: QueueExecutionRow = app
-            .mysql
-            .fetch_optional(
-                format!("SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions WHERE id=?"),
-                (dispatch_id,),
-            )
-            .await?
-            .context("The collaboration manager dispatch is unavailable")?;
-        let original = dispatch.execution();
-        ensure!(
-            original.selection()["executor_kind"] == "collaboration_group_dispatch"
-                && dispatch.cloud_project_id == row.cloud_project_id
-                && dispatch.loop_item_id == row.loop_item_id
-                && dispatch.executor_owner_user_id == command.owner_user_id
-                && original.context()["manager_agent_id"] == row.agent_id
-                && original.context()["dispatch_id"] == context["dispatch_id"]
-                && !dispatch.runtime_device_id.is_empty()
-                && (dispatch.runtime_device_id == command.runtime_device_id
-                    || same_runtime_device(
-                        app,
-                        command.owner_user_id,
-                        &dispatch.runtime_device_id,
-                        command.runtime_device_id,
-                    )
-                    .await?)
-                && !dispatch.runtime_task_id.is_empty()
-                && crate::background_jobs::robot::authority::authorized(app, &original).await?,
-            "The collaboration manager dispatch is unavailable"
-        );
-        let members = dispatch_profiles(app, command, row, prepared, &selection, &context).await?;
+    let Some(dispatch_id) = manager_dispatch_id else {
+        return Ok(payload);
+    };
+    let resumed_task = if group_dispatch {
+        None
+    } else {
+        Some(manager_task_id(lookup, auth_config, command, row, dispatch_id, &context).await?)
+    };
+    // V2 builds members on demand. Keep the v1 compilation future out of
+    // the pull state machine, with one allocation for the whole group.
+    let members = if context["dispatch_protocol_version"] == 2 {
+        Vec::new()
+    } else {
+        Box::pin(dispatch_profiles(
+            lookup,
+            auth_config,
+            erp,
+            command,
+            row,
+            prepared,
+            &selection,
+            &context,
+        ))
+        .await?
+    };
+    if let Some(task_id) = resumed_task {
         payload["runtimeHandle"] = json!({
-            "dispatchProtocolVersion":context["dispatch_protocol_version"].as_i64().unwrap_or(1), "collaborationDispatchTaskId": dispatch.runtime_task_id,
-            "collaborationManagerContext": dispatch::assignment_instruction(&app.mysql, &row.cloud_project_id, &row.loop_item_id, &row.agent_id, &context).await?,
+            "dispatchProtocolVersion":context["dispatch_protocol_version"].as_i64().unwrap_or(1), "collaborationDispatchTaskId": task_id,
+            "collaborationManagerContext": dispatch::assignment_instruction(lookup.mysql, &row.cloud_project_id, &row.loop_item_id, &row.agent_id, &context).await?,
             "collaborationMemberRuntimeProfiles": members
         });
+        Ok(payload)
+    } else {
+        Ok(json!({
+            "dispatchProtocolVersion":context["dispatch_protocol_version"].as_i64().unwrap_or(1), "dispatchKind": "collaboration_group", "dispatchTaskId": prepared.runtime_task_id,
+            "managerRuntimeRequest": payload, "memberRuntimeProfiles": members
+        }))
     }
-    Ok(payload)
+}
+
+async fn manager_task_id(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    command: &super::device_pull::PullCommand<'_>,
+    row: &Execution,
+    dispatch_id: i64,
+    context: &Value,
+) -> Result<String> {
+    let dispatch: Execution = lookup
+        .mysql
+        .fetch_optional(
+            format!("SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions WHERE id=?"),
+            (dispatch_id,),
+        )
+        .await?
+        .context("The collaboration manager dispatch is unavailable")?;
+    let intent = dispatch.intent();
+    let origin = &intent["origin_context"];
+    ensure!(
+        runtime_selection(&intent)["executor_kind"] == "collaboration_group_dispatch"
+            && dispatch.cloud_project_id == row.cloud_project_id
+            && dispatch.loop_item_id == row.loop_item_id
+            && dispatch.executor_owner_user_id == command.owner_user_id
+            && origin["manager_agent_id"] == row.agent_id
+            && origin["dispatch_id"] == context["dispatch_id"]
+            && !dispatch.runtime_device_id.is_empty()
+            && (dispatch.runtime_device_id == command.runtime_device_id
+                || same_runtime_device(
+                    lookup.mysql,
+                    command.owner_user_id,
+                    &dispatch.runtime_device_id,
+                    command.runtime_device_id,
+                )
+                .await?)
+            && !dispatch.runtime_task_id.is_empty()
+            && crate::background_jobs::robot::authority::authorized(
+                lookup,
+                &auth_config.jwt_key,
+                &dispatch
+            )
+            .await?,
+        "The collaboration manager dispatch is unavailable"
+    );
+    Ok(dispatch.runtime_task_id)
 }
 
 enum ExecutionIdentity {
@@ -297,7 +336,8 @@ fn execution_identity(
 
 #[allow(clippy::too_many_arguments)]
 async fn compile_wire(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     command: &super::device_pull::PullCommand<'_>,
     context: &Value,
     mut request: Value,
@@ -318,7 +358,7 @@ async fn compile_wire(
     {
         anyhow::ensure!(
             same_runtime_device(
-                app,
+                lookup.mysql,
                 command.owner_user_id,
                 device,
                 command.execution_target_id
@@ -334,7 +374,7 @@ async fn compile_wire(
             manager_execution_id,
         } => (actor, true, manager_execution_id),
     };
-    let user: crate::auth::UserRow = app
+    let user: crate::auth::UserRow = lookup
         .mysql
         .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
         .await?;
@@ -347,18 +387,21 @@ async fn compile_wire(
     } else {
         message.to_owned()
     };
-    let mut execution_request = runtime_rpc::direct_execution_with_offer(
-        app,
-        &user,
-        &prepared.runtime_task_id,
-        command.runtime_device_id,
-        &prompt,
-        request.get("modelSelection"),
-        manager_execution_id,
-        project_group_execution,
-        offer,
-        None,
-        feedback_execution_id,
+    let mut execution_request = runtime_rpc::direct_execution(
+        lookup,
+        auth_config,
+        runtime_rpc::DirectExecution {
+            user: &user,
+            task_id: &prepared.runtime_task_id,
+            device_id: command.runtime_device_id,
+            message: &prompt,
+            selection: request.get("modelSelection"),
+            device_manager_execution_id: manager_execution_id,
+            project_group_execution,
+            offer,
+            issue_run: None,
+            feedback_execution_id,
+        },
     )
     .await?;
     if project_group_execution {
@@ -457,65 +500,51 @@ fn claude_application_prompt(message: &str, context: &Value) -> String {
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn dispatch_profiles(
-    app: &AppState,
+    mut lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    erp: &dyn ErpProvider,
     command: &super::device_pull::PullCommand<'_>,
-    row: &QueueExecutionRow,
+    row: &Execution,
     prepared: &ClaimPreparation,
     selection: &Value,
     context: &Value,
 ) -> Result<Vec<Value>> {
-    if context["dispatch_protocol_version"] == 2 {
-        return Ok(Vec::new());
-    }
     let group = &context["collaboration_group"];
     ensure!(
         group.is_object(),
         "Collaboration group snapshot is unavailable"
     );
-    let issue = store::get(&app.mysql, "task", &row.loop_item_id)
+    let issue = store::get(lookup.mysql, "task", &row.loop_item_id)
         .await?
         .context("Issue execution task is unavailable")?;
     let runner = super::device_pull_claim::resolve_claim_runner_on(
-        &mut &app.mysql,
-        &row.execution(),
+        &mut lookup.mysql,
+        row,
         command.owner_user_id,
         command.execution_target_id,
     )
     .await?
     .context("Collaboration Executor is unavailable")?;
-    let mut agents = BTreeMap::<String, (store::Node, BTreeSet<String>)>::new();
-    let refs =
-        std::iter::once(&group["leader"]).chain(group["members"].as_array().into_iter().flatten());
-    for member in refs.filter(|member| member["kind"] == "agent") {
-        let id = member["id"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| member["id"].as_i64().map(|id| id.to_string()))
-            .context("Collaboration Agent identity is unavailable")?;
-        let agent = groups::resolve_agent(&app.mysql, &row.cloud_project_id, &id).await?;
-        let (_, aliases) = agents
-            .entry(agent.id.clone())
-            .or_insert_with(|| (agent.clone(), BTreeSet::from([agent.id])));
-        aliases.insert(id);
-    }
-    let mut result = Vec::with_capacity(agents.len());
-    for (agent_id, (agent, aliases)) in agents {
-        let visible_agent = authority::agent(
-            &app.mysql,
-            &row.cloud_project_id,
-            &agent_id,
-            row.assigner_user_id,
-            true,
-        )
-        .await?;
-        let config = agents::compile(app, &visible_agent, row.assigner_user_id).await?;
+    ensure!(
+        issue.cloud_project_id == row.cloud_project_id,
+        "Collaboration project changed"
+    );
+    let profiles =
+        profile::GroupProfiles::prepare(lookup.mysql, &issue, group, row.assigner_user_id).await?;
+    let mut result = Vec::with_capacity(profiles.members().len());
+    for member in profiles.members() {
+        let agent = member.agent();
+        let aliases = member.aliases();
+        let agent_id = &agent.id;
+        let config = agents::compile_member(lookup, erp, &member).await?;
         let routed = selection["runner_routing"].is_object();
-        let route = &selection["group_runner_requirements"][&agent_id];
+        let route = &selection["group_runner_requirements"][agent_id];
         let offer = crate::loop_item_executions::agent_offer::checked_on(
-            &mut &app.mysql,
+            &mut lookup.mysql,
             &row.cloud_project_id,
-            &agent_id,
+            agent_id,
             route,
         )
         .await?
@@ -526,7 +555,7 @@ async fn dispatch_profiles(
                 "Configure every group member's environment and model policies"
             );
             routing::runner_model_selection(
-                app,
+                lookup,
                 row.assigner_user_id,
                 &runner.json,
                 &route["model"],
@@ -545,25 +574,21 @@ async fn dispatch_profiles(
             .as_object_mut()
             .expect("group origin object")
             .shift_remove("comment_continue_task_id");
-        let mut request = profile::build(
-            &app.mysql,
-            &issue,
-            row.id,
-            &queue::Admission {
-                owner: command.owner_user_id,
-                assigner: row.assigner_user_id,
-                agent_id: agent_id.clone(),
-                team_id: 0,
-                environment: command.environment.to_owned(),
-                device_id: command.execution_target_id.to_owned(),
-                context: member_context.clone(),
-                runtime_selection: member_model,
-                config,
-                requires_approval: false,
-                waiting_runtime: false,
-            },
-        )
-        .await?;
+        let admission = queue::Admission {
+            owner: command.owner_user_id,
+            assigner: row.assigner_user_id,
+            agent_id: agent_id.clone(),
+            team_id: 0,
+            environment: command.environment.to_owned(),
+            device_id: command.execution_target_id.to_owned(),
+            context: member_context,
+            runtime_selection: member_model,
+            config,
+            requires_approval: false,
+            waiting_runtime: false,
+        };
+        let mut request = profiles.build(row.id, &admission).await?;
+        let mut member_context = admission.context;
         request["message"] = json!("Collaboration member task");
         if let Some(origin) = request["origin"].as_object_mut() {
             origin.shift_remove("executionId");
@@ -585,7 +610,8 @@ async fn dispatch_profiles(
             command.owner_user_id
         };
         let runtime = compile_wire(
-            app,
+            lookup,
+            auth_config,
             command,
             &member_context,
             request,

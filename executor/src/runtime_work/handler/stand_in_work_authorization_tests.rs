@@ -1180,7 +1180,9 @@ fn custom_email_unverified_or_missing_reply_address_triggers_user_approval_with_
                     Some("user"),
                     "manifest_loaded={manifest_loaded} uid={uid}"
                 );
-                assert!(stand_in_approval::requires_single_approval(&queued));
+                let policy = crate::agents::CodexApprovalPolicy::resolve(&queued);
+                assert!(policy.single_approval);
+                assert!(!policy.automatic_commands);
                 let overrides = stand_in_approval::stand_in_mcp_approval_overrides(
                     &queued,
                     root.path(),

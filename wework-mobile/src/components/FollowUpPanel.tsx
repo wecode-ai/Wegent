@@ -48,7 +48,7 @@ export const FollowUpSummary = memo(function FollowUpSummary({
   const stack = width < 380 || fontScale > 1.1 || item.status === 'failed'
   const actionable = item.status !== 'sending' && running && !stopping
   const accent = item.status === 'failed' ? colors.error : dark ? '#76baff' : '#005bbd'
-  const snippet = preview(item.content)
+  const snippet = preview(item.content || item.attachments?.[0]?.filename || '')
 
   return (
     <View
@@ -188,8 +188,9 @@ export const FollowUpPanel = memo(function FollowUpPanel({
     const failed = item.status === 'failed'
     const sending = item.status === 'sending'
     const expanded = !sending && selected === item.id
-    const snippet = preview(item.content)
-    const text = expanded && reading ? item.content : snippet
+    const content = item.content || item.attachments?.[0]?.filename || ''
+    const snippet = preview(content)
+    const text = expanded && reading ? content : snippet
     const attachments = item.attachments?.length
     return (
       <View style={[styles.item, expanded && { backgroundColor: colors.surfaceVariant }]}>
@@ -237,7 +238,7 @@ export const FollowUpPanel = memo(function FollowUpPanel({
             copyMessage
           />
         )}
-        {expanded && snippet !== item.content && (
+        {expanded && snippet !== content && (
           <Pressable
             testID="follow-up-full-text"
             onPress={() => setReading(!reading)}

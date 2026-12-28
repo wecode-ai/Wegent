@@ -36,18 +36,22 @@ async fn reserve_task_id(
     #[inject(state)] state: &TaskMutationsState,
     #[auth] user: SessionUser,
 ) -> Result<Placeholder, FastApiError> {
-    let task_id = reserve_placeholder(state, i64::from(user.id)).await?;
+    let task_id = reserve_placeholder(
+        &state.views.mysql,
+        state.views.task_store.as_ref(),
+        i64::from(user.id),
+    )
+    .await?;
     Ok(Placeholder { task_id })
 }
 
 pub async fn reserve_placeholder(
-    state: &TaskMutationsState,
+    mysql: &brz_mysql::MysqlService,
+    task_store: &dyn wegent_task_store::task_store::TaskStore,
     owner: i64,
 ) -> Result<i64, FastApiError> {
     for _ in 0..3 {
-        let allocation = state
-            .views
-            .task_store
+        let allocation = task_store
             .reserve_placeholder(owner)
             .await
             .map_err(|_| unavailable())?;
@@ -66,9 +70,7 @@ pub async fn reserve_placeholder(
                 "INSERT INTO tasks (user_id, kind, name, namespace, json, is_active, created_at, updated_at, project_id, is_group_chat) VALUES ({owner}, 'Placeholder', {name}, 'default', {payload}, false, '{now}', '{now}', 0, false)"
             )
         };
-        let result = state
-            .views
-            .mysql
+        let result = mysql
             .with_transaction(async |tx| {
                 let inserted = tx.execute(sql, ()).await?;
                 let id = allocation

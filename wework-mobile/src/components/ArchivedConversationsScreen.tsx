@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FlatList, Pressable, RefreshControl, View } from 'react-native'
 import { ActivityIndicator, Button, Text, TextInput, useTheme } from 'react-native-paper'
 import { SafeAreaView } from 'react-native-safe-area-context'
+import { mobileTokens } from '@/mobileTokens'
 import type { ArchivedConversationItem } from '../../../packages/chat-core/src/runtime-management-types'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { DeviceInfo, RuntimeTaskAddress } from '@/types/runtime'
@@ -34,6 +35,7 @@ export function ArchivedConversationsScreen({
   onBack,
 }: Props) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const focused = useIsFocused()
   const targets = useMemo(
     () =>
@@ -144,7 +146,7 @@ export function ArchivedConversationsScreen({
         archiveTimestamp(b.updatedAt ?? b.createdAt) - archiveTimestamp(a.updatedAt ?? a.createdAt)
     )
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.canvasMist }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12 }}>
         <Pressable
           accessibilityLabel="返回"
@@ -163,7 +165,9 @@ export function ArchivedConversationsScreen({
         value={search}
         onChangeText={setSearch}
         testID="archives-search"
-        style={{ marginHorizontal: 16 }}
+        mode="outlined"
+        outlineStyle={{ borderRadius: 16, borderColor: tokens.cardBorder }}
+        style={{ marginHorizontal: 16, backgroundColor: tokens.cardSurface }}
       />
       <FlatList
         data={filtered}
@@ -193,19 +197,33 @@ export function ArchivedConversationsScreen({
           loading ? (
             <ActivityIndicator />
           ) : (
-            <Text>{targets.length ? '暂无已归档会话' : '所选设备当前不可用，请检查设备连接'}</Text>
+            <Text style={{ color: theme.colors.onSurfaceVariant }}>
+              {targets.length ? '暂无已归档会话' : '所选设备当前不可用，请检查设备连接'}
+            </Text>
           )
         }
         renderItem={({ item }) => (
-          <View style={{ paddingVertical: 8, gap: 4 }}>
+          <View
+            style={{
+              backgroundColor: tokens.cardSurface,
+              borderColor: tokens.cardBorder,
+              borderWidth: 0.5,
+              borderRadius: 20,
+              padding: 14,
+              gap: 6,
+            }}
+          >
             <Text variant="titleMedium">{item.title}</Text>
-            <Text variant="bodySmall">
+            <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
               {item.projectName ?? '任务'} ·{' '}
               {targets.find(device => device.device_id === item.deviceId)?.name ?? item.deviceName}
             </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 4 }}>
               <Button
-                contentStyle={{ minHeight: 48 }}
+                contentStyle={{ minHeight: 44 }}
+                mode="contained"
+                buttonColor={tokens.primaryFill}
+                textColor={tokens.primaryInk}
                 disabled={
                   busy.has(archiveKey(item)) ||
                   !targets.some(device => device.device_id === item.deviceId)
@@ -216,12 +234,12 @@ export function ArchivedConversationsScreen({
                 恢复
               </Button>
               <Button
-                contentStyle={{ minHeight: 48 }}
+                contentStyle={{ minHeight: 44 }}
                 disabled={
                   busy.has(archiveKey(item)) ||
                   !targets.some(device => device.device_id === item.deviceId)
                 }
-                textColor={theme.colors.error}
+                textColor={tokens.danger}
                 onPress={() => {
                   const confirmationRevision = revision.current
                   confirmNativeAction(

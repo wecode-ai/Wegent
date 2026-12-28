@@ -6,8 +6,11 @@ mod directory;
 pub(crate) use directory::verify_directory;
 mod protocol;
 
+use crate::config::AuthConfig;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlResult, MysqlTransaction};
+use brz_redis::RedisService;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -16,7 +19,6 @@ use crate::auth::SessionUser;
 use crate::background_jobs::project::store::{self, DATABASE_NOW_SQL, Node};
 use crate::http_compat::FastApiError;
 use crate::socketio::project_chat_messages::{self as messages, MessageRow};
-use crate::state::AppState;
 use client::Endpoint;
 pub(super) use client::Registration;
 use protocol::{Operation, Phase, Update};
@@ -91,7 +93,7 @@ pub(crate) async fn resume(
     api_log = false
 )]
 async fn cancel(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     project_id: i64,
     agent_id: &str,
@@ -103,7 +105,7 @@ async fn cancel(
             "A2A task is unavailable or already finished",
         )
     };
-    let invocation = store::get(&state.mysql, INVOCATION_KIND, invocation_id)
+    let invocation = store::get(mysql, INVOCATION_KIND, invocation_id)
         .await
         .map_err(database)?
         .ok_or_else(unavailable)?;
@@ -114,18 +116,17 @@ async fn cancel(
     {
         return Err(unavailable());
     }
-    let config = store::get(&state.mysql, AGENT_KIND, &registration::config_id(agent_id))
+    let config = store::get(mysql, AGENT_KIND, &registration::config_id(agent_id))
         .await
         .map_err(database)?
         .ok_or_else(unavailable)?;
-    if !queue::scope_active(state, &invocation, &config).await {
+    if !queue::scope_active(mysql, &invocation, &config).await {
         return Err(unavailable());
     }
     if invocation.metadata.0["operation"] == "cancel" {
         return Ok(json!({"requested":true}));
     }
-    let result = state
-        .mysql
+    let result = mysql
         .execute(
             "UPDATE loop_items SET status='external_a2a', due_at=NULL, version=version+1,
            metadata=JSON_REMOVE(JSON_SET(metadata,'$.operation','cancel'),'$.deliveryId')
@@ -141,11 +142,16 @@ async fn cancel(
     Ok(json!({"requested":true}))
 }
 
-pub(super) async fn dispatch(state: &AppState, cursor: &queue::Cursor) -> MysqlResult<()> {
-    let ids = cursor.ready::<8>(state, "external_a2a").await?;
+pub(super) async fn dispatch(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    cursor: &queue::Cursor,
+) -> MysqlResult<()> {
+    let ids = cursor.ready::<8>(mysql, "external_a2a").await?;
     stream::iter(
         ids.into_iter()
-            .map(|id| async move { deliver(state, &id).await }),
+            .map(|id| async move { deliver(mysql, redis, auth_config, &id).await }),
     )
     .buffer_unordered(4)
     // Never drop another in-flight SendMessage on a sibling database error.
@@ -179,26 +185,37 @@ async fn claim_on(
     Ok((result.rows_affected == 1).then_some(invocation))
 }
 
-async fn deliver(state: &AppState, id: &str) -> MysqlResult<()> {
+async fn deliver(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    id: &str,
+) -> MysqlResult<()> {
     let lease = messages::uuid4();
-    let claim = state
-        .mysql
+    let claim = mysql
         .with_transaction(async |tx| claim_on(tx, id, &lease).await)
         .await?;
     let Some(invocation) = claim else {
         return Ok(());
     };
     let config = store::get(
-        &state.mysql,
+        mysql,
         AGENT_KIND,
         &registration::config_id(&invocation.loop_item_id),
     )
     .await?;
     let Some(config) = config else {
-        return queue::fail(state, id, &lease, "Agent unavailable").await;
+        return queue::fail(mysql, redis, id, &lease, "Agent unavailable").await;
     };
-    if !queue::scope_active(state, &invocation, &config).await {
-        return queue::fail(state, id, &lease, "The project or issue grant has changed").await;
+    if !queue::scope_active(mysql, &invocation, &config).await {
+        return queue::fail(
+            mysql,
+            redis,
+            id,
+            &lease,
+            "The project or issue grant has changed",
+        )
+        .await;
     }
     let previous = &invocation.metadata.0["a2a"];
     let op = match invocation.metadata.0["operation"].as_str() {
@@ -208,7 +225,8 @@ async fn deliver(state: &AppState, id: &str) -> MysqlResult<()> {
     };
     if op == Operation::Get && !previous["taskId"].is_string() {
         return queue::fail(
-            state,
+            mysql,
+            redis,
             id,
             &lease,
             "A2A delivery status unknown. Verify with the service before sending again.",
@@ -218,11 +236,11 @@ async fn deliver(state: &AppState, id: &str) -> MysqlResult<()> {
     let endpoint = config.metadata.0["a2a"]
         .as_str()
         .and_then(|encrypted| {
-            hook::unprotect(&state.auth.jwt_key, &invocation.loop_item_id, encrypted)
+            hook::unprotect(&auth_config.jwt_key, &invocation.loop_item_id, encrypted)
         })
         .and_then(|bytes| serde_json::from_slice::<Endpoint>(&bytes).ok());
     let Some(endpoint) = endpoint else {
-        return queue::fail(state, id, &lease, "A2A configuration unavailable").await;
+        return queue::fail(mysql, redis, id, &lease, "A2A configuration unavailable").await;
     };
     let response = endpoint
         .invoke(
@@ -241,31 +259,43 @@ async fn deliver(state: &AppState, id: &str) -> MysqlResult<()> {
                 .unwrap_or_default()
                 < 5
         {
-            state.mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.failures',COALESCE(JSON_EXTRACT(metadata,'$.failures'),0)+1)
+            mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.failures',COALESCE(JSON_EXTRACT(metadata,'$.failures'),0)+1)
              WHERE id=? AND version=? AND status='external_a2a'",(id,invocation.version)).await?;
             return Ok(());
         }
         return queue::fail(
-            state,
+            mysql,
+            redis,
             id,
             &lease,
             "A2A status unknown. Verify the task with the service before sending again.",
         )
         .await;
     };
-    if !queue::scope_active(state, &invocation, &config).await {
-        return queue::fail(state, id, &lease, "The project or issue grant has changed").await;
+    if !queue::scope_active(mysql, &invocation, &config).await {
+        return queue::fail(
+            mysql,
+            redis,
+            id,
+            &lease,
+            "The project or issue grant has changed",
+        )
+        .await;
     }
-    save(state, &invocation, update).await
+    save(mysql, redis, &invocation, update).await
 }
 
-async fn save(state: &AppState, invocation: &Node, update: Update) -> MysqlResult<()> {
-    let row_id = state
-        .mysql
+async fn save(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    invocation: &Node,
+    update: Update,
+) -> MysqlResult<()> {
+    let row_id = mysql
         .with_transaction(async |tx| save_on(tx, invocation, &update).await)
         .await?;
     if let Some(row) = row_id {
-        queue::publish(state, row).await;
+        queue::publish(mysql, redis, row).await;
     }
     Ok(())
 }
@@ -352,27 +382,28 @@ fn registered_cancel_action() {
 // An interactive delegation uses the registered project binding and principal.
 // It must not manufacture an Issue or post a private reply to the project.
 pub(crate) async fn recipient(
-    state: &AppState,
+    mut mysql: &MysqlService,
+    auth_config: &AuthConfig,
     actor: i32,
     project: &str,
     agent: &str,
 ) -> Result<(String, Endpoint), FastApiError> {
     let unavailable = || FastApiError::not_found("A2A binding unavailable");
-    let config = store::get(&state.mysql, AGENT_KIND, &registration::config_id(agent))
+    let config = store::get(mysql, AGENT_KIND, &registration::config_id(agent))
         .await
         .map_err(database)?
         .ok_or_else(unavailable)?;
     if config.cloud_project_id != project || config.loop_item_id != agent {
         return Err(unavailable());
     }
-    let identity = registration::active_agent(state, &config, i64::from(actor))
+    let identity = registration::active_agent(mysql, &config, i64::from(actor))
         .await
         .ok_or_else(unavailable)?;
     if identity.metadata.0["external_transport"] != "a2a" {
         return Err(unavailable());
     }
     crate::background_jobs::project::authority::execution_access_on(
-        &mut &state.mysql,
+        &mut mysql,
         &config.cloud_project_id,
         actor.into(),
     )
@@ -380,18 +411,20 @@ pub(crate) async fn recipient(
     .map_err(|_| unavailable())?;
     let endpoint = config.metadata.0["a2a"]
         .as_str()
-        .and_then(|encrypted| registered_endpoint(state, agent, encrypted))
+        .and_then(|encrypted| registered_endpoint(auth_config, agent, encrypted))
         .ok_or_else(unavailable)?;
     Ok((identity.name, endpoint))
 }
 
-fn registered_endpoint(state: &AppState, agent: &str, encrypted: &str) -> Option<Endpoint> {
-    let bytes = hook::unprotect(&state.auth.jwt_key, agent, encrypted)?;
+fn registered_endpoint(auth_config: &AuthConfig, agent: &str, encrypted: &str) -> Option<Endpoint> {
+    let bytes = hook::unprotect(&auth_config.jwt_key, agent, encrypted)?;
     serde_json::from_slice(&bytes).ok()
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn send_direct<F: std::future::Future<Output = Result<(), FastApiError>>>(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
     actor: i32,
     project: &str,
     agent: &str,
@@ -404,7 +437,7 @@ pub(crate) async fn send_direct<F: std::future::Future<Output = Result<(), FastA
     let mut operation = Operation::Send;
     let mut delay = 2;
     loop {
-        let (_, endpoint) = recipient(state, actor, project, agent).await?;
+        let (_, endpoint) = recipient(mysql, auth_config, actor, project, agent).await?;
         if active().await.is_err() {
             if operation == Operation::Send {
                 return Err(failed());

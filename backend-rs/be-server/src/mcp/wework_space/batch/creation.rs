@@ -70,8 +70,16 @@ impl CreateEntry {
                 None,
             ));
         };
-        let created = batch::create(tx, &board, schema, raw["item"].clone()).await?;
-        let result = board.read(tx, &created.id).await?;
+        let created = batch::create(
+            tx,
+            &board,
+            caller.user_reader,
+            &caller.scan.queue.erp,
+            schema,
+            raw["item"].clone(),
+        )
+        .await?;
+        let result = board.read(tx, caller.user_reader, &created.id).await?;
         let outcome = json!({"request_id":self.request_id,"target":{"space":raw["space"],"item_id":result.id},"state":"succeeded","committed":true,"item_version":result.version,"result":result});
         Ok((outcome, Some(Deferred::Created(Box::new(created)))))
     }

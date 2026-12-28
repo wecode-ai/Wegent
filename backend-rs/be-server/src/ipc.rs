@@ -3,8 +3,10 @@
 
 //! Private HTTP routes for co-located processes. Never merge this registry
 //! into Application: access is granted by the private socket directory.
+use crate::task_store::TaskStore;
 use crate::{AppState, BoxError};
 use brz_http_server::{ApiError, ApiResult, StatusCode};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,7 +14,6 @@ use std::{
     fs, io,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::PathBuf,
-    sync::Arc,
     time::Duration,
 };
 use tokio::net::UnixListener;
@@ -62,16 +63,33 @@ impl Drop for SocketFile {
     }
 }
 
+fn routes(state: &AppState) -> Result<brz_http_server::Router, brz_http_server::RegistryError> {
+    brz_http_server::handlers!(
+        kind_cache_redis = state.kind_cache_redis.clone(),
+        task_mutations = state.completion_hooks().mutations.clone(),
+        execution_requests = state.execution_requests().clone(),
+        dispatch = state.dispatch_resources().clone(),
+        mysql = state.mysql.clone(),
+        redis = state.redis.clone(),
+        resolvers = state.entity_resolvers.clone(),
+        auth_config = state.auth.clone(),
+        task_store = state.task_store.clone(),
+        user_reader = state.user_reader.clone(),
+        attachment_http = state.attachment_http.clone(),
+        erp = state.erp.clone(); group = ipc
+    )
+}
+
 pub(crate) fn bind(
-    state: Arc<AppState>,
+    state: &AppState,
     mut stop: tokio::sync::watch::Receiver<bool>,
     grace: Duration,
-) -> Result<impl Future<Output = io::Result<()>>, BoxError> {
+) -> Result<impl Future<Output = io::Result<()>> + use<>, BoxError> {
     let socket = std::env::var_os("WEGENT_IPC_SOCKET")
         .filter(|v| !v.is_empty())
         .map(|path| SocketFile::listen(path.into()))
         .transpose()?;
-    let routes = brz_http_server::handlers!(state=state; group=ipc)?;
+    let routes = routes(state)?;
     let service = brz_http_server::hyper::HandlerService::new(
         routes,
         brz_http_server::ServerConfig {
@@ -142,7 +160,8 @@ fn statement(table: &str, count: usize) -> String {
 
 #[brz_http_server::post("/uds/tasks/conversation-pairs", group = ipc, access = public)]
 async fn conversation_pairs(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &brz_mysql::MysqlService,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     input: Batch,
 ) -> ApiResult<BTreeMap<i64, Pair>> {
     if input.anchors.len() > 100 {
@@ -165,15 +184,13 @@ async fn conversation_pairs(
     if ids.is_empty() {
         return Ok(pairs);
     }
-    for (table, batch) in state
-        .task_store
+    for (table, batch) in task_store
         .conversation_tables(&ids)
         .await
         .map_err(db_error)?
     {
         type Row = (i64, i64, i64, i64, Option<String>, Option<String>);
-        let rows: Vec<Row> = state
-            .mysql
+        let rows: Vec<Row> = mysql
             .fetch_all(statement(&table, batch.len()), batch)
             .await
             .map_err(db_error)?;
@@ -224,13 +241,8 @@ mod tests {
         use wegent_backend_test_support::mysql_rows::MysqlRows;
         let fixture = MysqlRows::start_results(|_| unreachable!()).await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        let public = brz_http_server::handlers!(
-            state = state.clone(),
-            mysql = state.mysql.clone(),
-            attachment_http = state.attachment_http.clone()
-        )
-        .unwrap();
-        let private = brz_http_server::handlers!(state = state; group = ipc).unwrap();
+        let public = crate::app_test_support::server_routes(state.clone()).unwrap();
+        let private = routes(&state).unwrap();
         for route in [
             "/uds/attachments/content",
             "/uds/auth/session",
@@ -279,7 +291,7 @@ mod tests {
             .unwrap();
         let state = crate::app_test_support::app(mysql);
         let (stop, rx) = tokio::sync::watch::channel(false);
-        let server = tokio::spawn(bind(state, rx, Duration::from_secs(2)).unwrap());
+        let server = tokio::spawn(bind(&state, rx, Duration::from_secs(2)).unwrap());
         let path = std::env::var("WEGENT_IPC_SOCKET").unwrap();
         let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
         let body = r#"{"anchors":[{"subtask_id":1,"user_id":5},{"subtask_id":2,"user_id":5},{"subtask_id":3,"user_id":6}]}"#;

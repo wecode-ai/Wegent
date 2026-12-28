@@ -146,6 +146,7 @@ pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
+mod command_approval;
 #[cfg(test)]
 pub(crate) mod stand_in_approval;
 #[cfg(not(test))]
@@ -1302,12 +1303,11 @@ impl CodexAppServerClient {
 
     pub(crate) fn answer_routed_command_approval(
         &self,
-        request: &ExecutionRequest,
+        policy: CodexApprovalPolicy,
         message: &CodexNotification,
         cancelled: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
-        let Some(id) = automatic_command_approval_id(message, codex_auto_approve_commands(request))
-        else {
+        let Some(id) = automatic_command_approval_id(message, policy.automatic_commands) else {
             return false;
         };
         let client = self.clone();
@@ -3478,7 +3478,7 @@ async fn drive_codex_turn(
         let runtime_notifications = client.with_existing_process(|process| process.notifications.clone()).await?;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
-        let mcp_tool_approval = codex_mcp_tool_approval(request);
+        let approvals = CodexApprovalPolicy::resolve(request);
 
         if let Some(previous_turn) = interrupted_turn.as_deref() {
             let settled = startup::wait_for_shared_startup(
@@ -3581,10 +3581,10 @@ async fn drive_codex_turn(
                 overload_turn_recovering,
                 scoped_input_admission,
                 wait_for_goal_continuation,
-                mcp_tool_approval,
-                auto_approve_commands: codex_auto_approve_commands(request),
+                mcp_tool_approval: approvals.mcp,
+                auto_approve_commands: approvals.automatic_commands,
                 route_command_approvals,
-                stand_in_single_approval: stand_in_approval::requires_single_approval(request),
+                stand_in_single_approval: approvals.single_approval,
             },
         )
         .await;
@@ -7677,7 +7677,8 @@ pub(crate) const CODEX_READ_ONLY_PERMISSION_PROFILE: &str = ":read-only";
 pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
-    let sandbox_approval = external_work::applies(request)
+    let sandbox_approval = request.extra.contains_key("runtime_command_approval")
+        || external_work::applies(request)
         || (!request.owner_stand_in_chat
             && crate::runtime_work::stand_in_requires_confirmation(request))
         || codex_full_access_command_approval(request).is_some();
@@ -7723,31 +7724,10 @@ fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     }
 }
 
-pub(crate) fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
-    if !codex_has_full_access(request) {
-        return None;
-    }
-    if let Some(permissions) = request.stand_in_task_permissions {
-        return Some(
-            permissions
-                .command_approval
-                .map_or("manual", |mode| mode.as_str()),
-        );
-    }
-    match request
-        .extra
-        .get("runtime_command_approval")
-        .and_then(Value::as_str)
-    {
-        Some(mode @ ("manual" | "ai" | "automatic")) => Some(mode),
-        _ => Some("ai"),
-    }
-}
+pub(crate) use command_approval::{codex_full_access_command_approval, CodexApprovalPolicy};
 
 pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
-    !external_work::git_work(request)
-        && !stand_in_approval::uses_source_reviewer(request)
-        && codex_full_access_command_approval(request) == Some("automatic")
+    CodexApprovalPolicy::resolve(request).automatic_commands
 }
 
 fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value> {
@@ -7774,14 +7754,9 @@ fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value
     }
 }
 
-pub(crate) fn prepare_codex_runtime_notification(
-    request: &ExecutionRequest,
-    message: &mut Value,
-) -> bool {
-    let mcp_approval = codex_mcp_tool_approval(request);
-    let auto_approve_mcp_tool_calls = mcp_approval.auto_approve();
-    let single_approval = stand_in_approval::requires_single_approval(request);
-    prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
+#[cfg(test)]
+fn prepare_codex_runtime_notification(request: &ExecutionRequest, message: &mut Value) -> bool {
+    CodexApprovalPolicy::resolve(request).prepare(message)
 }
 
 fn prepare_runtime_notification(

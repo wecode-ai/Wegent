@@ -210,7 +210,9 @@ it('keeps two projects sharing a directory and name distinct by project identity
 
 it('indexes project boundaries across collapse, search and moving a project to pinned', () => {
   const groups = presentation(['a', 'b', 'c', 'd', 'e'].map(id => workspace('mac', '/' + id, id)))
-  const initial = buildProjectRows(groups)
+  const closed = buildProjectRows(groups)
+  expect(closed.projects!.count).toBe(5)
+  const initial = groups.projects.reduce((rows, group) => toggleProjectRow(rows, group.key), closed)
   const [a, b, c, d, e] = groups.projects
   const changed = toggleProjectRow(toggleProjectRow(initial, a!.key), d!.key)
   expect(initial.projects!.count).toBe(10)
@@ -228,6 +230,8 @@ it('indexes project boundaries across collapse, search and moving a project to p
   expect(projectRowAt(expanded.pinned!, 1)).toEqual({
     type: 'conversation',
     conversation: d!.conversations[0],
+    projectKey: d!.key,
+    childIndex: 0,
   })
 })
 
@@ -242,7 +246,10 @@ it('merges queued, running and selected conversations in order across preview bo
   }))
   const groups = presentation([project, workspace('other', '/repo', '9')])
   const key = groups.projects[0]!.key
-  const rows = buildProjectRows(groups)
+  const rows = groups.projects.reduce(
+    (state, group) => toggleProjectRow(state, group.key),
+    buildProjectRows(groups)
+  )
   function visible(state: typeof rows, taskId: string) {
     const selected = { deviceId: 'mac', taskId }
     const node = revealSelectedConversation(state, selected).projects!
@@ -270,7 +277,8 @@ it('skips a fully visible step when the selection closes the only gap among acti
     taskId: String(index),
     running: index >= 5 && index < 15 && index !== 8,
   }))
-  const rows = buildProjectRows(presentation([project]))
+  const groups = presentation([project])
+  const rows = toggleProjectRow(buildProjectRows(groups), groups.projects[0]!.key)
   const withSelection = revealSelectedConversation(rows, { deviceId: 'mac', taskId: '8' })
   expect(projectRowAt(rows.projects!, 15)).toMatchObject({ type: 'preview', nextLimit: 15 })
   expect(projectRowAt(withSelection.projects!, 16)).toMatchObject({

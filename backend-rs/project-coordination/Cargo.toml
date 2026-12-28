@@ -11,7 +11,7 @@ test-support = []
 
 [dependencies]
 wegent-access.workspace = true
-wegent-attachments.workspace = true
+wegent-attachment-store.workspace = true
 wegent-execution-preparation.workspace = true
 chrono-tz.workspace = true
 brz-schedule.workspace = true

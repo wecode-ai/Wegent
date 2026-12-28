@@ -1,4 +1,5 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import { isConnectorAuthContinuation } from '@wegent/collaboration/connector-auth'
 import type { RuntimeTranscriptSearchResponse } from '@wegent/chat-core/runtime'
 import {
   matchConversationText,
@@ -53,7 +54,12 @@ export function getConversationSearchProjection(
   message: WorkbenchMessage,
   replyQuestions?: AsyncRequestUserInputReply[]
 ): ConversationSearchRegion[] {
-  if (message.role === 'system' || isStandInActivityMessage(message)) return []
+  if (
+    message.role === 'system' ||
+    isStandInActivityMessage(message) ||
+    isConnectorAuthContinuation(message)
+  )
+    return []
   if (!replyQuestions?.length) {
     const cached = projectionsByMessage.get(message)
     if (cached) return cached
@@ -105,15 +111,6 @@ export function getConversationSearchProjection(
   }
   if (!replyQuestions?.length) projectionsByMessage.set(message, regions)
   return regions
-}
-
-export function conversationSearchText(
-  message: WorkbenchMessage,
-  replyQuestions?: AsyncRequestUserInputReply[]
-): string {
-  return getConversationSearchProjection(message, replyQuestions)
-    .map(region => region.text)
-    .join('\n')
 }
 
 type SearchIndexEntry = {

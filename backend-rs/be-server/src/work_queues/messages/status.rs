@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::{
-    AppState, FastApiError, HashMap, Message, MysqlService, Sender, SessionUser, Snapshot, Value,
-    csv, db, json, projection, users_projection,
+    FastApiError, HashMap, Message, MysqlService, Sender, SessionUser, Snapshot, Value, csv, db,
+    json, projection, users_projection,
 };
 use brz_mysql::MysqlTransaction;
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
@@ -79,13 +79,12 @@ async fn enrich(mysql: &MysqlService, snapshots: &mut [Snapshot]) {
 }
 #[brz_http_server::patch("/api/queue-messages/:message_id/status")]
 async fn update_message_status(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     message_id: i64,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let next = status(&body)?;
-    let mysql = &state.mysql;
     let select = format!(
         "SELECT {} FROM queue_messages WHERE queue_messages.id = {message_id}",
         projection()

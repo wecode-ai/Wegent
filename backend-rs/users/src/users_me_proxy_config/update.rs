@@ -5,6 +5,7 @@
 use super::*;
 use crate::json_compat::python_json_value;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlError, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -161,14 +162,13 @@ async fn save(
 
 #[brz_http_server::put("/api/users/me/proxy-config")]
 async fn update_user_proxy_config(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     body: ProxyRequest,
 ) -> Result<UserProxyConfigResponse, FastApiError> {
     let url =
         validate(&body.proxy_url).map_err(|m| FastApiError::detail(StatusCode::BAD_REQUEST, m))?;
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| save(tx, user.0.id, url).await)
         .await
         .map_err(|error| {

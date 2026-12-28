@@ -27,6 +27,8 @@ its hover text still explains that sending creates a task on that board.
 
 <a id="command-approval"></a>
 
+Ordinary tasks and assistants share the same permission menu. Read-only and Workspace offer manual or AI review. Automatic execution requires Full access and clears when you lower access.
+
 In a Codex conversation, select **Full access** in the permission menu. Choose how later messages handle risky commands in the confirmation dialog. You can change the choice from the permission menu after enabling Full access.
 
 - **Confirm risky commands manually** shows an approval in the conversation.

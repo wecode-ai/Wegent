@@ -5,7 +5,10 @@ use super::super::{
     internal_error,
 };
 use super::*;
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
 use brz_http_server::Query;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use std::collections::BTreeMap;
 
@@ -30,7 +33,7 @@ struct Card {
 
 #[brz_http_server::get("/api/v1/collaboration-agents/a2a/cards", api_log = false)]
 async fn cards(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     query: Query<Browse>,
 ) -> Result<Value> {
@@ -49,14 +52,14 @@ async fn cards(
         if group_id.is_some() || groups == Some(true) {
             return Err(invalid());
         }
-        return source_page(state, user.id, cursor).await;
+        return source_page(mysql, user.id, cursor).await;
     }
     if group_id.is_some() || groups == Some(true) {
         if group_id.is_some() && groups == Some(true) {
             return Err(invalid());
         }
         let mut page = directory::page(
-            state,
+            mysql,
             user.id,
             group_id
                 .as_deref()
@@ -68,18 +71,18 @@ async fn cards(
         // Group addresses and knowledge base IDs are independent. Include
         // one bounded source page after checking ownership, never per member.
         if group_id.is_some() && cursor == 0 {
-            page["sharedSources"] = source_page(state, user.id, 0).await?;
+            page["sharedSources"] = source_page(mysql, user.id, 0).await?;
         }
         return Ok(page);
     }
     if cursor != 0 {
-        return agent_page(state, user.id, cursor).await;
+        return agent_page(mysql, user.id, cursor).await;
     }
     // Show both kinds of directory entries on first discovery. Groups have
     // their own cursor. Never prefetch members, addresses or sources here.
     let (mut page, groups) = tokio::try_join!(
-        agent_page(state, user.id, 0),
-        directory::page(state, user.id, None, 0),
+        agent_page(mysql, user.id, 0),
+        directory::page(mysql, user.id, None, 0),
     )?;
     page["ownedGroups"] = groups;
     Ok(page)
@@ -114,7 +117,7 @@ impl SourceCard {
 // Discover only personal KBs explicitly shared with this account. Group KBs
 // need the full inherited ACL, including restricted analyst checks. Delivery
 // always resolves the selected source again under the complete KB policy.
-pub(super) async fn source_page(state: &AppState, actor: i32, cursor: i64) -> Result<Value> {
+pub(super) async fn source_page(mysql: &MysqlService, actor: i32, cursor: i64) -> Result<Value> {
     use crate::knowledge_bases_all_grouped::queries::hidden_replica_filter;
     // Seek each resource spelling separately so the index's implicit id suffix
     // orders each range. Advance even across a full page of ineligible grants.
@@ -145,8 +148,7 @@ pub(super) async fn source_page(state: &AppState, actor: i32, cursor: i64) -> Re
         grants("KNOWLEDGE_BASE"),
         hidden_replica_filter()
     );
-    let rows: Vec<SourceCard> = state
-        .mysql
+    let rows: Vec<SourceCard> = mysql
         .with_transaction(async |tx| tx.fetch_all(sql, ()).await)
         .await
         .map_err(internal_error)?;
@@ -159,8 +161,8 @@ pub(super) async fn source_page(state: &AppState, actor: i32, cursor: i64) -> Re
     Ok(json!({"items":items,"nextCursor":next}))
 }
 
-async fn agent_page(state: &AppState, actor: i32, cursor: i64) -> Result<Value> {
-    let rows = teams(state, actor, Selection::Page(cursor)).await?;
+async fn agent_page(mysql: &MysqlService, actor: i32, cursor: i64) -> Result<Value> {
+    let rows = teams(mysql, actor, Selection::Page(cursor)).await?;
     let next = if rows.len() > PAGE {
         let last = &rows[PAGE - 1];
         Some((last.scope_id * STRIDE + last.pos).to_string())
@@ -303,7 +305,7 @@ fn first_grant(actor: i32) -> String {
     )
 }
 
-async fn teams(state: &AppState, actor: i32, selection: Selection) -> Result<Vec<Card>> {
+async fn teams(mysql: &MysqlService, actor: i32, selection: Selection) -> Result<Vec<Card>> {
     use crate::sql_support::{StatementArg::Int, placeholders};
     let (candidates, unique, args) = match selection {
         Selection::Page(after) => (candidates(actor, after), first_grant(actor), vec![]),
@@ -331,8 +333,7 @@ async fn teams(state: &AppState, actor: i32, selection: Selection) -> Result<Vec
         AND u.id IS NOT NULL AND k.namespace<>'personal-assistant' AND {access} AND {unique}
         ORDER BY c.scope_id,c.ns,c.active_flag,c.pos FOR SHARE"
     );
-    state
-        .mysql
+    mysql
         .with_transaction(async |tx| tx.fetch_all(sql, args).await)
         .await
         .map_err(internal_error)
@@ -347,7 +348,9 @@ pub(super) struct Recipient {
 }
 
 pub(super) async fn resolve(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    decision_http: &brz_http::Client,
     actor: &RuntimeAccount,
     route: &Route,
 ) -> Result<Vec<Recipient>> {
@@ -364,7 +367,7 @@ pub(super) async fn resolve(
     let mut cards: BTreeMap<_, _> = if ids.is_empty() {
         BTreeMap::new()
     } else {
-        teams(state, actor.id, Selection::Exact(ids))
+        teams(lookup.mysql, actor.id, Selection::Exact(ids))
             .await?
             .into_iter()
             .map(|c| (c.team_id, c))
@@ -400,7 +403,8 @@ pub(super) async fn resolve(
         let mut pending = Vec::new();
         for (window, targets) in windows.by_ref().take(8) {
             pending.push(async move {
-                let (names, items, truncated) = window.read(state, actor, &targets).await?;
+                let (names, items, truncated) =
+                    window.read(lookup, decision_http, actor, &targets).await?;
                 Ok::<_, FastApiError>((names, items, truncated))
             });
         }
@@ -447,10 +451,15 @@ pub(super) async fn resolve(
                 agent_id,
                 ..
             } => {
-                item.name =
-                    crate::external_agents::a2a::recipient(state, actor.id, project_id, agent_id)
-                        .await?
-                        .0;
+                item.name = crate::external_agents::a2a::recipient(
+                    lookup.mysql,
+                    auth_config,
+                    actor.id,
+                    project_id,
+                    agent_id,
+                )
+                .await?
+                .0;
                 item.description =
                     "Project A2A service. Only the authorized message will be sent.".into();
             }
@@ -467,7 +476,7 @@ pub(in crate::collaboration_agent_access) async fn verify_address(
     team: i64,
     expected: Option<&str>,
 ) {
-    let rows = teams(state, actor.id, Selection::Exact(vec![team]))
+    let rows = teams(&state.mysql, actor.id, Selection::Exact(vec![team]))
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -483,7 +492,7 @@ pub(in crate::collaboration_agent_access) async fn verify_card(
 ) {
     let actor_id = actor.id;
     let mut page = cards(
-        state,
+        &state.mysql,
         actor,
         Query(Browse {
             group_id: None,
@@ -508,7 +517,7 @@ pub(in crate::collaboration_agent_access) async fn verify_card(
         };
         let cursor = directory::positive_id(next).unwrap();
         assert!(cursors.insert(cursor), "directory cursor repeated");
-        page = agent_page(state, actor_id, cursor).await.unwrap();
+        page = agent_page(&state.mysql, actor_id, cursor).await.unwrap();
     }
     assert_eq!(found.as_deref(), expected);
 }

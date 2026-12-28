@@ -12,6 +12,7 @@ use std::{
     sync::OnceLock,
     time::Duration,
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -778,28 +779,6 @@ fn assert_single_turn(messages: &[Value]) {
 async fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
 }
 
 struct Fixture {

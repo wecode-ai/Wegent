@@ -4,7 +4,14 @@
 
 //! `app/api/ws/wework_runtime_namespace.py::WeworkRuntimeNamespace`.
 
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use brz_socket_io::{ClientError, Reply};
 use serde_json::{Value, value::RawValue};
@@ -12,23 +19,31 @@ use serde_json::{Value, value::RawValue};
 use crate::socketio::project_chat_events;
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_request;
-use crate::state::AppState;
 
 /// `on_runtime_request`: relay one app IPC-style runtime request to an online
 /// executor.
 #[brz_socket_io::event("runtime:request", namespace = "/wework-runtime")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn request(
     #[payload] data: (Box<RawValue>,),
     #[auth] user: &super::AuthenticatedUser,
     #[session] session: &wegent_runtime_work::Ownership,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
 ) -> Result<Reply<Value>, ClientError> {
     // The Socket.IO parser borrows map keys when decoding Value directly.
     // Decode the raw JSON argument so escaped workspace binding keys are preserved.
     let data = serde_json::from_str(data.0.get())
         .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
     let ack = runtime_request::handle(
-        app,
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        socketio_rpc,
+        socketio_redis.as_ref(),
         user.identity(),
         user.credential_expires_at(),
         session,
@@ -40,11 +55,16 @@ async fn request(
 
 /// A device key can relay owned-device reads without admitting a user session.
 #[brz_socket_io::event("runtime:request", namespace = "/wework-runtime-read")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn device_read(
     #[payload] data: (Box<RawValue>,),
     #[auth] user: &super::AuthenticatedUser,
     #[session] ownership: &wegent_runtime_work::Ownership,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
 ) -> Result<Reply<Value>, ClientError> {
     let data: Value = serde_json::from_str(data.0.get())
         .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
@@ -54,7 +74,18 @@ async fn device_read(
             "A personal device key can only relay Runtime reads",
         ));
     }
-    let ack = runtime_request::handle(app, user.identity(), None, ownership, data).await?;
+    let ack = runtime_request::handle(
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        socketio_rpc,
+        socketio_redis.as_ref(),
+        user.identity(),
+        None,
+        ownership,
+        data,
+    )
+    .await?;
     Ok(Reply::payload(ack))
 }
 
@@ -95,9 +126,20 @@ async fn subscribe(
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
 ) -> Result<Reply<Value>, ClientError> {
-    project_chat_events::subscribe(app, runtime, context.id(), user.identity().user_id, data).await
+    project_chat_events::subscribe(
+        mysql,
+        auth_config,
+        attachment_http,
+        runtime,
+        context.id(),
+        user.identity().user_id,
+        data,
+    )
+    .await
 }
 
 /// `on_project_chat_unsubscribe`.
@@ -108,14 +150,30 @@ async fn unsubscribe(#[payload] data: Value) -> Result<Reply<Value>, ClientError
 
 /// `on_project_chat_message_send`.
 #[brz_socket_io::event("wework:project_chat:message:send", namespace = "/wework-runtime")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn send_message(
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     let identity = user.identity();
-    project_chat_events::send(app, runtime, identity.user_id, &identity.user_name, data).await
+    project_chat_events::send(
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        attachment_http,
+        issue_im_recipient.as_deref(),
+        runtime,
+        identity.user_id,
+        &identity.user_name,
+        data,
+    )
+    .await
 }
 
 /// `on_project_chat_agent_start`.
@@ -123,10 +181,22 @@ async fn send_message(
 async fn start_agent(
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    project_chat_events::agent_start(app, runtime, user.identity().user_id, data).await
+    project_chat_events::agent_start(
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        attachment_http,
+        runtime,
+        user.identity().user_id,
+        data,
+    )
+    .await
 }
 
 /// `on_project_chat_execution_snapshot`: persist the authenticated device
@@ -138,11 +208,15 @@ async fn start_agent(
 async fn snapshot(
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[inject(runtime)] runtime: &Arc<crate::socketio::runtime::SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
     let ack = crate::socketio::project_chat_snapshot::handle(
-        app,
+        mysql,
+        redis.as_ref(),
+        issue_im_recipient.as_deref(),
         runtime,
         user.identity().user_id,
         &data,
@@ -156,10 +230,22 @@ async fn snapshot(
 async fn agent_failed(
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    project_chat_events::agent_failed(app, runtime, user.identity().user_id, data).await
+    project_chat_events::agent_failed(
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        attachment_http,
+        runtime,
+        user.identity().user_id,
+        data,
+    )
+    .await
 }
 
 /// `on_project_chat_comment_execute`.
@@ -167,15 +253,27 @@ async fn agent_failed(
 async fn execute_comment(
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(execution_queue)] queue: &QueueContext,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     #[inject(runtime)] runtime: &Arc<crate::socketio::runtime::SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    project_chat_events::comment_execute(app, runtime, user.identity().user_id, data).await
+    project_chat_events::comment_execute(
+        queue,
+        task_store,
+        socketio_rpc,
+        attachment_http,
+        runtime,
+        user.identity().user_id,
+        data,
+    )
+    .await
 }
 
 const WORKBENCH_EVENT: &str = "wework:workbench:invalidate";
 
-pub(crate) struct WorkbenchEvents(pub Option<brz_redis::RedisService>);
+pub(crate) struct WorkbenchEvents(pub Option<RedisService>);
 
 #[async_trait::async_trait]
 impl wegent_project_coordination::cloud_projects::WorkbenchPublisher for WorkbenchEvents {
@@ -201,13 +299,13 @@ impl wegent_project_coordination::cloud_projects::WorkbenchPublisher for Workben
 async fn watch_workbench(
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
 ) -> Result<Reply<Value>, ClientError> {
     let id = data["sessionId"].as_str().unwrap_or_default();
     let uid = i32::try_from(user.identity().user_id)
         .map_err(|_| ClientError::new("INVALID_USER", "Invalid user"))?;
     let channels =
-        wegent_project_coordination::cloud_projects::workbench_channels(&app.mysql, uid, id).await;
+        wegent_project_coordination::cloud_projects::workbench_channels(mysql, uid, id).await;
     let Some(channels) = channels else {
         return Ok(Reply::payload(project_chat_events::ack_error(
             "UNAVAILABLE",

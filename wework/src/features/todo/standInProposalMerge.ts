@@ -1,9 +1,4 @@
-import type {
-  PersonalStandInSettings,
-  StandInIdentity,
-  StandInRole,
-  StandInSourceConnection,
-} from '@/api/personalStandIn'
+import type { PersonalStandInSettings, StandInIdentity, StandInRole } from '@/api/personalStandIn'
 import type {
   StandInProposal,
   StandInProposalInFlightStep,
@@ -396,13 +391,6 @@ export function canResumeStandInProposal(
     return true
   }
   return false
-}
-
-export function connectionsMatchWithoutWriterMetadata(
-  a: StandInSourceConnection[] | undefined,
-  b: StandInSourceConnection[] | undefined
-): boolean {
-  return dequal(normalizeComparable('connections', a), normalizeComparable('connections', b))
 }
 
 export function mergeCloudPortableFields<T extends StandInIdentity | StandInRole>(

@@ -91,7 +91,7 @@ async fn execute(
                     &context,
                     "python:business:lock",
                     Duration::from_millis(30),
-                    async move {
+                    || async move {
                         let _drop = DropFlag(dropped);
                         polled.store(true, Ordering::Relaxed);
                         std::future::pending::<()>().await;
@@ -175,7 +175,7 @@ async fn delivery_lock_preserves_native_duplicate_exclusion() {
         &ctx,
         "python:business:lock",
         Duration::from_secs(120),
-        async { panic!("duplicate delivery must not run") },
+        || async { panic!("duplicate delivery must not run") },
     )
     .await
     .unwrap();

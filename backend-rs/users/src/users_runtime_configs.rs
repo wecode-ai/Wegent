@@ -11,6 +11,7 @@
 //! the bearer session (`security.get_current_user`, the labeled `users`
 //! lookup), normalizes the runtime, reads the user's `UserRuntimeConfig` and
 //! `UserProxyConfig` kind documents, and renders `UserRuntimeConfigResponse`.
+use brz_mysql::MysqlService;
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
@@ -21,7 +22,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use brz_json::OpaqueJson;
 
 /// `USER_RUNTIME_CONFIG_KIND`.
@@ -61,33 +61,26 @@ fn runtime_auth_file(runtime: &str) -> Option<RuntimeAuthFile> {
     }
 }
 
-/// GET /api/users/me/runtime-configs/{runtime}: the runtime-config free
-/// function, injecting the process-lifetime application state.
+/// GET /api/users/me/runtime-configs/{runtime}.
 #[brz_http_server::get("/api/users/me/runtime-configs/:runtime")]
 async fn get_user_runtime_config(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     runtime: &str,
 ) -> Result<UserRuntimeConfigResponse, FastApiError> {
-    user_runtime_config(state, &user.0, runtime).await
+    user_runtime_config(mysql, &user.0, runtime).await
 }
 
 /// Handler body for `GET /api/users/me/runtime-configs/{runtime}`.
 async fn user_runtime_config(
-    state: &AppState,
+    mysql: &MysqlService,
     user: &crate::auth::UserRow,
     runtime: &str,
 ) -> Result<UserRuntimeConfigResponse, FastApiError> {
     let normalized = normalize_runtime(runtime)?;
-    let config = fetch_kind(
-        &state.mysql,
-        RUNTIME_CONFIG_KIND,
-        &normalized,
-        i64::from(user.id),
-    )
-    .await?;
+    let config = fetch_kind(mysql, RUNTIME_CONFIG_KIND, &normalized, i64::from(user.id)).await?;
     let proxy = fetch_kind(
-        &state.mysql,
+        mysql,
         PROXY_CONFIG_KIND,
         PROXY_CONFIG_NAME,
         i64::from(user.id),

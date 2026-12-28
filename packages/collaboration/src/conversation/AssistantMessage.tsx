@@ -469,6 +469,7 @@ function AssistantMessageContent({
   const orderedRuntimeTimeline = hasProcessingAfterContent
     ? orderedRuntimeSegments.map((segment, segmentIndex) => {
         if (segment.kind === 'content') {
+          if (!segment.content) return null
           return (
             <div
               key={`content:${segment.id}`}
@@ -606,7 +607,13 @@ function AssistantMessageContent({
           ) : null}
           {usesFinalProcessingShell ? (
             <div
-              className={subagentLabel ? 'mb-2 min-w-0 w-full' : 'mb-3 min-w-0 w-full pb-2'}
+              className={
+                subagentLabel
+                  ? 'mb-2 min-w-0 w-full'
+                  : isFinalProcessingExpanded
+                    ? 'mb-3 min-w-0 w-full'
+                    : 'mb-3 min-w-0 w-full pb-2'
+              }
               data-testid="final-processing-timeline"
             >
               <div
@@ -651,6 +658,9 @@ function AssistantMessageContent({
           {generatedImages.length > 0 ? (
             <GeneratedImageGallery services={imageServices} images={generatedImages} />
           ) : null}
+          {renderProjection.auth?.content === '' && !isStreaming && (
+            <p className="text-sm text-text-secondary">{t('authorization_requested')}</p>
+          )}
           {hasVisibleContent && !hasProcessingAfterContent ? (
             <div
               data-runtime-item-id={getLastAssistantTextItemId(message.runtimeDisplayItems)}
@@ -708,6 +718,7 @@ function AssistantMessageContent({
           (hasVisibleContent || message.status === 'failed') && (
             <MessageHoverActions
               message={message}
+              copyContent={renderProjection.auth?.content}
               forwardContent={visibleContent}
               align="left"
               visible={areHoverActionsVisible}

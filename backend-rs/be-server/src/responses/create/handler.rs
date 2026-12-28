@@ -9,14 +9,18 @@
 //! fixed-window limit, parses the body, resolves the team/bots/model, creates
 //! the task/workspace/subtasks ([`setup_chat_session`]), and hands the
 //! post-resolution dispatch to the seam ([`super::seam::dispatch_create`]).
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
 use brz_http_server::StatusCode;
+use brz_redis::RedisService;
 
 use crate::http_compat::FastApiError;
 use crate::responses::auth::{CurrentUser, DeferredResponsesUser, ResponsesUser};
+use crate::responses::dispatch::DispatchResources;
 use crate::responses::rate_limit::{self, RateLimit};
-use crate::state::AppState;
 use crate::task_creation::{TaskCrdInput, WorkspaceRepository};
 use crate::transaction_outcome::Completion;
+use std::sync::Arc;
 
 use super::memory_context;
 use super::model::parse_model_string;
@@ -30,9 +34,19 @@ use wegent_execution_preparation::kind_reload::reload_team;
 use wegent_responses_api::CreateResponse;
 
 pub(crate) async fn create_response(
-    state: &AppState,
+    dispatch: &Arc<DispatchResources>,
     request: wegent_responses_api::CreateRequest<'_>,
 ) -> Result<wegent_responses_api::CreateResponse, FastApiError> {
+    if super::wework::is_wework_request(&request.body) {
+        let tasks = &dispatch.hooks.mutations;
+        return super::wework::create_response(
+            &dispatch.requests,
+            &tasks.socketio_rpc,
+            tasks.user_reader.as_ref(),
+            request,
+        )
+        .await;
+    }
     let wegent_responses_api::CreateRequest {
         principal,
         body,
@@ -41,18 +55,10 @@ pub(crate) async fn create_response(
         request_id,
         auto_delete_executor,
     } = request;
-    // `openapi_responses.py:498-500`: a Wework request never reaches the
-    // Wegent `namespace#team_name` model parse.
-    if super::wework::is_wework_request(&body) {
-        return super::wework::create_response(
-            state, principal, body, limit, &limit_key, request_id,
-        )
-        .await;
-    }
     let mut observation = wegent_execution_completion::chat_metrics::RequestObservation::new("api");
     let input: ResponseCreateInput = serde_json::from_value(body).map_err(invalid_body)?;
     create_response_flow(
-        state,
+        dispatch,
         principal,
         input,
         limit,
@@ -142,7 +148,7 @@ async fn deferred_api_key_name_for(
 /// API-key principal resolves both here instead of on a pooled connection. A
 /// rejection ends the transaction before anything writes.
 pub(super) async fn resolve_principal_on(
-    user_reader: &dyn crate::user_reader::UserByIdReader,
+    user_reader: &dyn UserByIdReader,
     sql: &mut dyn crate::request_sql::RequestSql,
     principal: DeferredResponsesUser,
 ) -> Result<(ResponsesUser, Option<String>), FastApiError> {
@@ -198,7 +204,7 @@ struct PreparedCreate {
 /// source-group lock (qs18) and `setup_chat_session` (qs19-22/30-34).
 #[allow(clippy::too_many_arguments)]
 async fn resolve_create_scope(
-    state: &AppState,
+    state: &wegent_execution_request::RequestServices,
     user: ResponsesUser,
     input: &ResponseCreateInput,
     model: &crate::responses::create::model::ModelString,
@@ -310,8 +316,9 @@ async fn resolve_create_scope(
             &state.mysql,
         );
         crate::background_jobs::project::agents::readiness_on(
-            state,
             &mysql,
+            state.redis.as_ref(),
+            &state.entity_resolvers,
             &team,
             user_id,
             model.model_id.as_deref(),
@@ -333,7 +340,10 @@ async fn resolve_create_scope(
         // a rejected turn never leaves `currentStage` advanced. The later
         // `build_execution_request` check still covers permission changes.
         super::request::authorize_pipeline_with_admission(
-            state,
+            state.resource_lookup(),
+            &state.auth,
+            &state.task_store,
+            &state.erp,
             user_id,
             &team,
             Some((continuation.task_id, &continuation.task_json)),
@@ -342,7 +352,7 @@ async fn resolve_create_scope(
         )
         .await?;
         new_session = super::pipeline_confirm::advance(
-            state,
+            &state.task_store,
             transaction,
             continuation,
             &team.json.0,
@@ -539,7 +549,7 @@ fn invalid_attachment_ids(invalid: &[i64]) -> FastApiError {
 /// The `create_response` flow after the body is parsed.
 #[allow(clippy::too_many_arguments)]
 async fn create_response_flow(
-    state: &AppState,
+    resources: &Arc<DispatchResources>,
     principal: DeferredResponsesUser,
     input: ResponseCreateInput,
     limit: RateLimit,
@@ -550,6 +560,8 @@ async fn create_response_flow(
     raw_auto_delete_executor: Option<&str>,
     observation: &mut wegent_execution_completion::chat_metrics::RequestObservation,
 ) -> Result<CreateResponse, FastApiError> {
+    let state = &resources.requests;
+    let user_reader = &resources.hooks.mutations.user_reader;
     // `setup_chat_session`: task + workspace + paired subtasks.
     let mut input_text = extract_input_text(&input.input);
     let now = chrono::Local::now().naive_local();
@@ -580,7 +592,7 @@ async fn create_response_flow(
                     if matches!(&key.lookup, crate::responses::auth::UserLookup::ById(_))
             );
             let (user, api_key_name) =
-                resolve_principal_on(state.user_reader.as_ref(), &mut sql, principal).await?;
+                resolve_principal_on(user_reader.as_ref(), &mut sql, principal).await?;
             let rate_limited =
                 !rate_limit::hit(state.redis.as_ref(), limit, limit_key, "/api/v1/responses").await;
             let auto_delete_executor =
@@ -691,7 +703,8 @@ async fn create_response_flow(
     // insert's savepoint) and `after_commit` records it in the run totals. The
     // insert is committed by the store, so publish immediately after setup.
     publish_inserted_assistant_subtask_metrics(
-        state,
+        state.redis.as_ref(),
+        &state.task_store,
         setup.task_id,
         setup.assistant_subtask_id,
         setup.assistant_created_at,
@@ -715,7 +728,7 @@ async fn create_response_flow(
             Ok(team) => Some(team),
             Err(error) => {
                 seam::persist_build_failure(
-                    state,
+                    &resources.hooks,
                     setup.task_id,
                     setup.assistant_subtask_id,
                     seam::build_failure_message(&error),
@@ -736,7 +749,8 @@ async fn create_response_flow(
     if enable_chat_bot && memory_context::enabled() {
         let save = setup
             .memory_save_request(
-                state,
+                &state.mysql,
+                &state.task_store,
                 &input_text,
                 i64::from(user.id),
                 &user.user_name,
@@ -746,7 +760,8 @@ async fn create_response_flow(
             .map_err(dependency)?;
         // `chat_session.py:137-170`: the startup-owned responses supervisor
         // runs the fire-and-forget save; a full queue is logged, never silent.
-        state
+        resources
+            .hooks
             .responses_dispatch
             .submit(crate::responses::dispatch::DispatchJob::MemorySave(save));
     }
@@ -761,7 +776,7 @@ async fn create_response_flow(
     // user after `setup_chat_session` (`openapi_responses.py:761`,
     // `user_id = user.id`), which the commit above expired: the ORM re-selects
     // the `users` row by primary key before its values are used again.
-    let user = reload_request_user(state, &user).await?;
+    let user = reload_request_user(user_reader, &user).await?;
     // The same expiry covers the Team Kind: `build_execution_request` receives
     // the expired instance (`openapi_responses.py:795-799`) and its first
     // `team.` access reloads the row by primary key.
@@ -843,7 +858,7 @@ async fn create_response_flow(
             .as_ref()
             .and_then(|opts| opts.generation.as_ref()),
     };
-    seam::dispatch_create(state, &dispatch).await
+    seam::dispatch_create(resources, &dispatch).await
 }
 
 /// The message.body validation failure: FastAPI's `422` for a malformed body.
@@ -972,11 +987,10 @@ pub(crate) fn team_member_context(
 /// in-memory values for the rest of the request; the authenticating
 /// `api_key_name` is not a `users` column and is carried over.
 async fn reload_request_user(
-    state: &AppState,
+    user_reader: &Arc<dyn UserByIdReader>,
     user: &ResponsesUser,
 ) -> Result<CurrentUser, FastApiError> {
-    let record = state
-        .user_reader
+    let record = user_reader
         .get_entity_by_id(i64::from(user.id))
         .await
         .map_err(|error| {
@@ -1008,13 +1022,14 @@ async fn reload_request_user(
 /// source hook logs and swallows a store failure, so neither step can change
 /// the committed setup.
 pub(crate) async fn publish_inserted_assistant_subtask_metrics(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
     created_at: Option<chrono::NaiveDateTime>,
 ) {
     if !matches!(
-        state.task_store.refresh_subtask(task_id, subtask_id).await,
+        task_store.refresh_subtask(task_id, subtask_id).await,
         Ok(Some(_))
     ) {
         return;
@@ -1024,7 +1039,7 @@ pub(crate) async fn publish_inserted_assistant_subtask_metrics(
     let Some(created_at) = created_at else {
         return;
     };
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return;
     };
     if let Err(error) =
