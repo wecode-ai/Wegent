@@ -418,6 +418,12 @@ pub async fn dispatch_create(
     )
     .await
     .map_err(|message| {
+        tracing::warn!(
+            request_id = crate::http_compat::log_safe_request_id(input.request_id),
+            task_id = request.task_id,
+            subtask_id = request.subtask_id,
+            "responses synchronous Chat Shell stream failed"
+        );
         FastApiError::detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("LLM request failed: {message}"),

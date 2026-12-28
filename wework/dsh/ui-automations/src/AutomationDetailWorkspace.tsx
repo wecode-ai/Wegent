@@ -26,14 +26,14 @@ import type {
   AutomationSource,
 } from '@/types/automation'
 import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
-import { getModelDisplayLabel } from '@wegent/collaboration/controls/model-ui'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { WorkdayOnlyField } from '@wegent/collaboration/project-manage'
 import { CirclePause, CirclePlay, Info, Loader2, Play, Settings, Trash2, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   automationProjectTargetForPath,
   automationTaskKey,
@@ -142,40 +142,15 @@ export function AutomationDetailWorkspace({
       : !isCloudDevice(device) && !isRemoteDevice(device)
   )
   const reasoning = draft.modelOptions.reasoningEffort ?? 'medium'
-  const catalogModel = models.find(
-    model =>
-      model.type === draft.modelType &&
-      (model.name === draft.modelId || (model.modelId ?? model.name) === draft.modelId)
+  const catalogModel = useMemo(
+    () =>
+      models.find(
+        model =>
+          model.type === draft.modelType &&
+          (model.name === draft.modelId || (model.modelId ?? model.name) === draft.modelId)
+      ),
+    [models, draft.modelId, draft.modelType]
   )
-  // A saved automation keeps its model reference after the admin hides that
-  // model from new selections. Show the persisted identity instead of
-  // pretending the automation is on "automatic".
-  const selectedModel =
-    catalogModel ??
-    (draft.modelId
-      ? ({
-          name: draft.modelId,
-          modelId: draft.modelId,
-          displayName: draft.modelId,
-          type: draft.modelType as UnifiedModel['type'],
-        } as UnifiedModel)
-      : undefined)
-  const selectedModelValue = selectedModel
-    ? `${selectedModel.type}:${selectedModel.modelId ?? selectedModel.name}`
-    : ''
-  const modelSelectOptions = models.map(model => {
-    const modelId = model.modelId ?? model.name
-    return {
-      value: `${model.type}:${modelId}`,
-      label: getModelDisplayLabel(model),
-    }
-  })
-  if (!catalogModel && selectedModel) {
-    modelSelectOptions.unshift({
-      value: selectedModelValue,
-      label: getModelDisplayLabel(selectedModel),
-    })
-  }
   const selectedDeviceId = resolveWorkbenchDeviceId(devices, draft.deviceId) ?? ''
   const projectOptions = buildAutomationProjectOptions(projects, selectedDeviceId)
   const selectedProject = findAutomationProjectOption(projectOptions, draft.projectTarget)
@@ -474,25 +449,20 @@ export function AutomationDetailWorkspace({
                     />
                   </SettingsRow>
                   <SettingsRow label={t('workbench.model', '模型')}>
-                    <InlineSelect
-                      dataTestId="automation-model-select"
-                      accessibleLabel={t('workbench.model', '模型')}
-                      value={selectedModelValue}
-                      onChange={value => {
-                        if (!catalogModel && selectedModel && value === selectedModelValue) return
-                        const [modelType, ...modelIdParts] = value.split(':')
-                        const modelId = modelIdParts.join(':')
-                        const nextModel =
-                          models.find(
-                            model =>
-                              model.type === modelType && (model.modelId ?? model.name) === modelId
-                          ) ?? (value === selectedModelValue ? selectedModel : undefined)
-                        onModelChange(nextModel ?? null)
+                    <ModelSelector
+                      models={models}
+                      selectedModel={catalogModel ?? null}
+                      selectedModelOptions={{}}
+                      disabled={false}
+                      buttonTestId="automation-model-select"
+                      buttonAriaLabel={t('workbench.model', '模型')}
+                      field={{
+                        value: draft.modelId ? draft.modelType + ':' + draft.modelId : '',
+                        getValue: model => model.type + ':' + (model.modelId ?? model.name),
+                        defaultOption: { value: '', label: t('todo.automatic', '自动') },
+                        placeholder: draft.modelId || undefined,
                       }}
-                      options={[
-                        { value: '', label: t('todo.automatic', '自动') },
-                        ...modelSelectOptions,
-                      ]}
+                      onSelectModel={onModelChange}
                     />
                   </SettingsRow>
                   <SettingsRow label={t('todo.reasoning', '推理')}>

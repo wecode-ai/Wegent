@@ -62,7 +62,9 @@ pub use wegent_storage::s3_signing;
 pub mod share_token;
 pub mod shared_download;
 pub mod storage {
-    pub(super) use wegent_attachment_store::extract_attachment_id;
     pub use wegent_attachment_store::{MinioStorageError, get_attachment_binary_data};
+    pub(super) use wegent_attachment_store::{
+        extract_attachment_id, get_attachment_binary_data_with_diagnostics,
+    };
 }
 pub mod upload;

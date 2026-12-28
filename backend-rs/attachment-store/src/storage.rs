@@ -29,8 +29,23 @@ pub async fn get_attachment_binary_data<M>(
 where
     M: Mysql,
 {
+    get_attachment_binary_data_with_diagnostics(mysql, http, minio, context, |_| {}).await
+}
+
+/// Report the reason for an empty read only to callers that treat it as a failure.
+pub async fn get_attachment_binary_data_with_diagnostics<M>(
+    mysql: &M,
+    http: &HttpClient,
+    minio: Option<&MinioConfig>,
+    context: &SubtaskContextRow,
+    on_missing: impl FnOnce(&'static str),
+) -> Result<Option<Vec<u8>>, MinioStorageError>
+where
+    M: Mysql,
+{
     let storage_key = context.storage_key();
     if storage_key.is_empty() {
+        on_missing("storage_key_missing");
         return Ok(None);
     }
     let backend = context.storage_backend();
@@ -47,11 +62,20 @@ where
                 .await
                 .is_err()
             {
+                on_missing("bucket_check_failed");
                 return Ok(None);
             }
             match minio_client::get_object(http, config, &storage_key).await {
                 Ok(bytes) => Some(bytes),
-                Err(_) => return Ok(None),
+                Err(error) => {
+                    let reason = match error {
+                        minio_client::StorageError::NotFound => "object_not_found",
+                        minio_client::StorageError::Unavailable => "object_unavailable",
+                        minio_client::StorageError::TooLarge => "object_too_large",
+                    };
+                    on_missing(reason);
+                    return Ok(None);
+                }
             }
         }
         // Unregistered backend types fall back to `mysql` in the source.
@@ -59,7 +83,10 @@ where
     };
     let binary_data = match binary_data {
         Some(bytes) => bytes,
-        None => return Ok(None),
+        None => {
+            on_missing("mysql_data_missing_or_invalid_key");
+            return Ok(None);
+        }
     };
     if context.is_encrypted() {
         // `decrypt_attachment`: the service layer decrypts after the backend

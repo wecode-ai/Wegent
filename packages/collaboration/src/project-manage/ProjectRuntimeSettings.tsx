@@ -1,3 +1,6 @@
+import { modelFieldCatalog } from '../controls/model-selector-utils'
+import { ModelSelector } from '../controls/ModelSelector'
+import { useMediaQuery } from '../media-query'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { TextField as ControlInput } from '../controls/TextField'
 import { Button as ControlButton } from '../markdown/Button'
@@ -112,12 +115,20 @@ export function ProjectRuntimeSettings({
   const selected = profiles.find(profile => profile.id === selectedId)
   const environment = catalog?.environments.find(item => item.deviceId === deviceId)
   const model = modelIndex === '' ? undefined : catalog?.models[Number(modelIndex)]
-  const models =
-    catalog?.models.flatMap((item, index) =>
-      environment?.executionEnvironment === 'cloud' && item.type === 'runtime'
-        ? []
-        : [{ ...item, index }]
-    ) ?? []
+  const isMobile = useMediaQuery('(max-width: 767px)')
+  const picker = useMemo(
+    () =>
+      modelFieldCatalog(
+        catalog?.models.flatMap((item, index) =>
+          environment?.executionEnvironment === 'cloud' && item.type === 'runtime'
+            ? []
+            : [{ item, index }]
+        ) ?? [],
+        ({ item }) => ({ name: item.name, displayName: item.label, type: item.type ?? 'runtime' }),
+        ({ index }) => String(index)
+      ),
+    [catalog?.models, environment?.executionEnvironment]
+  )
 
   async function save() {
     if (saving || (creating ? !name.trim() || !environment || !model : !complete(selected))) return
@@ -308,24 +319,27 @@ export function ProjectRuntimeSettings({
               </label>
               <label className="text-sm">
                 <span className="mb-1 block">{t('runtimeSettings.model', '模型')}</span>
-                <SelectRoot
+                <ModelSelector
+                  translate={t}
+                  isMobile={isMobile}
+                  emptyState={<p>{t('workbench.no_models', '没有可用模型')}</p>}
                   disabled={saving || !environment}
-                  value={String(modelIndex)}
-                  onValueChange={selectedValue => {
-                    if (selectedValue === null) return
-                    return setModelIndex(selectedValue)
+                  models={picker.models}
+                  selectedModel={picker.byKey.get(modelIndex) ?? null}
+                  selectedModelOptions={{}}
+                  buttonTestId="project-runtime-model"
+                  buttonClassName="w-full"
+                  buttonAriaLabel={t('runtimeSettings.model', '模型')}
+                  field={{
+                    value: modelIndex,
+                    getValue: picker.getValue,
+                    defaultOption: {
+                      value: '',
+                      label: t('runtimeSettings.selectModel', '选择模型'),
+                    },
                   }}
-                >
-                  <SelectTrigger className={controlClass} data-testid="project-runtime-model" />
-                  <SelectContent>
-                    <SelectItem value="">{t('runtimeSettings.selectModel', '选择模型')}</SelectItem>
-                    {models.map(item => (
-                      <SelectItem key={item.index} value={String(item.index)}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </SelectRoot>
+                  onSelectModel={item => setModelIndex(item ? picker.getValue(item) : '')}
+                />
               </label>
               {!catalog?.environments.length ? (
                 <div className="text-sm sm:col-span-2">

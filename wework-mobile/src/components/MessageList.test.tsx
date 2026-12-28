@@ -1,13 +1,15 @@
 import { chatReducer } from '@/domain/chatReducer'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
+import * as Clipboard from 'expo-clipboard'
 import React, { type ComponentProps, type ReactNode, type RefObject } from 'react'
-import { Keyboard, Platform, StyleSheet, View } from 'react-native'
+import { Image, Keyboard, Platform, StyleSheet, View } from 'react-native'
 import { ActivityIndicator } from 'react-native-paper'
 import type { SharedValue } from 'react-native-reanimated'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { composerAttachment } from '@/domain/composerAttachment'
 import { requestUserInputPayloadKey } from '@/domain/requestUserInput'
 import type { ChatMessage } from '@/types/runtime'
 import { MessageList } from './MessageList'
@@ -18,6 +20,7 @@ const preview = vi.hoisted(() => ({ current: null as MobileFilePreviewActions | 
 vi.mock('./files/FilePreviewContext', () => ({ useMobileFilePreview: () => preview.current }))
 
 const boundary = vi.hoisted(() => ({
+  window: { width: 390, fontScale: 1 },
   list: vi.fn(),
   useKeyboardScrollToEnd: vi.fn(),
   scrollMessageToEnd: vi.fn(async () => {}),
@@ -36,6 +39,7 @@ interface ListBoundaryProps {
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
 vi.mock('react-native', () => ({
+  useWindowDimensions: () => boundary.window,
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: 'ios' },
   StyleSheet: {
@@ -44,6 +48,13 @@ vi.mock('react-native', () => ({
       Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style,
   },
   View: 'View',
+  FlatList: ({ data, renderItem, ...props }: ListBoundaryProps) => (
+    <View {...props}>
+      {data.map((item, index) => (
+        <React.Fragment key={item.id}>{renderItem({ item, index })}</React.Fragment>
+      ))}
+    </View>
+  ),
   ScrollView: 'ScrollView',
   Image: 'Image',
   ActivityIndicator: 'ActivityIndicator',
@@ -110,6 +121,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
 
   beforeEach(() => {
     vi.clearAllMocks()
+    boundary.window = { width: 390, fontScale: 1 }
     Platform.OS = 'ios'
     listRef = { current: null }
     contentInsetEndAdjustment = { value: 80 } as SharedValue<number>
@@ -207,6 +219,47 @@ describe('conversation waiting, streaming and native list integration (PC contra
       })
     }
   )
+  it('folds only after a sixth visual line, keeps the full copy and toggles through streaming updates', async () => {
+    const message = { ...user, content: '自动换行的长消息'.repeat(14) }
+    const bubble = () => button('message-user')
+    const body = () => bubble().findByProps({ children: message.content })
+    const layout = async (count: number) => {
+      await act(() => body().props.onTextLayout({ nativeEvent: { lines: Array(count) } }))
+    }
+    await render([message, assistant])
+    await layout(5)
+    expect(bubble().props.accessibilityState).toBeUndefined()
+    expect(bubble().findAllByProps({ children: '展开' })).toHaveLength(0)
+
+    boundary.window.fontScale = 1.2
+    await render([message, assistant])
+    await layout(6)
+    expect(body().props.numberOfLines).toBe(5)
+    expect(bubble().props.accessibilityState).toEqual({ expanded: false })
+    expect(bubble().findByProps({ children: '展开' })).toBeDefined()
+    await act(() => bubble().props.onLongPress({ nativeEvent: { pageX: 20, pageY: 40 } }))
+    await act(() => renderer!.root.findByType('MessageContextMenu' as never).props.onCopy())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(message.content)
+    expect(body().props.numberOfLines).toBe(5)
+
+    await act(() => bubble().props.onPress())
+    await render([message, { ...assistant, content: '正在回复' }])
+    expect(body().props.numberOfLines).toBeUndefined()
+    expect(bubble().props.accessibilityState).toEqual({ expanded: true })
+    expect(bubble().findByProps({ children: '收起' })).toBeDefined()
+    boundary.window.width = 420
+    await render([message, assistant])
+    await layout(6)
+    expect(body().props.numberOfLines).toBeUndefined()
+    await act(() => bubble().props.onPress())
+    expect(body().props.numberOfLines).toBe(5)
+
+    boundary.window.width = 850
+    await render([message, assistant])
+    await layout(4)
+    expect(bubble().props.accessibilityState).toBeUndefined()
+  })
+
   const indicators = () =>
     renderer!.root.findAll(
       node =>
@@ -240,6 +293,73 @@ describe('conversation waiting, streaming and native list integration (PC contra
       expect(button(`message-attachment-${user.id}-42`).props.disabled).toBe(true)
     }
   )
+
+  it('keeps ten files in send order and opens each original even if a picker thumbnail expires', async () => {
+    const openAttachment = vi.fn()
+    const acquireImage = vi.fn()
+    preview.current = {
+      target: null,
+      openAttachment,
+      acquireImage,
+    } as unknown as MobileFilePreviewActions
+    const attachments = Array.from({ length: 10 }, (_, id) => {
+      const name = `IMG_${5286 + id}.png`
+      const mimeType = 'image/png'
+      return composerAttachment(
+        { id, filename: name, fileSize: 100, mimeType },
+        { name, mimeType, uri: `file:///picker/${name}` }
+      )
+    })
+    const messages = chatReducer([], {
+      type: 'optimistic-user',
+      id: user.id,
+      content: '看',
+      createdAt: 1,
+      attachments,
+    })
+    await render(messages)
+    const strip = renderer!.root.findByProps({ testID: 'message-attachments-user' })
+    expect(strip.props.horizontal).toBe(true)
+    expect(strip.props.keyboardShouldPersistTaps).toBe('handled')
+    expect(strip.findAllByType('Text' as never)).toHaveLength(0)
+    const tiles = strip.findAllByProps({ accessibilityRole: 'button' })
+    expect(tiles.map(tile => tile.props.accessibilityLabel)).toEqual(
+      attachments.map(file => `预览 ${file.filename}`)
+    )
+    const image = tiles[0].findByType(Image)
+    expect(image.props.source.uri).toBe(attachments[0].local_preview_url)
+    await act(() => image.props.onError())
+    expect(tiles[0].findByType('Icon' as never).props.name).toBe('image-outline')
+    expect(tiles[1].findByType(Image).props.source.uri).toBe(attachments[1].local_preview_url)
+    expect(acquireImage).not.toHaveBeenCalled()
+    for (const tile of tiles) await act(() => tile.props.onPress())
+    expect(openAttachment.mock.calls.map(([file]) => file)).toEqual(attachments)
+  })
+
+  it('keeps attachment-only guidance editable without loading device URLs from history', async () => {
+    const attachment = {
+      id: 1,
+      filename: 'photo.png',
+      file_size: 123,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      local_preview_url: 'file:///other-device/photo.png',
+    }
+    const followUp = { canGuide: true, submit: vi.fn(), correct: vi.fn() }
+    await render([{ ...user, content: '', runtimeGuidance: true, attachments: [attachment] }], {
+      followUp,
+    })
+    const row = renderer!.root.findByProps({ testID: 'message-user' })
+    expect(row.findAllByType('Text' as never)).toHaveLength(0)
+    expect(row.findAllByType(Image)).toHaveLength(0)
+    const file = button('message-attachment-user-1')
+    await act(() => file.props.onLongPress({ nativeEvent: { pageX: 12, pageY: 20 } }))
+    expect(renderer!.root.findByType('MessageContextMenu' as never).props.correction.label).toBe(
+      '追加纠正'
+    )
+  })
 
   it.each([true, false])(
     'opens genuine change artifacts, and ordinary file summaries only when a workspace exists (source=%s)',
@@ -537,7 +657,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(list().contentInsetEndAdjustment).toBe(contentInsetEndAdjustment)
     expect(StyleSheet.flatten(list().contentContainerStyle)).toMatchObject({
       paddingTop: 116,
-      paddingBottom: 20,
+      paddingBottom: 10,
     })
 
     contentInsetEndAdjustment.value = 160
@@ -653,7 +773,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     listRef.current = {
       getState: () => ({ scroll: 0, isAtStart: true, listen: () => () => {} }),
     } as unknown as LegendListRef
-    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older' }
+    const options = { onRefresh, onLoadMoreBefore, beforeCursor: 'older', topInset: 116 }
     await render([user, assistant], options)
     await act(() => list().onUserScroll())
     await act(() => list().onStartReached())
@@ -662,6 +782,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(onLoadMoreBefore).not.toHaveBeenCalled()
     await render([user, assistant], { ...options, refreshing: true })
     expect(list().refreshControl.props.refreshing).toBe(true)
+    expect(list().refreshControl.props.progressViewOffset).toBe(116)
     await render([user, assistant, { ...user, id: 'remote' }], { onRefresh })
     expect(list().refreshControl.props.refreshing).toBe(false)
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()

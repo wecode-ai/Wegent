@@ -4,7 +4,7 @@
 
 'use client'
 
-import { memo, useMemo, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import { memo, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { ArrowLeft, KeyRound, Loader2 } from 'lucide-react'
 import type {
   ConnectorImport,
@@ -14,18 +14,8 @@ import type {
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DialogFooter } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { useTranslation } from '@/hooks/useTranslation'
-import { CONNECTOR_SLUG_PATTERN, normalizeConnectorSlug } from './connectorAppConfig'
+import { ConnectorAccessFields, useConnectorAccess } from './ConnectorAccessFields'
 
 interface ImportFormProps {
   release: ConnectorReleaseDetail
@@ -36,18 +26,6 @@ interface ImportFormProps {
   error: string
   onBack: () => void
   onSave: (payload: ConnectorImport) => void
-}
-
-const MAX_SLUG_LENGTH = 80
-
-function suggestSlug(piece: string, used?: ReadonlySet<string>) {
-  const base = `ap-${piece}`
-  let slug = base
-  for (let index = 2; used?.has(slug); index++) {
-    const suffix = `-${index}`
-    slug = base.slice(0, MAX_SLUG_LENGTH - suffix.length) + suffix
-  }
-  return slug
 }
 
 export function ConnectorImportForm({
@@ -61,54 +39,20 @@ export function ConnectorImportForm({
   onSave,
 }: ImportFormProps) {
   const { t } = useTranslation('admin')
-  const [restricted, setRestricted] = useState(Boolean(profile?.allowed_roles.length))
-  const [roles, setRoles] = useState(profile?.allowed_roles.join('\n') ?? '')
-  const [name, setName] = useState(profile?.name ?? release.name)
-  const suggestion = useMemo(
-    () => suggestSlug(release.piece, usedSlugs),
-    [release.piece, usedSlugs]
-  )
-  const [customSlug, setCustomSlug] = useState<string>()
-  const slug = profile?.slug ?? customSlug ?? suggestion
+  const access = useConnectorAccess(release.piece, release.name, usedSlugs, profile)
   const [{ previous, removed }] = useState(() => {
     const available = new Set(release.tools.map(tool => tool.name))
     const previous = new Set(profile?.tools)
     return { previous, removed: [...previous].filter(tool => !available.has(tool)) }
   })
   const [toolCount, setToolCount] = useState(previous.size - removed.length)
-  const normalized = profile?.slug ?? normalizeConnectorSlug(slug)
-  const taken = !profile && usedSlugs?.has(normalized)
-  const validSlug =
-    !taken &&
-    normalized.startsWith('ap-') &&
-    normalized.length > 3 &&
-    CONNECTOR_SLUG_PATTERN.test(normalized)
-  // A custom role can contain a comma. Preserve it as one grant when editing a release.
-  const allowedRoles = restricted
-    ? [
-        ...new Set(
-          roles
-            .split('\n')
-            .map(role => role.trim())
-            .filter(Boolean)
-        ),
-      ]
-    : []
-  const invalidRole = allowedRoles.some(role => [...role].length > 20)
-  const valid =
-    validSlug &&
-    name.trim() &&
-    toolCount > 0 &&
-    !invalidRole &&
-    (!restricted || allowedRoles.length > 0)
+  const valid = access.valid && toolCount > 0
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!valid || saving) return
     onSave({
-      slug: normalized,
-      name: name.trim(),
+      ...access.identity,
       auth_type: release.auth_type,
-      allowed_roles: allowedRoles,
       tools: new FormData(event.currentTarget).getAll('tool').map(String),
       revision: profile?.revision ?? null,
     })
@@ -117,98 +61,8 @@ export function ConnectorImportForm({
   return (
     <form onSubmit={submit} className="flex min-h-0 flex-col">
       <div className="min-h-0 space-y-5 overflow-y-auto p-4 md:p-6">
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="import-connector-name">{t('connector_apps.fields.name')}</Label>
-            <Input
-              id="import-connector-name"
-              data-testid="import-connector-name"
-              className="max-md:h-11"
-              required
-              disabled={saving}
-              maxLength={128}
-              value={name}
-              onChange={event => setName(event.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="import-connector-slug">{t('connector_apps.fields.slug')}</Label>
-            <Input
-              id="import-connector-slug"
-              data-testid="import-connector-slug"
-              className="max-md:h-11"
-              required
-              disabled={saving || Boolean(profile)}
-              autoCapitalize="none"
-              spellCheck={false}
-              maxLength={MAX_SLUG_LENGTH}
-              aria-invalid={!validSlug}
-              aria-describedby={validSlug ? undefined : 'import-connector-slug-error'}
-              value={slug}
-              onChange={event => setCustomSlug(event.target.value)}
-            />
-            {!validSlug && (
-              <p id="import-connector-slug-error" className="text-xs text-error">
-                {t(taken ? 'connector_apps.import.slug_taken' : 'connector_apps.import.slug_hint')}
-              </p>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="import-connector-visibility">
-              {t('connector_apps.fields.visibility')}
-            </Label>
-            <Select
-              disabled={saving}
-              value={restricted ? 'roles' : 'all'}
-              onValueChange={value => setRestricted(value === 'roles')}
-            >
-              <SelectTrigger
-                id="import-connector-visibility"
-                data-testid="import-connector-visibility"
-                className="bg-surface max-md:h-11"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {['all', 'roles'].map(value => (
-                  <SelectItem
-                    key={value}
-                    value={value}
-                    data-testid={`import-visibility-${value}`}
-                    className="max-md:min-h-11"
-                  >
-                    {t(`connector_apps.visibility.${value}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {restricted && (
-            <div className="space-y-1.5">
-              <Label htmlFor="import-connector-roles">
-                {t('connector_apps.fields.allowed_roles')}
-              </Label>
-              <Textarea
-                id="import-connector-roles"
-                data-testid="import-connector-roles"
-                className="min-h-11 py-2 md:min-h-10"
-                rows={1}
-                required
-                aria-invalid={invalidRole}
-                aria-describedby="import-roles-hint"
-                disabled={saving}
-                value={roles}
-                onChange={event => setRoles(event.target.value)}
-              />
-              <p
-                id="import-roles-hint"
-                className={invalidRole ? 'text-xs text-error' : 'text-xs text-text-muted'}
-              >
-                {t('connector_apps.import.roles_hint')}
-              </p>
-            </div>
-          )}
-          <div className={restricted ? 'md:col-span-2' : undefined}>
+        <ConnectorAccessFields access={access} saving={saving}>
+          <div className={access.restricted ? 'md:col-span-2' : undefined}>
             <p className="text-sm font-medium">{t('connector_apps.fields.auth_type')}</p>
             <p className="mt-1.5 flex min-h-10 items-center gap-2 text-sm text-text-secondary">
               <KeyRound className="h-4 w-4 shrink-0" aria-hidden />
@@ -221,7 +75,7 @@ export function ConnectorImportForm({
               </span>
             </p>
           </div>
-        </div>
+        </ConnectorAccessFields>
         <fieldset className="min-w-0 space-y-2">
           <legend className="text-sm font-medium">
             {t('connector_apps.profiles.tools')}

@@ -68,7 +68,6 @@ export function DesktopSidebarProjectList({
       testId={`project-list-${key}`}
       handleTestIdPrefix={listTestId}
       accessibleLabel={[t('workbench.projects'), label].filter(Boolean).join(' · ')}
-      className="space-y-1"
       items={items}
       getId={projectId}
       getLabel={projectLabel}
@@ -87,7 +86,7 @@ export function DesktopSidebarProjectList({
                 {label && (
                   <h3
                     data-testid={`project-device-heading-${group.deviceId}`}
-                    className="flex h-[30px] min-w-0 items-center gap-2.5 px-2.5 text-xs font-medium text-[rgb(var(--color-sidebar-text-secondary))]"
+                    className="sidebar-row workbench-icon-label px-2 text-xs font-medium text-[rgb(var(--color-sidebar-text-secondary))]"
                   >
                     <Monitor aria-hidden="true" className="size-4 shrink-0" />
                     <Tooltip label={label.name}>

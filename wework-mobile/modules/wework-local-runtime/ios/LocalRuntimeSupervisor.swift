@@ -269,7 +269,8 @@ final class LocalRuntimeSupervisor {
     let guest = root.appendingPathComponent("guest")
     let stamp = root.appendingPathComponent("runtime-version")
     if FileManager.default.fileExists(atPath: guest.path) {
-      guard (try? String(contentsOf: stamp, encoding: .utf8)) == expected else {
+      guard let manifest, let installed = try? Data(contentsOf: stamp),
+            RuntimeProfiles.matchesVersion(installed, manifest: manifest) else {
         throw RuntimeFailure("runtime_version", "本机环境版本不匹配，需要迁移后才能启动")
       }
       return root
@@ -637,8 +638,12 @@ final class LocalRuntimeSupervisor {
         RuntimeFailure("invalid_file", "请选择本机文件").reject(promise); return
       }
       let generation = self.generation
+      let skill = options["skill"] as? String
+      if let skill, skill.utf8.count > 64 || skill.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*\z"#, options: .regularExpression) == nil {
+        RuntimeFailure("invalid_skill", "技能名称无效").reject(promise); return
+      }
       let filename = URL(fileURLWithPath: name).lastPathComponent
-      let destination = "/root/imports/\(UUID().uuidString)-\(filename)"
+      let destination = skill.map { "/root/.wework-codex/skills/\($0)/SKILL.md" } ?? "/root/imports/\(UUID().uuidString)-\(filename)"
       self.lifecycle.async {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
@@ -647,7 +652,13 @@ final class LocalRuntimeSupervisor {
           guard attributes[.type] as? FileAttributeType == .typeRegular else {
             throw RuntimeFailure("invalid_file", "只能导入普通文件")
           }
-          let result = source.path.withCString { input in destination.withCString { ww_runtime_import(input, $0) } }
+          let result = source.path.withCString { input in
+            if let skill { return skill.withCString { ww_runtime_install_skill(input, $0) } }
+            return destination.withCString { ww_runtime_import(input, $0) }
+          }
+          if skill != nil, result == -EEXIST {
+            throw RuntimeFailure("skill_exists", "已有同名技能，未覆盖原文件")
+          }
           guard result == 0 else { throw RuntimeFailure("file_import", "文件导入失败（\(result)）") }
           self.queue.async {
             guard generation == self.generation && self.state == "running" else {

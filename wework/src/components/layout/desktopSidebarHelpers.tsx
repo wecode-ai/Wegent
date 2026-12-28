@@ -145,9 +145,6 @@ export function standaloneRuntimeProjectWork(
   }
 }
 
-export const SIDEBAR_HEADER_ICON_BUTTON_CLASS =
-  'text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] active:bg-[rgb(var(--color-sidebar-active))]'
-
 export const SIDEBAR_DEVICE_COLORS = [
   '#5B7CFA',
   '#3FA67A',

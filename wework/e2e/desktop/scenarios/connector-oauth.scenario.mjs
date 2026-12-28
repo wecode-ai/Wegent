@@ -24,6 +24,7 @@ import {
   CONNECTOR_OAUTH_SLUG,
   startConnectorOAuthProvider,
 } from '../modules/connector-oauth-provider.mjs'
+import { assistantConnectorReply } from '../modules/assistant-connector-market.mjs'
 import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
 import { startCredentialCatalog } from '../modules/connector-credentials.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
@@ -279,6 +280,7 @@ export async function createDesktopScenario({
       modelRequests.push(body)
       const text = lastInputText(body)
       replySequence += 1
+      if (assistantConnectorReply(body, response, replySequence)) return true
       if (JSON.stringify(body).includes(LAZY_PROMPT)) {
         const discoveryOutput = toolOutputText(body, `${LAZY_DISCOVERY_ID}-search`) ?? ''
         const availableNames = discoveryOutput.match(/"availableNames"\s*:\s*(\[[^\]]*\])/)
@@ -735,6 +737,9 @@ export async function createDesktopScenario({
         control,
         backend,
         api,
+        captureScreenshot,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
         slug: CONNECTOR_OAUTH_SLUG,
         mcpUrl: `${provider.url}/mcp`,
         authorizeFromSettings: async () => {

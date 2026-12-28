@@ -78,6 +78,7 @@ pub use execution_apps::{
     ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
     execution_apps, mcp_endpoint_key, subscription_apps,
 };
+pub use profiles::assistant_store::retire_assistant_connectors;
 
 #[cfg(feature = "test-support")]
 pub mod test_support {

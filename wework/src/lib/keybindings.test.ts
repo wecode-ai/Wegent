@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { createElement } from 'react'
+import * as desktopHost from '@/api/dsh/desktopHost'
 import { useConversationFind } from '@/components/chat/useConversationFind'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { WorkspaceBrowserTabPanel } from '@/components/layout/workspace-panels/WorkspaceBrowserPanel'
@@ -139,6 +140,8 @@ test('browser find releases shortcuts on internal pages and discards late replie
   vi.spyOn(deviceSurfaceExtension, 'isInternalPageUrl').mockImplementation(
     value => value === internal
   )
+  // Profile and extension listeners outlive the panel. Keep their host socket out of jsdom.
+  vi.spyOn(desktopHost, 'subscribeDesktopHostEvents').mockReturnValue(() => {})
   vi.spyOn(browser, 'canUseEmbeddedBrowser').mockReturnValue(true)
   vi.spyOn(browser, 'setEmbeddedBrowserViewportObservers').mockResolvedValue()
   vi.spyOn(browser, 'setEmbeddedBrowserBounds').mockResolvedValue()

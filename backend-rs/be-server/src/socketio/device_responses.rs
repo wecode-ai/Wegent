@@ -219,7 +219,11 @@ async fn ordered(
         Ok(()) => json!({"success": true}),
         Err(error) => {
             tracing::error!(
+                task_id,
                 subtask_id,
+                message_id,
+                user_id,
+                explicit_attempt = data.contains_key("execution_attempt_id"),
                 event = event_name,
                 %error,
                 "Responses API event failed"

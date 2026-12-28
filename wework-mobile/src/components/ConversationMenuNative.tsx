@@ -10,6 +10,7 @@ import { testID } from '@expo/ui/jetpack-compose/modifiers'
 import { Fragment, useState } from 'react'
 import { Pressable, View } from 'react-native'
 import { useTheme } from 'react-native-paper'
+import { conversationListLayout as layout } from '@/domain/drawerLayout'
 import type { ConversationMenuNativeProps } from './ConversationMenuNative.types'
 
 export function ConversationMenuNative(props: ConversationMenuNativeProps) {
@@ -25,7 +26,9 @@ export function ConversationMenuNative(props: ConversationMenuNativeProps) {
       ignoreSafeAreaKeyboardInsets
       matchContents={row ? { vertical: true } : true}
       style={
-        row ? { width: '100%', minHeight: 48 } : { width: props.width, height: props.height ?? 44 }
+        row
+          ? { width: '100%', minHeight: layout.rowHeight }
+          : { width: props.width, height: props.height ?? 44 }
       }
       modifiers={[testID(props.testID ?? 'conversation-menu')]}
     >

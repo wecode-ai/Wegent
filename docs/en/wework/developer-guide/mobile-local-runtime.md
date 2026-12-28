@@ -13,16 +13,16 @@ Codex sends model requests according to the user's selected provider and model c
 ## Local-first startup and optional Backend
 
 The app opens directly into the existing task list without requiring Backend login. Builds with
-the native module prepare local execution automatically; view status or retry in “Settings → Local
+the native module prepare local execution automatically; view status or retry in “Settings → This phone → Local
 execution”. Device filters are hidden before Backend login, and new conversations run on the phone
 by default. Existing conversations retain their execution device; the new-chat layout is unchanged.
 
-“Settings → Models and accounts” provides official OpenAI browser login, an explicit device-code
-option, and custom Responses models. API Base URL, model ID and API Key use device secure storage.
-Runtime configuration and real tool-call connection probes reuse the PC implementation. Custom
-models support only Responses. Desktop Codex credentials are never read.
+“Settings → This phone → AI providers” provides official OpenAI browser login, an explicit device-code
+option, provider management, and standalone models. API Base URL, model ID and API Key use device secure storage.
+Runtime configuration and real tool-call connection probes reuse the PC implementation. Standalone
+models use Responses. Desktop Codex credentials are never read.
 
-Configure the Backend address in “Settings → Sign in to Wegent” and complete the existing
+Configure the Backend address in “Settings → Remote connections → Sign in to Wegent” and complete the existing
 authorization to enable Backend models, authorized cloud devices, and device filters. Backend
 models can also execute on the phone: model service location and execution device are separate.
 
@@ -67,7 +67,7 @@ flowchart TD
 - The executor owns transcript persistence. The native event journal only bridges notifications
   while JavaScript is suspended; it does not replace task history or replay across phone environments.
 - Upgrades adopt an existing environment without moving, merging or deleting roots. Multiple
-  unselected legacy environments require explicit selection in “Settings → Local execution”. Native
+  unselected legacy environments require explicit selection in “Settings → This phone → Local execution”. Native
   discovery reads only valid root metadata, never authentication or chat contents.
 - Cloud HTTP, Socket.IO, device caches and file previews are scoped by Backend address and user.
   Account changes revoke old requests, sockets and remote file caches while preserving phone
@@ -147,7 +147,7 @@ The startup barrier follows PC `wework/src/desktop/localExecutor.ts` and
 ## Shutdown and explicit phone environment switching
 
 Wegent logout revokes only the cloud connection. The drain sequence below applies to stopping
-local execution or explicitly confirming a preserved phone environment switch in “Settings → Local
+local execution or explicitly confirming a preserved phone environment switch in “Settings → This phone → Local
 execution”. Backend account changes never trigger it.
 
 ```mermaid
@@ -279,7 +279,7 @@ do not change requests, retries or runtime lifecycle behavior. Disabled diagnost
 
 ### Diagnostics, storage, and performance
 
-The native iOS / Android switch in Settings → Diagnostics defaults off and persists its value; a failed change retains the previous preference. It controls app layout, connection, native supervisor, and iSH host log output. The kernel retains its bounded 1 MiB in-memory ring and memory safety sampling remains active. Codex and the OS may still retain error logs; the switch does not disable all third-party disk writes.
+The native iOS / Android switch in Settings → General → Diagnostics defaults off and persists its value; a failed change retains the previous preference. It controls app layout, connection, native supervisor, and iSH host log output. The kernel retains its bounded 1 MiB in-memory ring and memory safety sampling remains active. Codex and the OS may still retain error logs; the switch does not disable all third-party disk writes.
 
 Event replay uses memory only, retaining at most 2048 events and 8 MiB of serialized data. It evicts the oldest events; oversized events remain live-deliverable but are not cached. Gaps explicitly return `truncated` for the existing transcript recovery flow. This is not a bound on total process heap usage. The executor still persists complete conversations; the supervisor no longer writes a duplicate `events.jsonl`, and layout diagnostics no longer rewrite a periodic file.
 

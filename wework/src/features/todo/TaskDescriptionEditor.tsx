@@ -13,7 +13,7 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { ZoomableImage } from '@/components/chat/image-preview/ZoomableImage'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { X } from 'lucide-react'
 import {
@@ -99,13 +99,7 @@ function AttachmentImageBlockView({
   const src = image.data ?? null
   const failed = image.status === 'error'
   const [previewOpen, setPreviewOpen] = useState(false)
-  useWindowEvent(
-    'keydown',
-    event => {
-      if (event.key === 'Escape') setPreviewOpen(false)
-    },
-    { enabled: previewOpen }
-  )
+  const [controls, setControls] = useState<HTMLDivElement | null>(null)
 
   return (
     <figure
@@ -136,7 +130,6 @@ function AttachmentImageBlockView({
                 <div
                   className="task-description-attachment-image-lightbox"
                   aria-label={`预览 ${filename}`}
-                  onClick={() => setPreviewOpen(false)}
                 />
               }
             >
@@ -149,7 +142,20 @@ function AttachmentImageBlockView({
               >
                 <X className="h-5 w-5" />
               </ControlButton>
-              <img src={src} alt={filename} onClick={event => event.stopPropagation()} />
+              <div
+                ref={setControls}
+                className="absolute left-5 top-5 z-10 cursor-default text-foreground"
+              />
+              <ZoomableImage
+                key={src}
+                controls={controls}
+                src={src}
+                alt={filename}
+                imageTestId="task-description-preview-image"
+                className="h-full cursor-zoom-out p-10"
+                imageClassName="cursor-default"
+                onBackdropClick={() => setPreviewOpen(false)}
+              />
             </DialogSurface>,
             document.body
           )

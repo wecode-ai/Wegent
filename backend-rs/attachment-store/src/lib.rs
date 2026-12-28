@@ -9,4 +9,7 @@ pub mod context;
 pub mod crypto;
 mod storage;
 
-pub use storage::{MinioStorageError, extract_attachment_id, get_attachment_binary_data};
+pub use storage::{
+    MinioStorageError, extract_attachment_id, get_attachment_binary_data,
+    get_attachment_binary_data_with_diagnostics,
+};

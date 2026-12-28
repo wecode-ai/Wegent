@@ -1,9 +1,11 @@
+import { conversationBody } from './conversationLayout'
 import { useMemo } from 'react'
 import { StyleSheet } from 'react-native'
 import { useTheme } from 'react-native-paper'
 import type { MarkdownStyle } from 'react-native-enriched-markdown'
 
 type MarkdownOptions = {
+  conversation?: boolean
   muted?: boolean
   plainInlineCode?: boolean
   linkColor?: string
@@ -11,6 +13,7 @@ type MarkdownOptions = {
 }
 
 export function useMarkdownStyle({
+  conversation = false,
   muted = false,
   plainInlineCode = false,
   linkColor,
@@ -18,16 +21,22 @@ export function useMarkdownStyle({
 }: MarkdownOptions = {}) {
   const theme = useTheme()
   return useMemo<MarkdownStyle>(() => {
-    const secondary = secondaryColor ?? theme.colors.onSurfaceVariant
+    const secondary =
+      secondaryColor ??
+      (conversation ? (theme.dark ? '#b0b0b8' : '#63636b') : theme.colors.onSurfaceVariant)
+    const { fontSize, lineHeight } = conversation
+      ? conversationBody
+      : { fontSize: muted ? 15 : 17, lineHeight: muted ? 23 : 27 }
+    const marginBottom = conversation ? (muted ? 6 : 8) : muted ? 8 : 12
     const textColor = muted ? secondary : theme.colors.onBackground
     const subtleSurface = theme.colors.elevation.level2
     return {
       paragraph: {
         color: textColor,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
+        fontSize,
+        lineHeight,
         marginTop: 0,
-        marginBottom: muted ? 8 : 12,
+        marginBottom,
       },
       h1: {
         color: textColor,
@@ -65,23 +74,27 @@ export function useMarkdownStyle({
       em: { color: textColor },
       list: {
         color: textColor,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
+        fontSize,
+        lineHeight,
         marginTop: 0,
-        marginBottom: muted ? 8 : 12,
-        marginLeft: 20,
-        markerMinWidth: 16,
-        gapWidth: 8,
-        itemSpacing: muted ? 2 : 6,
+        marginBottom,
+        marginLeft: conversation ? 14 : 20,
+        markerMinWidth: conversation ? 12 : 16,
+        gapWidth: conversation ? 5 : 8,
+        itemSpacing: muted ? 2 : conversation ? 3 : 6,
         bulletSize: muted ? 4 : 5,
         bulletColor: secondary,
         markerColor: secondary,
       },
       code: {
-        color: theme.colors.onSurface,
-        backgroundColor: plainInlineCode ? 'transparent' : subtleSurface,
-        borderColor: plainInlineCode ? 'transparent' : theme.colors.outlineVariant,
-        fontSize: muted ? 14 : 15,
+        color: conversation ? textColor : theme.colors.onSurface,
+        backgroundColor: plainInlineCode
+          ? 'transparent'
+          : conversation
+            ? theme.colors.elevation.level1
+            : subtleSurface,
+        borderColor: plainInlineCode || conversation ? 'transparent' : theme.colors.outlineVariant,
+        fontSize: conversation ? 13 : muted ? 14 : 15,
       },
       codeBlock: {
         color: theme.colors.onSurface,
@@ -129,9 +142,9 @@ export function useMarkdownStyle({
         borderRadius: 8,
         padding: 10,
         marginTop: 0,
-        marginBottom: 12,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
+        marginBottom,
+        fontSize,
+        lineHeight,
       },
       link: { color: linkColor ?? theme.colors.primary, underline: true },
       thematicBreak: {
@@ -142,8 +155,8 @@ export function useMarkdownStyle({
       },
       table: {
         color: textColor,
-        fontSize: 15,
-        lineHeight: 22,
+        fontSize: conversation ? fontSize : 15,
+        lineHeight: conversation ? lineHeight : 22,
         headerBackgroundColor: subtleSurface,
         headerTextColor: textColor,
         rowEvenBackgroundColor: theme.colors.background,
@@ -165,5 +178,5 @@ export function useMarkdownStyle({
       },
       image: { maxHeight: 320, resizeMode: 'contain', borderRadius: 10, marginBottom: 14 },
     }
-  }, [muted, plainInlineCode, linkColor, secondaryColor, theme.colors, theme.dark])
+  }, [conversation, muted, plainInlineCode, linkColor, secondaryColor, theme.colors, theme.dark])
 }

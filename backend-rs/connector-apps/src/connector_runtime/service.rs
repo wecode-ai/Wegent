@@ -35,7 +35,7 @@ const TOOL_DISABLED: &str = "Connector tool is disabled";
 pub(crate) async fn list_connected_tools<'a, M>(
     mysql: &M,
     connected: impl Iterator<Item = &'a ConnectorApp> + Send,
-    user: &UserRow,
+    user: &(impl apps::AppUser + Sync),
     grants: &apps::Grants,
     scoped: bool,
 ) -> Result<Vec<ConnectorTool>, FastApiError>
@@ -139,7 +139,7 @@ where
                 mysql,
                 grant,
                 attempted_access.as_deref(),
-                user.users_id,
+                user.user_id(),
                 app,
                 &headers,
             )
@@ -244,7 +244,34 @@ where
     let Some(app) = app_row.as_ref().map(apps::row_to_app) else {
         return Err(FastApiError::not_found(APP_NOT_FOUND));
     };
-    if !apps::is_visible(&app, user) {
+    call_app_tool(mysql, user, &app, upstream_name, arguments).await
+}
+
+/// All catalogs share allowlist, grant and transport enforcement after the
+/// caller has resolved an app in its own namespace.
+pub(crate) async fn call_app_tool(
+    mysql: &impl Mysql,
+    user: &(impl apps::AppUser + Sync),
+    app: &ConnectorApp,
+    upstream_name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<ConnectorToolCallResponse, FastApiError> {
+    let session = tool_session(mysql, user, app, upstream_name).await?;
+    if app.transport == "http" {
+        let definition = http_definition(app, upstream_name)?;
+        call_http_tool(mysql, app, user, &definition, arguments, &session).await
+    } else {
+        call_mcp_tool(mysql, app, user, upstream_name, arguments, &session).await
+    }
+}
+
+pub(crate) async fn tool_session(
+    mysql: &impl Mysql,
+    user: &(impl apps::AppUser + Sync),
+    app: &ConnectorApp,
+    upstream_name: &str,
+) -> Result<apps::CallSession, FastApiError> {
+    if !apps::is_visible_for_role(app, user.role()) {
         return Err(FastApiError::not_found(APP_NOT_FOUND));
     }
     // `_require_tool_enabled`: an empty allowlist enables every tool.
@@ -253,39 +280,15 @@ where
     }
     // `_server_config`: provider headers plus the caller's credential and user
     // context. For `auth_type == "none"` this performs no connection read.
-    let session = apps::session_for_call(mysql, &app, user)
+    apps::session_for_call(mysql, app, user)
         .await
-        .map_err(|error| session_error(&app.slug, error))?;
-    if app.transport == "http" {
-        call_http_tool(
-            mysql,
-            &app,
-            user,
-            upstream_name,
-            arguments,
-            &session.headers,
-            session.attempted_access.as_deref(),
-        )
-        .await
-    } else {
-        call_mcp_tool(mysql, &app, user, upstream_name, arguments, &session).await
-    }
+        .map_err(|error| session_error(&app.slug, error))
 }
 
-/// `ConnectorRuntimeService.call_tool`'s inline HTTP branch
-/// (`_http_tool_definition` + `_call_http_tool`).
-async fn call_http_tool<M>(
-    mysql: &M,
+pub(crate) fn http_definition(
     app: &ConnectorApp,
-    user: &UserRow,
     upstream_name: &str,
-    arguments: &Map<String, Value>,
-    headers: &[(String, String)],
-    attempted_access: Option<&str>,
-) -> Result<ConnectorToolCallResponse, FastApiError>
-where
-    M: Mysql,
-{
+) -> Result<http_tools::HttpTool, FastApiError> {
     let definition = http_tools::definition(app, upstream_name).map_err(|error| {
         tracing::error!(connector = %app.slug, %error, "connector HTTP tool configuration is invalid");
         FastApiError::detail(
@@ -293,19 +296,37 @@ where
             "Connector HTTP tool configuration is invalid",
         )
     })?;
-    let Some(definition) = definition else {
-        return Err(FastApiError::not_found(TOOL_NOT_FOUND));
-    };
+    definition.ok_or_else(|| FastApiError::not_found(TOOL_NOT_FOUND))
+}
+
+pub(crate) async fn call_http_tool(
+    mysql: &impl Mysql,
+    app: &ConnectorApp,
+    user: &(impl apps::AppUser + Sync),
+    definition: &http_tools::HttpTool,
+    arguments: &Map<String, Value>,
+    session: &apps::CallSession,
+) -> Result<ConnectorToolCallResponse, FastApiError> {
+    let attempted_access = session.attempted_access.as_deref();
     match http_tools::call(
         app,
-        user.users_id,
-        &definition,
+        user.user_id(),
+        definition,
         &Value::Object(arguments.clone()),
-        headers,
+        &session.headers,
     )
     .await
     {
-        Ok(call) => Ok(tool_call_response(call)),
+        Ok(call) => {
+            // Both task calls and observations may outlive their installation
+            // or grant. Never deliver a stale result to the assistant.
+            if crate::profiles::assistant_id(app).is_some() {
+                apps::verify_activation(mysql, app, user.user_id(), session.grant.as_ref())
+                    .await
+                    .map_err(|error| session_error(&app.slug, error))?;
+            }
+            Ok(tool_call_response(call))
+        }
         Err(HttpToolError::Busy) => Err(FastApiError::detail(
             StatusCode::TOO_MANY_REQUESTS,
             HttpToolError::Busy.to_string(),
@@ -340,7 +361,7 @@ where
 async fn call_mcp_tool<M: Mysql>(
     mysql: &M,
     app: &ConnectorApp,
-    user: &UserRow,
+    user: &(impl apps::AppUser + Sync),
     upstream_name: &str,
     arguments: &Map<String, Value>,
     session: &apps::CallSession,
@@ -371,7 +392,7 @@ async fn call_mcp_tool<M: Mysql>(
             mysql,
             Some(grant),
             attempted_access,
-            user.users_id,
+            user.user_id(),
             app,
             headers,
         )
@@ -448,7 +469,7 @@ async fn call_mcp_tool<M: Mysql>(
         }
         Ok(Some(mcp::ToolCall::from_result(&result)))
     };
-    match crate::apps_installed::admission::run(app, user.users_id, false, call).await {
+    match crate::apps_installed::admission::run(app, user.user_id(), false, call).await {
         Ok(Some(result)) => Ok(tool_call_response(result)),
         Ok(None) => Err(FastApiError::not_found(TOOL_NOT_FOUND)),
         Err(error) => Err(mcp_failure(mysql, app, user, attempted_access, error).await),
@@ -578,7 +599,7 @@ fn only_declared_output_schemas_require_structured_content() {
 async fn mcp_failure<M>(
     mysql: &M,
     app: &ConnectorApp,
-    user: &UserRow,
+    user: &(impl apps::AppUser + Sync),
     attempted_access: Option<&str>,
     error: mcp::McpError,
 ) -> FastApiError
@@ -603,7 +624,7 @@ where
 async fn authorization_failure<M>(
     mysql: &M,
     app: &ConnectorApp,
-    user: &UserRow,
+    user: &(impl apps::AppUser + Sync),
     attempted_access: Option<&str>,
     message: &str,
 ) -> Option<FastApiError>
@@ -614,7 +635,7 @@ where
         return None;
     }
     let attempted = attempted_access?;
-    if let Ok(Some(row)) = db::find_connector_connection(mysql, &app.slug, user.users_id).await {
+    if let Ok(Some(row)) = db::find_connector_connection(mysql, &app.slug, user.user_id()).await {
         let _ =
             refresh::reject_credential_if_current(mysql, row.kinds_id, attempted, Some(message))
                 .await;

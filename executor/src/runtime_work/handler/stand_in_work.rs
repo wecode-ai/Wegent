@@ -862,6 +862,7 @@ impl RuntimeWorkRpcHandler {
         store
             .acknowledge_stand_in_source_error(user, source)
             .map_err(settings_error)?;
+        self.invalidate_watch_deadline(user, source);
         Ok(json!({"success":true}))
     }
 

@@ -5,6 +5,10 @@ use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlService, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wegent_backend_persistence::assistant_account::{ACCOUNT_KIND, DEFAULT_NAME, NAMESPACE};
+pub(crate) use wegent_backend_persistence::assistant_account::{
+    lock_account_owner, role_is_retired,
+};
 use wegent_protocol::StandInTaskPermissions;
 
 mod definition_settings;
@@ -18,9 +22,6 @@ use crate::{
     http_compat::FastApiError,
 };
 
-const NAMESPACE: &str = "personal-assistant";
-const ACCOUNT_KIND: &str = "PersonalAssistantSettings";
-const DEFAULT_NAME: &str = "primary";
 const SELECT: &str = "SELECT kind,name,json AS document FROM kinds WHERE user_id=? AND namespace=? AND kind IN ('PersonalAssistantSettings','Team','Bot','Ghost') AND is_active=true";
 
 #[derive(FromMysqlRow)]
@@ -643,33 +644,6 @@ async fn insert_documents(
     Ok(())
 }
 
-pub(crate) async fn lock_account_owner(
-    tx: &mut impl MysqlTransaction,
-    user: i64,
-) -> MysqlResult<()> {
-    let _: (i64,) = tx
-        .fetch_optional(
-            "SELECT id FROM users WHERE id=? AND is_active=true FOR UPDATE",
-            (user,),
-        )
-        .await?
-        .ok_or(MysqlError::RowNotFound)?;
-    Ok(())
-}
-
-/// Call under the account owner lock before enabling a personal endpoint.
-pub(crate) async fn role_is_retired(
-    tx: &mut impl MysqlTransaction,
-    user: i64,
-    role: &str,
-) -> MysqlResult<bool> {
-    let found: Option<(i64,)> = tx.fetch_optional(
-        "SELECT 1 FROM kinds WHERE user_id=? AND namespace=? AND kind=? AND name=? AND is_active=true AND JSON_CONTAINS(json, JSON_QUOTE(?), '$.spec.retiredRoleIds')",
-        (user, NAMESPACE, ACCOUNT_KIND, DEFAULT_NAME, role),
-    ).await?;
-    Ok(found.is_some())
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountQuery {
@@ -1236,6 +1210,7 @@ async fn replace_definitions(
                 ).await?;
             }
         }
+        wegent_connector_apps::retire_assistant_connectors(tx, user, &removed_roles).await?;
         disable_retired_project_roster_entries(tx, user, removed_roles).await?;
         if !additions.is_empty() {
             insert_documents(tx, user, additions).await?;

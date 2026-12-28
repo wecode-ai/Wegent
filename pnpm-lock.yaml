@@ -573,6 +573,9 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
+      github-slugger:
+        specifier: 2.0.0
+        version: 2.0.0
       jszip:
         specifier: 3.10.1
         version: 3.10.1

@@ -290,6 +290,10 @@ pub(super) fn stand_in_tool_modes(
         &[]
     };
     let protected: &[(&str, &str)] = &[
+        (
+            crate::task_runtime::mcp::stand_in_connectors::CALL,
+            "prompt",
+        ),
         ("git_write", "prompt"),
         ("configure_git_webhook", "writes"),
         ("schedule_task", "writes"),
@@ -523,6 +527,7 @@ mod tests {
             )));
         }
         for name in [
+            "call_assistant_connector_tool",
             "ask_dingtalk",
             "resolve_dingtalk_inquiry_reply",
             "resume_dingtalk_inquiry",
