@@ -1,4 +1,12 @@
 import {
+  appendTurnItem,
+  findTurnItem,
+  mayHaveGuidance,
+  mayHaveReconnect,
+  replaceTurnSuffix,
+  replaceTurnItem,
+} from './runtime-turn-item-index'
+import {
   RUNTIME_RECONNECTING_TOOL_NAME,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
 } from "./runtime-turn-helpers";
@@ -485,20 +493,17 @@ export function upsertAssistantText(
 ): RuntimeConversationItem[] {
   const cached = assistantTextItemIndexes.get(items);
   const index =
-    cached?.id === itemId ? cached.index : items.findIndex((item) => item.id === itemId);
+    cached?.id === itemId ? cached.index : findTurnItem(items, itemId);
   const streamTextOffset =
     contentMode === "snapshot" || offset === undefined ? undefined : offset + content.length;
   if (index < 0) {
-    const next: RuntimeConversationItem[] = [
-      ...items,
-      {
-        id: itemId,
-        type: "assistant_text",
-        content,
-        streamTextOffset,
-        createdAt: new Date().toISOString(),
-      },
-    ];
+    const next = appendTurnItem(items, {
+      id: itemId,
+      type: "assistant_text",
+      content,
+      streamTextOffset,
+      createdAt: new Date().toISOString(),
+    });
     edits.record(undefined, next[items.length])
     assistantTextItemIndexes.set(next, { id: itemId, index: items.length });
     return retainSettledReconnects(items, next);
@@ -523,7 +528,7 @@ export function upsertAssistantText(
         : `${current.content.slice(0, offset)}${content}${current.content.slice(
             offset + content.length,
           )}`;
-  const next = replaceAt(items, index, {
+  const next = replaceTurnItem(items, index, {
     ...current,
     content: mergedContent,
     streamTextOffset,
@@ -609,7 +614,7 @@ export function upsertReasoningChunk(
   const tail = items.at(-1);
   const index = tail?.type === "block" && tail.id === itemId
     ? items.length - 1
-    : items.findIndex((item) => item.type === "block" && item.id === itemId);
+    : findTurnItem(items, itemId, true);
   if (index < 0) {
     const reasoningBlock: ProcessingBlock = {
       id: itemId,
@@ -623,13 +628,13 @@ export function upsertReasoningChunk(
       limitWorkbenchProcessingBlock<TurnFileChangesSummary>(reasoningBlock);
     const item: RuntimeConversationItem = { id: itemId, type: 'block', block }
     edits.record(undefined, item, items.length)
-    return retainSettledReconnects(items, [...items, item])
+    return retainSettledReconnects(items, appendTurnItem(items, item))
   }
   const current = items[index];
   if (current.type !== "block" || current.block.type !== "thinking")
     return items;
   const content = `${current.block.content}${reasoningChunk}`;
-  return retainSettledReconnects(items, replaceAt(items, index, {
+  return retainSettledReconnects(items, replaceTurnItem(items, index, {
     ...current,
     block: limitWorkbenchProcessingBlock({
       ...current.block,
@@ -648,7 +653,7 @@ export function upsertBlocks(
   edits: TurnAliasChanges | undefined
 ): RuntimeConversationItem[] {
   for (const block of blocks) {
-    const exactIndex = items.findIndex(item => item.id === block.id)
+    const exactIndex = findTurnItem(items, block.id)
     items = upsertBlock(items, block, exactIndex, edits)
   }
   return items
@@ -682,7 +687,7 @@ function upsertBlock(
   );
   if (index < 0) return insertRuntimeBlockBeforeLaterGuidance(items, canonicalItem, edits)
   edits?.record(items[index], canonicalItem, index)
-  return replaceAt(items, index, canonicalItem)
+  return replaceTurnItem(items, index, canonicalItem)
 }
 
 export function insertRuntimeBlockBeforeLaterGuidance(
@@ -690,7 +695,7 @@ export function insertRuntimeBlockBeforeLaterGuidance(
   blockItem: Extract<RuntimeConversationItem, { type: "block" }>,
   edits?: TurnAliasChanges,
 ): RuntimeConversationItem[] {
-  const guidanceIndex = items.findIndex((item) => {
+  const guidanceIndex = !mayHaveGuidance(items, blockItem.block.createdAt) ? -1 : items.findIndex((item) => {
     if (item.type !== "user_message" || item.message.runtimeGuidance !== true)
       return false;
     const guidanceCreatedAt = Date.parse(item.message.createdAt ?? "");
@@ -700,7 +705,7 @@ export function insertRuntimeBlockBeforeLaterGuidance(
     );
   });
   edits?.record(undefined, blockItem, guidanceIndex < 0 ? items.length : guidanceIndex)
-  if (guidanceIndex < 0) return [...items, blockItem];
+  if (guidanceIndex < 0) return appendTurnItem(items, blockItem);
   const next = [...items];
   next.splice(guidanceIndex, 0, blockItem);
   return next;
@@ -728,7 +733,7 @@ export function replaceAssistantTextWithBlock(
     block: limitWorkbenchProcessingBlock(block),
   }
   edits?.record(items[index], item)
-  return replaceAt(items, index, item)
+  return replaceTurnItem(items, index, item)
 }
 
 export function upsertRuntimeBlock(
@@ -742,7 +747,7 @@ export function upsertRuntimeBlock(
     return replaceAssistantTextWithBlock(items, assistantTextItemId, block, edits)
   }
 
-  const existingIndex = items.findIndex((item) => item.id === block.id);
+  const existingIndex = findTurnItem(items, block.id);
   if (existingIndex >= 0) {
     if (
       items[existingIndex]?.type === "assistant_text" &&
@@ -861,7 +866,7 @@ export function boundVisibleRuntimeProcessingBlocks(
   let index = Math.min(previous.start, edits.processingStart)
   while (index < items.length && !isEvictableProcessingBlock(items[index])) index++
   const start = index
-  const retained = items.slice(0, start)
+  const retained: RuntimeConversationItem[] = []
   for (; index < items.length && remaining > 0; index++) {
     const item = items[index]
     if (isEvictableProcessingBlock(item)) {
@@ -869,7 +874,7 @@ export function boundVisibleRuntimeProcessingBlocks(
       remaining--
     } else retained.push(item)
   }
-  const next = retained.concat(items.slice(index))
+  const next = replaceTurnSuffix(items, start, retained.concat(items.slice(index)))
   processingWindows.set(next, { count: MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS + remaining, start })
   return { items: next, contentTruncated: true }
 }
@@ -891,7 +896,7 @@ export function settleRuntimeReconnectingBlocks(
 ): RuntimeConversationItem[] {
   // A WebView refresh can miss the dedicated completion event. Any later turn
   // progress proves the connection recovered, so the transient block must settle.
-  if (withoutActiveReconnect.has(items)) return items;
+  if (withoutActiveReconnect.has(items) || !mayHaveReconnect(items)) return items;
   let next = items;
   let completedAt: number | undefined;
   for (let index = 0; index < items.length; index++) {
