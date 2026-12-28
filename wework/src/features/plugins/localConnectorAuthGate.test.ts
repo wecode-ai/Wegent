@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { connectorAuthText } from '@wegent/collaboration/connector-auth'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { latestConnectorAuthMessage } from './localConnectorAuthGate'
 
@@ -18,7 +19,33 @@ describe('conversation connector authorization', () => {
     'connector_auth_required\n\nThe relevant code uses:\n\npluginKey=example\nconnectorSlug=account',
     'connector_auth_required\npluginKey=example',
   ])('ignores prose, code examples and incomplete records', content => {
-    expect(latestConnectorAuthMessage([message(content)])).toBeNull()
+    const reply = message(content)
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    expect(connectorAuthText(reply, content)).toBeNull()
+  })
+
+  it('keeps the GitLab instance for recovery but excludes the record from the reply', () => {
+    const instance = 'https://git.example.com'
+    const connectorSlug = 'wework-gitlab-cli-' + 'a'.repeat(64)
+    const prose = '已创建 [MR !4495](https://git.example.com/team/repo/-/merge_requests/4495)。'
+    const reply = message(
+      `${prose}\n\nconnector_auth_required\npluginKey=gitlab\nconnectorSlug=${connectorSlug}`
+    )
+    reply.status = 'streaming'
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    expect(connectorAuthText(reply, reply.content)?.content).toBe(prose)
+    reply.status = 'done'
+    expect(connectorAuthText(reply, reply.content)).toBeNull()
+    reply.content += `\ninstance=${instance}`
+    expect(connectorAuthText(reply, reply.content)?.content).toBe(prose)
+    expect(latestConnectorAuthMessage([reply])?.hint).toMatchObject({
+      pluginKey: 'gitlab',
+      connectorSlug,
+      instance,
+    })
+    reply.content += '/unexpected/path'
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    expect(connectorAuthText(reply, reply.content)).toBeNull()
   })
 
   it('does not combine a marker and identity from different sources', () => {

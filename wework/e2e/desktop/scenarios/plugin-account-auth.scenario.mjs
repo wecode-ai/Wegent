@@ -45,6 +45,7 @@ import {
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
   createSingleRootLocalProject,
@@ -869,6 +870,14 @@ export async function createDesktopScenario({
                 'GitHub authorization blocked sending instead of responding to the runtime error'
               )
               assert.equal(await control.command('getValue', ACTIVE_COMPOSER_SELECTOR), '')
+              const reply = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`
+              const guidance = 'GitHub CLI login is required.'
+              await control.command('waitFor', reply, { text: guidance })
+              assert.equal(
+                (await control.command('getText', reply)).trim(),
+                guidance,
+                'The conversation must keep the guidance and omit the authorization protocol'
+              )
               const pendingGh = JSON.parse(await control.command('snapshot', 'body'))
               assert.ok(
                 !pendingGh.testIds.includes('github-cli-device-code'),

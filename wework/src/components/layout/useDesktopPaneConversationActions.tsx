@@ -141,7 +141,7 @@ export function useDesktopPaneConversationActions({
       token: cloudConnection.token,
     },
     onResumeSend: async input => {
-      await paneSession.sendContinuation(input)
+      await paneSession.sendContinuation(input, { connectorAuth: true })
     },
   })
 

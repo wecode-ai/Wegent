@@ -9,7 +9,12 @@ import { forwardVisualizationWheel } from '@/components/chat/inlineVisualization
 import { appDocumentOrigin, appDocumentTransport } from './transport'
 import { appDisplayModes, appHostContext } from './hostContext'
 import { openAppNavigation } from './appNavigation'
-import { record, type AppDocument, type SessionAppDescriptor } from './mcpAppDocument'
+import {
+  isWorkbenchInteraction,
+  record,
+  type AppDocument,
+  type SessionAppDescriptor,
+} from './mcpAppDocument'
 
 export type FrameDocument = AppDocument & { AppBridge: typeof AppBridge }
 
@@ -152,9 +157,11 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       assertCurrent()
       return {}
     }
+    // A completed interaction may shrink to a single line.
+    const minHeight = isWorkbenchInteraction(initial.descriptor) ? 0 : 120
     app.onsizechange = ({ height }) => {
-      if (current() && height && Number.isFinite(height))
-        host.resize(Math.max(120, Math.min(1200, height)))
+      if (current() && height && height > 0 && Number.isFinite(height))
+        host.resize(Math.max(minHeight, Math.min(1200, height)))
     }
     app.onrequestteardown = () => {
       if (current()) void host.close()

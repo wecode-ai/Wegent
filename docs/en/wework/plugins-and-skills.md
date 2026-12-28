@@ -145,6 +145,8 @@ Selecting a plugin and sending a message do not check login in advance. When act
 
 ### Local authentication and cloud recovery
 
+When a conversation needs QR sign-in, the code opens above the task composer. Scan it with the corresponding mobile app. Choose **Hide QR code** to read the conversation and **Show QR code** to reopen the code. When **Code scanned** appears, confirm on your phone. The task resumes after sign-in. If the code expires or sign-in fails, choose **Refresh QR code** and scan again. **Cancel** ends the sign-in attempt.
+
 Open **Left sidebar → Plugins → plugin details → App authorization** for an installed plugin. For grouped apps, choose **Manage connection** and select the site. Choose **Log in** and follow the prompts. Once signed in locally, the app shows **Connected** and offers **Log out**. Plugins that support automatic sync register cloud authorization in the background. If sync fails, retries run in the background and **Log out** remains available.
 
 When login status is pending, choose **Check again**. After a failed check, **Retry** only checks the status again. To authorize again, choose **Log in**. Locally installed plugins use local login. If authorization is pending during installation, synchronization is disabled, or the authentication environment is unavailable, the installation remains saved. You can finish authorization later from plugin details.

@@ -57,6 +57,7 @@ enter the durable outbox and become separate idempotent comments. Acknowledgment
 Reasoning, tools, raw child output and private conversations are never published. Comments expose no private Runtime address and
 use `comment_only` to prevent ordinary execution loops. Busy follow-up wakeups remain durably queued while the composer stays available.
 Native questions and approvals retain their existing flows.
+For each bound Issue turn, the Executor checks task ownership and the conversation binding before supplying the enabled local role’s current responsibilities to the Codex native reviewer. The reviewer uses them to assess the scope of the request. Clearing the responsibilities removes that context on the next turn. Tool permissions, manual confirmations and branch protection remain in force.
 
 Cloud bindings also persist `standInConversationId` as routing identity, never authority.
 Assignments and mentions share the conversation's device selection. Under the Issue row lock, the Backend rereads active owned-device

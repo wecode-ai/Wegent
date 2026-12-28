@@ -19,8 +19,13 @@ use super::{
 
 const STAND_IN_ACTIVITY: &str = "stand_in_activity";
 
-pub(super) fn is_stand_in_activity(value: &Value) -> bool {
+pub(super) fn is_host_activity_prompt(value: &Value) -> bool {
     value["source"]["source"] == STAND_IN_ACTIVITY
+        || value["clientUserMessageId"]
+            .as_str()
+            .or_else(|| value["client_user_message_id"].as_str())
+            .or_else(|| value["id"].as_str())
+            .is_some_and(|id| id.starts_with("runtime-retry-continuation-auth-"))
 }
 
 #[derive(Default)]
@@ -47,7 +52,7 @@ impl AsyncReplySearchProjection {
             }
             return None;
         }
-        if message["role"] != "user" || is_stand_in_activity(message) {
+        if message["role"] != "user" || is_host_activity_prompt(message) {
             return None;
         }
         let content =
@@ -344,7 +349,7 @@ pub(super) fn canonical_turn_search_regions_with_mode(
         ));
         // Hidden notifications still separate the surrounding assistant replies.
         start = index + 1;
-        if is_stand_in_activity(&item["message"]) {
+        if is_host_activity_prompt(&item["message"]) {
             continue;
         }
         if let Some(id) = item["id"].as_str() {
