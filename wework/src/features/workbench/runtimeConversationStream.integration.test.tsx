@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import type { RuntimeTaskSummary } from '@/types/api'
+import { projectSpaceForRuntimeTask } from '@/features/todo/projectSpaceSelection'
 import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
 import {
   applyRuntimeConversationAction,
@@ -78,6 +79,39 @@ test('a replay after transcript completion preserves the pending stream settleme
     })
     expect(onAssistantSettled).toHaveBeenCalledExactlyOnceWith(address, 'turn', 'succeeded')
   } finally {
+    unregister()
+  }
+})
+
+test('unlinking an older Issue preserves the store selected by the executor', () => {
+  let receive!: (event: LocalExecutorEvent) => void
+  const stream = createRuntimeChatStream({
+    subscribe: async handler => {
+      receive = handler
+      return () => {}
+    },
+    request: vi.fn(),
+  })
+  const unregister = registerRuntimeConversationStream(
+    stream,
+    { onMessageAction: applyRuntimeConversationAction },
+    true
+  )
+  const local = { projectId: 'example', projectStore: 'local' }
+  const cloud = { projectId: '42', projectStore: 'backend' }
+  const unlink = (itemId: string, selectedProject?: typeof local) =>
+    receive({
+      event: 'project.task.unlinked',
+      payload: { ...address, ...local, itemId, selectedProject },
+    })
+  try {
+    receive({ event: 'project.task.linked', payload: { ...address, ...local, itemId: 'B' } })
+    unlink('A', local)
+    expect(projectSpaceForRuntimeTask(address)).toEqual(local)
+    unlink('B', cloud)
+    expect(projectSpaceForRuntimeTask(address)).toEqual(cloud)
+  } finally {
+    receive({ event: 'project.task.unlinked', payload: { ...address, ...cloud, itemId: 'C' } })
     unregister()
   }
 })

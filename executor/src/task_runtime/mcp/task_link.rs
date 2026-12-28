@@ -29,7 +29,7 @@ pub(super) struct CurrentTask {
 #[derive(Debug, Default)]
 struct Selection {
     change: Change,
-    cloud: Option<Binding>,
+    fallback: Change,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -372,7 +372,7 @@ pub(super) async fn change(
                 .map_err(|e| e.to_string())?;
             task.local(runtime)?
         }
-    } else if same {
+    } else if same && local {
         current
     } else {
         let expected = current.as_ref().map_or("", |b| b.id.as_str());
@@ -403,41 +403,67 @@ pub(super) async fn change(
     };
     let switching_store = !local && previous_local.is_some() && !unlink;
     let resume_local = !local && unlink && same && next.is_none() && previous_local.is_none();
-    if switching_store || resume_local {
+    if (!local && !unlink) || resume_local {
         runtime
             .stand_in_store()
             .switch_issue_store(
                 &task.address.device_id,
                 &task.address.task_id,
                 previous_local.as_ref().map(|row| row.id.as_str()),
+                resume_local,
             )
             .map_err(|e| format!("Cloud link saved but local selection changed: {e}"))?;
     }
-    {
+    let surviving_local = if local {
+        next.clone()
+    } else if unlink {
+        task.local(runtime)?
+    } else {
+        None
+    };
+    let selection = {
         let mut selected = task.linked.lock().map_err(|_| "Task binding unavailable")?;
         if !local {
-            selected.cloud = next.clone();
+            selected.fallback = next.map_or(Change::Cleared, Change::Linked);
+        } else if unlink
+            && matches!(selected.fallback, Change::Original)
+            && context.bound_project_store.as_deref() != Some("backend")
+            && context.grant().is_some_and(|grant| {
+                grant.space_id.as_deref() == Some(project) && grant.item_id.as_deref() == Some(item)
+            })
+        {
+            // Never revive a grant default that was itself unlinked.
+            selected.fallback = Change::Cleared;
         }
         if !unlink || same {
-            let effective = if local {
-                next.or_else(|| selected.cloud.clone())
-            } else if unlink {
-                task.local(runtime)?.or(next)
-            } else {
-                next
-            };
-            selected.change = effective.map_or(Change::Cleared, Change::Linked);
+            selected.change = surviving_local
+                .clone()
+                .map_or_else(|| selected.fallback.clone(), Change::Linked);
         }
-    }
+        surviving_local
+            .map(Change::Linked)
+            .unwrap_or_else(|| selected.change.clone())
+    };
     if let Some(sender) = context
         .event_sender
         .as_ref()
         .filter(|_| unlink || !same || switching_store)
     {
+        let selected_project = match selection {
+            Change::Linked(row) => Some(json!({"projectId":row.cloud_project_id,
+                "projectStore":if row.local {"local"} else {"backend"}})),
+            Change::Original => context
+                .grant()
+                .and_then(|grant| grant.space_id.as_ref())
+                .zip(context.bound_project_store.as_ref())
+                .map(|(id, store)| json!({"projectId":id,"projectStore":store})),
+            Change::Cleared => None,
+        };
         let _ = sender.send(json!({
             "type":"event","event":if unlink {"project.task.unlinked"} else {"project.task.linked"},"payload":{
                 "deviceId":task.address.device_id,"taskId":task.address.task_id,
-                "projectId":project,"projectStore":space["project_store"],"itemId":item
+                "projectId":project,"projectStore":space["project_store"],"itemId":item,
+                "selectedProject":selected_project
             }
         }));
     }

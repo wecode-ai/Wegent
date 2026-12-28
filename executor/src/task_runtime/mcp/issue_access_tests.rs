@@ -535,7 +535,12 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
     assert_eq!(result_value(read().await)["item_id"], first["id"]);
     assert_eq!((count(&first), count(&second)), (1, 0));
     assert_eq!(result_value(link(target(&second)).await)["state"], "linked");
+    assert_eq!(events.try_recv().unwrap()["event"], "project.task.linked");
     assert_eq!(result_value(unlink(&first).await)["state"], "unlinked");
+    assert_eq!(
+        events.try_recv().unwrap()["payload"]["selectedProject"],
+        json!({"projectId":project.id,"projectStore":"local"})
+    );
     assert_eq!(result_value(read().await)["item_id"], second["id"]);
     assert_eq!((count(&first), count(&second)), (0, 1));
     assert_eq!(result_value(unlink(&second).await)["state"], "unlinked");
@@ -544,6 +549,24 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
         runtime.find_system_task_binding("mac", "mine").unwrap().id,
         system.id
     );
+
+    let mut original = request.clone();
+    original.extra.insert(
+        "origin".into(),
+        json!({"projectStore":"local","cloudProjectId":project.id,"loopItemId": first["id"]}),
+    );
+    let original = project_space_request_context(&original).unwrap();
+    let call = |name, args| call_tool_with_context(&runtime, name, args, &original);
+    let initial = result_value(call("get_current_context", json!({})).await);
+    assert_eq!(initial["item_id"], first["id"]);
+    for _ in 0..2 {
+        result_value(call(task_link::NAME, target(&second)).await);
+        result_value(call(task_link::UNLINK, target(&second)).await);
+        assert_eq!(
+            result_value(call("get_current_context", json!({})).await)["item_id"],
+            first["id"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -554,6 +577,8 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
         Json, Router,
     };
     let linked = Arc::new(AtomicBool::new(false));
+    let deleted = Arc::new(AtomicBool::new(false));
+    let stale = deleted.clone();
     let saved = json!({"id":"link-1","cloud_project_id":"42","loop_item_id":"DEV-8"});
     let read = linked.clone();
     let write = linked.clone();
@@ -580,17 +605,28 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
             "/api/v1/loop-items/DEV-8/tasks",
             post(move |Json(body): Json<Value>| {
                 let write = write.clone();
+                let stale = stale.clone();
                 let saved = saved.clone();
                 async move {
                     assert_eq!(body["device_id"], "mac");
                     assert_eq!(body["task_id"], "mine");
                     assert_eq!(body["expectedProjectId"], "42");
-                    assert_eq!(body["expectedBindingId"], "");
-                    assert!(!write.swap(true, Ordering::SeqCst));
-                    Json(saved)
+                    let existing = write.swap(true, Ordering::SeqCst);
+                    assert_eq!(
+                        body["expectedBindingId"],
+                        if existing { "link-1" } else { "" }
+                    );
+                    if stale.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::CONFLICT,
+                            Json(json!({"detail":"Binding changed"})),
+                        );
+                    }
+                    (StatusCode::OK, Json(saved))
                 }
             })
-            .delete(|Json(body): Json<Value>| async move {
+            .delete(move |Json(body): Json<Value>| async move {
+                deleted.store(true, Ordering::SeqCst);
                 assert_eq!(body["expectedBindingId"], "link-1");
                 // Leave the read replica stale after committing the deletion.
                 Json(json!({"current":null}))
@@ -674,9 +710,14 @@ async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
         "linked"
     );
     assert_eq!(
-        result_value(invoke(task_link::UNLINK, cloud).await)["state"],
+        result_value(invoke(task_link::UNLINK, cloud.clone()).await)["state"],
         "unlinked"
     );
+    assert_eq!(
+        result_value(invoke("get_current_context", json!({})).await)["item_id"],
+        local["id"]
+    );
+    assert_eq!(invoke(task_link::NAME, cloud).await["isError"], true);
     assert_eq!(
         result_value(invoke("get_current_context", json!({})).await)["item_id"],
         local["id"]

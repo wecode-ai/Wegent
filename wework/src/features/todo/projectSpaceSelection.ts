@@ -57,6 +57,7 @@ export interface ProjectSpaceTaskChange {
 
 export interface ProjectSpaceTaskBindingChange extends ProjectSpaceTaskChange {
   type: 'bound' | 'unbound'
+  selectedProject?: RuntimeProjectSpaceRef
   itemId?: string | null
 }
 
@@ -222,7 +223,9 @@ export function subscribeProjectSpaceTaskContextChanged(
 }
 
 export function publishProjectSpaceTaskBindingChanged(change: ProjectSpaceTaskBindingChange) {
-  if (change.type === 'unbound') {
+  if (change.type === 'unbound' && change.selectedProject) {
+    rememberProjectSpaceTaskBinding(change.task, change.selectedProject)
+  } else if (change.type === 'unbound') {
     forgetProjectSpaceTaskBinding(change.task, change.project)
   } else {
     rememberProjectSpaceTaskBinding(change.task, change.project)

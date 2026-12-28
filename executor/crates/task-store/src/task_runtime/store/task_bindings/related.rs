@@ -54,11 +54,11 @@ pub(super) fn release(
     let Some((previous, completed)) = previous else {
         return Ok(());
     };
-    let metadata: String = tx.query_row(
+    let Some(metadata) = tx.query_row(
         "SELECT metadata FROM loop_items WHERE id=?1 AND resource_type='project' AND deleted_at IS NULL",
         [&link.cloud_project_id],
-        |row| row.get(0),
-    )?;
+        |row| row.get::<_,String>(0),
+    ).optional()? else { return Ok(()); };
     let metadata: Value =
         serde_json::from_str(&metadata).map_err(|e| TaskRuntimeError::Invalid(e.to_string()))?;
     if project_status::validate(&metadata, &previous).is_err() {
@@ -75,9 +75,35 @@ pub(super) fn release(
     Ok(())
 }
 
+pub(super) fn refresh(
+    tx: &Connection,
+    id: &str,
+    input: &RuntimeTaskAddress,
+    metadata: &Value,
+) -> Result<(), TaskRuntimeError> {
+    tx.execute(
+        "UPDATE loop_items SET task_title=?1, backend_task_id=?2,
+                metadata=json_patch(COALESCE(metadata, '{}'), ?3), updated_at=?4 WHERE id=?5",
+        params![
+            input.task_title,
+            input.backend_task_id,
+            metadata.to_string(),
+            now(),
+            id
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn activate(tx: &Connection, id: &str, promote: bool) -> Result<(), TaskRuntimeError> {
     tx.execute("UPDATE loop_items SET is_default=1,linked_at=CASE WHEN ?2 THEN ?1 ELSE linked_at END,updated_at=?1
                 WHERE id=?3 AND is_default=0 AND unlinked_at IS NULL",params![now(),promote,id])?;
+    tx.execute(
+        "INSERT INTO local_binding_reconciliation(device_id, task_id, revision, due_at)
+         SELECT device_id, task_id, randomblob(16), 0 FROM loop_items WHERE id=?1 AND loop_item_id IS NOT NULL
+         ON CONFLICT(device_id, task_id) DO UPDATE SET revision=excluded.revision, due_at=0, external_probe=0",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -93,6 +119,9 @@ fn resume_previous(tx: &Connection, device: &str, task: &str) -> Result<(), Task
     let previous = tx.query_row(
         "SELECT id FROM loop_items INDEXED BY ix_retained_task_link
          WHERE resource_type='execution' AND device_id=?1 AND task_id=?2 AND is_default=0 AND unlinked_at IS NULL
+         AND EXISTS (SELECT 1 FROM loop_items project WHERE project.id=COALESCE(loop_items.cloud_project_id,
+               CASE WHEN json_valid(loop_items.metadata) THEN json_extract(loop_items.metadata,'$.project_id') END)
+               AND project.resource_type='project' AND project.deleted_at IS NULL)
          ORDER BY linked_at DESC,rowid DESC LIMIT 1",
         params![device, task],
         |row| row.get::<_,String>(0),
@@ -111,17 +140,20 @@ impl LocalTaskStore {
         device: &str,
         task: &str,
         expected_local: Option<&str>,
+        resume: bool,
     ) -> Result<(), TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active = get_binding_by_kind(&tx, device, task, false)?;
-        if active.as_ref().map(|row| row.id.as_str()) != expected_local {
+        if (resume && active.is_some())
+            || active.as_ref().map(|row| row.id.as_str()) != expected_local
+        {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        if let Some(link) = active {
-            release(&tx, &link, true)?;
-        } else {
+        if resume {
             resume_previous(&tx, device, task)?;
+        } else if let Some(link) = active {
+            release(&tx, &link, true)?;
         }
         tx.commit()?;
         Ok(())

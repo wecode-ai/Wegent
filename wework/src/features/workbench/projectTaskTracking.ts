@@ -21,6 +21,7 @@ export interface ProjectTaskRuntimeContext {
 export interface ProjectTaskRuntimeApi {
   findCloudContextForTask(task: RuntimeTaskAddress): Promise<ProjectTaskRuntimeContext>
   bindTask(issueId: string, task: RuntimeTaskAddress, taskTitle?: string | null): Promise<void>
+  unbindTask(issueId: string, task: RuntimeTaskAddress): Promise<void>
   unbindCloudContext(task: RuntimeTaskAddress): Promise<void>
   trackProjectTask(
     projectId: string,
@@ -90,6 +91,9 @@ export function createCloudProjectTaskRuntimeApi(
     },
     async bindTask(issueId, task, taskTitle) {
       await port.bindTask(issueId, toWorkspaceRuntimeTaskAddress(task), taskTitle)
+    },
+    unbindTask(issueId, task) {
+      return port.unbindTask(issueId, toWorkspaceRuntimeTaskAddress(task))
     },
     unbindCloudContext(task) {
       return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task))

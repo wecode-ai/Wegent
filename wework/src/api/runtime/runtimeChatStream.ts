@@ -73,11 +73,21 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         (projectStore === 'local' || projectStore === 'backend') &&
         typeof itemId === 'string'
       ) {
+        const selected = asRecord(event.payload.selectedProject)
         publishProjectSpaceTaskBindingChanged({
           type: event.event === 'project.task.linked' ? 'bound' : 'unbound',
           task: { deviceId, taskId },
           project: { projectStore, projectId },
           itemId,
+          ...(typeof selected.projectId === 'string' &&
+          (selected.projectStore === 'local' || selected.projectStore === 'backend')
+            ? {
+                selectedProject: {
+                  projectId: selected.projectId,
+                  projectStore: selected.projectStore,
+                },
+              }
+            : {}),
         })
       }
       return

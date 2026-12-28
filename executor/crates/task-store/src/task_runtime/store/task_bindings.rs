@@ -135,19 +135,7 @@ impl LocalTaskStore {
                 && active.loop_item_id.as_deref() == target_item_id
                 && active.workflow_node_id == input.workflow_node_id;
             if same_target {
-                transaction.execute(
-                    "UPDATE loop_items SET task_title = ?1, backend_task_id = ?2,
-                            metadata = json_patch(COALESCE(metadata, '{}'), ?3),
-                            updated_at = ?4
-                     WHERE id = ?5",
-                    params![
-                        input.task_title,
-                        input.backend_task_id,
-                        metadata.to_string(),
-                        now(),
-                        active.id
-                    ],
-                )?;
+                related::refresh(&transaction, &active.id, &input, &metadata)?;
                 transaction.commit()?;
                 drop(connection);
                 return self.get_binding(&active.id);
@@ -171,6 +159,7 @@ impl LocalTaskStore {
                     project_id,
                     target,
                 )? {
+                    related::refresh(&transaction, &id, &input, &metadata)?;
                     related::activate(&transaction, &id, true)?;
                     transaction.commit()?;
                     drop(connection);
@@ -803,18 +792,18 @@ impl LocalTaskStore {
     ) -> Result<(), TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(active) = get_binding_by_kind(&tx, device_id, task_id, false)? {
-            if item_id.is_none() || active.loop_item_id.as_deref() == item_id {
-                related::remove_current(&tx, &active)?;
-            } else if let Some(item) = item_id {
-                tx.execute(
+        if let Some(active) = get_binding_by_kind(&tx, device_id, task_id, false)?
+            .filter(|row| item_id.is_none() || row.loop_item_id.as_deref() == item_id)
+        {
+            related::remove_current(&tx, &active)?;
+        } else if let Some(item) = item_id {
+            tx.execute(
                     "UPDATE loop_items INDEXED BY ix_issue_link_target SET unlinked_at=?1,updated_at=?1
                          WHERE resource_type='execution' AND device_id=?2 AND task_id=?3
                          AND is_default=0 AND unlinked_at IS NULL AND
                          COALESCE(loop_item_id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.external_item_id') END)=?4",
                     params![now(), device_id, task_id, item],
                 )?;
-            }
         }
         tx.commit()?;
         Ok(())

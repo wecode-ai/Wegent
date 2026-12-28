@@ -331,6 +331,16 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
             .project_bound_task_status("local-device", "task", "running", at)
             .unwrap()
     };
+    let drain = || {
+        let due = store
+            .due_binding_reconciliation("local-device", 0, false)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, "task");
+        store
+            .finish_binding_reconciliation("local-device", "task", &due[0].1, None)
+            .unwrap();
+    };
     let a = bind(&first);
     assert_eq!(observe(10), 1);
     assert_eq!(status(&first), "in_progress");
@@ -339,7 +349,23 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
     for i in 1..=2 {
         assert_eq!(observe(10 + i * 2), 1);
         assert_eq!(status(&first), "in_review");
-        assert_eq!(bind(&first), a);
+        drain();
+        let updated = RuntimeTaskAddress {
+            task_title: Some(format!("Title {i}")),
+            backend_task_id: Some(i),
+            model_selection: Some(json!({"model":"example"})),
+            execution_context: Some(json!({"path":"workspace"})),
+            ..address.clone()
+        };
+        let row = store
+            .bind_task(&project.id, Some(&first), None, updated.clone(), None)
+            .unwrap();
+        assert_eq!(row.id, a);
+        assert_eq!(row.task_title, updated.task_title);
+        assert_eq!(row.backend_task_id, updated.backend_task_id);
+        assert_eq!(row.model_selection, updated.model_selection);
+        assert_eq!(row.execution_context, updated.execution_context);
+        drain();
         assert_eq!(status(&second), "pending");
         assert_eq!(observe(11 + i * 2), 1);
         assert_eq!(bind(&second), b);
@@ -349,9 +375,11 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
     }
     bind(&manual);
     assert_eq!(observe(20), 0);
+    drain();
     assert!(store
         .unlink_issue("local-device", "task", &project.id, &manual)
         .unwrap());
+    drain();
     assert_eq!(status(&manual), "in_progress");
     assert_eq!(
         store
@@ -372,6 +400,7 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
             .id,
         a
     );
+    drain();
     assert_eq!(observe(40), 1);
     let mut other = address.clone();
     other.task_id = "other".into();
@@ -386,6 +415,62 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
         .unbind_task("local-device", "other", Some(&first))
         .unwrap();
     assert_eq!(status(&first), "in_review");
+}
+
+#[test]
+fn suspended_and_archived_issue_links_can_be_removed() {
+    let (_directory, store) = store();
+    let project = local_project(&store);
+    let item = store
+        .create_task(
+            &project.id,
+            TaskCreate {
+                title: "First".into(),
+                ..task_input()
+            },
+        )
+        .unwrap();
+    let bind = || {
+        store
+            .bind_task(
+                &project.id,
+                Some(&item.id),
+                None,
+                serde_json::from_value(json!({"deviceId":"device","taskId":"task"})).unwrap(),
+                None,
+            )
+            .unwrap()
+    };
+    let link = bind();
+    assert!(matches!(
+        store.switch_issue_store("device", "task", None, false),
+        Err(TaskRuntimeError::VersionConflict)
+    ));
+    store
+        .switch_issue_store("device", "task", Some(&link.id), false)
+        .unwrap();
+    store
+        .switch_issue_store("device", "task", None, false)
+        .unwrap();
+    assert!(matches!(
+        store.find_user_task_binding("device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
+    store.unbind_task("device", "task", Some(&item.id)).unwrap();
+    assert!(store.list_task_bindings(&item.id).unwrap().is_empty());
+    bind();
+    assert_eq!(
+        store
+            .project_bound_task_status("device", "task", "running", 10)
+            .unwrap(),
+        1
+    );
+    store.archive_project(&project.id, project.version).unwrap();
+    store.unbind_task("device", "task", None).unwrap();
+    assert!(matches!(
+        store.find_user_task_binding("device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
 }
 
 #[test]

@@ -68,6 +68,17 @@ const LIVE: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN (
 // An explicit cast prevents MySQL from rewriting numeric sentinels as charset-specific strings when rebuilding the index.
 pub(super) const LINKED: &str = "IF(loop_items.unlinked_at IS NULL OR CAST(loop_items.unlinked_at AS UNSIGNED) IN (19700101000000,19700101000001),1,0)=1";
 
+// Restrict the selection itself, so a revoked project cannot hide a usable
+// older link or become the default after another Issue is removed.
+pub(super) fn project_access(user: i32) -> String {
+    // A scalar lookup keeps the ordered index scan. MySQL flattens EXISTS
+    // into a semijoin that sorts every matching execution before LIMIT 1.
+    let readable = crate::cloud_projects::collaboration_access::readable_project_ids(user);
+    format!(
+        "(SELECT 1 FROM ({readable}) readable WHERE readable.project_id = loop_items.cloud_project_id LIMIT 1)=1"
+    )
+}
+
 pub async fn reserve_on(
     tx: &mut impl MysqlTransaction,
     item: &TaskItemFullRow,
@@ -145,6 +156,22 @@ pub async fn unlink_on(
         "resource_type='execution' AND task_user_id=? AND task_id=? AND device_id IN ({ids}) AND {LIVE} AND {LINKED}"
     );
     let newest = "ORDER BY sort_order DESC, linked_at DESC, id DESC LIMIT 1";
+    let access = project_access(user);
+    if item.is_none() {
+        let selected: Option<String> = tx
+            .fetch_optional(
+                format!("SELECT id FROM loop_items WHERE {owner} AND {access} {newest} FOR UPDATE"),
+                (user, task),
+            )
+            .await?;
+        let Some(id) = selected else {
+            return Ok(binding.is_none().then_some(UnlinkReceipt { next: None }));
+        };
+        if binding.is_some_and(|expected| id != expected) {
+            return Ok(None);
+        }
+        scope = format!(" AND id={}", q(&id));
+    }
     let updated = tx.execute(format!(
         "UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE {owner}{scope} {newest}"
     ), (user,task)).await?;
@@ -153,7 +180,7 @@ pub async fn unlink_on(
     }
     let next = if return_selection {
         let row: Option<MysqlRow> = tx.fetch_optional(format!(
-            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} {newest} FOR UPDATE"
+            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} AND {access} {newest} FOR UPDATE"
         ), (user,task)).await?;
         row.map(|row| -> MysqlResult<Value> {
             Ok(serde_json::json!({
@@ -278,7 +305,12 @@ pub async fn bind_context_on(
             "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE {scope}{filter} ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC LIMIT 1 FOR UPDATE"
         )
     };
-    let active: Option<MysqlRow> = tx.fetch_optional(select(""), ()).await?;
+    let visible = if expected_binding_id.is_some() && !project.is_empty() {
+        format!(" AND {}", project_access(user))
+    } else {
+        String::new()
+    };
+    let active: Option<MysqlRow> = tx.fetch_optional(select(&visible), ()).await?;
     let current_id = active
         .as_ref()
         .map(|row| row.get_required::<String>("loop_items_id"))

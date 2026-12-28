@@ -238,7 +238,14 @@ export function createWorkbenchCloudProjectContextSource(
       ...(execution !== undefined ? { boundRuntimeTaskAddress: execution } : {}),
     })
   }
-  const resolve = async () => {
+  const clearBound = () =>
+    publish({
+      boundCloudProject: null,
+      boundCloudItem: null,
+      boundRuntimeTaskAddress: null,
+      deliveryItem: null,
+    })
+  const resolve = async (afterUnlink = false) => {
     const address = task()
     const scope = contextIdentity(address)
     const revision = ++lookupRevision
@@ -300,6 +307,7 @@ export function createWorkbenchCloudProjectContextSource(
       if (registry.has(address)) clearPending(address)
     } catch (error) {
       if (!valid()) return
+      if (afterUnlink) clearBound()
       if (
         error instanceof ProjectSpaceTaskContextUnavailableError ||
         isIncompleteProjectSpaceTaskContextLookup(error)
@@ -894,8 +902,10 @@ export function createWorkbenchCloudProjectContextSource(
       const api = projectTaskRuntimeApiForProject(input.services, project)
       if (!api) return
       const scope = contextIdentity(address)
-      void api
-        .unbindCloudContext(address)
+      // A delayed second click must not remove the next Issue.
+      const itemId = snapshot.boundCloudItem?.id
+      const removal = itemId ? api.unbindTask(itemId, address) : api.unbindCloudContext(address)
+      void removal
         .then(() => {
           if (!current(scope)) return
           lookupRevision++
@@ -903,12 +913,7 @@ export function createWorkbenchCloudProjectContextSource(
             task: address,
             project: projectSpaceRef(project),
             type: 'unbound',
-          })
-          publish({
-            boundCloudProject: null,
-            boundCloudItem: null,
-            boundRuntimeTaskAddress: null,
-            deliveryItem: null,
+            itemId,
           })
         })
         .catch(cause => {
@@ -957,21 +962,17 @@ export function createWorkbenchCloudProjectContextSource(
               confirmed && sameProjectSpace(projectSpaceRef(confirmed), change.project)
             const itemChanged =
               change.itemId !== undefined && change.itemId !== (snapshot.boundCloudItem?.id ?? null)
+            if (change.type === 'unbound' && matchesConfirmed && !change.itemId) clearBound()
             if (
-              (change.type === 'unbound' && matchesConfirmed && !itemChanged) ||
-              (change.type === 'bound' &&
-                confirmed &&
-                (matchesConfirmed
-                  ? itemChanged
-                  : change.project.projectId !== DEFAULT_WORK_ITEM_PROJECT_ID))
+              change.type === 'bound' &&
+              confirmed &&
+              (matchesConfirmed
+                ? itemChanged
+                : change.project.projectId !== DEFAULT_WORK_ITEM_PROJECT_ID)
             )
-              publish({
-                boundCloudProject: null,
-                boundCloudItem: null,
-                boundRuntimeTaskAddress: null,
-                deliveryItem: null,
-              })
-            void resolve()
+              clearBound()
+            // Replace the removed Issue directly with the surviving selection.
+            void resolve(change.type === 'unbound' && !!matchesConfirmed && !itemChanged)
           })
         )
       }

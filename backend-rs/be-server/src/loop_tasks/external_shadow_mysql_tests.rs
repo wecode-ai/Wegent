@@ -581,6 +581,52 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
         assert_ne!(links[0], links[1]);
     }
     use wegent_project_coordination::loop_tasks::task_binding::unlink_on;
+    // A newer retained link loses its project grant. Neither reads nor the
+    // writer's unlink receipt should install it as the task context.
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,project_key,name,description,status,created_by_user_id,metadata,created_at,updated_at)
+         VALUES ('1002','project','HIDDEN','Other project','','active',8,JSON_OBJECT('task_provider','local','default_issue_security','open'),NOW(),NOW())",()
+    ).await.unwrap();
+    writer.mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active) VALUES (102,8,'CollaborationWorkspace','other','default',JSON_OBJECT(),1)",()).await.unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status) VALUES
+         (4,'CloudProject',1002,'workspace','102',8,'Maintainer','approved'),
+         (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('HIDDEN-1','task','1002',8,'',NOW(),NOW())",()
+    ).await.unwrap();
+    bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "HIDDEN-1",
+        7,
+        &input,
+    )
+    .await
+    .unwrap();
+    let repository = super::super::loop_repository::LoopItemRepository::new(&writer.mysql);
+    assert_eq!(
+        repository
+            .find_cloud_context_binding(7, "device", "session")
+            .await
+            .unwrap()
+            .unwrap()
+            .loop_item_id
+            .as_deref(),
+        Some("HIDDEN-1")
+    );
+    writer
+        .mysql
+        .execute("DELETE FROM resource_members WHERE id=5", ())
+        .await
+        .unwrap();
+    let current = repository
+        .find_cloud_context_binding(7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.loop_item_id.as_deref(), Some("EXT-2"));
     mysql
         .with_transaction(async |tx| {
             let stale =
