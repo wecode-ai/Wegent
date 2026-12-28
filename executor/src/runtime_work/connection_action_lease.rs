@@ -8,10 +8,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU8, Ordering},
-        Arc, Mutex, OnceLock,
-    },
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -774,89 +771,49 @@ impl ActionOutbox {
     async fn reserve_sending_async_with_hooks<B, A>(
         &self,
         key: String,
-        before_cas: B,
-        after_cas: A,
+        before_send: B,
+        after_send: A,
     ) -> Result<OutboxReservation, AppIpcError>
     where
         B: FnOnce() + Send + 'static,
         A: FnOnce() + Send + 'static,
     {
-        const RESERVE_PENDING: u8 = 0;
-        const RESERVE_RESERVED: u8 = 1;
-        const RESERVE_CANCELLED: u8 = 2;
-
-        struct ReserveCancelGuard {
-            state: Arc<AtomicU8>,
-            outbox: ActionOutbox,
-            key: String,
-            disarmed: bool,
-        }
-
-        impl Drop for ReserveCancelGuard {
-            fn drop(&mut self) {
-                if self.disarmed {
-                    return;
-                }
-                if self.state.swap(RESERVE_CANCELLED, Ordering::AcqRel) == RESERVE_RESERVED {
-                    let outbox = self.outbox.clone();
-                    let key = self.key.clone();
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn_blocking(move || {
-                            let _ = outbox.rollback_sending(&key);
-                        });
-                    } else {
-                        let _ = outbox.rollback_sending(&key);
-                    }
-                }
-            }
-        }
-
-        let state = Arc::new(AtomicU8::new(RESERVE_PENDING));
-        let mut guard = ReserveCancelGuard {
-            state: Arc::clone(&state),
-            outbox: self.clone(),
-            key: key.clone(),
-            disarmed: false,
-        };
+        let (result_tx, result_rx) =
+            tokio::sync::oneshot::channel::<Result<OutboxReservation, AppIpcError>>();
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel::<()>();
         let outbox = self.clone();
-        let worker_state = Arc::clone(&state);
-        let result = tokio::task::spawn_blocking(move || {
-            if worker_state.load(Ordering::Acquire) == RESERVE_CANCELLED {
-                return Err(AppIpcError::new(
-                    "email_send_unknown",
-                    "Action outbox reservation cancelled before starting",
-                ));
+        tokio::task::spawn_blocking(move || {
+            if matches!(
+                ack_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            ) {
+                return;
             }
             let reserved = outbox.reserve_sending(&key);
-            before_cas();
-            if matches!(reserved, Ok(OutboxReservation::Reserved)) {
-                if worker_state
-                    .compare_exchange(
-                        RESERVE_PENDING,
-                        RESERVE_RESERVED,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_err()
-                {
+            before_send();
+            let created = matches!(reserved, Ok(OutboxReservation::Reserved));
+            if result_tx.send(reserved).is_err() {
+                if created {
                     let _ = outbox.rollback_sending(&key);
-                    return Err(AppIpcError::new(
-                        "email_send_unknown",
-                        "Action outbox reservation cancelled before delivery",
-                    ));
                 }
-                after_cas();
+                return;
             }
-            reserved
-        })
-        .await
-        .map_err(|_| {
+            if created {
+                after_send();
+                if ack_rx.recv().is_err() {
+                    let _ = outbox.rollback_sending(&key);
+                }
+            }
+        });
+        let result = result_rx.await.map_err(|_| {
             AppIpcError::new(
                 "email_send_unknown",
                 "Action outbox reservation task failed; refusing to retry automatically",
             )
         })?;
-        guard.disarmed = true;
+        if matches!(result, Ok(OutboxReservation::Reserved)) {
+            let _ = ack_tx.send(());
+        }
         result
     }
 
@@ -1463,6 +1420,61 @@ mod tests {
                 .unwrap_err()
                 .code,
             "email_send_unknown"
+        );
+    }
+
+    #[test]
+    fn reserve_sending_async_rolls_back_before_runtime_shutdown_completes() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+        let key = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-shutdown"),
+            work_id: "work-shutdown",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: shutdown"),
+            text: &json!("body"),
+            reply: true,
+        });
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let outbox_clone = outbox.clone();
+        let key_clone = key.clone();
+        let task = runtime.spawn(async move {
+            outbox_clone
+                .reserve_sending_async_with_hooks(
+                    key_clone,
+                    || {},
+                    move || {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.recv();
+                    },
+                )
+                .await
+        });
+        // Poll the spawned task once so it schedules spawn_blocking and parks on result_rx.
+        runtime.block_on(tokio::task::yield_now());
+        // Wait until reserve_sending has persisted `sending` and sent the result, while the
+        // single-threaded runtime is idle so `task` has not polled `result_rx` or sent ack.
+        entered_rx.recv().unwrap();
+        task.abort();
+        assert!(runtime.block_on(task).unwrap_err().is_cancelled());
+        let _ = release_tx.send(());
+        drop(runtime);
+
+        // Runtime shutdown waited for the in-flight blocking worker to roll back inline
+        // without queueing a separate rollback task, so retry immediately succeeds.
+        assert_eq!(
+            outbox.reserve_sending(&key).unwrap(),
+            OutboxReservation::Reserved
         );
     }
 }
