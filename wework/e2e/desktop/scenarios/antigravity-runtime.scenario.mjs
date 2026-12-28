@@ -317,6 +317,20 @@ export function createDesktopScenario({
       )
     },
   }
+  const diagnostics = {
+    id: 'diagnostics_instance',
+    prompt: 'Read the running Wework instance diagnostics using the diagnostics service.',
+    completion: 'Diagnostics instance checked',
+    server: 'wework_diagnostics',
+    tool: 'get_instance',
+    args: () => ({}),
+    verify: result => {
+      assert.ok(
+        result.includes('instanceId') && result.includes('executorPid'),
+        'The diagnostics tool must return the running Wework instance metadata'
+      )
+    },
+  }
   const externalPath = join(executorHome, 'outside-workspace.txt')
   const token = randomBytes(12).toString('hex')
   const externalFiles = [
@@ -340,7 +354,7 @@ export function createDesktopScenario({
   const scopedEvents = createAntigravityScopedEventFixture(externalPath)
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
-    [devices, ...desktopToolChecks, ...externalFiles],
+    [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
     scopedEvents
   )
   let modelProxy
@@ -774,6 +788,11 @@ export function createDesktopScenario({
         await verifyToolResult(control, {
           send: () => sendTask(devices.prompt),
           completionText: devices.completion,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        await verifyToolResult(control, {
+          send: () => sendTask(diagnostics.prompt),
+          completionText: diagnostics.completion,
           timeoutMs: modelResponseTimeoutMs,
         })
       }
