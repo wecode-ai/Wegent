@@ -67,7 +67,6 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 struct Endpoint {
     sources: source::Registry,
     chats: chat::Registry,
-    inventory: watch::Receiver<super::recovery::Inventory>,
     rejections: chat::Rejections,
     chat_key: Arc<ring::hmac::Key>,
     url: String,
@@ -105,7 +104,7 @@ pub(crate) fn task_environment(task: &str) -> HashMap<String, String> {
         ("WEGENT_PLUGIN_AUTH_BROKER".into(), endpoint.url.clone()),
         (
             "WEGENT_PLUGIN_AUTH_BROKER_TOKEN".into(),
-            chat::task_token(endpoint, task).unwrap_or_else(|| endpoint.token.clone()),
+            endpoint.token.clone(),
         ),
         ("WEGENT_PLUGIN_AUTH_MODE".into(), endpoint.mode.clone()),
         (
@@ -121,6 +120,19 @@ pub(crate) fn task_environment(task: &str) -> HashMap<String, String> {
                 .to_string_lossy()
                 .into_owned(),
         );
+    }
+    if let Some(token) = chat::task_token(endpoint, task) {
+        let home = endpoint.home.clone();
+        drop(guard);
+        // A transient or missing reconciliation snapshot must not rotate the
+        // shell credentials of a thread without managed plugins.
+        let path = super::migration::manifest_path_for_home(&home);
+        if crate::local::capabilities::ManagedCapabilityManifest::new(path)
+            .load_installed_snapshot()
+            .is_ok_and(|snapshot| snapshot.has_enabled_managed_plugins())
+        {
+            values.insert("WEGENT_PLUGIN_AUTH_BROKER_TOKEN".into(), token);
+        }
     }
     values
 }
@@ -463,9 +475,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
                 .await
             })
         });
-    let (inventory_updates, inventory) = watch::channel(None);
     let endpoint_value = Endpoint {
-        inventory,
         sources: Default::default(),
         chats: Default::default(),
         rejections: Default::default(),
@@ -510,7 +520,6 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             cancel: cancel.subscribe(),
             requested,
             recovery_requested: Some(recovery_requested),
-            inventory_updates,
             pending_logins,
             interval: reconciliation::audit_interval(jitter),
         },

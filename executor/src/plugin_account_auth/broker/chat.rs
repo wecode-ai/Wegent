@@ -177,32 +177,11 @@ impl Sessions {
     }
 }
 
-// Implicit plugin calls are possible unless the current owner's snapshot
-// positively identifies an empty inventory. Never load a manifest on admission.
-fn empty_inventory(
-    inventory: &super::super::recovery::Inventory,
-    owner: u64,
-    version: u64,
-) -> bool {
-    inventory
-        .as_ref()
-        .is_some_and(|(revision, activation, entries)| {
-            *revision == owner && *activation == version && entries.is_empty()
-        })
-}
-
 pub(super) fn task_token(endpoint: &Endpoint, task: &str) -> Option<String> {
     if task.is_empty() {
         return None;
     }
     let revision = endpoint.pending_logins.revision();
-    if empty_inventory(
-        &endpoint.inventory.borrow(),
-        revision,
-        crate::services::capability_activation::inventory_revision(),
-    ) {
-        return None;
-    }
     let sessions = endpoint.chats.lock().ok()?;
     let token = sessions.by_task.get(task)?;
     sessions.lookup(revision, token)?;
@@ -391,15 +370,6 @@ fn installed_identity(home: &std::path::Path, id: u64) -> Option<(String, String
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_current_empty_inventory_can_omit_chat_credentials() {
-        let empty = Some((1, 2, Default::default()));
-        assert!(empty_inventory(&empty, 1, 2));
-        assert!(!empty_inventory(&empty, 1, 3));
-        assert!(!empty_inventory(&empty, 2, 2));
-        assert!(!empty_inventory(&None, 1, 2));
-    }
 
     #[tokio::test]
     async fn only_the_successful_retry_retires_its_own_command() {

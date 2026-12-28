@@ -64,15 +64,6 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("capabilities/manifest-v2.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        path,
-        json!({"plugins":{"gitlab-intra@wegent":{
-            "name":"gitlab-intra","marketplace":"wegent","installed_plugin_id":42,
-            "managed":true,"enabled":true
-        }}})
-        .to_string(),
-    )
-    .unwrap();
     let (base, server) = serve(Router::new().route(
         "/",
         post(|Json(input): Json<Value>| async move {
@@ -95,6 +86,26 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
         false,
     )
     .await
+    .unwrap();
+    // A cold profile must not restart a healthy MCP process merely because
+    // the background plugin inventory has not been published yet.
+    let key = "WEGENT_PLUGIN_AUTH_BROKER_TOKEN";
+    let initial = chat::bind("first").unwrap();
+    let cold = codex_shell("first", false);
+    drop(initial);
+    std::fs::write(&path, r#"{"plugins":{}}"#).unwrap();
+    let empty = chat::bind("first").unwrap();
+    assert!(cold[key] == codex_shell("first", false)[key]);
+    drop(empty);
+
+    std::fs::write(
+        path,
+        json!({"plugins":{"gitlab-intra@wegent":{
+            "name":"gitlab-intra","marketplace":"wegent","installed_plugin_id":42,
+            "managed":true,"enabled":true
+        }}})
+        .to_string(),
+    )
     .unwrap();
     let first = chat::bind("first").unwrap();
     let _second = chat::bind("second").unwrap();
