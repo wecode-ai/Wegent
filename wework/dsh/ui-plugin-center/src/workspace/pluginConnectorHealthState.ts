@@ -185,7 +185,9 @@ export function createPluginConnectorHealthState(key: string) {
     if (latest.busy) return Promise.resolve(null)
     const selected = prepareSlug ? targets.get(prepareSlug) : undefined
     if (prepareSlug && !selected) return Promise.resolve(null)
-    const connectors = selected ? [selected] : Array.from(targets.values())
+    // The manifest slug identifies the row even when the host routes it to a different CLI.
+    const connectors =
+      prepareSlug && selected ? [[prepareSlug, selected] as const] : Array.from(targets)
     if (!connectors.length) {
       if (Object.keys(snapshot.bindings).length || snapshot.error)
         publish({ states: {}, bindings: {}, error: null })
@@ -195,7 +197,7 @@ export function createPluginConnectorHealthState(key: string) {
     const action = operation
     const mode = selected ? 'retry' : bypassCache ? 'refresh' : 'passive'
     const pending: Promise<HealthReadReceipt | null> = Promise.all(
-      connectors.map(target => readConnector(target.connectorSlug, target, latest.t, mode))
+      connectors.map(([slug, target]) => readConnector(slug, target, latest.t, mode))
     ).then(entries => {
       if (!observers.size || generation !== version || operation !== action) return null
       if (read !== request) return followRead(read, version, action)
@@ -282,6 +284,7 @@ export function createPluginConnectorHealthState(key: string) {
     },
     refresh,
     readConnector,
+    invalidateOperation,
     clearError() {
       invalidateOperation()
       failures.clear()
@@ -358,8 +361,8 @@ export function usePluginConnectorHealth(
   }
   useWindowEvent('focus', () => refresh())
   useDOMEvent('window', LOCAL_CONNECTOR_AUTH_CHANGED_EVENT, () => {
-    // The transport just invalidated in-flight reads. Never reuse the old owner's binding.
-    source.clear()
+    // Account changes get a new source. A poll in the same scope only invalidates pending reads.
+    source.invalidateOperation()
     refresh()
   })
   return { source, snapshot, retry: () => refresh(true) }
