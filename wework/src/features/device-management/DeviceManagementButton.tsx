@@ -1,16 +1,20 @@
 import { MonitorCog } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useContext, useState } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { DeviceInfo } from '@/types/api'
-import { usePluginDeviceSelection } from './usePluginDeviceSelection'
+import { WorkbenchContext } from '@/features/workbench/useWorkbench'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { pluginDeviceSelection } from './usePluginDeviceSelection'
 
 const DeviceManagementDialog = lazy(() => import('./DeviceManagementDialog'))
 
 export function DeviceManagementButton({ registration }: { registration?: DeviceInfo }) {
-  const { directory, select } = usePluginDeviceSelection()
+  const workbench = useContext(WorkbenchContext)
+  const connection = useOptionalCloudConnection()
   const [open, setOpen] = useState(false)
   const { t } = useTranslation('common')
+  if (!workbench) return null
   return (
     <>
       <Button
@@ -24,7 +28,10 @@ export function DeviceManagementButton({ registration }: { registration?: Device
             : 'plugin-management-devices'
         }
         onClick={() => {
-          if (registration) select(directory.registrationTarget(registration))
+          if (registration) {
+            const { store, directory } = pluginDeviceSelection(workbench, connection)
+            store.select(directory.registrationTarget(registration))
+          }
           setOpen(true)
         }}
       >

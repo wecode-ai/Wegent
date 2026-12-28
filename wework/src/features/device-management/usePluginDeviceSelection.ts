@@ -36,9 +36,10 @@ function getDirectory(devices: DeviceInfo[]) {
   return directory
 }
 
-export function usePluginDeviceSelection() {
-  const { state, services } = useWorkbench()
-  const connection = useOptionalCloudConnection()
+export function pluginDeviceSelection(
+  { state, services }: ReturnType<typeof useWorkbench>,
+  connection: ReturnType<typeof useOptionalCloudConnection>
+) {
   const owner = resolveWorkbenchOwnership(connection, state.user).key
   const session = connection.accountSession ?? services
   let store = selections.get(session)
@@ -46,8 +47,12 @@ export function usePluginDeviceSelection() {
     store = createSelection(owner)
     selections.set(session, store)
   }
+  return { store, directory: getDirectory(state.devices) }
+}
+
+export function usePluginDeviceSelection() {
+  const { store, directory } = pluginDeviceSelection(useWorkbench(), useOptionalCloudConnection())
   const selected = useSyncExternalStore(store.subscribe, store.snapshot)
-  const directory = getDirectory(state.devices)
   const target = selected ?? directory.initial
   const access = target ? directory.access(target) : 'unavailable'
   const device = access === 'restricted' ? target : target && directory.byId.get(target.device_id)
