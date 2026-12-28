@@ -16,7 +16,10 @@ use std::{
     collections::{hash_map::RandomState, HashMap},
     future::Future,
     hash::BuildHasher,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
 };
 
 pub(in crate::plugin_account_auth) const AUTH_REQUIRED: &str = "connector_auth_required";
@@ -129,6 +132,7 @@ impl Turn {
 pub(super) struct Session {
     revision: u64,
     turn: Mutex<Turn>,
+    shell: OnceLock<Arc<ShellKey>>,
 }
 
 pub(crate) struct Lease {
@@ -141,7 +145,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let mut sessions = self.registry.lock().expect("chat broker registry");
         // A replacement lease may already own this task.
-        if sessions.by_token.remove(&self.token).is_some() {
+        if sessions.revoke(&self.token) {
             sessions.by_task.remove(&self.task);
         }
     }
@@ -157,10 +161,11 @@ pub(crate) fn bind(task: &str) -> Option<Lease> {
     let session = Arc::new(Session {
         revision,
         turn: Mutex::default(),
+        shell: OnceLock::new(),
     });
     let mut sessions = endpoint.chats.lock().ok()?;
     if let Some(old) = sessions.by_task.insert(task.to_owned(), token.clone()) {
-        sessions.by_token.remove(&old);
+        sessions.revoke(&old);
     }
     sessions.by_token.insert(token.clone(), session);
     Some(Lease {
@@ -171,10 +176,69 @@ pub(crate) fn bind(task: &str) -> Option<Lease> {
 }
 
 impl Sessions {
+    fn revoke(&mut self, token: &str) -> bool {
+        let Some(session) = self.by_token.remove(token) else {
+            return false;
+        };
+        if let Some(shell) = session.shell.get() {
+            self.by_token.remove(&shell.token);
+        }
+        true
+    }
+
     fn lookup(&self, revision: u64, token: &str) -> Option<&Arc<Session>> {
         let session = self.by_token.get(token)?;
         (session.revision == revision).then_some(session)
     }
+}
+
+// A retained Codex thread pins its shell environment at load. Keep its key
+// separate from the lease bearer used by other runtimes. Only the native
+// thread observer may return an unexposed key for another lease.
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct ShellKey {
+    token: String,
+    task: String,
+    revision: u64,
+    registry: Weak<Mutex<Sessions>>,
+    used: AtomicBool,
+}
+
+pub(crate) fn bind_shell(
+    task: &str,
+    bearer: &mut String,
+    unused: Option<Arc<ShellKey>>,
+) -> Option<Arc<ShellKey>> {
+    let active = endpoint().lock().ok()?;
+    let endpoint = active.as_ref()?;
+    let revision = endpoint.pending_logins.revision();
+    let mut sessions = endpoint.chats.lock().ok()?;
+    if sessions.by_task.get(task)? != bearer {
+        return None;
+    }
+    let session = sessions.lookup(revision, bearer)?.clone();
+    let key = match unused {
+        Some(key)
+            if key.task == task
+                && key.revision == revision
+                && key.registry.as_ptr() == Arc::as_ptr(&endpoint.chats)
+                && !key.used.load(Ordering::Relaxed)
+                && !sessions.by_token.contains_key(&key.token) =>
+        {
+            key
+        }
+        _ => Arc::new(ShellKey {
+            token: super::new_token().ok()?.0,
+            task: task.to_owned(),
+            revision,
+            registry: Arc::downgrade(&endpoint.chats),
+            used: AtomicBool::new(false),
+        }),
+    };
+    session.shell.set(key.clone()).ok()?;
+    sessions.by_token.insert(key.token.clone(), session);
+    bearer.clone_from(&key.token);
+    Some(key)
 }
 
 pub(super) fn task_token(endpoint: &Endpoint, task: &str) -> Option<String> {
@@ -193,12 +257,12 @@ pub(super) fn lookup(endpoint: &Endpoint, provided: &str) -> Option<Arc<Session>
         return None;
     }
     let revision = endpoint.pending_logins.revision();
-    endpoint
-        .chats
-        .lock()
-        .ok()?
-        .lookup(revision, provided)
-        .cloned()
+    let sessions = endpoint.chats.lock().ok()?;
+    let session = sessions.lookup(revision, provided)?;
+    if let Some(key) = session.shell.get() {
+        key.used.store(true, Ordering::Relaxed);
+    }
+    Some(session.clone())
 }
 
 pub(crate) fn is_bound(provided: &str) -> bool {
@@ -376,6 +440,7 @@ mod tests {
         let session = Session {
             revision: 0,
             turn: Mutex::default(),
+            shell: OnceLock::new(),
         };
         let home = tempfile::tempdir().unwrap();
         let path = super::super::super::migration::manifest_path_for_home(home.path());

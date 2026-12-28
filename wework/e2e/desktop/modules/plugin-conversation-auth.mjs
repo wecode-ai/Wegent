@@ -3,6 +3,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
 import { openComposerPluginPicker, testId } from './plugin-regression-fixture.mjs'
+import { currentRuntimeTaskFromDebugSnapshot } from './workspace-flows.mjs'
 import { accountCommandResult } from './account-auth-command.mjs'
 import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
 import { assistantMessage, latestModelInputText } from './response-protocol.mjs'
@@ -232,6 +233,30 @@ export async function sendOrdinaryChat({ control, ordinaryPrompt, getOrdinaryReq
   assert.equal(getOrdinaryRequests(), before + 1, 'Ordinary chat was blocked or sent twice')
 }
 
+async function readChatMcpSession(executorLog, taskId, from) {
+  const log = await readFile(executorLog, 'utf8')
+  const resume = log
+    .slice(from)
+    .split('\n')
+    .find(
+      line =>
+        line.includes(`codex shared thread request finished task_id=${taskId} `) &&
+        line.includes(' operation=thread/resume ')
+    )
+  const threadId = resume?.match(/ thread_id=(\S+)/)?.[1]
+  assert.ok(threadId, 'Ordinary chat did not resume the expected Codex task')
+  const starts = log
+    .split('\n')
+    .filter(
+      line =>
+        line.includes('codex MCP startup status ') &&
+        line.includes(` thread_id=${threadId} `) &&
+        line.includes(' server_name=wework_browser status=ready ')
+    ).length
+  assert.ok(starts, 'No ready browser MCP session on the ordinary chat thread')
+  return { threadId, starts, offset: log.length }
+}
+
 export async function verifyConversationQrAuthorization({
   control,
   installedId,
@@ -243,6 +268,7 @@ export async function verifyConversationQrAuthorization({
   captureScreenshot,
   homePath,
   pluginRoots,
+  executorLog,
   waitForValue,
 }) {
   const eventsPath = join(homePath, 'conversation-qr-events.jsonl')
@@ -377,10 +403,26 @@ export async function verifyConversationQrAuthorization({
         await selectE2EModel(control)
         await writeFile(qrApproval, 'approved')
       }
-      await sendOrdinary()
       if (action === 'ordinary') {
+        const snapshot = JSON.parse(
+          await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+        )
+        const taskId = currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId
+        assert.ok(taskId, 'No active task for the ordinary chat follow-ups')
+        const offset = (await readFile(executorLog, 'utf8')).length
+        await sendOrdinary()
+        const session = await readChatMcpSession(executorLog, taskId, offset)
         // Late approval of the replaced authorization must not resume old work.
         await writeFile(qrApproval, 'approved')
+        await sendOrdinary()
+        const resumed = await readChatMcpSession(executorLog, taskId, session.offset)
+        assert.equal(resumed.threadId, session.threadId, 'Ordinary chat replaced the Codex thread')
+        assert.equal(
+          resumed.starts,
+          session.starts,
+          'Ordinary chat with an installed managed plugin restarted the browser MCP session'
+        )
+      } else {
         await sendOrdinary()
       }
     }

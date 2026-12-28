@@ -107,9 +107,21 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
         .to_string(),
     )
     .unwrap();
+    // A text-only turn can retain the native shell configuration, but
+    // its lease must be dead until the next admission.
+    let plain = chat::bind("first").unwrap();
+    let mut retained = codex_shell("first", false);
+    let unused = chat::bind_shell("first", retained.get_mut(key).unwrap(), None).unwrap();
+    drop(plain);
+    assert_eq!(
+        run_plugin(&retained, "gitlab-intra").await["error"],
+        "plugin_auth_broker_unauthorized"
+    );
     let first = chat::bind("first").unwrap();
     let _second = chat::bind("second").unwrap();
-    let shell = codex_shell("first", false);
+    let mut shell = codex_shell("first", false);
+    let used = chat::bind_shell("first", shell.get_mut(key).unwrap(), Some(unused)).unwrap();
+    assert!(shell[key] == retained[key]);
     let temporary = codex_shell("first", true);
     response("first", "t1", "response.created");
     response("second", "t1", "response.created");
@@ -143,7 +155,11 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     delivery.finish("delayed", "response.completed", &mut duplicate);
     assert_eq!(duplicate, json!({}));
     let superseded = chat::bind("first").unwrap();
-    let old_shell = broker::task_environment("first");
+    let mut old_shell = broker::task_environment("first");
+    // Broker use independently disqualifies a key, even if a native
+    // observer mistakenly offers it again.
+    chat::bind_shell("first", old_shell.get_mut(key).unwrap(), Some(used)).unwrap();
+    assert!(shell[key] != old_shell[key]);
     let _resumed = chat::bind("first").unwrap();
     response("first", "t2", "response.created");
     // A detached child of the previous turn still holds the old environment.

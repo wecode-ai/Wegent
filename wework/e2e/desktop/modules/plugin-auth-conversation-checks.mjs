@@ -86,6 +86,7 @@ export async function verifyAccountConversationChecks({
     captureScreenshot,
     homePath,
     waitForValue,
+    executorLog: join(resultDir, 'executor.log'),
     pluginRoots: await (async () => {
       const manifest = JSON.parse(
         await readFile(join(executorHome, 'capabilities/manifest-v2.json'), 'utf8')
