@@ -2,8 +2,16 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createDownloadInactivityTimeout } from './download-timeout.js'
 import { decodeReleaseBlocks, type ReleaseBlock } from './release-block-map.mjs'
+import { waitForSignal } from './timeout.js'
 import type { UpgradeRelease } from './upgrade-policy.mjs'
+
+export const RELEASE_ARCHIVE_INACTIVITY_TIMEOUT_MS = 60_000
+
+export interface ReleaseArchiveOptions {
+  inactivityTimeoutMs?: number
+}
 
 /** Cache immutable bytes separately from profile-dependent preparation. */
 export async function releaseArchive(
@@ -11,7 +19,8 @@ export async function releaseArchive(
   release: UpgradeRelease,
   fetch: typeof globalThis.fetch,
   onProgress: (bytes: number, total: number) => void,
-  bases: UpgradeRelease[] = []
+  bases: UpgradeRelease[] = [],
+  options: ReleaseArchiveOptions = {}
 ): Promise<{ path: string; reused: boolean }> {
   const directory = join(root, 'packages')
   const path = join(directory, `${release.sha256}.tar.gz`)
@@ -19,11 +28,19 @@ export async function releaseArchive(
   if (await verifiedArchive(path, release)) return { path, reused: true }
   await rm(path, { force: true })
   const temporary = join(directory, `${release.sha256}.${randomUUID()}.part`)
+  const inactivityTimeoutMs = options.inactivityTimeoutMs ?? RELEASE_ARCHIVE_INACTIVITY_TIMEOUT_MS
   try {
-    const plan = await archiveTransferPlan(directory, release, bases, fetch)
-    await downloadArchive(temporary, release, plan.spans, fetch, (received, total) => {
-      onProgress(plan.indexBytes + received, plan.indexBytes + total)
-    })
+    const plan = await archiveTransferPlan(directory, release, bases, fetch, inactivityTimeoutMs)
+    await downloadArchive(
+      temporary,
+      release,
+      plan.spans,
+      fetch,
+      (received, total) => {
+        onProgress(plan.indexBytes + received, plan.indexBytes + total)
+      },
+      inactivityTimeoutMs
+    )
     await rename(temporary, path)
     // Only the pending package needs a cache. Keep cleanup outside release slots
     // so plugin data and rollback resources never participate in this policy.
@@ -57,26 +74,40 @@ type Span = { start: number; bytes: number; source?: { path: string; start: numb
 
 async function readBlockMap(
   release: UpgradeRelease,
-  fetch: typeof globalThis.fetch
+  fetch: typeof globalThis.fetch,
+  inactivityTimeoutMs: number
 ): Promise<ReleaseBlock[]> {
   const blockMap = release.blockMap!
   const url = new URL(release.url)
   url.pathname += '.blocks'
-  const response = await fetch(url.href)
-  const index = Buffer.alloc(blockMap.bytes)
-  let offset = 0
-  await readResponse(response, index.length, async chunk => {
-    index.set(chunk, offset)
-    offset += chunk.byteLength
+  return withNetworkTimeout(inactivityTimeoutMs, async timeout => {
+    const response = await waitForSignal(
+      fetch(url.href, { signal: timeout.signal }),
+      timeout.signal
+    )
+    timeout.refresh()
+    const index = Buffer.alloc(blockMap.bytes)
+    let offset = 0
+    await readResponse(
+      response,
+      index.length,
+      async chunk => {
+        timeout.refresh()
+        index.set(chunk, offset)
+        offset += chunk.byteLength
+      },
+      timeout.signal
+    )
+    return decodeReleaseBlocks(index, blockMap, release.bytes)
   })
-  return decodeReleaseBlocks(index, blockMap, release.bytes)
 }
 
 async function archiveTransferPlan(
   directory: string,
   release: UpgradeRelease,
   bases: UpgradeRelease[],
-  fetch: typeof globalThis.fetch
+  fetch: typeof globalThis.fetch,
+  inactivityTimeoutMs: number
 ): Promise<{ spans: Span[]; indexBytes: number }> {
   const whole = { spans: [{ start: 0, bytes: release.bytes }], indexBytes: 0 }
   if (!release.blockMap) return whole
@@ -87,7 +118,7 @@ async function archiveTransferPlan(
     const path = join(directory, `${base.sha256}.tar.gz`)
     if (!(await verifiedArchive(path, base))) continue
     let start = 0
-    for (const [bytes, sha256] of await readBlockMap(base, fetch)) {
+    for (const [bytes, sha256] of await readBlockMap(base, fetch, inactivityTimeoutMs)) {
       local.set(`${bytes}:${sha256}`, { path, start })
       start += bytes
     }
@@ -96,7 +127,7 @@ async function archiveTransferPlan(
   if (!local.size) return whole
   const spans: Span[] = []
   let start = 0
-  for (const [bytes, sha256] of await readBlockMap(release, fetch)) {
+  for (const [bytes, sha256] of await readBlockMap(release, fetch, inactivityTimeoutMs)) {
     const source = local.get(`${bytes}:${sha256}`)
     const previous = spans.at(-1)
     if (previous && adjacentSource(previous, source)) previous.bytes += bytes
@@ -118,7 +149,8 @@ async function downloadArchive(
   release: UpgradeRelease,
   spans: Span[],
   fetch: typeof globalThis.fetch,
-  onProgress: (bytes: number, total: number) => void
+  onProgress: (bytes: number, total: number) => void,
+  inactivityTimeoutMs: number
 ): Promise<void> {
   let handle = await open(path, 'wx', 0o600)
   let hash = createHash('sha256')
@@ -147,30 +179,44 @@ async function downloadArchive(
         continue
       }
       const end = start + bytes - 1
-      const response =
-        bytes === release.bytes
-          ? await fetch(release.url)
-          : await fetch(release.url, { headers: { Range: `bytes=${start}-${end}` } })
-      if (response.status === 200 && bytes !== release.bytes) {
-        // Servers may ignore Range. Consume that response as the complete archive.
-        await handle.close()
-        handle = await open(path, 'w', 0o600)
-        hash = createHash('sha256')
-        written = 0
-        total = downloaded + release.bytes
-        onProgress(downloaded, total)
-        await readResponse(response, release.bytes, receive)
-        break
-      }
-      if (
-        bytes !== release.bytes &&
-        (response.status !== 206 ||
-          response.headers.get('content-range') !== `bytes ${start}-${end}/${release.bytes}`)
-      ) {
-        await response.body?.cancel().catch(() => undefined)
-        throw new Error(`Invalid release byte range: HTTP ${response.status}`)
-      }
-      await readResponse(response, bytes, receive)
+      const consumedWholeArchive = await withNetworkTimeout(inactivityTimeoutMs, async timeout => {
+        const response = await waitForSignal(
+          bytes === release.bytes
+            ? fetch(release.url, { signal: timeout.signal })
+            : fetch(release.url, {
+                headers: { Range: `bytes=${start}-${end}` },
+                signal: timeout.signal,
+              }),
+          timeout.signal
+        )
+        timeout.refresh()
+        const receiveWithActivity = async (chunk: Uint8Array) => {
+          timeout.refresh()
+          await receive(chunk)
+        }
+        if (response.status === 200 && bytes !== release.bytes) {
+          // Servers may ignore Range. Consume that response as the complete archive.
+          await handle.close()
+          handle = await open(path, 'w', 0o600)
+          hash = createHash('sha256')
+          written = 0
+          total = downloaded + release.bytes
+          onProgress(downloaded, total)
+          await readResponse(response, release.bytes, receiveWithActivity, timeout.signal)
+          return true
+        }
+        if (
+          bytes !== release.bytes &&
+          (response.status !== 206 ||
+            response.headers.get('content-range') !== `bytes ${start}-${end}/${release.bytes}`)
+        ) {
+          await response.body?.cancel().catch(() => undefined)
+          throw new Error(`Invalid release byte range: HTTP ${response.status}`)
+        }
+        await readResponse(response, bytes, receiveWithActivity, timeout.signal)
+        return false
+      })
+      if (consumedWholeArchive) break
     }
     if (written !== release.bytes || hash.digest('hex') !== release.sha256)
       throw integrityError('Release package integrity check failed')
@@ -183,7 +229,8 @@ async function downloadArchive(
 async function readResponse(
   response: Response,
   bytes: number,
-  onChunk: (chunk: Uint8Array) => Promise<void>
+  onChunk: (chunk: Uint8Array) => Promise<void>,
+  signal?: AbortSignal
 ): Promise<void> {
   if (!response.ok || !response.body)
     throw new Error(`Release download failed: HTTP ${response.status}`)
@@ -191,7 +238,7 @@ async function readResponse(
   let received = 0
   try {
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await waitForSignal(reader.read(), signal)
       if (done) break
       received += value.byteLength
       if (received > bytes) throw integrityError('Release transfer exceeds declared size')
@@ -199,8 +246,36 @@ async function readResponse(
     }
     if (received !== bytes) throw integrityError('Release transfer is shorter than declared')
   } finally {
-    await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
+    if (signal?.aborted) {
+      void reader.cancel().catch(() => undefined)
+      try {
+        reader.releaseLock()
+      } catch {
+        // The stream was abandoned after its inactivity timeout.
+      }
+    } else {
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+  }
+}
+
+async function withNetworkTimeout<T>(
+  inactivityTimeoutMs: number,
+  operation: (timeout: ReturnType<typeof createDownloadInactivityTimeout>) => Promise<T>
+): Promise<T> {
+  const timeout = createDownloadInactivityTimeout(inactivityTimeoutMs)
+  try {
+    return await operation(timeout)
+  } catch (error) {
+    if (timeout.signal.aborted)
+      throw Object.assign(new Error('Release download timed out without progress'), {
+        code: 'UPDATE_DOWNLOAD_TIMEOUT',
+        stage: 'download',
+      })
+    throw error
+  } finally {
+    timeout.clear()
   }
 }
 

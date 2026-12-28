@@ -1,3 +1,11 @@
+import { runWithTimeout } from '../runtime/timeout.js'
+
+export const APPLICATION_SHUTDOWN_STEP_TIMEOUT_MS = 10_000
+
+export interface ApplicationShutdownOptions {
+  stepTimeoutMs?: number
+}
+
 export interface ApplicationShutdownDependencies {
   cancelStartupPresentation: () => void
   stopServices: () => Promise<void>
@@ -20,8 +28,14 @@ export class ApplicationShutdownCoordinator {
   private servicesPromise: Promise<void> | null = null
   private splashClosePromise: Promise<void> | null = null
   private exitPromise: Promise<void> | null = null
+  private readonly stepTimeoutMs: number
 
-  constructor(private readonly dependencies: ApplicationShutdownDependencies) {}
+  constructor(
+    private readonly dependencies: ApplicationShutdownDependencies,
+    options: ApplicationShutdownOptions = {}
+  ) {
+    this.stepTimeoutMs = options.stepTimeoutMs ?? APPLICATION_SHUTDOWN_STEP_TIMEOUT_MS
+  }
 
   get isShuttingDown(): boolean {
     return this.exiting || this.stoppingServices || this.servicesStopped
@@ -52,12 +66,16 @@ export class ApplicationShutdownCoordinator {
         this.dependencies.onError(error)
       }
       try {
-        await this.dependencies.closeLocalStores()
+        await this.runBoundedStep('Local stores did not close', () =>
+          this.dependencies.closeLocalStores()
+        )
       } catch (error) {
         this.dependencies.onError(error)
       }
       try {
-        await this.dependencies.awaitReleaseConfirmation()
+        await this.runBoundedStep('Release confirmation did not complete', () =>
+          Promise.resolve(this.dependencies.awaitReleaseConfirmation())
+        )
       } catch (error) {
         this.dependencies.onError(error)
       }
@@ -71,8 +89,9 @@ export class ApplicationShutdownCoordinator {
     this.stoppingServices = true
     this.notifyState()
     this.dependencies.cancelStartupPresentation()
-    const attempt = this.dependencies
-      .stopServices()
+    const attempt = this.runBoundedStep('Desktop services did not stop', () =>
+      this.dependencies.stopServices()
+    )
       .then(() => {
         this.servicesStopped = true
         this.stoppingServices = false
@@ -97,11 +116,21 @@ export class ApplicationShutdownCoordinator {
 
   private closeStartupSplashOnce(): Promise<void> {
     if (this.splashClosePromise) return this.splashClosePromise
-    const attempt = this.dependencies.closeStartupSplash().catch(error => {
+    const attempt = this.runBoundedStep('Startup splash did not close', () =>
+      this.dependencies.closeStartupSplash()
+    ).catch(error => {
       if (this.splashClosePromise === attempt) this.splashClosePromise = null
       throw error
     })
     this.splashClosePromise = attempt
     return attempt
+  }
+
+  private runBoundedStep(description: string, operation: () => Promise<void>): Promise<void> {
+    return runWithTimeout(
+      () => operation(),
+      this.stepTimeoutMs,
+      `${description} within ${this.stepTimeoutMs}ms`
+    )
   }
 }

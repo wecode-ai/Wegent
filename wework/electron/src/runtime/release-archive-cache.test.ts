@@ -76,6 +76,57 @@ test('a newer verified package replaces only the obsolete package cache', async 
   expect(await readFile(current.path, 'utf8')).toBe(bytes)
 })
 
+test('times out a stalled release request without publishing a package', async () => {
+  const { root, release } = await fixture()
+  const stalledFetch = vi.fn<typeof globalThis.fetch>(() => new Promise<Response>(() => {}))
+
+  await expect(
+    releaseArchive(root, release, stalledFetch, () => {}, [], { inactivityTimeoutMs: 20 })
+  ).rejects.toMatchObject({ code: 'UPDATE_DOWNLOAD_TIMEOUT', stage: 'download' })
+
+  expect(await readdir(join(root, 'packages'))).toEqual([])
+})
+
+test('removes a stalled partial download, retains the verified package, and allows retry', async () => {
+  const { root, release: cachedRelease, bytes: cachedBytes } = await fixture()
+  const cached = await releaseArchive(
+    root,
+    cachedRelease,
+    async () => new Response(cachedBytes),
+    () => {}
+  )
+  const nextBytes = 'next verified release bytes'
+  const next = {
+    ...cachedRelease,
+    sha256: createHash('sha256').update(nextBytes).digest('hex'),
+    bytes: Buffer.byteLength(nextBytes),
+  }
+  const stalledBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('partial'))
+    },
+  })
+  const stalledFetch = vi.fn<typeof globalThis.fetch>(
+    async () => new Response(stalledBody, { status: 200 })
+  )
+
+  await expect(
+    releaseArchive(root, next, stalledFetch, () => {}, [], { inactivityTimeoutMs: 20 })
+  ).rejects.toMatchObject({ code: 'UPDATE_DOWNLOAD_TIMEOUT', stage: 'download' })
+  expect(await readdir(join(root, 'packages'))).toEqual([`${cachedRelease.sha256}.tar.gz`])
+  expect(await readFile(cached.path, 'utf8')).toBe(cachedBytes)
+
+  const retry = await releaseArchive(
+    root,
+    next,
+    async () => new Response(nextBytes),
+    () => {},
+    [],
+    { inactivityTimeoutMs: 100 }
+  )
+  expect(await readFile(retry.path, 'utf8')).toBe(nextBytes)
+})
+
 test('downloads only missing byte ranges and verifies the reconstructed archive', async () => {
   const { root, release } = await fixture()
   const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')

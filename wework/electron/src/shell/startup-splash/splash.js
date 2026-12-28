@@ -2,6 +2,14 @@ const requestedSlowAfterMs = Number(new URLSearchParams(window.location.search).
 const SLOW_AFTER_MS =
   Number.isInteger(requestedSlowAfterMs) && requestedSlowAfterMs > 0 ? requestedSlowAfterMs : 30_000
 const DEFAULT_STAGE_TIMEOUT_MS = 60_000
+const requestedActionTimeoutMs = Number(
+  new URLSearchParams(window.location.search).get('actionTimeoutMs')
+)
+// Leave room for the 60s host recovery budget to report a structured timeout first.
+const ACTION_TIMEOUT_MS =
+  Number.isInteger(requestedActionTimeoutMs) && requestedActionTimeoutMs > 0
+    ? requestedActionTimeoutMs
+    : 65_000
 
 const FALLBACK_UPDATE = {
   index: 0,
@@ -81,6 +89,7 @@ let actionPending = false
 let confirmationTrigger = null
 let toastTimer = 0
 let toastSequence = 0
+let actionTimeoutTimer = 0
 let progressTimer = 0
 let progressFrame = null
 let displayedProgress = 0
@@ -566,18 +575,37 @@ function setActionPending(pending) {
 }
 
 async function runRecoveryAction(action, ...args) {
+  if (actionPending) return
   actionErrorElement.hidden = true
   setActionPending(true)
+  let timedOut = false
   try {
     const recovery = window.weworkStartupRecovery
     if (!recovery || typeof recovery[action] !== 'function') {
       throw new Error('Startup recovery is unavailable')
     }
-    await recovery[action](...args)
+    await Promise.race([
+      Promise.resolve(recovery[action](...args)),
+      new Promise((_resolve, reject) => {
+        actionTimeoutTimer = window.setTimeout(() => {
+          timedOut = true
+          const error = new Error('Startup recovery request timed out')
+          error.name = 'TimeoutError'
+          reject(error)
+        }, ACTION_TIMEOUT_MS)
+      }),
+    ])
   } catch {
     setActionPending(false)
-    actionErrorElement.textContent =
-      pendingResetMode === 'recover' && canRepairData
+    actionErrorElement.textContent = timedOut
+      ? pendingResetMode === 'recover' && canRepairData
+        ? isChinese
+          ? '文件修复超时，尚未重新启动。请稍后重试。'
+          : 'The file repair timed out before restarting. Please try again.'
+        : isChinese
+          ? '操作超时，尚未完成。请稍后重试。'
+          : 'The operation timed out before it completed. Please try again.'
+      : pendingResetMode === 'recover' && canRepairData
         ? isChinese
           ? '无法完成文件修复。请检查文件及所在目录的权限和可用空间后再试。'
           : 'The file could not be repaired. Check permissions and available disk space, then try again.'
@@ -585,6 +613,11 @@ async function runRecoveryAction(action, ...args) {
           ? '操作失败，请重新尝试。'
           : 'The operation failed. Please try again.'
     actionErrorElement.hidden = false
+  } finally {
+    if (actionTimeoutTimer) {
+      window.clearTimeout(actionTimeoutTimer)
+      actionTimeoutTimer = 0
+    }
   }
 }
 
@@ -660,6 +693,7 @@ window.addEventListener('pagehide', () => {
   brandAnimation.destroy()
   stopProgressUpdates()
   if (toastTimer) window.clearTimeout(toastTimer)
+  if (actionTimeoutTimer) window.clearTimeout(actionTimeoutTimer)
 })
 
 requestAnimationFrame(() => {

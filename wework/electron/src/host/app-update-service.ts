@@ -37,6 +37,9 @@ import { extractPhysicalRelease, removePhysicalRelease } from '../runtime/physic
 import { preparationStep } from '../runtime/release-preparation.js'
 import { prepareReleaseProcess } from '../runtime/release-preparation-progress.mjs'
 import { terminateProcessTree } from '../runtime/runtime-supervisor.js'
+import { runWithTimeout } from '../runtime/timeout.js'
+
+export const UPDATE_SHUTDOWN_TIMEOUT_MS = 30_000
 
 export type { WeworkUpdateChannel, WeworkUpdateInfo } from './app-update-progress.js'
 export type AppUpdateController = Pick<
@@ -61,7 +64,8 @@ export interface AppUpdateServiceOptions {
   readableDataSchemas: number[]
   updateBaseUrl: string
   isPackaged: boolean
-  shutdown: () => Promise<void>
+  shutdown: (signal?: AbortSignal) => Promise<void>
+  shutdownTimeoutMs?: number
   preferencesUnreadable?: () => boolean
   installerTakeoverPending?: () => boolean
   restart: () => void
@@ -634,7 +638,7 @@ export class AppUpdateService {
     // No new recovery snapshot may be staged while startup maintenance scans.
     await this.snapshotMaintenance
     this.stopping = true
-    await this.options.shutdown()
+    await this.shutdownForUpdate()
     if (!(await this.profileStillCurrent()))
       throw new Error('Plugin configuration changed before shutdown completed')
     const store = this.options.store
@@ -685,7 +689,7 @@ export class AppUpdateService {
         const store = this.options.store
         await this.snapshotMaintenance
         this.stopping = true
-        await this.options.shutdown()
+        await this.shutdownForUpdate()
         const activation = await store.requestRollback()
         if (
           process.env.WEWORK_E2E_CONTROL_URL &&
@@ -724,6 +728,14 @@ export class AppUpdateService {
       message: this.progress.failure?.message,
     })
     this.options.onInstallFailure?.(error, this.stopping)
+  }
+
+  private shutdownForUpdate(): Promise<void> {
+    return runWithTimeout(
+      signal => this.options.shutdown(signal),
+      this.options.shutdownTimeoutMs ?? UPDATE_SHUTDOWN_TIMEOUT_MS,
+      'Desktop services did not stop before the update timed out'
+    )
   }
 
   private log(event: Record<string, unknown>): void {

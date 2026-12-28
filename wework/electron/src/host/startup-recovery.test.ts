@@ -8,9 +8,10 @@ import {
   assertStartupRecoverySender,
   StartupRecoveryService,
   type StartupRecoveryDependencies,
+  type StartupRecoveryOptions,
 } from './startup-recovery.js'
 
-function createFixture() {
+function createFixture(options?: StartupRecoveryOptions) {
   const dependencies = {
     rendererStorage: {
       clear: vi.fn(async () => undefined),
@@ -37,7 +38,7 @@ function createFixture() {
   } satisfies StartupRecoveryDependencies
   return {
     dependencies,
-    recovery: new StartupRecoveryService(dependencies),
+    recovery: new StartupRecoveryService(dependencies, options),
   }
 }
 
@@ -204,6 +205,95 @@ describe('StartupRecoveryService', () => {
 
     await recovery.run('workbench')
     expect(dependencies.clearRuntimeFiles).toHaveBeenCalledTimes(2)
+    expect(dependencies.relaunch).toHaveBeenCalledOnce()
+  })
+
+  test('times out stalled preparation without relaunching and allows a clean retry', async () => {
+    const { dependencies, recovery } = createFixture({ timeoutMs: 20 })
+    let signalAborted = false
+    dependencies.prepareCleanup.mockImplementationOnce(
+      signal =>
+        new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              signalAborted = true
+              reject(signal.reason)
+            },
+            { once: true }
+          )
+        })
+    )
+
+    await expect(recovery.run('workbench')).rejects.toThrow('Startup recovery timed out')
+
+    expect(signalAborted).toBe(true)
+    expect(dependencies.log).toHaveBeenLastCalledWith(
+      'startup-recovery-workbench-cleanup',
+      'failed',
+      { errorType: 'OperationTimeoutError' }
+    )
+    expect(dependencies.clearRuntimeFiles).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    await recovery.run('workbench')
+    expect(dependencies.prepareCleanup).toHaveBeenCalledTimes(2)
+    expect(dependencies.relaunch).toHaveBeenCalledOnce()
+  })
+
+  test('bounds a stalled cleanup step and retries it before relaunching', async () => {
+    const { dependencies, recovery } = createFixture({ timeoutMs: 20 })
+    dependencies.clearRuntimeFiles.mockImplementationOnce(() => new Promise<void>(() => {}))
+
+    await expect(recovery.run('workbench')).rejects.toThrow('Startup recovery timed out')
+
+    expect(dependencies.clearCache).not.toHaveBeenCalled()
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+    expect(dependencies.shutdown).not.toHaveBeenCalled()
+
+    await recovery.run('workbench')
+    expect(dependencies.clearRuntimeFiles).toHaveBeenCalledTimes(2)
+    expect(dependencies.relaunch).toHaveBeenCalledOnce()
+  })
+
+  test('shares one deadline across sequential recovery cleanup steps', async () => {
+    vi.useFakeTimers()
+    try {
+      const { dependencies, recovery } = createFixture({ timeoutMs: 30 })
+      dependencies.prepareCleanup.mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(resolve, 20))
+      )
+      dependencies.clearRuntimeFiles.mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(resolve, 20))
+      )
+
+      const recoveryRun = recovery.run('workbench')
+      const rejected = expect(recoveryRun).rejects.toThrow('Startup recovery timed out')
+      await vi.advanceTimersByTimeAsync(20)
+      await vi.advanceTimersByTimeAsync(10)
+      await rejected
+
+      expect(dependencies.clearRuntimeFiles).toHaveBeenCalledOnce()
+      expect(dependencies.clearCache).not.toHaveBeenCalled()
+      expect(dependencies.relaunch).not.toHaveBeenCalled()
+      expect(dependencies.shutdown).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('bounds a stalled plugin disable operation and allows retry', async () => {
+    const { dependencies, recovery } = createFixture({ timeoutMs: 20 })
+    dependencies.disablePlugin.mockImplementationOnce(() => new Promise<void>(() => {}))
+
+    await expect(recovery.disablePlugin('@wegent/ai-fleet-defense')).rejects.toThrow(
+      'Startup recovery plugin disable timed out'
+    )
+    expect(dependencies.relaunch).not.toHaveBeenCalled()
+
+    await recovery.disablePlugin('@wegent/ai-fleet-defense')
+    expect(dependencies.disablePlugin).toHaveBeenCalledTimes(2)
     expect(dependencies.relaunch).toHaveBeenCalledOnce()
   })
 })

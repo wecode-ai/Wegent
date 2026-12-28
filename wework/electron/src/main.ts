@@ -212,6 +212,7 @@ import { installE2eDshReleaseRedirect } from './host/e2e-dsh-release-redirect.js
 import { cleanupStaleTemporaryImages, installContextMenu } from './host/image-context-actions.js'
 import { resolveSystemProxy } from './host/system-proxy.js'
 import { SystemResumeBridge } from './host/system-resume-bridge.js'
+import { waitForSignal } from './runtime/timeout.js'
 import {
   prepareDesktopComponents,
   bundledComponentDirectory,
@@ -830,9 +831,11 @@ const appUpdates = new AppUpdateService({
   readableDataSchemas: packageMetadata.weworkReadableDataSchemas ?? [1, 2],
   isPackaged: packagedApplication,
   log: event => appUpdateLogger.info(event),
-  shutdown: async () => {
+  shutdown: async signal => {
     await prepareApplicationShutdown()
+    signal?.throwIfAborted()
     await closeLocalStores()
+    signal?.throwIfAborted()
     await appUpdateLogger
       .flush()
       .catch(error =>
@@ -4033,11 +4036,14 @@ if (hasSingleInstanceLock) {
         rendererStorage,
         preferences,
         cloudCredentials,
-        prepareCleanup: async () => {
-          await runtimeStartPromise
+        prepareCleanup: async signal => {
+          if (runtimeStartPromise) await waitForSignal(runtimeStartPromise, signal)
+          signal?.throwIfAborted()
           await prepareApplicationShutdown(true)
+          signal?.throwIfAborted()
           disposeCoreDshViews()
           if (mainWindow && !mainWindow.isDestroyed()) {
+            signal?.throwIfAborted()
             await mainWindow.webContents.loadURL('about:blank')
           }
         },
@@ -4072,10 +4078,12 @@ if (hasSingleInstanceLock) {
           await desktopRuntime.setCoreDshPluginEnabled(name, false)
         },
         log: logStartupStep,
-        relaunch: async () => {
-          if (recoveryTrial)
+        relaunch: async signal => {
+          signal?.throwIfAborted()
+          if (recoveryTrial) {
             await atomicReleaseWrite(join(releaseStore.root, 'retry-after-repair'), recoveryTrial)
-          else app.relaunch()
+            signal?.throwIfAborted()
+          } else app.relaunch()
         },
         shutdown: () => requestApplicationShutdown(() => app.exit(0)),
       })

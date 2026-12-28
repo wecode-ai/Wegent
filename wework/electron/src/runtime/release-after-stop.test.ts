@@ -117,6 +117,27 @@ test('a stopped hook can restart after failure without confirming or replacing i
   ).resolves.toBeUndefined()
 })
 
+test('times out a stalled stopped-release hook, stops it, and permits retry', async () => {
+  const { root, store, target, homes, valid } = await fixture()
+  const activation = await store.activation()
+  await writeFile(target.executable, 'setInterval(() => {}, 1000)')
+
+  await expect(
+    prepareReleaseAfterStop(store, target, root, homes, { timeoutMs: 50 })
+  ).rejects.toThrow('healthy release will recover')
+
+  expect(await store.activation()).toEqual(activation)
+  await expect(readFile(join(store.root, 'after-stop-ready.json'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
+
+  await writeFile(target.executable, valid)
+  await prepareReleaseAfterStop(store, target, root, homes, { timeoutMs: 5_000 })
+  await expect(
+    assertReleaseAfterStopReady(store, target, { weworkAfterStopPreparation: 1 })
+  ).resolves.toBeUndefined()
+})
+
 test('macOS preparation executes the target payload before the installed application is replaced', async () => {
   const { root, store, target, homes, valid } = await fixture()
   const payloadExecutable = join(

@@ -2,9 +2,10 @@ import { describe, expect, test, vi } from 'vitest'
 import {
   ApplicationShutdownCoordinator,
   type ApplicationShutdownDependencies,
+  type ApplicationShutdownOptions,
 } from './application-shutdown.js'
 
-function createFixture() {
+function createFixture(options?: ApplicationShutdownOptions) {
   const dependencies: ApplicationShutdownDependencies = {
     cancelStartupPresentation: vi.fn(),
     stopServices: vi.fn(async () => {}),
@@ -15,7 +16,7 @@ function createFixture() {
   }
   return {
     dependencies,
-    coordinator: new ApplicationShutdownCoordinator(dependencies),
+    coordinator: new ApplicationShutdownCoordinator(dependencies, options),
   }
 }
 
@@ -76,5 +77,40 @@ describe('ApplicationShutdownCoordinator', () => {
     expect(dependencies.closeStartupSplash).toHaveBeenCalledOnce()
     expect(dependencies.closeLocalStores).toHaveBeenCalledOnce()
     expect(exit).toHaveBeenCalledOnce()
+  })
+
+  test('bounds stalled service teardown so recovery can retry', async () => {
+    const { dependencies, coordinator } = createFixture({ stepTimeoutMs: 20 })
+    dependencies.stopServices.mockImplementationOnce(() => new Promise<void>(() => {}))
+
+    await expect(coordinator.prepare(true)).rejects.toThrow(
+      'Desktop services did not stop within 20ms'
+    )
+    expect(coordinator.isShuttingDown).toBe(false)
+    expect(coordinator.isExiting).toBe(false)
+    expect(dependencies.closeStartupSplash).not.toHaveBeenCalled()
+
+    await coordinator.prepare(true)
+    expect(dependencies.stopServices).toHaveBeenCalledTimes(2)
+    expect(coordinator.isShuttingDown).toBe(true)
+    expect(coordinator.isExiting).toBe(false)
+  })
+
+  test('still exits within bounded time when every shutdown step stalls', async () => {
+    const { dependencies, coordinator } = createFixture({ stepTimeoutMs: 20 })
+    dependencies.stopServices.mockImplementationOnce(() => new Promise<void>(() => {}))
+    dependencies.closeStartupSplash.mockImplementationOnce(() => new Promise<void>(() => {}))
+    dependencies.closeLocalStores.mockImplementationOnce(() => new Promise<void>(() => {}))
+    dependencies.awaitReleaseConfirmation.mockImplementationOnce(() => new Promise<void>(() => {}))
+    const exit = vi.fn()
+
+    await coordinator.requestExit(exit)
+
+    expect(coordinator.isExiting).toBe(true)
+    expect(dependencies.onError).toHaveBeenCalledTimes(3)
+    expect(exit).toHaveBeenCalledOnce()
+    const duplicateExit = vi.fn()
+    await coordinator.requestExit(duplicateExit)
+    expect(duplicateExit).not.toHaveBeenCalled()
   })
 })

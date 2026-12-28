@@ -29,8 +29,12 @@ function publishNextTarget(catalog: UpgradeCatalog) {
   return target
 }
 
-async function readyFixture(readableDataSchemas = [1], currentVersion = '1.0.0') {
-  const context = await fixture(currentVersion)
+async function readyFixture(
+  readableDataSchemas = [1],
+  currentVersion = '1.0.0',
+  shutdownTimeoutMs?: number
+) {
+  const context = await fixture(currentVersion, shutdownTimeoutMs)
   const { service, options, catalog, store } = context
   const profile = currentCoreProfile(options.dataDirectory)
   await mkdir(profile, { recursive: true })
@@ -70,7 +74,7 @@ async function readyFixture(readableDataSchemas = [1], currentVersion = '1.0.0')
   await service.download('stable')
   return { ...context, preparation }
 }
-async function fixture(currentVersion = '1.0.0') {
+async function fixture(currentVersion = '1.0.0', shutdownTimeoutMs?: number) {
   const directory = await mkdtemp(join(tmpdir(), 'wework-updater-test-'))
   roots.push(directory)
   await writeFile(join(directory, 'host'), '')
@@ -153,6 +157,7 @@ async function fixture(currentVersion = '1.0.0') {
     updateBaseUrl: 'https://example.com',
     isPackaged: true,
     shutdown,
+    shutdownTimeoutMs,
     restart,
     fetch,
   }
@@ -648,6 +653,44 @@ test('does not journal or restart a rollback when executor shutdown fails', asyn
   shutdown.mockRejectedValue(failure)
 
   await expect(service.createRollbackAction(false)()).rejects.toBe(failure)
+  expect(await store.activation()).toBeNull()
+  expect((await store.active())?.id).toBe(current.id)
+  expect(restart).not.toHaveBeenCalled()
+})
+
+test('bounds a stalled install shutdown and reports a failed install without restarting', async () => {
+  const { service, options, shutdown, restart } = await readyFixture([1], '1.0.0', 20)
+  const onInstallFailure = vi.fn()
+  options.onInstallFailure = onInstallFailure
+  shutdown.mockImplementationOnce(() => new Promise<void>(() => {}))
+
+  await expect(service.createInstallAction('1.1.0')()).rejects.toThrow(
+    'Desktop services did not stop before the update timed out'
+  )
+
+  expect(onInstallFailure).toHaveBeenCalledWith(expect.any(Error), true)
+  expect(service.downloadProgress()).toMatchObject({
+    phase: 'failed',
+    failure: { stage: 'install' },
+  })
+  expect(restart).not.toHaveBeenCalled()
+  expect(() => service.createInstallAction('1.1.0')()).toThrow('operation is in progress')
+})
+
+test('bounds a stalled rollback shutdown without journaling or restarting', async () => {
+  const { service, store, shutdown, restart } = await fixture('1.0.0', 20)
+  const current = (await store.active())!
+  const previous = { ...current, id: 'previous', version: '0.9.0' }
+  await store.save(previous)
+  await atomicReleaseWrite(join(store.root, 'active'), previous.id)
+  await store.activate(current, 'snapshot')
+  await store.confirm(current.id)
+  shutdown.mockImplementationOnce(() => new Promise<void>(() => {}))
+
+  await expect(service.createRollbackAction(false)()).rejects.toThrow(
+    'Desktop services did not stop before the update timed out'
+  )
+
   expect(await store.activation()).toBeNull()
   expect((await store.active())?.id).toBe(current.id)
   expect(restart).not.toHaveBeenCalled()
