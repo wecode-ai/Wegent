@@ -8,7 +8,10 @@ use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -764,15 +767,97 @@ impl ActionOutbox {
         &self,
         key: String,
     ) -> Result<OutboxReservation, AppIpcError> {
-        let outbox = self.clone();
-        tokio::task::spawn_blocking(move || outbox.reserve_sending(&key))
+        self.reserve_sending_async_with_hooks(key, || {}, || {})
             .await
-            .map_err(|_| {
-                AppIpcError::new(
+    }
+
+    async fn reserve_sending_async_with_hooks<B, A>(
+        &self,
+        key: String,
+        before_cas: B,
+        after_cas: A,
+    ) -> Result<OutboxReservation, AppIpcError>
+    where
+        B: FnOnce() + Send + 'static,
+        A: FnOnce() + Send + 'static,
+    {
+        const RESERVE_PENDING: u8 = 0;
+        const RESERVE_RESERVED: u8 = 1;
+        const RESERVE_CANCELLED: u8 = 2;
+
+        struct ReserveCancelGuard {
+            state: Arc<AtomicU8>,
+            outbox: ActionOutbox,
+            key: String,
+            disarmed: bool,
+        }
+
+        impl Drop for ReserveCancelGuard {
+            fn drop(&mut self) {
+                if self.disarmed {
+                    return;
+                }
+                if self.state.swap(RESERVE_CANCELLED, Ordering::AcqRel) == RESERVE_RESERVED {
+                    let outbox = self.outbox.clone();
+                    let key = self.key.clone();
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn_blocking(move || {
+                            let _ = outbox.rollback_sending(&key);
+                        });
+                    } else {
+                        let _ = outbox.rollback_sending(&key);
+                    }
+                }
+            }
+        }
+
+        let state = Arc::new(AtomicU8::new(RESERVE_PENDING));
+        let mut guard = ReserveCancelGuard {
+            state: Arc::clone(&state),
+            outbox: self.clone(),
+            key: key.clone(),
+            disarmed: false,
+        };
+        let outbox = self.clone();
+        let worker_state = Arc::clone(&state);
+        let result = tokio::task::spawn_blocking(move || {
+            if worker_state.load(Ordering::Acquire) == RESERVE_CANCELLED {
+                return Err(AppIpcError::new(
                     "email_send_unknown",
-                    "Action outbox reservation task failed; refusing to retry automatically",
-                )
-            })?
+                    "Action outbox reservation cancelled before starting",
+                ));
+            }
+            let reserved = outbox.reserve_sending(&key);
+            before_cas();
+            if matches!(reserved, Ok(OutboxReservation::Reserved)) {
+                if worker_state
+                    .compare_exchange(
+                        RESERVE_PENDING,
+                        RESERVE_RESERVED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    let _ = outbox.rollback_sending(&key);
+                    return Err(AppIpcError::new(
+                        "email_send_unknown",
+                        "Action outbox reservation cancelled before delivery",
+                    ));
+                }
+                after_cas();
+            }
+            reserved
+        })
+        .await
+        .map_err(|_| {
+            AppIpcError::new(
+                "email_send_unknown",
+                "Action outbox reservation task failed; refusing to retry automatically",
+            )
+        })?;
+        guard.disarmed = true;
+        result
     }
 
     pub(crate) async fn commit_sent_async(
@@ -1232,5 +1317,152 @@ mod tests {
             }
             OutboxReservation::Reserved => panic!("expected duplicate sent"),
         }
+    }
+
+    #[tokio::test]
+    async fn reserve_sending_async_rolls_back_on_cancel_without_touching_existing_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+
+        // Case 1: cancelled while blocking reservation is in flight before CAS.
+        let key_before_cas = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-before-cas"),
+            work_id: "work-cancel",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: cancel"),
+            text: &json!("body"),
+            reply: true,
+        });
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let outbox_clone = outbox.clone();
+        let key_clone = key_before_cas.clone();
+        let task = tokio::spawn(async move {
+            outbox_clone
+                .reserve_sending_async_with_hooks(
+                    key_clone,
+                    move || {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.recv();
+                    },
+                    || {},
+                )
+                .await
+        });
+        entered_rx.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match outbox.reserve_sending_async(key_before_cas.clone()).await {
+                Ok(OutboxReservation::Reserved) => break,
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => panic!("expected rolled-back reservation to become available: {other:?}"),
+            }
+        }
+        outbox.rollback_sending_async(key_before_cas).await.unwrap();
+
+        // Case 2: cancelled after CAS transitions to RESERVED but before await returns.
+        let key_after_cas = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-after-cas"),
+            work_id: "work-cancel",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: cancel"),
+            text: &json!("body"),
+            reply: true,
+        });
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let outbox_clone = outbox.clone();
+        let key_clone = key_after_cas.clone();
+        let task = tokio::spawn(async move {
+            outbox_clone
+                .reserve_sending_async_with_hooks(
+                    key_clone,
+                    || {},
+                    move || {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.recv();
+                    },
+                )
+                .await
+        });
+        entered_rx.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match outbox.reserve_sending_async(key_after_cas.clone()).await {
+                Ok(OutboxReservation::Reserved) => break,
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => {
+                    panic!("expected drop-guard rollback to clear reservation: {other:?}")
+                }
+            }
+        }
+        outbox.rollback_sending_async(key_after_cas).await.unwrap();
+
+        // Case 3: cancelling a competing attempt must never roll back a pre-existing sending entry.
+        let key_existing = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-existing"),
+            work_id: "work-cancel",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: cancel"),
+            text: &json!("body"),
+            reply: true,
+        });
+        assert_eq!(
+            outbox
+                .reserve_sending_async(key_existing.clone())
+                .await
+                .unwrap(),
+            OutboxReservation::Reserved
+        );
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let outbox_clone = outbox.clone();
+        let key_clone = key_existing.clone();
+        let task = tokio::spawn(async move {
+            outbox_clone
+                .reserve_sending_async_with_hooks(
+                    key_clone,
+                    move || {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.recv();
+                    },
+                    || {},
+                )
+                .await
+        });
+        entered_rx.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        let _ = release_tx.send(());
+        assert_eq!(
+            outbox
+                .reserve_sending_async(key_existing)
+                .await
+                .unwrap_err()
+                .code,
+            "email_send_unknown"
+        );
     }
 }
