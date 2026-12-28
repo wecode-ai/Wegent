@@ -1,3 +1,7 @@
+import {
+  isImportedAvatarStyle,
+  isSubagentAvatarStyle,
+} from '@wegent/collaboration/conversation/avatars'
 import { defaultAppearance } from './presets'
 import { defaultThemeAppearance, getUiTheme } from '@wegent/collaboration/theme'
 import type {
@@ -167,6 +171,10 @@ export function mergeAppearance(update: AppearanceUpdate): AppearanceConfig {
         : defaultAppearance.codeFont,
     uiFontSize: normalizeUiFontSize(update.uiFontSize),
     codeFontSize: normalizeCodeFontSize(update.codeFontSize),
+    subagentAvatar:
+      isSubagentAvatarStyle(update.subagentAvatar) || isImportedAvatarStyle(update.subagentAvatar)
+        ? update.subagentAvatar
+        : defaultAppearance.subagentAvatar,
     sidebarTranslucent:
       typeof update.sidebarTranslucent === 'boolean'
         ? update.sidebarTranslucent

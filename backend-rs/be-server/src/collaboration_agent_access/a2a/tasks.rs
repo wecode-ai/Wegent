@@ -277,7 +277,12 @@ pub(super) async fn submit(
             receipt.results = Some(results);
             receipt.route = Some(route);
         } else {
-            tracing::warn!(task=%id,"A2A execution failed or timed out");
+            let elapsed_ms = batch.started.elapsed().as_millis() as u64;
+            if let Ok(Err(error)) = outcome {
+                tracing::warn!(task=%id, elapsed_ms, status=error.status().as_u16(), "A2A execution failed");
+            } else {
+                tracing::warn!(task=%id, elapsed_ms, "A2A execution timed out");
+            }
             receipt.status = FAILED.into();
         }
         let next = receipt.results.is_some().then_some(&ctx);
