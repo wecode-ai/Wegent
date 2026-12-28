@@ -31,8 +31,11 @@ pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
         .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
 }
 
+pub(crate) const CONNECTION_EVENT_TIMER_MARKER: &str = "connection_event_timer";
+
 pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, payload: &Value) {
     request.extra.remove("resource_event_keys");
+    request.extra.remove(CONNECTION_EVENT_TIMER_MARKER);
     if let Some(keys) = payload.get("resourceEventKeys") {
         request
             .extra

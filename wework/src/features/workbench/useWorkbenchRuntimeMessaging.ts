@@ -1211,6 +1211,8 @@ export function useWorkbenchRuntimeMessaging({
           return false
         }
         lifecycleStore.stopRequested(address)
+        if (ack.cleanupPending)
+          reportError(i18n.t('operation_errors.stop_cleanup_pending'), options)
         try {
           await refreshWorkLists()
         } catch (error) {
@@ -2634,16 +2636,8 @@ export function useWorkbenchRuntimeMessaging({
   const pauseCurrentResponse = useCallback(async () => {
     if (!state.currentRuntimeTask) return
 
-    const ack = await executorClient.runtime.cancelRuntimeTask(state.currentRuntimeTask)
-    if (!ack.accepted) {
-      dispatch({
-        type: 'error_set',
-        error: formatOperationError(ack, i18n.t('operation_errors.stop_reply')),
-      })
-      return
-    }
-    await refreshWorkLists()
-  }, [dispatch, executorClient, refreshWorkLists, state.currentRuntimeTask])
+    await cancelRuntimePaneTask(state.currentRuntimeTask)
+  }, [cancelRuntimePaneTask, state.currentRuntimeTask])
 
   return {
     sendRuntimePaneMessage,

@@ -66,6 +66,7 @@ async fn cancel_task(
         &address,
         "runtime.tasks.cancel",
         address.payload(),
+        None,
     )
     .await?;
     Ok(cancellation(address, &reply))
@@ -153,7 +154,7 @@ async fn call_goal(
     method: &str,
     payload: Map<String, Value>,
 ) -> Result<GoalResult, FastApiError> {
-    let result = call_task_control(state, user_id, address, method, payload).await?;
+    let result = call_task_control(state, user_id, address, method, payload, None).await?;
     serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
 }
 
@@ -161,12 +162,21 @@ async fn call_goal(
 async fn control_message_sequence(
     #[inject(state)] state: &RuntimeWorkState,
     #[auth] user: SessionUser,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let request: SequenceRequest = decode_request(body)?;
     let address = request.address.normalize()?;
     let (method, payload) = request.operation.into_rpc(&address);
-    call_task_control(state, user.id, &address, method, payload).await
+    call_task_control(
+        state,
+        user.id,
+        &address,
+        method,
+        payload,
+        request_id.and_then(|id| id.0),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -215,6 +225,7 @@ async fn call_task_control(
     address: &NormalizedAddress,
     method: &str,
     payload: Map<String, Value>,
+    request_id: Option<&str>,
 ) -> Result<Value, FastApiError> {
     let owner = i64::from(user_id);
     ensure_owned_device(state, owner, &address.device_id).await?;
@@ -237,7 +248,18 @@ async fn call_task_control(
     )
     .await
     .map_err(|error| match error {
-        CallFailure::Rpc(error) => gateway_error(error.message),
+        CallFailure::Rpc(error) => {
+            if method.starts_with("runtime.tasks.sequence.") {
+                tracing::warn!(
+                    method,
+                    request_id,
+                    code = %error.code,
+                    retryable = error.retryable,
+                    "runtime message sequence RPC failed"
+                );
+            }
+            gateway_error(error.message)
+        }
         CallFailure::Internal => FastApiError::unhandled(),
     })?;
     Ok(result)

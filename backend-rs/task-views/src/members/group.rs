@@ -52,6 +52,20 @@ impl Group {
         ), (id,)).await.map_err(internal)
     }
 
+    pub async fn for_member(
+        tx: &mut MysqlTransactionService,
+        table: &str,
+        id: i64,
+        user: i64,
+    ) -> Result<Self, FastApiError> {
+        let denied = || FastApiError::forbidden("You are not a member of this group chat");
+        let task = Self::load(tx, table, id, true).await?.ok_or_else(denied)?;
+        if !task.is_member(tx, user).await? {
+            return Err(denied());
+        }
+        Ok(task)
+    }
+
     pub fn require_group(&self) -> Result<(), FastApiError> {
         if self.is_group_chat == 0 && self.spec_group == 0 {
             return Err(bad_request("This task is not a group chat"));
