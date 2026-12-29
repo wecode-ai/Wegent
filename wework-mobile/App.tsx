@@ -8,8 +8,8 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Keyboard, StyleSheet, useColorScheme } from 'react-native'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
-import { Dialog, PaperProvider, Portal, Text, useTheme } from 'react-native-paper'
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+import { Dialog, PaperProvider, Portal, Snackbar, Text, useTheme } from 'react-native-paper'
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
@@ -161,6 +161,8 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   }, [runtime.loadLocalModels])
   const theme = useTheme()
   const [projectVisible, setProjectVisible] = useState(false)
+  const [projectNotice, setProjectNotice] = useState('')
+  const insets = useSafeAreaInsets()
   const [search, setSearch] = useState('')
   const [conversationEntryRevision, setConversationEntryRevision] = useState(0)
   const conversationEntryRevisionRef = useRef(conversationEntryRevision)
@@ -208,6 +210,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   )
   const createProject = useCallback(() => {
     Keyboard.dismiss()
+    setProjectNotice('')
     setProjectVisible(true)
   }, [])
   const workspaces = useMemo(
@@ -233,7 +236,8 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     [runtime.selectedWorkspace, workspaces]
   )
   const handleBrowseProjectDirectories = useCallback(
-    (deviceId: string, path?: string) => runtime.api.browseProjectDirectories(deviceId, path),
+    (deviceId: string, path?: string, showHidden?: boolean) =>
+      runtime.api.browseProjectDirectories(deviceId, path, showHidden),
     [runtime.api]
   )
   return (
@@ -350,6 +354,26 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         workspaces={workspaces}
                       />
                     )}
+                  />
+                  <ProjectDialog
+                    devices={runtime.devices}
+                    onBrowseDirectories={handleBrowseProjectDirectories}
+                    onCreate={async input => {
+                      const { name, ready } = await runtime.createProject(input)
+                      if (!navigation.isFocused()) return
+                      setProjectNotice(
+                        ready
+                          ? `项目「${name}」已创建`
+                          : `项目「${name}」已创建，请下拉刷新项目列表`
+                      )
+                      if (ready) {
+                        pendingComposerFocus.current = enterConversation()
+                        navigation.navigate('conversation')
+                      }
+                    }}
+                    onDismiss={() => setProjectVisible(false)}
+                    selectedDeviceId={runtime.selectedDeviceId}
+                    visible={projectVisible}
                   />
                 </WorkbenchWorkspace>
               )}
@@ -690,14 +714,18 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
         </NavigationContainer>
       </FilePreviewProvider>
 
-      <ProjectDialog
-        devices={runtime.devices}
-        onBrowseDirectories={handleBrowseProjectDirectories}
-        onCreate={runtime.createProject}
-        onDismiss={() => setProjectVisible(false)}
-        selectedDeviceId={runtime.selectedDeviceId}
-        visible={projectVisible}
-      />
+      {projectNotice ? (
+        <Portal>
+          <Snackbar
+            visible
+            onDismiss={() => setProjectNotice('')}
+            testID="project-created-notice"
+            wrapperStyle={{ top: insets.top + 44, bottom: undefined }}
+          >
+            {projectNotice}
+          </Snackbar>
+        </Portal>
+      ) : null}
 
       <NativeErrorAlert
         error={runtime.error}

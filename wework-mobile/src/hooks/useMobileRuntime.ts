@@ -1086,6 +1086,8 @@ export function useMobileRuntime(
   const createProject = useMobileProjectCreation({
     api,
     devices: devicesRef,
+    selectedDeviceIdRef,
+    workRef,
     publishSelectedDevice,
     reloadWork,
     startNewConversation,

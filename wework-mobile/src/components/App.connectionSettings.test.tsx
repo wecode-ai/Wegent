@@ -46,6 +46,7 @@ const runtime = vi.hoisted(() => ({
   archiveConversation: vi.fn(),
   openConversation: vi.fn(),
   startNewConversation: vi.fn(),
+  createProject: vi.fn(),
 }))
 const navigation = vi.hoisted(() => ({
   currentRouteKey: 'conversation-1',
@@ -273,6 +274,34 @@ describe('local-first settings navigation', () => {
   afterEach(async () => {
     await act(() => renderer.unmount())
   })
+
+  it.each([true, false])(
+    'confirms creation and enters only a ready project (ready=%s)',
+    async ready => {
+      const previous = navigation.currentRouteKey
+      navigation.currentRouteKey = 'conversationList'
+      try {
+        const list = renderer.root.findByType('ConversationListScreen' as never)
+        await act(() => list.props.onNewProject())
+        const dialog = renderer.root.findByType('ProjectDialog' as never)
+        runtime.createProject.mockResolvedValueOnce({ name: 'Test project', ready })
+        await act(async () =>
+          dialog.props.onCreate({
+            deviceId: 'remote',
+            name: 'Test project',
+            workspacePath: '/repo',
+          })
+        )
+        expect(
+          renderer.root.findByProps({ testID: 'project-created-notice' }).props.children
+        ).toContain('项目「Test project」已创建')
+        if (ready) expect(navigation.navigate).toHaveBeenCalledWith('conversation')
+        else expect(navigation.navigate).not.toHaveBeenCalled()
+      } finally {
+        navigation.currentRouteKey = previous
+      }
+    }
+  )
 
   it('retains the list under the native assistant chat and protects nested profile back', async () => {
     const assistantAccount = vi.fn(async () => ({

@@ -1,7 +1,7 @@
 import { projectDirectoryName } from '@/domain/runtimeConversationWorkspace'
 import * as Crypto from 'expo-crypto'
 import { useCallback, type RefObject } from 'react'
-import { mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
+import { mobileExecutionTargetId, mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/runtime'
 import { messageFrom } from './mobileRuntimeHelpers'
@@ -9,6 +9,8 @@ import { messageFrom } from './mobileRuntimeHelpers'
 export function useMobileProjectCreation({
   api,
   devices,
+  selectedDeviceIdRef,
+  workRef,
   publishSelectedDevice,
   reloadWork,
   startNewConversation,
@@ -17,6 +19,8 @@ export function useMobileProjectCreation({
 }: {
   api: RuntimeApi
   devices: RefObject<DeviceInfo[]>
+  selectedDeviceIdRef: RefObject<string | null>
+  workRef: RefObject<RuntimeWorkListResponse>
   publishSelectedDevice: (deviceId: string) => unknown
   reloadWork: (deviceId: string) => Promise<RuntimeWorkListResponse>
   startNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
@@ -28,12 +32,20 @@ export function useMobileProjectCreation({
       setLoading(true)
       setError(null)
       try {
-        if (
-          !mobileProjectCreatableDevices(devices.current).some(
-            device => device.device_id === input.deviceId
-          )
-        )
-          throw new Error('所选设备当前不可创建项目，请检查设备连接和远程任务授权')
+        const isTarget = (device: DeviceInfo) => mobileExecutionTargetId(device) === input.deviceId
+        let targetIndex = devices.current.findIndex(isTarget)
+        const canCreate = () => {
+          const inventory = devices.current
+          let target = inventory[targetIndex]
+          // Reuse only the position. Permissions can change even without a reorder.
+          if (targetIndex >= 0 && (!target || !isTarget(target))) {
+            targetIndex = inventory.findIndex(isTarget)
+            target = inventory[targetIndex]
+          }
+          return !!target && mobileProjectCreatableDevices([target]).length === 1
+        }
+        if (!canCreate()) throw new Error('所选设备当前不可创建项目，请检查设备连接和远程任务授权')
+        const initialSelection = selectedDeviceIdRef.current
         const path = input.workspacePath.trim()
         const result = await api.upsertLocalProject({
           deviceId: input.deviceId,
@@ -42,21 +54,33 @@ export function useMobileProjectCreation({
           name: input.name.trim() || projectDirectoryName(path),
         })
         if (!result.accepted) throw new Error(result.error || '项目创建失败')
+        const created = { name: result.name, ready: false }
+        if (selectedDeviceIdRef.current !== initialSelection || !canCreate()) return created
         publishSelectedDevice(input.deviceId)
         let work: RuntimeWorkListResponse
         try {
           work = await reloadWork(input.deviceId)
         } catch {
           // The accepted project write must not be retried after a list read fails.
-          return
+          return created
         }
+        // A superseded list request returns its own result without publishing it.
+        if (
+          work !== workRef.current ||
+          selectedDeviceIdRef.current !== input.deviceId ||
+          !canCreate()
+        )
+          return created
         const workspace = work.projects
           .find(group => group.project.key === result.projectKey)
           ?.deviceWorkspaces.find(
             candidate =>
-              candidate.deviceId === input.deviceId && candidate.workspacePath === result.roots[0]
+              candidate.available &&
+              candidate.deviceId === input.deviceId &&
+              candidate.workspacePath === result.roots[0]
           )
         if (workspace) startNewConversation(workspace)
+        return { name: result.name, ready: Boolean(workspace) }
       } catch (cause) {
         setError(messageFrom(cause))
         throw cause
@@ -64,6 +88,16 @@ export function useMobileProjectCreation({
         setLoading(false)
       }
     },
-    [api, devices, publishSelectedDevice, reloadWork, startNewConversation, setLoading, setError]
+    [
+      api,
+      devices,
+      selectedDeviceIdRef,
+      workRef,
+      publishSelectedDevice,
+      reloadWork,
+      startNewConversation,
+      setLoading,
+      setError,
+    ]
   )
 }

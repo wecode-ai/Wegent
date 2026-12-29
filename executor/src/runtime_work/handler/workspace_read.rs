@@ -32,14 +32,47 @@ const MAX_BRANCH_LIST_BYTES: usize = 64 * 1024;
 const METADATA_TIMEOUT_SECS: f64 = 10.0;
 const DIFF_TIMEOUT_SECS: f64 = 30.0;
 
+#[derive(Clone, Copy)]
+enum DirectoryScope {
+    Home,
+    Filesystem,
+}
+
+impl DirectoryScope {
+    fn contains(self, home: Option<&Path>, directory: &Path) -> bool {
+        match self {
+            Self::Home => home.is_some_and(|root| directory.starts_with(root)),
+            Self::Filesystem => directory.is_absolute(),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn device_root_paths() -> Result<Vec<String>, AppIpcError> {
+    Ok(vec!["/".to_owned()])
+}
+
+#[cfg(windows)]
+fn device_root_paths() -> Result<Vec<String>, AppIpcError> {
+    // SAFETY: GetLogicalDrives takes no pointers and returns a drive-letter bit mask.
+    let drives = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    if drives == 0 {
+        return Err(AppIpcError::new(
+            "invalid_workspace_path",
+            "Unable to list drives",
+        ));
+    }
+    Ok((b'A'..=b'Z')
+        .filter(|letter| drives & (1 << (letter - b'A')) != 0)
+        .map(|letter| format!("{}:\\", char::from(letter)))
+        .collect())
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn browse_project_directories(
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let home = crate::local::command::configured_home_dir().ok_or_else(|| {
-            AppIpcError::new("invalid_workspace_path", "Home directory is unavailable")
-        })?;
         let requested_path = match payload.get("path") {
             None | Some(Value::Null) => None,
             Some(Value::String(path)) if !path.is_empty() && path.trim() == path => {
@@ -47,12 +80,32 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return Err(AppIpcError::new("bad_request", "Invalid directory path")),
         };
-        let show_hidden = payload
-            .get("showHidden")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let scope = match payload.get("scope") {
+            None => DirectoryScope::Home,
+            Some(Value::String(value)) if value == "filesystem" => DirectoryScope::Filesystem,
+            _ => return Err(AppIpcError::new("bad_request", "Invalid directory scope")),
+        };
+        let show_hidden = match payload.get("showHidden") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(AppIpcError::new("bad_request", "Invalid showHidden flag")),
+        };
         tokio::task::spawn_blocking(move || {
-            browse_directories_within_root(&home, requested_path.as_deref(), show_hidden)
+            let home = crate::local::command::configured_home_dir();
+            let result = browse_directories(home.as_deref(), requested_path.as_deref(), show_hidden, scope);
+            if !matches!(scope, DirectoryScope::Filesystem) {
+                return result;
+            }
+            // Drive discovery is independent of access to the initial home directory.
+            let mut response = match result {
+                Ok(listing) => listing,
+                Err(error) if requested_path.is_none() && error.code == "invalid_workspace_path" => {
+                    json!({"path":null, "homePath":null, "homeError":{"code":error.code, "message":error.message}})
+                }
+                Err(error) => return Err(error),
+            };
+            response["rootPaths"] = json!(device_root_paths()?);
+            Ok(response)
         })
         .await
         .map_err(|error| AppIpcError::new("internal_error", error.to_string()))?
@@ -395,21 +448,22 @@ fn project_directory_path(path: &Path) -> Option<String> {
     (normalize_workspace_path(&value) == value).then_some(value)
 }
 
-fn browse_directories_within_root(
-    home_root: &Path,
+fn browse_directories(
+    home_root: Option<&Path>,
     requested_path: Option<&str>,
     show_hidden: bool,
+    scope: DirectoryScope,
 ) -> Result<Value, AppIpcError> {
-    let canonical_home = fs::canonicalize(home_root)
-        .map_err(|_| AppIpcError::new("invalid_workspace_path", "Home directory is unavailable"))?;
-    if !canonical_home.is_dir() {
-        return Err(AppIpcError::new(
-            "invalid_workspace_path",
-            "Home directory is not a directory",
-        ));
-    }
+    let unavailable =
+        || AppIpcError::new("invalid_workspace_path", "Home directory is unavailable");
+    let canonical_home = match home_root.map(fs::canonicalize) {
+        Some(Ok(home)) if home.is_dir() => Some(home),
+        _ if matches!(scope, DirectoryScope::Filesystem) && requested_path.is_some() => None,
+        _ => return Err(unavailable()),
+    };
+    let home = canonical_home.as_deref();
     let canonical_target = match requested_path {
-        None => canonical_home.clone(),
+        None => home.ok_or_else(unavailable)?.to_path_buf(),
         Some(raw) => {
             let candidate = Path::new(raw);
             if !candidate.is_absolute() {
@@ -424,10 +478,10 @@ fn browse_directories_within_root(
                     "Requested path is not a directory",
                 ));
             }
-            if !resolved.starts_with(&canonical_home) {
+            if !scope.contains(home, &resolved) {
                 return Err(AppIpcError::new(
                     "workspace_access_denied",
-                    "The requested directory is outside the user home directory",
+                    "The requested directory is outside the browsing scope",
                 ));
             }
             resolved
@@ -440,7 +494,10 @@ fn browse_directories_within_root(
             "Directory path cannot be represented as a project root",
         )
     };
-    let home_path = project_directory_path(&canonical_home).ok_or_else(invalid)?;
+    let home_path = home.and_then(project_directory_path);
+    if home_path.is_none() && matches!(scope, DirectoryScope::Home) {
+        return Err(invalid());
+    }
     let current_path = project_directory_path(&canonical_target).ok_or_else(invalid)?;
     let read_dir = fs::read_dir(&canonical_target).map_err(|_| {
         AppIpcError::new(
@@ -478,7 +535,7 @@ fn browse_directories_within_root(
         let Ok(canonical_child) = fs::canonicalize(path) else {
             continue;
         };
-        if !canonical_child.is_dir() || !canonical_child.starts_with(&canonical_home) {
+        if !scope.contains(home, &canonical_child) || !canonical_child.is_dir() {
             continue;
         }
         if entries.len() == MAX_BROWSED_DIRECTORIES {
@@ -494,7 +551,7 @@ fn browse_directories_within_root(
 
     let parent_path = canonical_target
         .parent()
-        .filter(|parent| parent.starts_with(&canonical_home))
+        .filter(|parent| scope.contains(home, parent))
         .and_then(project_directory_path);
 
     Ok(serde_json::json!({
@@ -909,79 +966,10 @@ mod tests {
             .await;
         assert!(source_read.is_err());
     }
-
-    #[test]
-    fn project_directory_browsing_stays_confined_to_home_and_returns_only_directories() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let outside = root.path().join("outside");
-        let projects = home.join("github");
-        let nested = projects.join("alpha");
-        let hidden = home.join(".secret");
-        fs::create_dir_all(&nested).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        fs::create_dir_all(&hidden).unwrap();
-        fs::write(home.join("notes.txt"), "hello").unwrap();
-
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, home.join("escape-link")).unwrap();
-
-        let home_listing = browse_directories_within_root(&home, None, false).unwrap();
-        assert_eq!(home_listing["parentPath"], Value::Null);
-        let names: Vec<&str> = home_listing["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item["name"].as_str())
-            .collect();
-        assert_eq!(names, vec!["github"]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let invalid = std::ffi::OsStr::from_bytes(&[0xff]);
-            assert!(project_directory_path(&home.join(invalid)).is_none());
-            assert!(project_directory_path(&home.join("�")).is_some());
-            for ambiguous in ["github ", "github\\"] {
-                fs::create_dir(home.join(ambiguous)).unwrap();
-            }
-            let listing = browse_directories_within_root(&home, None, false).unwrap();
-            assert_eq!(listing["entries"], home_listing["entries"]);
-            assert_eq!(listing["truncated"], true);
-        }
-
-        let sub_listing =
-            browse_directories_within_root(&home, Some(projects.to_str().unwrap()), false).unwrap();
-        let expected_home =
-            crate::path_compat::strip_windows_verbatim_prefix(&fs::canonicalize(&home).unwrap())
-                .to_string_lossy()
-                .into_owned();
-        assert_eq!(sub_listing["parentPath"].as_str().unwrap(), expected_home);
-        assert!(!sub_listing["homePath"]
-            .as_str()
-            .unwrap()
-            .starts_with(r"\\?\"));
-        assert!(!sub_listing["path"].as_str().unwrap().starts_with(r"\\?\"));
-        let sub_names: Vec<&str> = sub_listing["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item["name"].as_str())
-            .collect();
-        assert_eq!(sub_names, vec!["alpha"]);
-
-        assert!(
-            browse_directories_within_root(&home, Some(outside.to_str().unwrap()), false).is_err()
-        );
-        #[cfg(unix)]
-        assert!(browse_directories_within_root(
-            &home,
-            Some(home.join("escape-link").to_str().unwrap()),
-            false
-        )
-        .is_err());
-        assert!(browse_directories_within_root(&home, Some("relative/path"), false).is_err());
-    }
 }
 
 #[cfg(test)]
 mod task_attachment_tests;
+
+#[cfg(test)]
+mod project_directory_tests;

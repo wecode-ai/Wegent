@@ -10,6 +10,10 @@ export function onlineDevicesFirst(devices: readonly DeviceInfo[]): DeviceInfo[]
   return [...online, ...offline]
 }
 
+export function mobileExecutionTargetId(device: DeviceInfo) {
+  return device.device_type === 'app' ? device.execution_target_id : device.device_id
+}
+
 export function mobileOperableDevices(devices: readonly DeviceInfo[]): DeviceInfo[] {
   return devices
     .filter(
@@ -24,7 +28,9 @@ export function mobileOperableDevices(devices: readonly DeviceInfo[]): DeviceInf
         device.bind_shell === 'claudecode'
     )
     .map(device =>
-      device.device_type === 'app' ? { ...device, device_id: device.execution_target_id! } : device
+      device.device_type === 'app'
+        ? { ...device, device_id: mobileExecutionTargetId(device)! }
+        : device
     )
 }
 
