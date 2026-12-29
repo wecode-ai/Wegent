@@ -354,6 +354,7 @@ interface DelegationVisibilityIndex {
   parentLifecycleKeysByChildTaskId: Map<string, string[]>
   parentLifecycleKeysByChildLifecycleKey: Map<string, string[]>
   alwaysPromotedParentLifecycleKeys: string[]
+  waitingParentLifecycleKeys: string[]
 }
 
 const delegationVisibilityIndexes = new WeakMap<
@@ -381,6 +382,7 @@ function getDelegationVisibilityIndex(
   const parentLifecycleKeysByChildTaskId = new Map<string, string[]>()
   const parentLifecycleKeysByChildLifecycleKey = new Map<string, string[]>()
   const alwaysPromotedParentLifecycleKeySet = new Set<string>()
+  const waitingParentLifecycleKeys: string[] = []
 
   for (const group of groups) {
     parentItems.push(group.parent)
@@ -389,7 +391,7 @@ function getDelegationVisibilityIndex(
       getRuntimeTaskAddress(group.parent.workspace, group.parent.task)
     )
     if (isRuntimeTaskWaiting(group.parent.task)) {
-      alwaysPromotedParentLifecycleKeySet.add(parentLifecycleKey)
+      waitingParentLifecycleKeys.push(parentLifecycleKey)
     }
     if (group.children.length === 0) continue
 
@@ -411,6 +413,7 @@ function getDelegationVisibilityIndex(
     parentLifecycleKeysByChildTaskId,
     parentLifecycleKeysByChildLifecycleKey,
     alwaysPromotedParentLifecycleKeys: [...alwaysPromotedParentLifecycleKeySet],
+    waitingParentLifecycleKeys,
   }
   delegationVisibilityIndexes.set(groups, index)
   return index
@@ -427,6 +430,9 @@ export function getDelegationParentItems(
  * consume preview slots, while promoting any parent group that contains the active, running,
  * waiting, or queued child in O(k) without overwriting `alwaysVisibleTaskId` or invalidating
  * the underlying visibility index cache.
+ *
+ * `promoteWaitingParents` is opt-in so the local task preview can keep waiting-for-input
+ * parent tasks visible without changing project task list behavior.
  */
 export function getVisibleRuntimeSidebarDelegationGroups(
   groups: RuntimeSidebarDelegationGroup[],
@@ -434,7 +440,8 @@ export function getVisibleRuntimeSidebarDelegationGroups(
   alwaysVisibleTaskId?: string | null,
   projectRunningTaskKeys?: ReadonlySet<string>,
   projectWaitingTaskKeys?: ReadonlySet<string>,
-  alwaysVisibleTaskLifecycleKey?: string | null
+  alwaysVisibleTaskLifecycleKey?: string | null,
+  promoteWaitingParents = false
 ): RuntimeSidebarDelegationGroup[] {
   if (groups.length === 0) return []
   const index = getDelegationVisibilityIndex(groups)
@@ -482,8 +489,13 @@ export function getVisibleRuntimeSidebarDelegationGroups(
     for (const parentKey of index.alwaysPromotedParentLifecycleKeys) target.add(parentKey)
   }
 
+  if (promoteWaitingParents && index.waitingParentLifecycleKeys.length > 0) {
+    const target = ensurePromotedRunningKeys()
+    for (const parentKey of index.waitingParentLifecycleKeys) target.add(parentKey)
+  }
+
   let alwaysVisibleParentKeys = promotedRunningKeys ?? projectRunningTaskKeys
-  if (projectWaitingTaskKeys?.size) {
+  if (promoteWaitingParents && projectWaitingTaskKeys?.size) {
     const combinedKeys = new Set(alwaysVisibleParentKeys)
     for (const key of projectWaitingTaskKeys) combinedKeys.add(key)
     alwaysVisibleParentKeys = combinedKeys

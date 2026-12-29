@@ -54,6 +54,7 @@ import { runtimeSidebarScrollMetrics } from '@/features/workbench/runtimeSidebar
 import { isRuntimeTaskSelected } from './runtimeTaskSidebarHelpers'
 import {
   EMPTY_SIDEBAR_LOCAL_TASK_PREVIEW,
+  getNextSidebarLocalTaskVisibleLimit,
   getSidebarLocalTaskPreview,
 } from './sidebarLocalTaskPreview'
 
@@ -326,7 +327,17 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
             type="button"
             data-testid="runtime-chat-tasks-expand"
             aria-controls={`task-device-items-${localTaskGroup.deviceId}`}
-            onClick={() => onShowMoreLocalChatTasks(localTaskPreview.parentCount)}
+            onClick={() =>
+              onShowMoreLocalChatTasks(
+                getNextSidebarLocalTaskVisibleLimit(
+                  localTaskGroup.items,
+                  localChatTaskVisibleLimit,
+                  currentRuntimeTask,
+                  runningTaskKeys,
+                  waitingTaskKeys
+                )
+              )
+            }
             className="flex h-full items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
           >
             {t('workbench.show_more', '显示更多')}

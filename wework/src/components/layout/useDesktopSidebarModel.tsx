@@ -59,18 +59,17 @@ import {
   getRuntimeTaskActivityTime,
   getRuntimeTaskAddress,
   getRuntimeSidebarTaskItems,
-  getNextRuntimeSidebarTaskVisibleLimit,
   isRuntimeTaskSelected,
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
 } from './runtimeTaskSidebarHelpers'
-import { getSidebarDeviceIndex } from './sidebarDeviceGroups'
+import { getSidebarDeviceIndex, indexSidebarTasks } from './sidebarDeviceGroups'
 import {
   filterRuntimeSidebarTaskItemsByTimeRange,
   getSidebarTaskDayStart,
   type SidebarTaskTimeRange,
 } from './sidebarTaskTimeRange'
 import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
-import { isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
+import { isLocalWorkbenchDeviceAlias, standaloneTaskTargets } from '@/lib/workbench-device'
 import { useDesktopSidebarDelegation } from './useSidebarDelegationExpansion'
 import {
   debugRuntimeSidebarState,
@@ -276,10 +275,10 @@ export function useDesktopSidebarModel({
       visibleLimit: RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
     }))
   }, [])
-  const onShowMoreLocalChatTasks = useCallback((totalCount: number) => {
+  const onShowMoreLocalChatTasks = useCallback((nextVisibleLimit: number) => {
     setTaskTimeFilterState(current => ({
       ...current,
-      visibleLimit: getNextRuntimeSidebarTaskVisibleLimit(current.visibleLimit, totalCount),
+      visibleLimit: nextVisibleLimit,
     }))
   }, [])
   const onCollapseLocalChatTasks = useCallback(() => {
@@ -309,7 +308,6 @@ export function useDesktopSidebarModel({
   } = useSidebarPaneDragScrollLock()
   const visibleUnreadRuntimeTaskKeys = unreadRuntimeTaskKeys ?? EMPTY_RUNTIME_TASK_KEYS
   const lifecycleReadStore = useRuntimeTaskLifecycleReadStore()
-  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(priorityFilterActive)
   const {
     sidebarStateDeviceId,
     sidebarRuntimeProjectSource,
@@ -351,6 +349,20 @@ export function useDesktopSidebarModel({
     () =>
       filterRuntimeSidebarTaskItemsByTimeRange(regularChatTaskItems, taskTimeRange, taskDayStart),
     [regularChatTaskItems, taskTimeRange, taskDayStart]
+  )
+  const hasLocalChatTasks = useMemo(() => {
+    const deviceIndex = getSidebarDeviceIndex(devices)
+    return displayedRegularChatTaskItems.some(({ workspace }) => {
+      const location = deviceIndex(workspace.deviceId)
+      return (
+        location?.local ??
+        (isLocalWorkbenchDeviceAlias(workspace.deviceId) ||
+          Boolean(getLocalRuntimeSourceIdentity(workspace)))
+      )
+    })
+  }, [devices, displayedRegularChatTaskItems])
+  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(
+    priorityFilterActive || hasLocalChatTasks
   )
   const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
     sidebarStatusProjects,
@@ -750,6 +762,24 @@ export function useDesktopSidebarModel({
     chatSectionArchiveCount,
   })
   const displayedExpandedProjectIds = visibleExpandedProjectIds
+  const localTaskCollapsedInGroupedView = useMemo(() => {
+    if (!groupTasksByDevice || !localTasksCollapsed) return false
+    const taskTargets = standaloneTaskTargets(devices)
+    if (taskTargets.size > 0) return true
+    const deviceIndex = getSidebarDeviceIndex(devices)
+    const groups = indexSidebarTasks(
+      regularChatDelegationGroups,
+      deviceIndex,
+      standaloneLocalHarnessSessions.length > 0
+    )
+    return groups.size > 1
+  }, [
+    devices,
+    groupTasksByDevice,
+    localTasksCollapsed,
+    regularChatDelegationGroups,
+    standaloneLocalHarnessSessions.length,
+  ])
   const currentRuntimeTaskKey = currentRuntimeTask
     ? getRuntimeNotificationKey(currentRuntimeTask)
     : null
@@ -762,7 +792,7 @@ export function useDesktopSidebarModel({
         displayedExpandedProjectIds.has(selectedRuntimeProjectId)) ||
       (selectedRuntimeChatVisible &&
         displayedChatsExpanded &&
-        !(selectedRuntimeChatLocal && localTasksCollapsed)))
+        !(selectedRuntimeChatLocal && localTaskCollapsedInGroupedView)))
   )
 
   const handleToggleProject = (projectId: number) => {

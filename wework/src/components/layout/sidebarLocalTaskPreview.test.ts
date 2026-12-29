@@ -1,23 +1,17 @@
 import { describe, expect, test } from 'vitest'
-import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
-import type {
-  DeviceInfo,
-  RuntimeDeviceWorkspace,
-  RuntimeTaskSummary,
-  RuntimeWorkListResponse,
-} from '@/types/api'
-import {
-  buildRuntimeSidebarDelegationGroups,
-  getDelegationParentItems,
-} from './runtimeSidebarDelegationTree'
+import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeTaskSummary } from '@/types/api'
+import { buildRuntimeSidebarDelegationGroups } from './runtimeSidebarDelegationTree'
 import {
   getRuntimeTaskAddress,
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
   type RuntimeSidebarTaskItem,
 } from './runtimeTaskSidebarHelpers'
 import { getNextRuntimeSidebarTaskVisibleLimit } from '@wegent/chat-core/runtime-sidebar'
-import { getSidebarLocalTaskPreview } from './sidebarLocalTaskPreview'
+import {
+  getNextSidebarLocalTaskVisibleLimit,
+  getSidebarLocalTaskPreview,
+} from './sidebarLocalTaskPreview'
 
 const DEVICE = {
   id: 1,
@@ -211,21 +205,63 @@ describe('local task preview', () => {
     expect(lastPreview.dropAnchorGroup).toBeNull()
   })
 
-  test('ignores a stale running snapshot when building the visible task projection', () => {
+  test('ignores a stale running flag when building the visible task projection', () => {
     const items = Array.from({ length: 6 }, (_, index) =>
       makeItem(`task-${index + 1}`, { sidebarOrder: index + 1 })
     )
-    const runtimeWork: RuntimeWorkListResponse = {
-      projects: [],
-      chats: [items[5]!.workspace],
-      totalTasks: 6,
-    }
-    const store = new RuntimeTaskLifecycleStore('preview-test')
-    store.syncRuntimeWork(runtimeWork)
+    items[5] = makeItem('task-6-stale-running', {
+      sidebarOrder: 6,
+      running: true,
+      status: 'running',
+    })
     const groups = buildRuntimeSidebarDelegationGroups(items, [DEVICE])
-    expect(getDelegationParentItems(groups)).toHaveLength(6)
     const preview = getSidebarLocalTaskPreview(groups, 5, null, new Set(), new Set())
     expect(preview.visibleGroups).toHaveLength(5)
+    expect(preview.visibleGroups.map(group => group.parent.task.taskId)).not.toContain(
+      'task-6-stale-running'
+    )
     expect(preview.hasHiddenTasks).toBe(true)
+  })
+
+  test('advances show more past promoted tasks so each click reveals up to ten more hidden tasks', () => {
+    const items = Array.from({ length: 30 }, (_, index) =>
+      makeItem(`task-${index + 1}`, { sidebarOrder: index + 1 })
+    )
+    const runningKeys = new Set<string>()
+    for (let index = 5; index < 15; index += 1) {
+      items[index] = makeItem(`task-${index + 1}`, {
+        sidebarOrder: index + 1,
+        running: true,
+        status: 'running',
+      })
+      runningKeys.add(
+        getRuntimeTaskLifecycleKey(
+          getRuntimeTaskAddress(items[index]!.workspace, items[index]!.task)
+        )
+      )
+    }
+    const groups = buildRuntimeSidebarDelegationGroups(items, [DEVICE])
+    const initial = getSidebarLocalTaskPreview(groups, 5, null, runningKeys, new Set())
+    expect(initial.visibleGroups).toHaveLength(15)
+    expect(initial.hasHiddenTasks).toBe(true)
+
+    const nextLimit = getNextSidebarLocalTaskVisibleLimit(groups, 5, null, runningKeys, new Set())
+    expect(nextLimit).toBe(25)
+    const expanded = getSidebarLocalTaskPreview(groups, nextLimit, null, runningKeys, new Set())
+    expect(expanded.visibleGroups).toHaveLength(25)
+    expect(expanded.visibleGroups.map(group => group.parent.task.taskId)).toContain('task-16')
+    expect(expanded.hasHiddenTasks).toBe(true)
+
+    const finalLimit = getNextSidebarLocalTaskVisibleLimit(
+      groups,
+      nextLimit,
+      null,
+      runningKeys,
+      new Set()
+    )
+    expect(finalLimit).toBe(30)
+    expect(
+      getSidebarLocalTaskPreview(groups, finalLimit, null, runningKeys, new Set()).hasHiddenTasks
+    ).toBe(false)
   })
 })

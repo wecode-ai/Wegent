@@ -150,6 +150,23 @@ describe('DesktopSidebar local task controls', () => {
     expect(localTaskRowIds()).toHaveLength(5)
   })
 
+  test('promotes a hidden local task as soon as its lifecycle status becomes running', async () => {
+    const tasks = Array.from({ length: 6 }, (_, index) =>
+      makeTask(`task-${index + 1}`, { sidebarOrder: index + 1 })
+    )
+    const { store } = renderSidebar(tasks)
+    expect(screen.queryByTestId('runtime-local-task-row-task-6')).not.toBeInTheDocument()
+
+    const runningTasks = tasks.map((task, index) =>
+      index === 5 ? makeTask('task-6', { sidebarOrder: 6, status: 'running', running: true }) : task
+    )
+    act(() => {
+      store.syncRuntimeWork(makeRuntimeWork(runningTasks))
+    })
+
+    expect(await screen.findByTestId('runtime-local-task-row-task-6')).toBeInTheDocument()
+  })
+
   test('previews local tasks with show-more and collapse controls', async () => {
     const user = userEvent.setup()
     const tasks = Array.from({ length: 22 }, (_, index) =>
@@ -235,6 +252,26 @@ describe('DesktopSidebar local task controls', () => {
     )
   })
 
+  test('reveals all remaining local tasks when promoted tasks fill the next preview step', async () => {
+    const user = userEvent.setup()
+    const tasks = Array.from({ length: 20 }, (_, index) =>
+      makeTask(`task-${index + 1}`, { sidebarOrder: index + 1 })
+    )
+    for (let index = 5; index < 15; index += 1) {
+      tasks[index] = makeTask(`task-${index + 1}`, {
+        sidebarOrder: index + 1,
+        status: 'waiting_input',
+      })
+    }
+    renderSidebar(tasks)
+
+    expect(localTaskRowIds()).toHaveLength(15)
+    expect(screen.getByTestId('runtime-chat-tasks-expand')).toBeInTheDocument()
+    await user.click(screen.getByTestId('runtime-chat-tasks-expand'))
+    expect(localTaskRowIds()).toHaveLength(20)
+    expect(screen.queryByTestId('runtime-chat-tasks-expand')).not.toBeInTheDocument()
+  })
+
   test('keeps reorder requests anchored before the first hidden task', async () => {
     const onReorderRuntimeProjectTasks = vi.fn(async () => undefined)
     renderSidebar(
@@ -292,6 +329,46 @@ describe('DesktopSidebar local task controls', () => {
       'aria-current',
       'page'
     )
+  })
+
+  test('keeps selected local task navigation enabled after grouping is turned off', async () => {
+    const user = userEvent.setup()
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    })
+    try {
+      const tasks = Array.from({ length: 6 }, (_, index) =>
+        makeTask(`task-${index + 1}`, { sidebarOrder: index + 1 })
+      )
+      renderSidebar(tasks, {
+        currentRuntimeTask: {
+          deviceId: DEVICE.device_id,
+          taskId: 'task-6',
+          workspacePath: tasks[5]!.workspacePath,
+        },
+      })
+
+      await user.click(screen.getByTestId('task-device-toggle-local-device'))
+      expect(screen.queryByTestId('runtime-local-task-row-task-6')).not.toBeInTheDocument()
+      scrollIntoView.mockClear()
+
+      await user.click(screen.getByTestId('runtime-chat-section-menu'))
+      const groupToggle = await screen.findByTestId('runtime-chat-section-group-by-device')
+      await user.click(groupToggle)
+
+      expect(await screen.findByTestId('runtime-local-task-row-task-6')).toBeInTheDocument()
+      await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+    } finally {
+      if (originalScrollIntoView === undefined) {
+        delete (HTMLElement.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView
+      } else {
+        HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      }
+    }
   })
 
   test('restores persisted local collapse per account', async () => {

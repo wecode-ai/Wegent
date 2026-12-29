@@ -1,3 +1,7 @@
+import {
+  RUNTIME_PROJECT_TASK_EXPAND_STEP,
+  RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+} from '@wegent/chat-core/runtime-sidebar'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
@@ -40,7 +44,8 @@ export function getSidebarLocalTaskPreview(
     currentRuntimeTask?.taskId,
     runningTaskKeys,
     waitingTaskKeys,
-    currentRuntimeTask ? getRuntimeTaskLifecycleKey(currentRuntimeTask) : null
+    currentRuntimeTask ? getRuntimeTaskLifecycleKey(currentRuntimeTask) : null,
+    true
   )
   const parentItems = getDelegationParentItems(groups)
   const visibleParentItems = getDelegationParentItems(visibleGroups)
@@ -51,6 +56,43 @@ export function getSidebarLocalTaskPreview(
     hasHiddenTasks: hasHiddenRuntimeSidebarTaskItems(parentItems, visibleParentItems),
     canCollapse: hasExpandedRuntimeSidebarTaskItems(parentItems, visibleLimit),
   }
+}
+
+export function getNextSidebarLocalTaskVisibleLimit(
+  groups: RuntimeSidebarDelegationGroup[],
+  visibleLimit: number,
+  currentRuntimeTask: RuntimeTaskAddress | null | undefined,
+  runningTaskKeys?: ReadonlySet<string>,
+  waitingTaskKeys?: ReadonlySet<string>
+): number {
+  const totalCount = getDelegationParentItems(groups).length
+  if (totalCount === 0) return RUNTIME_PROJECT_TASK_PREVIEW_LIMIT
+  const currentLimit = Math.max(RUNTIME_PROJECT_TASK_PREVIEW_LIMIT, visibleLimit)
+  if (currentLimit >= totalCount) return totalCount
+  const currentVisibleCount = getSidebarLocalTaskPreview(
+    groups,
+    currentLimit,
+    currentRuntimeTask,
+    runningTaskKeys,
+    waitingTaskKeys
+  ).visibleGroups.length
+  const targetVisibleCount = Math.min(
+    currentVisibleCount + RUNTIME_PROJECT_TASK_EXPAND_STEP,
+    totalCount
+  )
+  let nextLimit = Math.min(currentLimit + RUNTIME_PROJECT_TASK_EXPAND_STEP, totalCount)
+  while (nextLimit < totalCount) {
+    const nextVisibleCount = getSidebarLocalTaskPreview(
+      groups,
+      nextLimit,
+      currentRuntimeTask,
+      runningTaskKeys,
+      waitingTaskKeys
+    ).visibleGroups.length
+    if (nextVisibleCount >= targetVisibleCount) return nextLimit
+    nextLimit = Math.min(nextLimit + RUNTIME_PROJECT_TASK_EXPAND_STEP, totalCount)
+  }
+  return totalCount
 }
 
 function getDropAnchorGroup(
