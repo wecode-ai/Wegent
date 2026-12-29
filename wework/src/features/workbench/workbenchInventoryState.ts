@@ -12,6 +12,7 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type { WorkbenchState } from '@/types/workbench'
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
 import {
   normalizeRuntimeWorkspacePath,
   runtimeProjectToProject,
@@ -46,6 +47,12 @@ export function keepDevicesOnTransientEmpty(
 
 export function reuseSnapshot<T>(previous: T, next: T): T {
   return dequal(previous, next) ? previous : next
+}
+
+// The local runtime identity is stored on a symbol, outside dequal's keys.
+// Check it at the leaves and preserve changed references up to the store.
+function sameRuntimeSource(previous: object, next: object) {
+  return dequal(getLocalRuntimeSourceIdentity(previous), getLocalRuntimeSourceIdentity(next))
 }
 
 export function updateRuntimeWorkDeviceStatus(
@@ -96,12 +103,46 @@ export function mergeRuntimeWorkPreservingTaskOrder(
   const pendingChatTask = pendingTaskFilter(normalizedNext.chats)
   const chats = merge.workspaces(normalizedCurrent.chats, normalizedNext.chats, pendingChatTask)
   merge.preserveOptimistic(normalizedCurrent.chats, chats, pendingChatTask)
-  let totalTasks = countRuntimeTasks(chats)
-  for (const project of projects) {
-    project.totalTasks = countRuntimeTasks(project.deviceWorkspaces)
-    totalTasks += project.totalTasks
+  const chatSummary = summarizeMergedWorkspaces(normalizedCurrent.chats, chats)
+  let totalTasks = chatSummary.totalTasks
+  let sameProjects = projects.length === normalizedCurrent.projects.length
+  for (const [index, project] of projects.entries()) {
+    const previous = normalizedCurrent.projects[index]
+    const summary = summarizeMergedWorkspaces(previous?.deviceWorkspaces, project.deviceWorkspaces)
+    project.deviceWorkspaces = summary.workspaces
+    project.totalTasks = summary.totalTasks
+    totalTasks += summary.totalTasks
+    if (
+      previous?.deviceWorkspaces === project.deviceWorkspaces &&
+      sameRuntimeSource(previous.project, project.project)
+    )
+      projects[index] = reuseSnapshot(previous, project)
+    sameProjects &&= projects[index] === previous
   }
-  return reuseSnapshot(normalizedCurrent, { ...normalizedNext, projects, chats, totalTasks })
+  const merged = {
+    ...normalizedNext,
+    projects: sameProjects ? normalizedCurrent.projects : projects,
+    chats: chatSummary.workspaces,
+    totalTasks,
+  }
+  return sameProjects && merged.chats === normalizedCurrent.chats
+    ? reuseSnapshot(normalizedCurrent, merged)
+    : merged
+}
+
+// Only share the array after optimistic workspaces have been appended. The
+// sidebar caches task order and project status by this immutable snapshot.
+function summarizeMergedWorkspaces(
+  current: RuntimeDeviceWorkspace[] | undefined,
+  merged: RuntimeDeviceWorkspace[]
+) {
+  let totalTasks = 0
+  let unchanged = current?.length === merged.length
+  for (const [index, workspace] of merged.entries()) {
+    totalTasks += workspace.tasks.length
+    unchanged &&= current?.[index] === workspace
+  }
+  return { totalTasks, workspaces: unchanged && current ? current : merged }
 }
 
 function mergeProjects(
@@ -180,10 +221,11 @@ class WorkspaceMerge {
         index = indexTasks(previous, isPending)
         this.tasks.set(previous, index)
       }
-      return reuseSnapshot(previous, {
+      const merged = {
         ...workspace,
         tasks: mergeRuntimeTasks(previous.tasks, workspace.tasks, index),
-      })
+      }
+      return sameRuntimeSource(previous, workspace) ? reuseSnapshot(previous, merged) : merged
     })
   }
 

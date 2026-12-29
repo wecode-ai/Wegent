@@ -81,22 +81,21 @@ const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
 type ListTarget = { index: number; block: string }
-type ListTail = { source: string; target: ListTarget; text: string }
+type ListTail = { source: string; target: ListTarget; block: string; text?: string }
 const StreamingBlocks = createContext<ReturnType<typeof createStreamingBlockParser> | undefined>(
   undefined
 )
 const StreamingListTail = createContext<ListTail | undefined>(undefined)
 
-// Streamdown schedules a transition for each new block array. Keep its input
-// stable while literal text grows inside an already parsed final list item.
+// Keep Streamdown's block boundaries while an already parsed plain list grows.
+// New rows update just that block. Literal appends update just its last item.
 function createStreamingBlockParser() {
-  let base: { source: string; target: ListTarget; offset: number } | undefined
+  let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
   const parse = (source: string) => {
     const blocks = parseMarkdownIntoBlocks(source)
     const block = blocks.at(-1)
-    previous = projected?.target
     base = undefined
     projected = undefined
     if (
@@ -105,23 +104,35 @@ function createStreamingBlockParser() {
       source.endsWith(block) &&
       isPlainMarkdownProse(block)
     ) {
-      const offset = source.lastIndexOf('- ') + 2
-      base = { source, target: { index: blocks.length - 1, block }, offset }
+      base = {
+        source,
+        target: { index: blocks.length - 1, block },
+        start: source.length - block.length,
+      }
     }
     return blocks
   }
 
   function project(source: string, streaming: boolean) {
-    if (streaming && base && source.startsWith(base.source) && !/\s$/.test(source)) {
-      const text = source.slice(base.offset)
+    const appending = base && source.startsWith(projected?.source ?? base.source)
+    if (streaming && base && appending && !/\s$/.test(source)) {
+      const { target, start } = base
+      const block = projected?.block ?? target.block
+      const lastItem = start + block.lastIndexOf('- ')
+      const text = source.slice(lastItem + 2)
       if (isPlainLine(text)) {
-        projected = { source, target: base.target, text }
+        projected = { source, target, block, text }
+        return { content: base.source, tail: projected }
+      }
+      if (isPlainMarkdownProse(source.slice(lastItem))) {
+        projected = { source, target, block: source.slice(start) }
         return { content: base.source, tail: projected }
       }
     }
     // Keep the visible text until Streamdown commits a new block after a
     // structural append. Rewrites and other blocks must never inherit it.
-    const tail = projected && source.startsWith(projected.source) ? projected : undefined
+    const tail = appending ? projected : undefined
+    previous = tail?.target
     return { content: source, tail }
   }
 
@@ -144,10 +155,10 @@ function StreamingMarkdownBlock(props: BlockProps) {
   const blocks = useContext(StreamingBlocks)
   const target = blocks?.targetFor(props.index, props.content)
   const tail = target ? use(StreamingListTail) : undefined
-  const text = tail && tail.target === target ? tail.text : undefined
+  const active = tail?.target === target ? tail : undefined
   return (
-    <PlainListTail.Provider value={text}>
-      <AssistantMarkdownBlock {...props} />
+    <PlainListTail.Provider value={active?.text}>
+      <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
     </PlainListTail.Provider>
   )
 }
