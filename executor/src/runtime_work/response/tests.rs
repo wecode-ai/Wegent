@@ -59,6 +59,10 @@ fn git_origin_url_excludes_http_userinfo() {
 
     for (config, expected) in [
         (
+            "[remote \"origin\"]\nurl = https://example.invalid/old.git\nurl =\nurl = https://example.invalid/current.git\n",
+            Some("https://example.invalid/current.git"),
+        ),
+        (
             "[remote \"Origin\"]\nurl = https://example.invalid/other.git\n",
             None,
         ),

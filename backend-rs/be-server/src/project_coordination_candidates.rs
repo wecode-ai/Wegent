@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{OnceCell, Semaphore};
-use tokio::time::timeout;
+use tokio::time::{Instant, error::Elapsed, timeout};
 
 const CANDIDATES: &str = "SELECT id FROM loop_items
     WHERE resource_type='project'
@@ -189,6 +189,37 @@ async fn scan(mysql: &MysqlService, actor: i32) -> brz_mysql::MysqlResult<Arc<[i
         .collect())
 }
 
+fn eval_result<T>(
+    operation: &'static str,
+    result: Result<brz_redis::RedisResult<T>, Elapsed>,
+) -> Option<T> {
+    // A Redis outage can affect every poll. Limit each failure class independently.
+    static TIMEOUT: Mutex<Option<Instant>> = Mutex::new(None);
+    static REDIS_ERROR: Mutex<Option<Instant>> = Mutex::new(None);
+    let (window, reason, kind) = match result {
+        Ok(Ok(value)) => return Some(value),
+        Ok(Err(error)) => (&REDIS_ERROR, "redis_error", Some(error.kind())),
+        Err(_) => (&TIMEOUT, "timeout", None),
+    };
+    let mut last = window.try_lock().ok()?;
+    let now = Instant::now();
+    if last.is_some_and(|time| now.duration_since(time) < Duration::from_secs(60)) {
+        return None;
+    }
+    *last = Some(now);
+    drop(last);
+    let request_id = wegent_http_compat::fallback::request_log_context().and_then(|(_, id)| id);
+    tracing::warn!(
+        operation,
+        reason,
+        error_kind = kind.map(tracing::field::debug),
+        budget_ms = REDIS_BUDGET.as_millis(),
+        request_id = request_id.as_deref(),
+        "Coordinator candidate cache EVAL unavailable"
+    );
+    None
+}
+
 async fn cached(
     mysql: &MysqlService,
     redis: &RedisService,
@@ -197,7 +228,7 @@ async fn cached(
     let key = key(actor.into());
     let token = notifications::uuid();
     let read = redis.eval::<_, _, _, String>(READ_OR_RESERVE, [key.as_str()], [token.as_str()]);
-    let Ok(Ok(value)) = timeout(REDIS_BUDGET, read).await else {
+    let Some(value) = eval_result("read_or_reserve", timeout(REDIS_BUDGET, read).await) else {
         return load(mysql, actor, "").await;
     };
     if value != token {
@@ -210,9 +241,7 @@ async fn cached(
     if let Ok(payload) = serde_json::to_string(ids.as_ref()) {
         let publish =
             redis.eval::<_, _, _, i64>(PUBLISH, [key.as_str()], [token.as_str(), payload.as_str()]);
-        if !matches!(timeout(REDIS_BUDGET, publish).await, Ok(Ok(_))) {
-            tracing::warn!("Coordinator candidate cache refill unavailable");
-        }
+        let _ = eval_result("publish", timeout(REDIS_BUDGET, publish).await);
     }
     Ok(ids)
 }

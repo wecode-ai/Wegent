@@ -1,3 +1,7 @@
+import {
+  StandInDirectoryContext,
+  useWindowStandInDirectory,
+} from '@/features/workbench/useStandInMessageReminders'
 import { ProjectControl } from '@/features/workbench/ProjectControl'
 import { useProjectProviderRequested } from '@/features/workbench/projectSource'
 import { SmartAppControl } from '@/features/harness-apps/SmartAppControl'
@@ -5,7 +9,7 @@ import { createWorkspaceTabSurfaceBinding } from '@/features/workspace-tabs/work
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 
 import { LOCAL_USER } from '@/api/local/localSession'
-import { RuntimeInteractionsPage } from '@/features/notifications/RuntimeInteractionsPage'
+import { RuntimeInteractionsPage } from '@/features/workspace-tabs/WorkspaceViews'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
@@ -188,12 +192,14 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
 function WorkspacePanel({
   tab,
   active,
+  backdrop = false,
   keepAlive = false,
   panelRef,
   children,
 }: {
   tab: WorkspaceTab
   active: boolean
+  backdrop?: boolean
   keepAlive?: boolean
   panelRef?: Ref<HTMLDivElement>
   children: ReactNode
@@ -201,7 +207,13 @@ function WorkspacePanel({
   return (
     <div
       ref={panelRef}
-      className={cn('relative h-full min-h-0 min-w-0 overflow-hidden', !active && 'hidden')}
+      data-workspace-backdrop={backdrop || undefined}
+      className={cn(
+        'h-full min-h-0 min-w-0 overflow-hidden',
+        backdrop ? 'pointer-events-none absolute inset-0 isolate' : 'relative',
+        !active && !backdrop && 'hidden',
+        active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-10'
+      )}
       data-testid={`workspace-tab-content-${tab.id}`}
       data-workspace-tab-content={tab.id}
       id={`workspace-tab-content-${tab.id}`}
@@ -217,6 +229,7 @@ function WorkspacePanel({
 }
 
 interface WorkspaceTabSurfaceProps {
+  backdrop?: boolean
   active: boolean
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
@@ -231,6 +244,7 @@ interface WorkspaceTabSurfaceProps {
 
 export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   active,
+  backdrop,
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
@@ -390,6 +404,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       <WorkspacePanel
         tab={tab}
         active={active}
+        backdrop={backdrop && nativeWorkbenchActive}
         keepAlive={keepSurfaceActive}
         panelRef={bindSurface}
       >
@@ -462,6 +477,25 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>{surface}</IssueDetailDraftProvider>
   )
 })
+
+function WorkspaceDirectory({
+  lifecycleStore,
+  userId,
+  services,
+  children,
+}: {
+  lifecycleStore: RuntimeTaskLifecycleStore
+  userId?: number
+  services: WorkbenchServices
+  children: ReactNode
+}) {
+  const directory = useWindowStandInDirectory(lifecycleStore.messageReceipts, userId, services)
+  return (
+    <StandInDirectoryContext.Provider value={directory}>
+      {children}
+    </StandInDirectoryContext.Provider>
+  )
+}
 
 export function AppRoutes({
   onWorkbenchStartupReadyChange,
@@ -659,6 +693,13 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
+  const lastId = mountedTabs.lastWorkspaceId
+  const backdropId =
+    lastId &&
+    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH) &&
+    nextNativeWorkbenchKinds.has(lastId)
+      ? lastId
+      : undefined
   const mountedWorkspaceTabs = workspaceTabs.tabs.filter(
     tab => tab.id === workspaceTabs.activeTabId || mountedTabs.ids.has(tab.id)
   )
@@ -678,63 +719,74 @@ export function AppRoutes({
             t={t}
           />
         )}
-      <ProjectControl ownershipKey={ownershipKey}>
-        {mountedWorkspaceTabs.map(tab =>
-          tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
-            <WorkspacePanel key={tab.id} tab={tab} active={tab.id === workspaceTabs.activeTabId}>
-              <WorkbenchProvider
+      <WorkspaceDirectory
+        lifecycleStore={lifecycleStore}
+        userId={workbenchIdentity?.id}
+        services={services}
+      >
+        <ProjectControl ownershipKey={ownershipKey}>
+          {mountedWorkspaceTabs.map(tab =>
+            tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
+              <WorkspaceTabPortalOwner key={tab.id} ownerId={tab.id}>
+                <WorkspacePanel tab={tab} active={tab.id === workspaceTabs.activeTabId}>
+                  <WorkbenchProvider
+                    lifecycleStore={lifecycleStore}
+                    services={services}
+                    user={user}
+                    workspaceTabId={tab.id}
+                    appshotReceiver={
+                      tab.id === workspaceTabs.activeTabId && onOpenWeworkForAppshot
+                        ? { onOpenWework: onOpenWeworkForAppshot }
+                        : undefined
+                    }
+                    loadTaskComposerCatalogs={tab.id === workspaceTabs.activeTabId}
+                    composerAppsSourceActive={tab.id === workspaceTabs.activeTabId}
+                    debugSnapshotEnabled={false}
+                    publishDebugSnapshots={false}
+                    consumePluginTrials={false}
+                    syncCoreDshModels={false}
+                    syncRemoteProjects={tab.id === workspaceTabs.activeTabId}
+                    syncRuntimeTaskLifecycle={tab.id === workspaceTabs.activeTabId}
+                    onStartupReadyChange={
+                      tab.id === workspaceTabs.activeTabId
+                        ? onWorkbenchStartupReadyChange
+                        : undefined
+                    }
+                  >
+                    <RuntimeInteractionsPage
+                      backdropId={backdropId}
+                      active={tab.id === workspaceTabs.activeTabId}
+                      selectedId={new URL(
+                        tab.contentRoute,
+                        window.location.origin
+                      ).searchParams.get('interaction')}
+                    />
+                  </WorkbenchProvider>
+                </WorkspacePanel>
+              </WorkspaceTabPortalOwner>
+            ) : (
+              <WorkspaceTabSurface
+                backdrop={tab.id === backdropId}
+                onOpenWeworkForAppshot={onOpenWeworkForAppshot}
+                key={tab.id}
+                active={tab.id === workspaceTabs.activeTabId}
                 lifecycleStore={lifecycleStore}
+                nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
+                smartAppsEnabled={experimentalFeatures.enabled}
                 services={services}
+                cloudWebUrl={cloudWebUrl}
+                onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
+                tab={
+                  tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
+                    ? { ...tab, contentRoute: `${path}${search}` }
+                    : tab
+                }
                 user={user}
-                workspaceTabId={tab.id}
-                appshotReceiver={
-                  tab.id === workspaceTabs.activeTabId && onOpenWeworkForAppshot
-                    ? { onOpenWework: onOpenWeworkForAppshot }
-                    : undefined
-                }
-                loadTaskComposerCatalogs={tab.id === workspaceTabs.activeTabId}
-                composerAppsSourceActive={tab.id === workspaceTabs.activeTabId}
-                debugSnapshotEnabled={false}
-                publishDebugSnapshots={false}
-                consumePluginTrials={false}
-                syncCoreDshModels={false}
-                syncRemoteProjects={tab.id === workspaceTabs.activeTabId}
-                syncRuntimeTaskLifecycle={tab.id === workspaceTabs.activeTabId}
-                onStartupReadyChange={
-                  tab.id === workspaceTabs.activeTabId ? onWorkbenchStartupReadyChange : undefined
-                }
-              >
-                <WorkspaceTabPortalOwner ownerId={tab.id}>
-                  <RuntimeInteractionsPage
-                    active={tab.id === workspaceTabs.activeTabId}
-                    selectedId={new URL(tab.contentRoute, window.location.origin).searchParams.get(
-                      'interaction'
-                    )}
-                  />
-                </WorkspaceTabPortalOwner>
-              </WorkbenchProvider>
-            </WorkspacePanel>
-          ) : (
-            <WorkspaceTabSurface
-              onOpenWeworkForAppshot={onOpenWeworkForAppshot}
-              key={tab.id}
-              active={tab.id === workspaceTabs.activeTabId}
-              lifecycleStore={lifecycleStore}
-              nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
-              smartAppsEnabled={experimentalFeatures.enabled}
-              services={services}
-              cloudWebUrl={cloudWebUrl}
-              onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
-              tab={
-                tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
-                  ? { ...tab, contentRoute: `${path}${search}` }
-                  : tab
-              }
-              user={user}
-            />
-          )
-        )}
-      </ProjectControl>
+              />
+            )
+          )}
+        </ProjectControl>
+      </WorkspaceDirectory>
     </ReplyPredictionCoordinator>
   )
 }

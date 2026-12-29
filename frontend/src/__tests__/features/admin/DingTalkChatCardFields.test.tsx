@@ -10,9 +10,7 @@ import DingTalkChatCardFields, {
   serializeChatCardConfig,
 } from '@/features/admin/components/DingTalkChatCardFields'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 function Form() {
   const [value, setValue] = useState({ ...emptyChatCard })

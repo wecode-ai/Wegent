@@ -62,6 +62,7 @@ function runtimeConnectionMetadata(provider: ModelProvider): ResolvedProviderMod
 export class ModelConfigurationStore {
   private operation: Promise<unknown> = Promise.resolve()
   private lastGood: LoadedConfiguration | null = null
+  private persistedLastGood: boolean | null = null
   private modelsById = new Map<string, { provider: ModelProvider; model: ProviderModel }>()
   private providersById = new Map<string, ModelProvider>()
 
@@ -245,13 +246,23 @@ export class ModelConfigurationStore {
   /** Persist the encrypted recovery snapshot before publishing a new valid configuration. */
   private async accept(input: LoadedConfiguration): Promise<LoadedConfiguration> {
     const loaded = await this.protectInlineCredentials(input)
-    // Persist only a recovery snapshot, never a second editable configuration.
-    // The existing encrypted credential store protects inline keys in this snapshot.
-    if (this.lastGood?.revision !== loaded.revision || this.lastGood.path !== loaded.path) {
+    // Persist only a recovery snapshot for configured providers so an empty
+    // default startup does not touch OS credential storage unnecessarily.
+    if (loaded.config.providers.length === 0) {
+      if (this.persistedLastGood !== false) {
+        await this.secrets.delete(LAST_GOOD_KEY)
+        this.persistedLastGood = false
+      }
+    } else if (
+      this.persistedLastGood !== true ||
+      this.lastGood?.revision !== loaded.revision ||
+      this.lastGood.path !== loaded.path
+    ) {
       await this.secrets.set(
         LAST_GOOD_KEY,
         JSON.stringify({ path: loaded.path, source: loaded.source })
       )
+      this.persistedLastGood = true
     }
     this.remember(loaded)
     this.lastError = undefined
@@ -292,6 +303,7 @@ export class ModelConfigurationStore {
   private async restoreLastGood(path: string): Promise<void> {
     if (this.lastGood) return
     const saved = await this.secrets.get(LAST_GOOD_KEY)
+    this.persistedLastGood = saved !== null
     if (!saved) return
     const recovery = JSON.parse(saved) as { path: string; source: string }
     if (recovery.path !== path) return

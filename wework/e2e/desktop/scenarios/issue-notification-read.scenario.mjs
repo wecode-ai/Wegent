@@ -477,6 +477,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       const issue = issues[0]
       const path = `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
       const post = await request(path, { body: 'Withdraw my comment' })
+      const interleaved = await request(path, { body: 'A separate discussion' })
       const reply = await api(path, {
         method: 'POST',
         token: memberToken,
@@ -486,6 +487,18 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${issue.id}`,
       })
+      const quote = `${ACTIVE} [data-testid="issue-discussion-quote-${reply.id}"]`
+      await control.command('waitFor', quote, {
+        text: 'Withdraw my comment',
+        timeoutMs: uiTimeoutMs,
+      })
+      const order = JSON.parse(await control.command('getTestIdOrder', ACTIVE))
+      const ids = [post, interleaved, reply].map(item => `cloud-task-activity-card-${item.id}`)
+      assert.deepEqual(
+        order.filter(id => ids.includes(id)),
+        ids,
+        'Reply must follow the intervening comment'
+      )
       const remove = `${ACTIVE} [data-testid="issue-comment-delete-${post.id}"]`
       const click = selector =>
         control.command('clickWhenEnabled', selector, { timeoutMs: uiTimeoutMs })
@@ -498,6 +511,11 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         () => control.command('getElementCount', remove),
         count => Number(count) === 0,
         'Confirmed comment deletion must update the discussion'
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', quote)),
+        0,
+        'Deleted text must leave the quote'
       )
       const remaining = await request(path)
       assert.ok(!remaining.some(item => item.id === post.id))

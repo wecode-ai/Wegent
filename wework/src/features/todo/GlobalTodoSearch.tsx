@@ -141,7 +141,7 @@ export function GlobalTodoSearch({
       onMouseDown={event => event.currentTarget === event.target && onClose()}
     >
       <section className="w-[680px] max-w-full overflow-hidden rounded-2xl border border-border bg-background shadow-2xl">
-        <div className="flex h-14 items-center gap-3 border-b border-border px-4">
+        <div className="flex h-14 items-center gap-2 border-b border-border px-4">
           <Search className="h-4 w-4 shrink-0 text-text-muted" />
           <ControlInput
             appearance="plain"
@@ -167,7 +167,7 @@ export function GlobalTodoSearch({
                 ? 'workbench.global_search_reference_placeholder'
                 : 'workbench.global_search_placeholder'
             )}
-            className="h-full min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-text-muted"
+            className="flex-1 px-1.5 text-base placeholder:text-text-muted"
           />
           {fullReference && onResolveReference && (
             <ControlButton

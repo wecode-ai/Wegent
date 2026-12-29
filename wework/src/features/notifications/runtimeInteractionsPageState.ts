@@ -6,6 +6,7 @@ interface PageState {
   nextId: string | null
   history: boolean
   selected: string | null
+  closedId: string | null
   showList: boolean
   twoPanes: boolean
   routeId: string | null | undefined
@@ -18,6 +19,7 @@ interface PageState {
 }
 interface PageView {
   queue: PendingWorkQueue
+  hasHandledWork: boolean
   originId: string | null
   onComplete(): void
   owner: string
@@ -37,7 +39,14 @@ function projectState(state: PageState, view: PageView): PageState {
     next = {
       ...next,
       twoPanes: view.twoPanes,
-      ...(!view.twoPanes ? { showList: false, focusListRequested: false } : {}),
+      ...(!view.twoPanes
+        ? {
+            showList: Boolean(
+              next.closedId && (next.closedId === next.selected || (next.history && !next.selected))
+            ),
+            focusListRequested: false,
+          }
+        : {}),
     }
   if (next.routeId !== view.selectedId || next.originId !== view.originId)
     next = {
@@ -45,6 +54,7 @@ function projectState(state: PageState, view: PageView): PageState {
       originId: view.originId,
       nextId: null,
       routeId: view.selectedId,
+      closedId: null,
       selected: view.selectedId ?? null,
       history: false,
       showList: !view.selectedId,
@@ -62,8 +72,16 @@ function projectState(state: PageState, view: PageView): PageState {
     const nextId = next.selected ? (successor.get(next.selected) ?? null) : null
     if (nextId !== next.nextId) next = { ...next, nextId }
   }
+  // History previews its first entry without a selection. Pending deep links
+  // retain their own detail even when the linked request has expired.
+  const hasDetail = next.history ? view.hasHandledWork : Boolean(next.selected)
+  if (!view.twoPanes && !next.showList && !hasDetail) next = { ...next, showList: true }
   const viewed =
-    view.active && !next.history && (view.twoPanes || !next.showList) && next.selected
+    view.active &&
+    !next.history &&
+    (view.twoPanes || !next.showList) &&
+    next.selected &&
+    next.closedId !== next.selected
       ? (view.queue.byId.get(next.selected)?.request?.id ?? null)
       : null
   return next.viewed === viewed ? next : { ...next, viewed }
@@ -79,6 +97,7 @@ export function createRuntimeInteractionsPageState(
     originId: null,
     history: false,
     selected: selectedId ?? null,
+    closedId: null,
     showList: !selectedId,
     twoPanes,
     routeId: selectedId,
@@ -128,6 +147,7 @@ export function createRuntimeInteractionsPageState(
         'interactions',
         'originId',
         'queue',
+        'hasHandledWork',
         'onComplete',
       ]
       if (observation && keys.every(key => observation!.view[key] === view[key]))
@@ -200,6 +220,8 @@ export function createRuntimeInteractionsPageState(
             queueMicrotask(() => {
               if (listeners.size) return
               attached = false
+              // Escape only closes the preview for this visit, even when the tab is retained.
+              if (state.closedId !== null) state = { ...state, closedId: null }
               generation++
               registered?.view.interactions?.registerView(registered.view.owner, null)
               registered = undefined
@@ -227,9 +249,10 @@ export function createRuntimeInteractionsPageState(
     failDismiss: () => change({ dismissFailed: true }),
     setHistory(history: boolean) {
       finishPending = false
-      change({ history, selected: null, nextId: null })
+      change({ history, selected: null, nextId: null, closedId: null })
     },
-    setSelected: (selected: string) => change({ selected, nextId: null }),
+    closePreview: (closedId: string) => change({ closedId }),
+    setSelected: (selected: string) => change({ selected, nextId: null, closedId: null }),
     setShowList(value: boolean) {
       change({ showList: value, focusListRequested: false })
     },

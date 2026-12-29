@@ -370,7 +370,7 @@ async fn sync_registration_capabilities_for_target(
                         binding.as_ref(),
                     ));
                 }
-                SyncResult::from_ack(device_id, ack).with_binding(binding.as_ref())
+                registration_ack(device_id, ack, &route.online).with_binding(binding.as_ref())
             }
             DispatchOutcome::Failure(reason) => {
                 SyncResult::failure(device_id, None, reason).with_binding(binding.as_ref())
@@ -417,6 +417,25 @@ async fn sync_registration_capabilities_for_target(
         )
         .with_binding(binding.as_ref()),
     )
+}
+
+fn registration_ack(device_id: &str, ack: &Value, online: &Value) -> SyncResult {
+    let mut result = SyncResult::from_ack(device_id, ack);
+    if !result.success {
+        // A reconnect can replace the online record before the failure is logged.
+        result.executor_version = online
+            .get("executor_version")
+            .and_then(Value::as_str)
+            .filter(|version| {
+                !version.is_empty()
+                    && version.len() <= 50
+                    && version
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
+            })
+            .map(str::to_owned);
+    }
+    result
 }
 
 /// One failed versioned round trip; the source keeps the desired snapshot so
@@ -476,6 +495,26 @@ async fn build_registration_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_registration_keeps_only_safe_route_version_out_of_the_receipt() {
+        let ack = serde_json::json!({"success": false, "error": "spawn failed"});
+        let online = serde_json::json!({"executor_version": "2.1.0-rc.1", "socket_id": "private"});
+        let result = registration_ack("device", &ack, &online);
+        assert_eq!(result.executor_version.as_deref(), Some("2.1.0-rc.1"));
+        assert_eq!(
+            result.to_value(),
+            SyncResult::from_ack("device", &ack).to_value()
+        );
+        for version in ["v1\nspoof", &"1".repeat(51)] {
+            let online = serde_json::json!({"executor_version": version});
+            assert!(
+                registration_ack("device", &ack, &online)
+                    .executor_version
+                    .is_none()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn acknowledgement_persistence_retries_metadata_conflicts() {

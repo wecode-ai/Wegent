@@ -8,7 +8,7 @@ import client, { ApiError } from '@/apis/client'
 import { DeleteDocumentDialog } from '@/features/knowledge/document/components/DeleteDocumentDialog'
 import type { KnowledgeDocument } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/hooks/useTranslation')
 
 const document = { id: 11, name: 'document.txt' } as KnowledgeDocument
 

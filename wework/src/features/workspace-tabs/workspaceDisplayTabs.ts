@@ -22,6 +22,7 @@ interface TabIndex {
   byId: Map<string, WorkspaceTab>
   primary: Partial<Record<MainKind, WorkspaceTab>>
   byRoute: Map<string, WorkspaceTab>
+  independent: Map<string, WorkspaceTab>
   main: Map<string, WorkspaceTab>
   extra: WorkspaceTab[]
   launcher?: WorkspaceTab
@@ -39,6 +40,7 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     byId: new Map(),
     primary: {},
     byRoute: new Map(),
+    independent: new Map(),
     main: new Map(),
     extra: [],
   }
@@ -60,7 +62,10 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     if (tab === index.primary.task || tab === index.primary.board || tab.id === INTERACTIONS_TAB_ID)
       index.main.set(tab.id, tab)
     else if (tab.fixed && tab.kind === 'agent' && tab.id === 'fixed-agent') index.launcher = tab
-    else index.extra.push(tab)
+    else {
+      index.extra.push(tab)
+      if (!index.independent.has(tab.contentRoute)) index.independent.set(tab.contentRoute, tab)
+    }
   }
   indexes.set(tabs, index)
   return index
@@ -106,7 +111,10 @@ export function workspaceDisplayTabs(
 }
 
 export function openPrimaryWorkspaceView(
-  workspace: Pick<WorkspaceTabsContextValue, 'tabs' | 'activeTabId' | 'selectTab' | 'openTab'>,
+  workspace: Pick<
+    WorkspaceTabsContextValue,
+    'tabs' | 'activeTabId' | 'selectTab' | 'openTab' | 'previousTaskView'
+  >,
   view: MainKind | 'assistant',
   restore = false
 ) {
@@ -118,9 +126,37 @@ export function openPrimaryWorkspaceView(
     return
   }
   const path = existing.contentRoute.split('?', 1)[0]
-  if (view === 'assistant' && path !== '/stand-in')
-    workspace.selectTab(existing.id, { contentRoute: '/stand-in' })
-  else if (view === 'task' && !isTaskView(path))
-    workspace.selectTab(existing.id, { contentRoute: '/' })
-  else if (restore || existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
+  if ((view === 'assistant' && path !== '/stand-in') || (view === 'task' && !isTaskView(path))) {
+    const previous = workspace.previousTaskView
+    const returning =
+      previous?.id === existing.id &&
+      (view === 'assistant'
+        ? previous.contentRoute.split('?', 1)[0] === '/stand-in'
+        : isTaskView(previous.contentRoute))
+    workspace.selectTab(
+      existing.id,
+      returning
+        ? { contentRoute: previous.contentRoute, title: previous.title }
+        : { contentRoute: view === 'assistant' ? '/stand-in' : '/' }
+    )
+  } else if (restore || existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
+}
+
+/** A rail destination always remains available, even if it is showing the same page. */
+export function openWorkspacePage(
+  workspace: Pick<
+    WorkspaceTabsContextValue,
+    'tabs' | 'activeTab' | 'activeTabId' | 'selectTab' | 'openTab'
+  >,
+  route: string,
+  title: string
+) {
+  const [path, query] = route.split('?')
+  const params = new URLSearchParams(query)
+  params.delete('focusRequest')
+  params.delete('settingsRequest')
+  const contentRoute = params.size ? path + '?' + params : path
+  const existing = indexTabs(workspace.tabs).independent.get(contentRoute)
+  if (existing && existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
+  else workspace.openTab(workspace.activeTab.kind, { contentRoute, title })
 }

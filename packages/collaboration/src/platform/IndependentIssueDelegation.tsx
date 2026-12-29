@@ -48,6 +48,7 @@ type DelegationProps = Pick<
   projectPicker: ReactNode
   projectUnavailable: boolean
   closeButton: ReactNode
+  embedded?: boolean
   draftAction?: ReactNode
   onStash?(): void
   attachments: ReactNode
@@ -272,6 +273,7 @@ export function IndependentIssueDelegation({
   projectPicker,
   projectUnavailable,
   closeButton,
+  embedded,
   draftAction,
   onStash,
   attachments,
@@ -379,6 +381,7 @@ export function IndependentIssueDelegation({
   }, [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy])
   return (
     <DialogForm
+      data-embedded={embedded || undefined}
       className={`${styles.form} mx-auto flex min-h-0 w-full min-w-0 flex-col overflow-hidden`}
       data-testid="independent-issue-delegation"
       onSubmit={event => {
@@ -386,10 +389,20 @@ export function IndependentIssueDelegation({
         if (ready) onSave()
       }}
     >
-      <header className="flex shrink-0 items-center gap-2 px-3 pt-3 md:px-4">
-        <h2 id="independent-issue-dialog-title" className="sr-only">
+      <header
+        className={
+          embedded
+            ? 'flex shrink-0 flex-wrap items-center gap-2 px-4 pt-4'
+            : 'flex shrink-0 items-center gap-2 px-3 pt-3 md:px-4'
+        }
+      >
+        <h2
+          id="independent-issue-dialog-title"
+          className={embedded ? 'min-w-0 flex-1 px-1 text-heading-lg font-semibold' : 'sr-only'}
+        >
           {t('independentIssues.create')}
         </h2>
+        {embedded && closeButton}
         <TextField
           ref={input}
           type="text"
@@ -397,14 +410,18 @@ export function IndependentIssueDelegation({
           data-testid="independent-issue-title"
           aria-label={t('independentIssues.title')}
           placeholder={
-            example ? messages.examplePrompt(example) : t('issue_creation.title_placeholder')
+            embedded
+              ? t('independentIssues.title')
+              : example
+                ? messages.examplePrompt(example)
+                : t('issue_creation.title_placeholder')
           }
           required
           disabled={busy}
           maxLength={255}
           value={draft.title}
           onChange={event => model.setField('title', event.target.value)}
-          className={`${styles.title} min-w-0 flex-1 rounded-md px-1 hover:bg-muted/40 md:min-h-10`}
+          className={`${styles.title} min-w-0 rounded-md px-1 hover:bg-muted/40 md:min-h-10 ${embedded ? 'w-full basis-full border border-border px-3' : 'flex-1'}`}
         />
         {example && !draft.title.trim() && (
           <Button
@@ -422,7 +439,7 @@ export function IndependentIssueDelegation({
             {messages.useExample}
           </Button>
         )}
-        {closeButton}
+        {!embedded && closeButton}
       </header>
       <div
         data-testid="independent-issue-editor-scroll"
@@ -430,7 +447,9 @@ export function IndependentIssueDelegation({
       >
         <fieldset disabled={busy} className="min-w-0">
           {draftAction}
-          <div className="-mx-2 mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
+          <div
+            className={`-mx-2 mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm ${embedded ? '' : 'justify-between'}`}
+          >
             <DelegationPicker context={context} mode="assign" label={`${heading} · ${who}`}>
               <Icon aria-hidden="true" className="text-text-secondary" />
               <span className="shrink-0 font-normal text-text-secondary">{heading}</span>

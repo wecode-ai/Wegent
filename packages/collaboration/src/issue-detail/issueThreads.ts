@@ -5,6 +5,9 @@ export interface IssueActivityThreadModel<T> {
   root: T
   replies: T[]
   displayReplies?: T[]
+  quote?: { targetId: string; author: string; text: string }
+  discussionAt?: string
+  replyContext?: IssueActivityThreadModel<T>
 }
 
 /** Keep discussions in place while execution cards follow their own lifecycle. */

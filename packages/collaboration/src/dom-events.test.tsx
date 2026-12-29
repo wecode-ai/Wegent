@@ -2,8 +2,8 @@
 import { attachWhenConnected } from './attachWhenConnected'
 import { act, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { setupTestRoot } from "./test/setupTestRoot";
+import { expect, test, vi } from "vitest";
 import {
   createScopedFlagRef,
   useDOMEvent,
@@ -20,18 +20,7 @@ import {
 import { ProjectChatComposerSurface } from "./composer/ProjectChatComposerSurface";
 import { observeReadableScrollRequest } from "./readableScrollRequest";
 
-let container: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
+const view = setupTestRoot();
 function Probe({
   listener,
   options,
@@ -52,7 +41,7 @@ test("scopes overlapping mounted flags to each workbench and releases the last o
   );
   const render = (first: number, second: boolean) =>
     act(() =>
-      root.render(
+      view.root.render(
         <>
           <section data-workbench="first" inert>
             {first > 0 && <div key="one" ref={attach} />}
@@ -66,8 +55,8 @@ test("scopes overlapping mounted flags to each workbench and releases the last o
       ),
     );
   render(2, true);
-  const first = container.querySelector('[data-workbench="first"]')!;
-  const second = container.querySelector('[data-workbench="second"]')!;
+  const first = view.container.querySelector('[data-workbench="first"]')!;
+  const second = view.container.querySelector('[data-workbench="second"]')!;
   expect(first.hasAttribute(attribute)).toBe(true);
   expect(second.hasAttribute(attribute)).toBe(true);
   expect(document.body.hasAttribute(attribute)).toBe(false);
@@ -80,7 +69,7 @@ test("scopes overlapping mounted flags to each workbench and releases the last o
   render(1, false);
   expect(first.hasAttribute(attribute)).toBe(true);
   expect(second.hasAttribute(attribute)).toBe(false);
-  act(() => root.render(null));
+  act(() => view.root.render(null));
   expect(first.hasAttribute(attribute)).toBe(false);
   expect(second.hasAttribute(attribute)).toBe(false);
 });
@@ -90,19 +79,19 @@ test("updated callbacks retain native listener ordering; disabling and unmountin
   const first = () => calls.push("first"),
     second = () => calls.push("second"),
     external = () => calls.push("external");
-  act(() => root.render(<Probe listener={first} />));
+  act(() => view.root.render(<Probe listener={first} />));
   document.addEventListener("native-probe", external);
   try {
-    act(() => root.render(<Probe listener={second} />));
+    act(() => view.root.render(<Probe listener={second} />));
     act(() => document.dispatchEvent(new Event("native-probe")));
     expect(calls).toEqual(["second", "external"]);
     calls.length = 0;
     act(() =>
-      root.render(<Probe listener={second} options={{ enabled: false }} />),
+      view.root.render(<Probe listener={second} options={{ enabled: false }} />),
     );
     act(() => document.dispatchEvent(new Event("native-probe")));
     expect(calls).toEqual(["external"]);
-    act(() => root.render(null));
+    act(() => view.root.render(null));
     calls.length = 0;
     document.dispatchEvent(new Event("native-probe"));
     expect(calls).toEqual(["external"]);
@@ -120,8 +109,8 @@ test("native capture and stopImmediatePropagation semantics remain intact", () =
     useDOMEvent("document", "native-probe", () => calls.push("bubble"));
     return <button data-testid="capture-target">target</button>;
   }
-  act(() => root.render(<Capture />));
-  const button = container.querySelector("button")!;
+  act(() => view.root.render(<Capture />));
+  const button = view.container.querySelector("button")!;
   button.addEventListener("native-probe", () => calls.push("target"));
   act(() => button.dispatchEvent(new Event("native-probe", { bubbles: true })));
   expect(calls).toEqual(["capture", "target", "bubble"]);
@@ -134,7 +123,7 @@ test("native capture and stopImmediatePropagation semantics remain intact", () =
     useDOMEvent("document", "native-probe", () => calls.push("later"));
     return null;
   }
-  act(() => root.render(<Stop />));
+  act(() => view.root.render(<Stop />));
   act(() => document.dispatchEvent(new Event("native-probe")));
   expect(calls).toEqual(["stop"]);
 });
@@ -142,7 +131,7 @@ test("native capture and stopImmediatePropagation semantics remain intact", () =
 test("once and AbortSignal are enforced by the native target", () => {
   const listener = vi.fn();
   act(() =>
-    root.render(<Probe listener={listener} options={{ once: true }} />),
+    view.root.render(<Probe listener={listener} options={{ once: true }} />),
   );
   act(() => {
     document.dispatchEvent(new Event("native-probe"));
@@ -151,7 +140,7 @@ test("once and AbortSignal are enforced by the native target", () => {
   expect(listener).toHaveBeenCalledTimes(1);
   const controller = new window.AbortController();
   act(() =>
-    root.render(
+    view.root.render(
       <Probe listener={listener} options={{ signal: controller.signal }} />,
     ),
   );
@@ -162,8 +151,8 @@ test("once and AbortSignal are enforced by the native target", () => {
 
 test("changing event owners detaches the previous target", () => {
   const listener = vi.fn();
-  act(() => root.render(<Probe listener={listener} />));
-  act(() => root.render(<Probe listener={listener} target="window" />));
+  act(() => view.root.render(<Probe listener={listener} />));
+  act(() => view.root.render(<Probe listener={listener} target="window" />));
   act(() => document.dispatchEvent(new Event("native-probe")));
   expect(listener).not.toHaveBeenCalled();
   act(() => window.dispatchEvent(new Event("native-probe")));
@@ -173,7 +162,7 @@ test("changing event owners detaches the previous target", () => {
 test("composer stays expanded for internal clicks and collapses on outside clicks", () => {
   const onClickCapture = vi.fn();
   act(() =>
-    root.render(
+    view.root.render(
       <ProjectChatComposerSurface
         formProps={{ onClickCapture }}
         canCollapseInShortPane
@@ -184,10 +173,10 @@ test("composer stays expanded for internal clicks and collapses on outside click
       </ProjectChatComposerSurface>,
     ),
   );
-  const form = container.querySelector(
+  const form = view.container.querySelector(
     '[data-testid="project-chat-composer-form"]',
   )!;
-  const action = container.querySelector('[data-testid="composer-action"]')!;
+  const action = view.container.querySelector('[data-testid="composer-action"]')!;
   act(() => action.dispatchEvent(new MouseEvent("click", { bubbles: true })));
   expect(form.getAttribute("data-short-expanded")).toBe("true");
   act(() => action.dispatchEvent(new MouseEvent("click", { bubbles: true })));
@@ -248,27 +237,27 @@ test("visibility sessions resolve mounted root refs and release old observers on
   try {
     const first = vi.fn(),
       second = vi.fn();
-    act(() => root.render(<Visibility listener={first} />));
+    act(() => view.root.render(<Visibility listener={first} />));
     expect(sessions).toHaveLength(1);
     expect(sessions[0].options).toMatchObject({
-      root: container.firstElementChild,
+      root: view.container.firstElementChild,
       rootMargin: "160px",
       threshold: 0.01,
     });
     expect(sessions[0].observe).toHaveBeenCalledWith(
-      container.querySelector("span"),
+      view.container.querySelector("span"),
     );
-    act(() => root.render(<Visibility listener={second} />));
+    act(() => view.root.render(<Visibility listener={second} />));
     expect(sessions[0].disconnect).toHaveBeenCalledTimes(1);
     const entries = [{ isIntersecting: true }] as IntersectionObserverEntry[];
     sessions[0].callback(entries, {} as IntersectionObserver);
     sessions[1].callback(entries, {} as IntersectionObserver);
     expect(second).toHaveBeenCalledTimes(1);
     expect(first).not.toHaveBeenCalled();
-    act(() => root.render(<Visibility listener={second} enabled={false} />));
+    act(() => view.root.render(<Visibility listener={second} enabled={false} />));
     expect(sessions[1].disconnect).toHaveBeenCalledTimes(1);
     expect(sessions).toHaveLength(2);
-    act(() => root.render(null));
+    act(() => view.root.render(null));
   } finally {
     vi.unstubAllGlobals();
   }
@@ -280,10 +269,10 @@ test("commit focus requests focus the attached target only when enabled", () => 
     useCommitFocusRequest(button, undefined, { enabled });
     return <button ref={button}>Target</button>;
   }
-  act(() => root.render(<Target enabled={false} />));
-  const button = container.querySelector("button")!;
+  act(() => view.root.render(<Target enabled={false} />));
+  const button = view.container.querySelector("button")!;
   expect(document.activeElement).not.toBe(button);
-  act(() => root.render(<Target enabled={true} />));
+  act(() => view.root.render(<Target enabled={true} />));
   expect(document.activeElement).toBe(button);
 });
 
@@ -306,19 +295,19 @@ test("focus requests select input text, replace pending frames and cancel on unm
     act(() => entries.forEach(([, callback]) => callback(0)));
   };
   try {
-    act(() => root.render(<Focus request={0} />));
-    const input = container.querySelector("input")!;
+    act(() => view.root.render(<Focus request={0} />));
+    const input = view.container.querySelector("input")!;
     expect(document.activeElement).not.toBe(input);
     flushFrame();
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(input.value.length);
-    act(() => root.render(<Focus request={1} />));
-    act(() => root.render(<Focus request={2} />));
+    act(() => view.root.render(<Focus request={1} />));
+    act(() => view.root.render(<Focus request={2} />));
     expect(frames.size).toBe(1);
     flushFrame();
-    act(() => root.render(<Focus request={3} />));
-    act(() => root.render(null));
+    act(() => view.root.render(<Focus request={3} />));
+    act(() => view.root.render(null));
     expect(frames.size).toBe(0);
   } finally {
     vi.unstubAllGlobals();
@@ -339,11 +328,11 @@ test("scroll requests target the selected descendant and run only when navigatio
     );
   }
   try {
-    act(() => root.render(<ScrollProbe request="one" label="initial" />));
+    act(() => view.root.render(<ScrollProbe request="one" label="initial" />));
     expect(scroll).toHaveBeenCalledTimes(1);
-    act(() => root.render(<ScrollProbe request="one" label="refreshed" />));
+    act(() => view.root.render(<ScrollProbe request="one" label="refreshed" />));
     expect(scroll).toHaveBeenCalledTimes(1);
-    act(() => root.render(<ScrollProbe request="two" label="refreshed" />));
+    act(() => view.root.render(<ScrollProbe request="two" label="refreshed" />));
     expect(scroll).toHaveBeenCalledTimes(2);
     expect(scroll).toHaveBeenLastCalledWith({
       block: "nearest",
@@ -364,12 +353,12 @@ test("focus requests select only the requested descendant and never substitute t
       </div>
     );
   }
-  act(() => root.render(<DescendantFocus selector="[data-second]" />));
-  const first = container.querySelector<HTMLButtonElement>("[data-first]")!;
-  const second = container.querySelector("[data-second]")!;
+  act(() => view.root.render(<DescendantFocus selector="[data-second]" />));
+  const first = view.container.querySelector<HTMLButtonElement>("[data-first]")!;
+  const second = view.container.querySelector("[data-second]")!;
   expect(document.activeElement).toBe(second);
   first.focus();
-  act(() => root.render(<DescendantFocus selector="[data-missing]" />));
+  act(() => view.root.render(<DescendantFocus selector="[data-missing]" />));
   expect(document.activeElement).toBe(first);
 });
 
@@ -397,10 +386,10 @@ test("coalesces composer sizing to the latest content and cancels detached layou
     );
   }
   try {
-    act(() => root.render(<Composer value="a" maximum={128} />));
-    act(() => root.render(<Composer value="ab" maximum={128} />));
+    act(() => view.root.render(<Composer value="a" maximum={128} />));
+    act(() => view.root.render(<Composer value="ab" maximum={128} />));
     expect(frames.size).toBe(1);
-    const textarea = container.querySelector("textarea")!;
+    const textarea = view.container.querySelector("textarea")!;
     Object.defineProperty(textarea, "scrollHeight", {
       configurable: true,
       value: 200,
@@ -411,7 +400,7 @@ test("coalesces composer sizing to the latest content and cancels detached layou
       pending.forEach((callback) => callback(0));
     });
     expect(textarea.style.height).toBe("128px");
-    act(() => root.render(<Composer value="ab" maximum={null} />));
+    act(() => view.root.render(<Composer value="ab" maximum={null} />));
     act(() => {
       const pending = [...frames.values()];
       frames.clear();
@@ -419,9 +408,9 @@ test("coalesces composer sizing to the latest content and cancels detached layou
     });
     expect(textarea.style.height).toBe("");
     expect(textarea.style.maxHeight).toBe("");
-    act(() => root.render(<Composer value="abc" maximum={128} />));
+    act(() => view.root.render(<Composer value="abc" maximum={128} />));
     expect(frames.size).toBe(1);
-    act(() => root.render(null));
+    act(() => view.root.render(null));
     expect(frames.size).toBe(0);
   } finally {
     vi.unstubAllGlobals();
@@ -452,7 +441,7 @@ test("Escape stays with a focused portal even when its parent registers last", (
       </div>
     );
   }
-  act(() => root.render(<Parent />));
+  act(() => view.root.render(<Parent />));
   act(() =>
     document.activeElement!.dispatchEvent(
       new KeyboardEvent("keydown", {
@@ -514,10 +503,10 @@ test("visibility margins measure the mounted root before creating the native obs
     );
   }
   try {
-    act(() => root.render(<Visibility />));
-    expect(margin).toHaveBeenCalledExactlyOnceWith(container.firstElementChild);
+    act(() => view.root.render(<Visibility />));
+    expect(margin).toHaveBeenCalledExactlyOnceWith(view.container.firstElementChild);
     expect(observed).toMatchObject({
-      root: container.firstElementChild,
+      root: view.container.firstElementChild,
       rootMargin: "1200px 0px 0px",
     });
   } finally {
@@ -538,15 +527,15 @@ function OwnedFocusProbe({
 }
 
 test("owned focus resolves a late editable target and detaches DOM observation on unmount", async () => {
-  act(() => root.render(<OwnedFocusProbe selector="input" />));
-  const section = container.querySelector("section")!;
+  act(() => view.root.render(<OwnedFocusProbe selector="input" />));
+  const section = view.container.querySelector("section")!;
   act(() => section.focus());
   const input = document.createElement("input");
   await act(async () => {
     section.append(input);
   });
   expect(document.activeElement).toBe(input);
-  act(() => root.render(null));
+  act(() => view.root.render(null));
   const late = document.createElement("input");
   const focus = vi.spyOn(late, "focus");
   await act(async () => {
@@ -556,15 +545,15 @@ test("owned focus resolves a late editable target and detaches DOM observation o
 });
 
 test("owned focus remembers controls before a target request and preserves another deliberate focus", async () => {
-  act(() => root.render(<OwnedFocusProbe />));
-  const section = container.querySelector("section")!;
+  act(() => view.root.render(<OwnedFocusProbe />));
+  const section = view.container.querySelector("section")!;
   const initial = document.createElement("input");
   initial.addEventListener("focusin", (event) => event.stopPropagation());
   section.append(initial);
   act(() => initial.focus());
   const next = document.createElement("button");
   section.replaceChildren(next);
-  await act(async () => root.render(<OwnedFocusProbe selector="button" />));
+  await act(async () => view.root.render(<OwnedFocusProbe selector="button" />));
   expect(document.activeElement).toBe(next);
   const outside = document.createElement("button");
   document.body.append(outside);
@@ -574,7 +563,7 @@ test("owned focus remembers controls before a target request and preserves anoth
     await act(async () => section.replaceChildren(replacement));
     expect(document.activeElement).toBe(outside);
     await act(async () =>
-      root.render(<OwnedFocusProbe selector="button" enabled={false} />),
+      view.root.render(<OwnedFocusProbe selector="button" enabled={false} />),
     );
     act(() => section.focus());
     await act(async () =>
@@ -618,9 +607,9 @@ test("deferred scroll requests cancel superseded and detached navigation frames"
     );
   }
   try {
-    act(() => root.render(<DeferredScroll request={{ path: "old" }} />));
+    act(() => view.root.render(<DeferredScroll request={{ path: "old" }} />));
     const oldFrame = nextFrame;
-    act(() => root.render(<DeferredScroll request={{ path: "current" }} />));
+    act(() => view.root.render(<DeferredScroll request={{ path: "current" }} />));
     expect(cancelFrame).toHaveBeenCalledWith(oldFrame);
     expect(frames.size).toBe(1);
     for (const [id, callback] of [...frames]) {
@@ -633,8 +622,8 @@ test("deferred scroll requests cancel superseded and detached navigation frames"
       block: "start",
       behavior: "instant",
     });
-    act(() => root.render(<DeferredScroll request={{ path: "removed" }} />));
-    act(() => root.render(null));
+    act(() => view.root.render(<DeferredScroll request={{ path: "removed" }} />));
+    act(() => view.root.render(null));
     expect(frames.size).toBe(0);
     expect(scroll).toHaveBeenCalledTimes(1);
   } finally {
@@ -683,8 +672,8 @@ test("observes target and ancestor mutations while enabled and disconnects on di
     );
   }
 
-  act(() => root.render(<Observed enabled hidden label="one" />));
-  act(() => root.render(<Observed enabled hidden={false} label="one" />));
+  act(() => view.root.render(<Observed enabled hidden label="one" />));
+  act(() => view.root.render(<Observed enabled hidden={false} label="one" />));
   await act(async () => {
     await Promise.resolve();
   });
@@ -696,7 +685,7 @@ test("observes target and ancestor mutations while enabled and disconnects on di
   ).toBe(true);
 
   observed.length = 0;
-  act(() => root.render(<Observed enabled hidden={false} label="two" />));
+  act(() => view.root.render(<Observed enabled hidden={false} label="two" />));
   await act(async () => {
     await Promise.resolve();
   });
@@ -704,18 +693,18 @@ test("observes target and ancestor mutations while enabled and disconnects on di
 
   observed.length = 0;
   act(() =>
-    root.render(<Observed enabled={false} hidden={false} label="three" />),
+    view.root.render(<Observed enabled={false} hidden={false} label="three" />),
   );
-  act(() => root.render(<Observed enabled={false} hidden label="four" />));
+  act(() => view.root.render(<Observed enabled={false} hidden label="four" />));
   await act(async () => {
     await Promise.resolve();
   });
   expect(observed).toEqual([]);
 
-  act(() => root.render(<Observed enabled hidden={false} label="five" />));
-  act(() => root.render(null));
+  act(() => view.root.render(<Observed enabled hidden={false} label="five" />));
+  act(() => view.root.render(null));
   observed.length = 0;
-  container.setAttribute("aria-hidden", "true");
+  view.container.setAttribute("aria-hidden", "true");
   await act(async () => {
     await Promise.resolve();
   });
@@ -749,15 +738,15 @@ test('keeps the notification anchor readable when content above it grows in a fi
       }
     }
   )
-  container.style.overflowY = 'auto'
-  container.innerHTML = '<div><aside></aside><div><article data-message></article></div></div>'
-  const content = container.firstElementChild as HTMLElement
+  view.container.style.overflowY = 'auto'
+  view.container.innerHTML = '<div><aside></aside><div><article data-message></article></div></div>'
+  const content = view.container.firstElementChild as HTMLElement
   const list = content.lastElementChild as HTMLElement
   const target = list.firstElementChild as HTMLElement
-  vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 800, 620))
+  vi.spyOn(view.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 800, 620))
   let anchorTop = 581
   vi.spyOn(target, 'getBoundingClientRect').mockImplementation(
-    () => new DOMRect(0, anchorTop - container.scrollTop, 600, 134)
+    () => new DOMRect(0, anchorTop - view.container.scrollTop, 600, 134)
   )
   const located = vi.fn()
   const stop = observeReadableScrollRequest(
@@ -777,12 +766,12 @@ test('keeps the notification anchor readable when content above it grows in a fi
     expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(820)
     expect(located).toHaveBeenCalledTimes(1)
 
-    container.dispatchEvent(new WheelEvent('wheel'))
-    const readerScrollTop = container.scrollTop
+    view.container.dispatchEvent(new WheelEvent('wheel'))
+    const readerScrollTop = view.container.scrollTop
     anchorTop += 192
     resizeContent!(content)
     flushFrame()
-    expect(container.scrollTop).toBe(readerScrollTop)
+    expect(view.container.scrollTop).toBe(readerScrollTop)
   } finally {
     stop()
     vi.unstubAllGlobals()
@@ -805,7 +794,7 @@ test('initializes detached portal content only after connection and cancels stal
     stale?.()
     const release = attachWhenConnected(layer, attach)
     expect(attach).not.toHaveBeenCalled()
-    container.append(layer)
+    view.container.append(layer)
     for (const notify of callbacks) notify([], {} as ResizeObserver)
     expect(attach).toHaveBeenCalledExactlyOnceWith(layer)
     release?.()

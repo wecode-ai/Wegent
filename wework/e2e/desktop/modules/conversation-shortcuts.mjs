@@ -247,17 +247,20 @@ async function assertCollapsedConversationToolbar(control) {
     'toggle-right-workspace-panel-button',
   ]
   const toggle = railToggle('expand-sidebar-button')
-  const selectors = [toggle, `${toggle} svg`, `${rail} [data-testid="workspace-tab-add"]`, header]
+  const selectors = [toggle, `${toggle} svg`, header]
   for (const id of buttons) {
     const button = `${header} [data-testid="${id}"]`
     selectors.push(button, `${button} svg`)
   }
+  selectors.push(
+    '[data-testid="titlebar-notifications"] [data-testid="workspace-tab-add"]',
+    '[data-testid="titlebar-notifications"] [data-testid="wework-notifications-button"]'
+  )
   const boxes = JSON.parse(await control.command('getElementMetrics', selectors.join(', ')))
   assert.equal(boxes.length, selectors.length, 'Expected a single collapsed project toolbar')
   const [
     expand,
     expandIcon,
-    launcher,
     bar,
     folder,
     folderIcon,
@@ -265,8 +268,10 @@ async function assertCollapsedConversationToolbar(control) {
     bottomIcon,
     right,
     rightIcon,
+    launcher,
+    bell,
   ] = boxes
-  for (const target of [expand, folder, bottom, right]) {
+  for (const target of [expand, folder, bottom, right, launcher]) {
     assert.equal(target.width, 28, 'Toolbar buttons must be 28px wide')
     assert.equal(target.height, 28, 'Toolbar buttons must be 28px tall')
   }
@@ -274,10 +279,11 @@ async function assertCollapsedConversationToolbar(control) {
   assert.equal(folderIcon.left - folder.left, 6, 'Center the project icon in its target')
   assert.equal(expandIcon.top, folderIcon.top, 'Align sidebar and project icons on one row')
   assert.ok(
-    launcher.width > 0 && launcher.left >= expand.right + 4,
-    'Expose the workbench after the sidebar toggle'
+    launcher.hitTestVisible && launcher.left >= right.right + 4 && launcher.right + 4 <= bell.left,
+    'Keep the workbench between the panel controls and notifications'
   )
-  assert.ok(folder.left >= launcher.right + 4, 'Separate the project target from the workbench')
+  assert.equal(launcher.top, expand.top, 'Center the workbench on the collapsed toolbar')
+  assert.ok(folder.left >= expand.right + 4, 'Separate the project target from the sidebar toggle')
   assert.equal(folderIcon.left - bar.left, 8, 'Inset the project icon in the collapsed pane header')
   assert.equal(right.left - bottom.right, 4, 'Separate panel toggles by 4px')
   assert.equal(rightIcon.left - bottomIcon.right, 16, 'Keep 16px between peer icons')

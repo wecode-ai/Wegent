@@ -1,16 +1,7 @@
 import { openWorkspaceTool, useWorkspaceTools } from './workspaceTools'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { memo, useMemo, useState, useSyncExternalStore } from 'react'
-import {
-  Bot,
-  Boxes,
-  CheckSquare2,
-  ChevronDown,
-  CloudOff,
-  Columns3,
-  LayoutGrid,
-  Plus,
-} from 'lucide-react'
+import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, LayoutGrid, Plus } from 'lucide-react'
 import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -32,7 +23,6 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { navigateTo } from '@/lib/navigation'
 
 import { DEFAULT_AVAILABLE_KINDS } from './workspaceDisplayTabs'
-import './workspace-launcher.css'
 
 export function WorkspaceConnectionDialog({ onClose }: { onClose: () => void }) {
   return (
@@ -56,7 +46,7 @@ export const WorkspaceLauncher = memo(function WorkspaceLauncher({
   availableKinds = DEFAULT_AVAILABLE_KINDS,
   compact = false,
 }: WorkspaceLauncherProps) {
-  const { t, i18n } = useTranslation('common')
+  const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
   const { tabs, selectTab, openTab } = workspace
   const cloud = useOptionalCloudConnection()
@@ -116,28 +106,11 @@ export const WorkspaceLauncher = memo(function WorkspaceLauncher({
     <>
       <ActionMenu
         testId="workspace-tab-add"
-        icon={Plus}
+        icon={compact ? Plus : LayoutGrid}
         showTriggerTooltip
-        triggerLabel={
-          compact ? undefined : (
-            <>
-              <LayoutGrid aria-hidden="true" className="size-4 shrink-0" />
-              <span lang={i18n.language} className="workspace-launcher-label">
-                {label}
-              </span>
-              <ChevronDown
-                aria-hidden="true"
-                lang={i18n.language}
-                className="workspace-launcher-chevron size-3.5 shrink-0"
-              />
-            </>
-          )
-        }
         density="dense"
         triggerClassName={cn(
-          compact
-            ? 'ml-1 shrink-0'
-            : 'shrink-0 gap-1 whitespace-nowrap px-1 text-sm text-text-primary',
+          compact ? 'ml-1 shrink-0' : 'shrink-0 p-0',
           'electron-titlebar-interactive-region transition-colors hover:text-text-primary wework:hover:bg-black/[0.04] keyboard:focus-visible:ring-focus',
           addMenuOpen && 'bg-muted text-text-primary'
         )}
@@ -145,7 +118,7 @@ export const WorkspaceLauncher = memo(function WorkspaceLauncher({
         onOpenChange={setAddMenuOpen}
         ariaLabel={compact ? t('workbench.workspace_tab_new', '新建标签页') : label}
         menuTestId="workspace-tab-add-menu"
-        placement="bottom-start"
+        placement={compact ? 'bottom-start' : 'bottom-end'}
         width={220}
         items={
           !addMenuOpen
@@ -191,20 +164,16 @@ export const WorkspaceLauncher = memo(function WorkspaceLauncher({
                     ]
                   : []),
                 ...(!compact && availableKindSet.has('auxiliary')
-                  ? tools.flatMap(item => {
-                      const route = item.path
-                      if (!route) return []
+                  ? tools.launcher.map(item => {
                       const title = t(item.labelKey ?? item.id, item.label)
-                      return [
-                        {
-                          testId: 'workspace-tab-add-tool-' + item.id,
-                          label: title,
-                          icon: ({ className }: { className?: string }) => (
-                            <DshIcon name={item.icon} aria-hidden="true" className={className} />
-                          ),
-                          onSelect: () => openApp(route, title),
-                        },
-                      ]
+                      return {
+                        testId: 'workspace-tab-add-tool-' + item.id,
+                        label: title,
+                        icon: ({ className }: { className?: string }) => (
+                          <DshIcon name={item.icon} aria-hidden="true" className={className} />
+                        ),
+                        onSelect: () => openApp(item.path, title),
+                      }
                     })
                   : []),
                 ...(availableKindSet.has('auxiliary') && experimentalFeaturesEnabled

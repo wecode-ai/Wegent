@@ -14,10 +14,7 @@ fn local_cloud_conversation_uses_materialization_and_device_dispatch() {
 fn run_native_control(cloud_bound: bool) {
     use std::os::unix::fs::PermissionsExt;
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());

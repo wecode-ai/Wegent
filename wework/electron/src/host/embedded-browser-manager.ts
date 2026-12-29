@@ -26,6 +26,7 @@ import {
 import { withTimeout } from './browser-operation-timeout.js'
 import { consumePress, dispatchPress } from './browser-pointer.js'
 import { BrowserTabLifecycle } from './browser-tab-lifecycle.js'
+import { BrowserOpenTargets } from './browser-open-targets.js'
 import {
   RANGE_DAYS,
   validateDataRange,
@@ -290,6 +291,7 @@ export class EmbeddedBrowserManager {
   readonly extensions: BrowserExtensions
   readonly profile: BrowserProfileStore
   readonly tabs = new BrowserTabDirectory()
+  readonly openTargets = new BrowserOpenTargets()
   private readonly lifecycle = new BrowserTabLifecycle(
     tab =>
       this.entries.get(tab.label) === tab &&
@@ -2635,8 +2637,11 @@ export class EmbeddedBrowserManager {
     })
   }
 
-  requestOpen(payload: Record<string, unknown>): void {
-    this.emit('open-request', payload)
+  requestOpen(payload: Record<string, unknown> & { baseLabel: string }): () => boolean {
+    const target = this.openTargets.resolve(payload.baseLabel)
+    if (!target) throw new Error('No workbench pane is available for the browser request')
+    this.emit('open-request', { ...payload, surfaceId: target.surfaceId })
+    return target.surface.isClosed
   }
 
   requestPanel(label: string, visible: boolean): void {

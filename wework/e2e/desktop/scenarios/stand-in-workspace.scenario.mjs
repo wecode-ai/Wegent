@@ -1,3 +1,9 @@
+import {
+  ACTIVE_WORKSPACE as CONTENT,
+  selectDesktopView,
+  selectMainWorkspace,
+} from '../modules/workbench-navigation.mjs'
+import { openSidebarTools } from '../modules/sidebar-tools.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
   openStandInSettings,
@@ -41,7 +47,6 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 
-const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const ASSISTANT_COMPOSER =
   '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"]'
 const PROJECT = `助理工作区-${process.pid}`
@@ -279,7 +284,7 @@ export function createDesktopScenario({
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         USER_ID
       )
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       const projects = await requestExecutor(control, 'projects.list', {}, uiTimeoutMs)
       const project = projects.find(row => row.name === PROJECT)
@@ -381,28 +386,39 @@ export function createDesktopScenario({
       assert.equal(saved.workspace.executionMode, 'git_worktree')
       assert.equal(saved.model.model_id, model.model_id)
 
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await selectDesktopView(control, 'task', uiTimeoutMs)
+      await selectDesktopView(control, 'assistant', uiTimeoutMs)
       await control.command('waitFor', '[data-testid="stand-in-overview"]')
       await control.command('waitFor', '[data-testid="stand-in-overview-status"]')
+      // Project settings leave the project role selected. Test instant return from the primary chat.
+      await control.command('clickWhenEnabled', selector('stand-in-primary-open'))
       await verifyStandInInstantReturn(control)
       // The selected project from the loaded inventory reaches native task creation.
       const previousDraft = await control.command('getValue', ASSISTANT_COMPOSER)
       const assignmentRecipient =
         selector('stand-in-assignment-recipient') + '[data-value="@primary"]'
       const draft = 'Review the release plan before Friday'
-      await control.command('clickWhenEnabled', selector('stand-in-assign-work'))
+      const assignWork = selector('stand-in-assign-work')
+      await control.command('waitFor', assignWork, { visible: false })
+      await openSidebarTools(control)
+      await control.command('clickWhenEnabled', assignWork, { visible: true })
+      await control.command(
+        'waitFor',
+        `${CONTENT} [data-testid="sidebar-more-tools"]:not([data-open])`,
+        { visible: true }
+      )
+      await control.command('waitFor', assignWork, { visible: false })
       await control.command('waitFor', assignmentRecipient, {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('fill', ASSISTANT_COMPOSER, { value: draft })
-      await control.command('clickWhenEnabled', selector('workspace-tab-select-fixed-task'))
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       await control.command('waitFor', selector('new-chat-button'), {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('clickWhenEnabled', selector('personal-stand-in-button'))
+      await selectDesktopView(control, 'assistant', uiTimeoutMs)
       await control.command('waitFor', assignmentRecipient, {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -490,7 +506,7 @@ export function createDesktopScenario({
         'Disconnecting one source must not stop the entire identity'
       )
       assert.equal(saved.collaboration.enabled, false)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await openCollaborationIssueCreation(control, selector => `${CONTENT} ${selector}`)
       await control.command('waitFor', '[data-testid="collaboration-issue-project-trigger"]', {
         visible: true,
@@ -623,12 +639,16 @@ export function createDesktopScenario({
           visible: false,
         })
         await control.command('press', 'body', { key: 'Escape' })
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-        await control.command('waitFor', '[data-testid="stand-in-prompt"]')
-        assert.equal(
-          (await control.command('getValue', '[data-testid="stand-in-prompt"]')).trim(),
-          `${MARKER}_UNSAVED`
+        await selectMainWorkspace(control, uiTimeoutMs)
+        const restoredPrompt = await control.command(
+          'getValueWhenReady',
+          '[data-testid="stand-in-prompt"]',
+          {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          }
         )
+        assert.equal(restoredPrompt.trim(), `${MARKER}_UNSAVED`)
         await captureScreenshot(control, 'stand-in-marketplace-draft-preserved.png')
         await discardStandInDraft(control)
       } finally {
@@ -642,7 +662,7 @@ export function createDesktopScenario({
         { userId: USER_ID },
         uiTimeoutMs
       )
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await createLocalCollaborationProject(control, CONTENT, '助理复用-' + process.pid)
       await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`)
       assert.equal(await control.command('getValue', '[data-testid="stand-in-prompt"]'), MARKER)
@@ -660,8 +680,8 @@ export function createDesktopScenario({
       assert.deepEqual(afterProject.roles[0].workspace, saved.workspace)
       assert.equal(afterProject.roles.length, beforeProject.roles.length)
       await control.command('click', '[data-testid="stand-in-cancel"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await selectDesktopView(control, 'task', uiTimeoutMs)
+      await selectDesktopView(control, 'assistant', uiTimeoutMs)
       await control.command('waitFor', '[data-testid="stand-in-overview"]')
       await control.command('clickWhenEnabled', selector(`stand-in-overview-role-${saved.id}`))
       await openStandInActivity(control)

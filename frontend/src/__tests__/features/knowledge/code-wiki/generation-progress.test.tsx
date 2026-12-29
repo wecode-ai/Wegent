@@ -9,9 +9,7 @@ import {
 } from '@/features/knowledge/code-wiki/GenerationProgress'
 import type { CodeWikiRunStatus } from '@/types/code-wiki'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 function status(over: Partial<CodeWikiRunStatus> = {}): CodeWikiRunStatus {
   return {

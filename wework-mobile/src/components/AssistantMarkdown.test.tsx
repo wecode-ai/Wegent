@@ -1,3 +1,4 @@
+import { RestoredPageContext } from '@/hooks/transcriptPresentation'
 import { showErrorAlert } from '@/services/errorAlerts'
 import React from 'react'
 import { Linking } from 'react-native'
@@ -533,12 +534,37 @@ describe('AssistantMarkdown preview links', () => {
     expect(showErrorAlert).toHaveBeenCalledWith(failure, { title: '无法复制消息' })
   })
 
-  it('batches rapid streaming tails without rerendering completed sections or delaying completion', async () => {
+  function useAnimationClock() {
     vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
       setTimeout(() => callback(performance.now()), 16)
     )
     vi.stubGlobal('cancelAnimationFrame', clearTimeout)
+  }
+
+  it('shows restored text immediately and animates only subsequent live additions', async () => {
+    useAnimationClock()
+    const tree = (text: string, restored: boolean) => (
+      <RestoredPageContext.Provider value={restored}>
+        <AssistantMarkdown streaming>{text}</AssistantMarkdown>
+      </RestoredPageContext.Provider>
+    )
+    const output = () => renderer!.root.findByType('Markdown' as never).props
+    await act(() => {
+      renderer = create(tree('Old', false))
+    })
+    expect(output().streamingAnimation).toBe(false)
+    await act(() => renderer!.update(tree('Old history', true)))
+    expect(output()).toMatchObject({ markdown: 'Old history', streamingAnimation: false })
+    await act(() => renderer!.update(tree('Old history plus live', false)))
+    await act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(output()).toMatchObject({ markdown: 'Old history plus live', streamingAnimation: true })
+  })
+
+  it('batches rapid streaming tails without rerendering completed sections or delaying completion', async () => {
+    useAnimationClock()
     const prefix = `# First\n${'Paragraph text. '.repeat(300)}\n`
     let content = `${prefix}## Second\nTail`
     await act(() => {

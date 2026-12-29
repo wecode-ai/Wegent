@@ -11,6 +11,7 @@ import {
   ensureExperimentalFeaturesEnabled,
 } from './preferences-automation-flows.mjs'
 import { waitForValue } from './wait.mjs'
+import { selectDesktopView } from './workbench-navigation.mjs'
 
 const selector = id => `[data-testid="${id}"]`
 
@@ -80,8 +81,8 @@ export async function verifyProjectWorkbench(
     draft.includes(project.name) && draft.includes('ZIP'),
     'The unsent builder draft should identify the project and deliverable'
   )
-  await click(selector('workspace-tab-select-fixed-board'))
-  await click(selector('workbench-install-' + release.id))
+  await selectDesktopView(control, 'board', 5000)
+  await click(scoped(selector('workbench-install-' + release.id)))
   await click(selector('workbench-save'))
   await wait(selector('workbench-save'), false)
   const { installations } = await request(endpoint)

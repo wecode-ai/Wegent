@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { Attachment } from '@wegent/chat-core/runtime'
 import type { ProjectChatMention } from '@wegent/chat-core'
 import { persistAttachmentReferences } from '../composer/attachmentFiles'
@@ -15,19 +15,29 @@ export function useTaskReplyQueue({
   sendFailedText,
 }: TaskReplyQueueSchedule & { store: TaskReplyQueueStore }) {
   const version = store.getSnapshot()
+  const pending = useMemo(
+    () => ({
+      version,
+      cards: cards.filter(card =>
+        store.get(`${scope}:${card.root.messageId}`).some(message => message.status === 'queued')
+      ),
+    }),
+    [cards, scope, store, version]
+  )
   const subscribe = useCallback(
     (listener: () => void) =>
       store.observeSchedule(
         listener,
-        { scope, cards, enabled, busy, dispatch, sendFailedText },
-        version
+        { scope, cards: pending.cards, enabled, busy, dispatch, sendFailedText },
+        pending.version
       ),
-    [store, scope, cards, enabled, busy, dispatch, sendFailedText, version]
+    [store, scope, pending, enabled, busy, dispatch, sendFailedText]
   )
   // Message/error projections follow real queue revisions; dispatch waits for committed inputs.
   useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
   const cardScope = (rootId: string) => `${scope}:${rootId}`
   return {
+    pendingCards: pending.cards,
     messages: (rootId: string) => store.get(cardScope(rootId)),
     error: (rootId: string) => store.error(cardScope(rootId)),
     setError: (rootId: string, error: string | null) => store.setError(cardScope(rootId), error),

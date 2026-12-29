@@ -30,6 +30,7 @@
     "wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs",
     "wework/e2e/desktop/scenarios/stand-in-issue-delegation.scenario.mjs",
     "wework/e2e/desktop/modules/issue-delegation-model.mjs",
+    "wework/e2e/desktop/modules/stand-in-ci-remotes.mjs",
     "wework/e2e/desktop/modules/stand-in-delegated-gitlab-ci.mjs",
     "wework/e2e/desktop/modules/stand-in-issue-delegation-story.mjs",
     "wework/e2e/desktop/modules/stand-in-issue-repositories.mjs",

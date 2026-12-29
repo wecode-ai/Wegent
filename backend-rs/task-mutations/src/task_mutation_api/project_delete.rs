@@ -292,7 +292,6 @@ fn project_cleanup_targets(refs: RuntimeRefs) -> (Vec<(String, String)>, Vec<Str
             .map(|(namespace, name)| SubtaskExecutorRow {
                 executor_namespace: namespace,
                 executor_name: Some(name),
-                executor_deleted_at: 0,
             })
             .collect(),
     )
@@ -479,7 +478,7 @@ async fn delete_one(
             if let Some(effects) = effects {
                 effects.enqueue_memory_cleanup(owner, id).await;
             }
-            publish_delete_metrics(state, &deleted).await;
+            publish_delete_metrics(state, deleted).await;
         }
         Ok(None) => {}
         Err(_) => return Outcome::Failed,

@@ -7,7 +7,7 @@ use crate::{
     smart_apps_marketplace::db::SMART_APP_SELECT,
 };
 use brz_http_server::{Body, Response, StatusCode};
-use brz_mysql::{Json, MysqlRow, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
@@ -39,43 +39,32 @@ fn storage_error<T>(_: T) -> FastApiError {
     )
 }
 
-const FIELDS: &str = "id smart_app_id owner_user_id version status staging_storage_key sha256 size_bytes metadata_json error_message created_at updated_at";
-fn columns(table: &str, fields: &str, aliases: bool) -> String {
-    fields
-        .split_whitespace()
-        .map(|key| {
-            if aliases {
-                format!("{table}.{key} AS {table}_{key}")
-            } else {
-                format!("{table}.{key}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+#[derive(FromMysqlRow)]
+struct Artifact {
+    staging_storage_key: String,
+    sha256: String,
+    size_bytes: i64,
 }
 
-async fn lock_submission(
+async fn lock_submission<T: FromMysqlRow>(
     tx: &mut impl MysqlTransaction,
     id: i64,
     uid: i64,
-) -> Result<MysqlRow, FastApiError> {
+    fields: &'static str,
+) -> Result<T, FastApiError> {
     let sql = format!(
-        "SELECT {} FROM smart_app_submissions WHERE smart_app_submissions.id = {id} LIMIT 1 FOR UPDATE",
-        columns("smart_app_submissions", FIELDS, true)
+        "SELECT status, {fields} FROM smart_app_submissions \
+         WHERE id = ? AND owner_user_id = ? FOR UPDATE"
     );
-    let missing = || FastApiError::not_found("Smart app submission not found");
     let row: MysqlRow = tx
-        .fetch_optional(sql, ())
+        .fetch_optional(sql, (id, uid))
         .await
         .map_err(db)?
-        .ok_or_else(missing)?;
-    if row.get_at::<i64>(2).map_err(db)? != uid {
-        return Err(missing());
-    }
-    if row.get_at::<String>(4).map_err(db)? != "uploading" {
+        .ok_or_else(|| FastApiError::not_found("Smart app submission not found"))?;
+    if row.get_required::<String>("status").map_err(db)? != "uploading" {
         return Err(conflict("Submission is not uploading"));
     }
-    Ok(row)
+    T::from_mysql_row(row).map_err(db)
 }
 
 /// `read_marketplace_package(request, max_bytes=50 MiB, "Smart app")`.
@@ -177,11 +166,15 @@ async fn upload(
     transaction_outcome::run(
         &state.mysql,
         async |tx| {
-            let row = lock_submission(tx, submission_id, uid).await?;
-            let digest: String = row.get_at(6).map_err(db)?;
-            verify_package(body.0, row.get_at(7).map_err(db)?, &digest)?;
-            let key: String = row.get_at(5).map_err(db)?;
-            stage(&key, body.0, "application/zip").await?;
+            let row: Artifact = lock_submission(
+                tx,
+                submission_id,
+                uid,
+                "staging_storage_key, sha256, size_bytes",
+            )
+            .await?;
+            verify_package(body.0, row.size_bytes, &row.sha256)?;
+            stage(&row.staging_storage_key, body.0, "application/zip").await?;
             Ok(Completion::Commit(()))
         },
         FastApiError::unhandled,
