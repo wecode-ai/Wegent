@@ -165,14 +165,14 @@ pub(super) async fn cancel_scoped_task(
             }
             _ => {}
         }
-        // A pending assistant may inherit an executor name before binding.
-        // Cancelling it in SQL prevents binding, so no device receipt can arrive.
-        let active: Option<(i64, Option<String>, String)> = tx.fetch_optional(format!(
-            "SELECT id, executor_name, status FROM {table} WHERE {filter} \
-             {ownership} AND {table}.`role`='ASSISTANT' ORDER BY {table}.message_id DESC LIMIT 1 FOR UPDATE"
+        // A newer pending assistant must not hide the running assistant.
+        // Pending rows are cancelled below without sending a device stop.
+        let running: Option<(i64, Option<String>)> = tx.fetch_optional(format!(
+            "SELECT id, executor_name FROM {table} WHERE {table}.task_id = {task} \
+             AND {table}.status='RUNNING' {ownership} AND {table}.`role`='ASSISTANT' \
+             ORDER BY {table}.message_id DESC LIMIT 1 FOR UPDATE"
         ), ()).await?;
-        let stop = active.filter(|(_, _, status)| status == "RUNNING")
-            .map(|(subtask, executor, _)| Stop {
+        let stop = running.map(|(subtask, executor)| Stop {
                 task, user, subtask, executor,
                 attempt: wegent_execution_completion::delivery::device_attempt_id(&value, subtask),
             });
