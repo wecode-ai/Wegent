@@ -211,11 +211,27 @@ function findTaskModel(
   taskModelId: string
 ): Model | undefined {
   const boundConfig = team?.bots?.[0]?.bot?.agent_config as Record<string, unknown> | undefined
-  const boundModel =
-    boundConfig && getModelFromConfig(boundConfig) === taskModelId
-      ? findConfiguredModel(models, boundConfig)
-      : undefined
-  return boundModel ?? models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+  if (!boundConfig || getModelFromConfig(boundConfig) !== taskModelId) {
+    return models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+  }
+  const modelType = getModelTypeFromConfig(boundConfig)
+  const modelNamespace = getModelNamespaceFromConfig(boundConfig)
+  let boundFallback: Model | undefined
+  let nameFallback: Model | undefined
+  for (const model of models) {
+    if (model.name !== taskModelId && model.displayName !== taskModelId) continue
+    if (modelMatchesConfiguredRef(model, taskModelId, modelType, modelNamespace)) {
+      return model
+    }
+    if (
+      !boundFallback &&
+      (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
+    ) {
+      boundFallback = model
+    }
+    if (!nameFallback) nameFallback = model
+  }
+  return boundFallback ?? nameFallback
 }
 
 function isTransientNetworkError(error: unknown): boolean {
