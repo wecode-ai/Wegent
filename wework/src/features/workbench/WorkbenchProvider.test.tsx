@@ -9667,6 +9667,49 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
   })
 
+  test('keeps input added while a failing project attachment upload is pending', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    let failUpload!: (error: Error) => void
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud: vi.fn(
+          () =>
+            new Promise<Attachment>((_resolve, reject) => {
+              failUpload = reject
+            })
+        ),
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+    )
+    // One follow-up is queued on the pending task and another is still being typed.
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toBeEmptyDOMElement())
+    await userEvent.click(screen.getByText('set input'))
+    act(() => failUpload(new Error('Upload failed')))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n修复 CI\n修复 CI')
+    )
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+    expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
   test('keeps the failed project task when the create request itself fails', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       createRuntimeTask: vi.fn().mockRejectedValue(new Error('request timed out')),

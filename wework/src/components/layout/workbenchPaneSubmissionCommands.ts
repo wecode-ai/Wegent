@@ -12,7 +12,11 @@ import {
   enqueueSequenceFollower,
   readSequenceAdmission,
 } from '@/features/workbench/runtimeMessageSequenceAdmission'
-import { hasWaitingSequenceFollowers } from '@/features/workbench/runtimeConversationCache'
+import {
+  cacheRuntimeConversationQueuedMessages,
+  getRuntimeConversationQueuedMessages,
+  hasWaitingSequenceFollowers,
+} from '@/features/workbench/runtimeConversationCache'
 import { getRuntimeConversationQueueController } from '@/features/workbench/runtimeConversationQueueController'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
@@ -175,6 +179,26 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       persistAttachmentReferences(attachments).forEach(attachment =>
         addExistingAttachmentForScope(scope, attachment)
       )
+    }
+    // A rolled-back task takes its composer and queue with it. Keep what was added there meanwhile.
+    let restoreNewerInput = () => {}
+    const takeNewerInput = (address: RuntimeTaskAddress) => {
+      const taskScope = getRuntimeTaskChatScopeKey(address)
+      const queued = getRuntimeConversationQueuedMessages(address)
+      const texts = [
+        ...queued.map(message => message.displayContent ?? message.content),
+        draftStore.read(taskScope).value,
+      ]
+      const attachments = persistAttachmentReferences([
+        ...queued.flatMap(message => message.attachments ?? []),
+        ...(projectChat?.captureAttachmentsForScope(taskScope) ?? []),
+      ])
+      if (queued.length) cacheRuntimeConversationQueuedMessages(address, [])
+      draftStore.replace(taskScope, '')
+      restoreNewerInput = () => {
+        texts.forEach(text => draftStore.append(inputScopeKey, text))
+        attachments.forEach(attachment => addExistingAttachmentForScope(inputScopeKey, attachment))
+      }
     }
     const reportScopeError = (scopeKey: string, cause: unknown) => {
       const message =
@@ -460,7 +484,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
               seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
             })
           },
-          onRuntimeTaskOptimisticRemoved: () => {
+          onRuntimeTaskOptimisticRemoved: address => {
+            takeNewerInput(address)
             draftMessage.remove()
             errorScopeKey = inputScopeKey
             submissionScopeKey = inputScopeKey
@@ -473,6 +498,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         restoreSubmittedInput(submissionScopeKey, submittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
+        restoreNewerInput()
         setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
         if (!reportedError) {
@@ -511,6 +537,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         restoreSubmittedInput(submissionScopeKey, submittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
+        restoreNewerInput()
         setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
       }
@@ -740,7 +767,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
               seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
             })
           },
-          onRuntimeTaskOptimisticRemoved: () => {
+          onRuntimeTaskOptimisticRemoved: address => {
+            takeNewerInput(address)
             draftMessage.remove()
             errorScopeKey = inputScopeKey
             submissionScopeKey = inputScopeKey
@@ -753,6 +781,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           draftMessage.remove()
           restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
           restoreAttachments(submissionScopeKey, currentAttachments)
+          restoreNewerInput()
           if (!reportedError) reportScopeError(errorScopeKey, error)
           throw error
         }
@@ -790,7 +819,10 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           const scope = addresses[0] ? getRuntimeTaskChatScopeKey(addresses[0]) : errorScopeKey
           setErrorForScope(scope, errors.join('\n'))
         }
-        if (!sent && addresses.length) return true
+        if (!sent && addresses.length) {
+          restoreNewerInput()
+          return true
+        }
       }
       if (sent) {
         if (!isRuntimeTaskAddress(sent)) {
@@ -821,6 +853,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         draftMessage.remove()
         restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
+        restoreNewerInput()
       }
       return Boolean(sent)
     }
