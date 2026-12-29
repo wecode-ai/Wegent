@@ -213,7 +213,7 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. The strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+The count next to **Pending** shows how many items still need your attention. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
@@ -223,7 +223,7 @@ Select **Pending** from your workspace in the main desktop window to open the fi
 
 To go to the source, select **View conversation** on a question card to return to a task or private chat with your assistant, or **View discussion** to open the issue thread. On other cards, select **Open in original view** (↗). If you only see **Context**, expand it first, then select ↗ beside the heading.
 
-Press **Esc** to close the popover and leave the item pending. Select the same row to reopen it. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the sidebar.
+Press **Esc** to close the popover and leave the item pending. Select the same row to reopen it. After a successful response, the next item opens automatically. Finish the queue to return to your previous work, or click the exposed workspace outside the popover to return earlier. If you expand the sidebar in a full-screen app and select **Pending**, the app stays in place. You can interact with it again when you return.
 
 In **Pending → Stand-in**, each entry shows the question before the task name. For issue questions that support private replies, your reply continues the original conversation with your assistant without automatically posting to the issue. Choosing an option sends your answer immediately. To write your own reply, select **Add a note** above the options when available, then type and send your reply below. Choose **View issue** to expand the issue description and discussion in the popover or **View conversation** to go to the conversation with your assistant.
 

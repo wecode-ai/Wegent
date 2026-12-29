@@ -285,6 +285,53 @@ async function startWithCatalogRefresh(control, { gates, ownedTabId, uiTimeoutMs
   }
 }
 
+async function verifyPendingOverSmartApp(control, { panel, appTabId, app, guest, toggle }) {
+  const host = `[data-wework-browser-webview="smart-app:${INSTALLED_APP_ID}"]`
+  const partition = () => control.command('getAttribute', `${host} webview`, { value: 'partition' })
+  const originalGuest = await partition()
+  assert.ok(originalGuest, 'The running Smart app must have a WebView partition')
+  const backdrop = `[data-workspace-tab-content=${JSON.stringify(appTabId)}][data-workspace-backdrop="true"][inert]`
+  const bounds = async selector => {
+    const [box] = JSON.parse(await control.command('getElementMetrics', selector))
+    assert.ok(box, `Missing Smart app guest ${selector}`)
+    for (const edge of ['left', 'top', 'right', 'bottom']) {
+      assert.ok(
+        Math.abs(box[edge] - app[edge]) <= 1,
+        `Pending must preserve the app's ${edge} edge`
+      )
+    }
+    return box
+  }
+  await control.command(
+    'click',
+    `${panel} [data-testid="workspace-tab-select-pending-interactions"]`
+  )
+  await control.command('waitFor', `${panel} [data-testid="interactions-empty"]`, {
+    timeoutMs: 5000,
+  })
+  await control.command('waitFor', `${panel} [data-testid="interaction-return-to-workspace"]`, {
+    visible: true,
+    timeoutMs: 3000,
+  })
+  assert.equal(await control.command('getAttribute', backdrop, { value: 'aria-hidden' }), 'true')
+  const behind = await bounds(`${host}[inert][aria-hidden="true"]`)
+  assert.equal(await control.command('getComputedStyleValue', host, { value: 'opacity' }), '1')
+  assert.equal(behind.hitTestVisible, false, 'The background app must not receive input')
+  await control.command('clickAt', 'body', {
+    value: JSON.stringify({ x: app.left + app.width / 2, y: app.top + app.height / 2 }),
+  })
+  await control.command(
+    'waitFor',
+    `${panel}[data-workspace-tab-content=${JSON.stringify(appTabId)}]`,
+    {
+      timeoutMs: 3000,
+    }
+  )
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { timeoutMs: 3000 })
+  assert.equal(await partition(), originalGuest, 'Returning must reuse the same guest')
+  assert.equal((await bounds(guest)).hitTestVisible, true, 'The app must receive input again')
+}
+
 async function verifySmartAppSidebar(control) {
   const panel = '[data-workspace-tab-content][aria-hidden="false"]'
   const toggle = '[data-testid="workspace-rail-header"] [data-sidebar-toggle]'
@@ -323,6 +370,7 @@ async function verifySmartAppSidebar(control) {
   assert.ok(Math.abs(app.left - sidebar.right) <= 1, 'The Smart app must start at the sidebar edge')
   await verifySplitFrame(control, guest)
   assert.equal(await tabLeft(), initialLeft, 'Expanding the sidebar must keep the tab in place')
+  await verifyPendingOverSmartApp(control, { panel, appTabId, app, guest, toggle })
 
   await control.command('click', `${panel} [data-testid="new-chat-button"]`)
   await control.command(
