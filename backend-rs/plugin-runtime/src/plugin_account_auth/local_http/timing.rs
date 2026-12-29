@@ -19,6 +19,7 @@ const OPERATIONS: &[&str] = &[
     "plugin.auth.oauth.revocations",
     "plugin.auth.prepare",
     "plugin.auth.read",
+    "plugin.auth.recovery",
     "plugin.auth.transfer.abort",
     "plugin.auth.transfer.finish",
     "plugin.auth.transfer.prepare",
@@ -168,7 +169,17 @@ impl ExchangeTiming {
         } else {
             "success"
         };
-        tracing::info!(
+        // Keep one timing event per request, including negotiated HTTP 200 retries.
+        macro_rules! log_exchange {
+            ($($fields:tt)*) => {
+                if status == StatusCode::SERVICE_UNAVAILABLE.as_u16() {
+                    tracing::warn!($($fields)*);
+                } else {
+                    tracing::info!($($fields)*);
+                }
+            };
+        }
+        log_exchange!(
             request_id = self.request_id.as_deref(),
             operation = self.operation,
             short_lease_admission = self.opted_in,

@@ -213,7 +213,9 @@ If the page error or startup error screen appears, select **Copy debug info** ne
 
 When update preparation or local startup data fails, Wework shows the failed stage or affected file and offers diagnostic details. See [Settings and data](./settings.md) for when **Repair startup** is available.
 
-When work is waiting, a strip beside the upper-left sidebar toggle shows a source icon and a summary. Click the preview or select a question under **Pending** to read its context and reply in the right pane. The space beside the toggle stays clear when the queue is empty or **Pending** is open. Collapsing the sidebar hides the preview. See [Handle AI questions](./workbench.md#ai-questions).
+When work is waiting, a strip beside the upper-left sidebar toggle shows a source icon and summary. Long summaries scroll automatically. Hover to pause or click to open that item in **Pending**. The space beside the toggle stays clear when the queue is empty or **Pending** is open. Collapsing the sidebar hides the preview.
+
+On desktop, open **Pending → Stand-in** and select an issue question that supports private replies. Reply in the popover beside the row or press **Esc** to close it. Select **View issue → Join discussion** to comment publicly. Select **Back to question** to resume your private draft. See [Handle AI questions](./workbench.md#ai-questions).
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 
@@ -221,7 +223,7 @@ At the bottom of a business question card, **Skip** hides asynchronous questions
 
 Select the cross beside an entry (**Dismiss item**) to dismiss it. To dismiss all items in the main window, open the **Pending** list and select **More tools → Dismiss all** beside the sidebar magnifying glass. In narrow windows, choose **Back to list** first if you are viewing an item. In other windows, select **Dismiss all** above the list. These actions archive locally without answering questions or changing Issue state. See [Questions and project work](./workbench.md#ai-questions).
 
-When a question is already handled but a notification reply was not sent, **Needs your input → above the left list → Unsent replies** retains selectable text and offers **Discard this draft**. See [Handle AI questions](./workbench.md#ai-questions).
+To recover an unsent reply, open **Needs your input → Handled** and select the original question marked **Draft**. Under **Unsent reply** in the question details, choose **Copy** or **Discard this draft**. See [Handle AI questions](./workbench.md#ai-questions).
 
 From **Projects → New project → Cloud project** in the sidebar, you can add a device while choosing the remote host. See [Projects and workspaces](./projects.md#add-device-from-project).
 
@@ -371,6 +373,8 @@ Open **Issue → Attachments → image thumbnail** to browse multiple images wit
 When delegating a new independent issue, check which resources the agent provides and select any missing device or model. If a required model is unavailable, retry in the delegation form or the new conversation. For a selected project, **Project device access (applies immediately) → Choose or add a device** manages project grants. See [Collaboration device settings](./devices.md#collaboration-device-defaults).
 
 Issue **Participants → +** supports search and multiple selections. The assignee picker also searches outside the project; confirmation grants management of that Issue only. See [Issue collaboration](./projects.md#project-controls).
+
+In **Collaboration → Issue details**, open **Discussion** for chronological replies, **Execution details** for linked run status, **My tasks** for linked work, or **History** for Issue changes. See [Projects and Issues](./projects.md).
 
 Link an existing task: **Collaboration → Issue details → My tasks → Link existing task**. See [Projects and Issues](./projects.md).
 

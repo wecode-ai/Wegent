@@ -26,20 +26,24 @@ export function useOpenPendingQueue() {
   }
 }
 
-export function usePendingReturn(active: boolean) {
+export function usePendingReturn(active: boolean, backdropId?: string) {
   const tabs = useWorkspaceTabs()
+  const { t } = useTranslation('common')
   const route = tabs.activeTab.contentRoute
   const originId = useMemo(
     () => (active ? new URLSearchParams(route.split('?')[1]).get('returnTo') : null),
     [active, route]
   )
+  const lookup = (id?: string | null) =>
+    id && id !== tabs.activeTabId ? workspaceTabForId(tabs.tabs, id) : undefined
+  const firstOther = tabs.tabs[0]?.id === tabs.activeTabId ? tabs.tabs[1] : tabs.tabs[0]
+  const destination = lookup(backdropId) ?? lookup(originId) ?? firstOther
+  const returnName =
+    destination?.contentRoute.split('?')[0] === '/stand-in'
+      ? t('interactions.sources.stand_in')
+      : destination?.title
   const returnToWork = useStableEvent(() => {
-    if (!active) return
-    const origin =
-      originId && originId !== tabs.activeTabId ? workspaceTabForId(tabs.tabs, originId) : undefined
-    const firstOther = tabs.tabs[0]?.id === tabs.activeTabId ? tabs.tabs[1] : tabs.tabs[0]
-    const destination = origin ?? firstOther
-    if (destination) tabs.selectTab(destination.id)
+    if (active && destination) tabs.selectTab(destination.id)
   })
-  return { originId, returnToWork, focusedWindow: tabs.focusedWindow }
+  return { originId, returnName, returnToWork, focusedWindow: tabs.focusedWindow }
 }

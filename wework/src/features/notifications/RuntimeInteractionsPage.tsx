@@ -6,8 +6,8 @@ import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
-import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
+import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
@@ -17,13 +17,19 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { usePendingReturn } from './usePendingQueue'
-import { groupWorkRows, usePendingWorkRows, type PendingWorkRow } from './pendingWorkRows'
+import {
+  groupWorkRows,
+  useHandledWork,
+  usePendingWorkRows,
+  type PendingWorkRow,
+} from './pendingWorkRows'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
   CollapsibleTrigger,
 } from '@wegent/collaboration/controls/Collapsible'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
+import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -38,16 +44,28 @@ import {
   MessagesSquare,
   RefreshCw,
   ScrollText,
-  X,
 } from 'lucide-react'
-import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
+import { INTERACTION_HISTORY_LIMIT } from './interactionStorage'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { IssueWaitingTime } from './IssueWaitingTime'
+import { InteractionActionSummary, InteractionContextButton } from './InteractionActionSummary'
+import { HistoryStatus, PendingWorkListRow } from './PendingWorkListRow'
+import { InteractionPopover } from './InteractionPopover'
+import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSidebarCollapsed'
+import { ReplyDestinationContext } from './NotificationEntityContext'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
-import { canReplyToInteraction, interactionSource } from './runtimeInteractions'
+import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
 import { weworkTaskScheme } from './scheme'
@@ -65,122 +83,25 @@ function originalUrl(row: PendingWorkRow): string {
   return row.originalUrl || (row.address ? weworkTaskScheme(row.address) : '')
 }
 
-function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label: string }) {
-  const Icon = dismissed ? CircleMinus : CircleCheck
+function ReplyDestinationButton() {
+  const { t } = useTranslation('common')
+  const destination = useContext(ReplyDestinationContext)
+  if (!destination) return null
+  const { showPrivateReply, toggle } = destination
   return (
-    <span
-      data-testid="interaction-history-status"
-      data-status={dismissed ? 'dismissed' : 'handled'}
-      className="inline-flex shrink-0 items-center gap-1 text-xs font-normal text-text-secondary"
+    <ControlButton
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid={showPrivateReply ? 'interaction-show-discussion' : 'interaction-show-pending'}
+      className="shrink-0 gap-1.5 px-2 font-normal text-text-secondary"
+      onClick={toggle}
     >
-      <Icon className={cn('size-3.5', !dismissed && 'text-success')} aria-hidden="true" />
-      {label}
-    </span>
+      {showPrivateReply ? <MessageCircle aria-hidden="true" /> : <ArrowLeft aria-hidden="true" />}
+      {t(showPrivateReply ? 'interactions.join_discussion' : 'interactions.back_to_question')}
+    </ControlButton>
   )
 }
-
-const PendingWorkListRow = memo(function PendingWorkListRow({
-  id,
-  source,
-  timestamp,
-  title,
-  question,
-  waitingSince,
-  projectItem,
-  dismissed,
-  historyLabel,
-  selected,
-  dismissLabel,
-  dismissDisabled,
-  onSelect,
-  onDismiss,
-}: Pick<
-  PendingWorkRow,
-  | 'id'
-  | 'source'
-  | 'timestamp'
-  | 'title'
-  | 'question'
-  | 'waitingSince'
-  | 'projectItem'
-  | 'dismissed'
-> & {
-  historyLabel: string | null
-  selected: boolean
-  dismissLabel: string
-  dismissDisabled: boolean
-  onSelect: (id: string) => void
-  onDismiss: (id: string) => void
-}) {
-  const history = historyLabel !== null
-  const questionFirst = projectItem || history
-  const heading = questionFirst ? question || title : title || question
-  const summary = questionFirst ? title : question
-  const showSummary = summary && summary !== heading
-  return (
-    <div className="group relative">
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid="interaction-list-item"
-        data-project-issue={projectItem ? 'true' : undefined}
-        data-interaction-id={id}
-        aria-pressed={selected}
-        className={cn(
-          'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
-          !history && 'pr-12 md:pr-9',
-          selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
-        )}
-        onClick={() => onSelect(id)}
-      >
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-start justify-between gap-2">
-            <Tooltip label={heading} onlyWhenTruncated="not-full">
-              <span
-                data-testid="interaction-list-title"
-                className="min-w-0 truncate text-base leading-5"
-              >
-                {heading}
-              </span>
-            </Tooltip>
-            <span className="mt-0.5 shrink-0 font-normal tabular-nums">
-              <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
-            </span>
-          </span>
-          {(history || showSummary) && (
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs font-normal text-text-secondary">
-              {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
-              {history && showSummary && <span aria-hidden="true">·</span>}
-              {showSummary && (
-                <Tooltip label={summary} onlyWhenTruncated="not-full">
-                  <span data-testid="interaction-list-summary" className="min-w-0 truncate">
-                    {summary}
-                  </span>
-                </Tooltip>
-              )}
-            </span>
-          )}
-          {!history && source === 'project' && waitingSince && (
-            <IssueWaitingTime since={waitingSince} />
-          )}
-        </span>
-      </ControlButton>
-      {!history && (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="interaction-dismiss"
-          aria-label={dismissLabel}
-          disabled={dismissDisabled}
-          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
-          onClick={() => onDismiss(id)}
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </ControlButton>
-      )}
-    </div>
-  )
-})
 
 function PendingSearchDialog({ onClose }: { onClose: () => void }) {
   const { searchRuntimeWork } = useWorkbenchPaneContext()
@@ -208,8 +129,10 @@ function PendingSearchAction() {
 
 export function RuntimeInteractionsPage({
   selectedId,
+  backdropId,
   active = true,
 }: {
+  backdropId?: string
   selectedId?: string | null
   active?: boolean
 }) {
@@ -217,7 +140,7 @@ export function RuntimeInteractionsPage({
   const projectIssues = interactions?.projectIssues
   const pendingQueue = usePendingWorkRows(interactions)
   const { t } = useTranslation('common')
-  const { originId, returnToWork, focusedWindow } = usePendingReturn(active)
+  const { originId, returnName, returnToWork, focusedWindow } = usePendingReturn(active, backdropId)
   const discussion = useQuestionDiscussion()
   const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
@@ -225,6 +148,9 @@ export function RuntimeInteractionsPage({
   const owner = useId()
   const list = useRef<HTMLElement>(null)
   const detailFocus = useRef<HTMLElement>(null)
+  const { sidebarCollapsed } = useDesktopSidebarCollapsed()
+  const anchorId = useId()
+  const [discussionId, setDiscussionId] = useState<string | null>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
   const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
   const view = page.observe({
@@ -240,6 +166,7 @@ export function RuntimeInteractionsPage({
   const {
     history,
     selected,
+    closedId,
     showList,
     viewed,
     dismissing,
@@ -265,7 +192,11 @@ export function RuntimeInteractionsPage({
     selector:
       'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) [data-testid="interactions-current"]',
   })
-  const historyEntries = interactions?.history
+  const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
+  const [requestedPage, setRequestedPage] = useState(0)
+  const pages = Math.ceil(handled.length / INTERACTION_HISTORY_LIMIT)
+  const historyPage = Math.max(0, Math.min(requestedPage, pages - 1))
+  const start = historyPage * INTERACTION_HISTORY_LIMIT
   const loading = interactions?.loading || projectIssues?.loading
   const {
     rows,
@@ -275,14 +206,14 @@ export function RuntimeInteractionsPage({
     () =>
       history
         ? groupWorkRows(
-            (historyEntries ?? []).map(item => ({
+            handled.slice(start, start + INTERACTION_HISTORY_LIMIT).map(item => ({
               ...item,
               source: interactionSource(item),
               timestamp: item.answeredAt,
             }))
           )
         : pendingQueue,
-    [history, historyEntries, pendingQueue]
+    [history, handled, start, pendingQueue]
   )
   const dismissRows = async (entries: PendingWorkRow[]) => {
     if (!interactions || !page.beginDismiss()) return
@@ -315,6 +246,7 @@ export function RuntimeInteractionsPage({
     (id: string) => {
       setSelected(id)
       setContextRowId(null)
+      setDiscussionId(null)
       setShowList(false)
     },
     [setSelected, setShowList]
@@ -324,17 +256,50 @@ export function RuntimeInteractionsPage({
     if (entry) void dismissRows([entry])
   })
   const dismissLabel = t('interactions.skip')
-  const row = selected ? byId.get(selected) : rows[0]
+  const row = selected ? (byId.get(selected) ?? (history ? rows[0] : undefined)) : rows[0]
+  const draft = history && row ? unsent.get(row.id) : undefined
   const pendingQuestion = row?.request
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
-  const quickReply = liveQuestion && canReplyToInteraction(liveQuestion) ? liveQuestion : null
+  const replyTarget = pendingQuestion ? interactionReplyTarget(pendingQuestion) : null
+  const quickReply = replyTarget ? liveQuestion : null
   const approval =
     (liveQuestion?.payload.interactionKind ?? liveQuestion?.payload.interaction_kind) === 'approval'
-  const showProcessing = Boolean(
-    !originId && pendingQuestion && !pendingQuestion.project && !approval
+  const actionItem =
+    row?.source === 'stand_in' || pendingQuestion?.project ? pendingQuestion : undefined
+  // The owning conversation and public discussion must never share a composer.
+  const rowId = row?.id
+  const privateReply = replyTarget === 'owner'
+  const showPrivateReply = privateReply && discussionId !== rowId
+  const replyDestination = useMemo(
+    () =>
+      privateReply && rowId
+        ? {
+            showPrivateReply,
+            toggle: () => setDiscussionId(showPrivateReply ? rowId : null),
+          }
+        : null,
+    [privateReply, rowId, showPrivateReply]
   )
-  const showContext = Boolean(row && (contextRowId === row.id || !showProcessing))
-  const portalHeader = active && unified && originId && !history && headerTarget
+  const showProcessing = Boolean(
+    !originId && pendingQuestion && !actionItem && !pendingQuestion.project && !approval
+  )
+  const expandable = privateReply || (history && row?.source === 'stand_in')
+  const showContext = Boolean(
+    row &&
+    !(actionItem && replyTarget === 'task') &&
+    (contextRowId === row.id || (!expandable && !showProcessing))
+  )
+  const overlay = Boolean(
+    active &&
+    backdropId &&
+    twoPanes &&
+    unified &&
+    !sidebarCollapsed &&
+    row &&
+    !showContext &&
+    (privateReply || row.source === 'stand_in')
+  )
+  const portalHeader = !overlay && active && unified && originId && !history && headerTarget
   const projectPreview = Boolean(row?.projectItem && showContext)
   const compareContext = showProcessing && showContext
   const rowUrl = row ? originalUrl(row) || null : null
@@ -369,19 +334,29 @@ export function RuntimeInteractionsPage({
   )
   const issueHeaderActions = useMemo(
     () =>
-      !portalHeader &&
-      projectPreview && (
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2">
-          {detailTime}
-          {openOriginal}
-        </div>
+      privateReply ? (
+        <ReplyDestinationButton />
+      ) : (
+        !portalHeader &&
+        projectPreview && (
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2">
+            {detailTime}
+            {openOriginal}
+          </div>
+        )
       ),
-    [portalHeader, projectPreview, detailTime, openOriginal]
+    [privateReply, portalHeader, projectPreview, detailTime, openOriginal]
   )
   if (!interactions) return null
   const { errors } = interactions
   const handledLabel = t('interactions.history')
   const dismissedLabel = t('interactions.dismissed')
+  const historyStatus = (entry: PendingWorkRow) =>
+    entry.dismissed
+      ? dismissedLabel
+      : entry.issueClosure
+        ? t('interactions.auto_cleared')
+        : handledLabel
   const emptyLabel = t(history ? 'interactions.history_empty' : 'interactions.empty')
   const listLoading = !history && loading
   const canDismissAll = !history && rows.length > 0
@@ -414,6 +389,30 @@ export function RuntimeInteractionsPage({
       <span className={portalHeader ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
   )
+  const contextButton = row && expandable && (
+    <InteractionContextButton
+      showContext={showContext}
+      privateReply={privateReply}
+      onToggle={() => setContextRowId(showContext ? null : row.id)}
+    />
+  )
+  const actionSummary = row && actionItem && (!privateReply || showPrivateReply) && (
+    <InteractionActionSummary
+      key={actionItem.id}
+      item={actionItem}
+      target={replyTarget}
+      contextButton={contextButton}
+      standalone={overlay || (privateReply && !showContext)}
+      discuss={!portalHeader && discuss}
+      approval={approval}
+      originalUrl={originalUrl(row)}
+      headingRef={element => {
+        detailFocus.current = element
+      }}
+      disabled={dismissing || interactions.busy.has(actionItem.id)}
+      onDismiss={dismissRow}
+    />
+  )
   const filters = (
     <div
       className={cn(
@@ -425,8 +424,10 @@ export function RuntimeInteractionsPage({
         value={history ? 'history' : 'pending'}
         onValueChange={value => {
           if (!value) return
+          setRequestedPage(0)
           setHistory(value === 'history')
           setContextRowId(null)
+          setDiscussionId(null)
         }}
         render={<div className="contents" />}
       >
@@ -437,7 +438,7 @@ export function RuntimeInteractionsPage({
           {(
             [
               ['pending', Inbox, t('interactions.pending'), pendingQueue.rows.length],
-              ['history', CircleCheck, handledLabel, interactions.history.length],
+              ['history', CircleCheck, handledLabel, handled.length],
             ] as const
           ).map(([value, Icon, label, count]) => {
             const current = history === (value === 'history')
@@ -492,7 +493,7 @@ export function RuntimeInteractionsPage({
         twoPanes ? 'bg-transparent' : 'bg-background'
       )}
     >
-      {active && unified && history && (
+      {!overlay && active && unified && history && (
         <WorkbenchMainHeaderPortal>
           <h2 className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center px-3 text-base font-medium">
             {handledLabel}
@@ -507,15 +508,16 @@ export function RuntimeInteractionsPage({
                 {row.title || row.question}
               </span>
             </h2>
-            <span className="hidden xl:block">{detailTime}</span>
+            {!actionItem && <span className="hidden xl:block">{detailTime}</span>}
             <div className="electron-titlebar-interactive-region flex shrink-0 items-center gap-1">
               {discuss}
-              {openOriginal}
+              {!actionItem && openOriginal}
             </div>
           </div>
         </WorkbenchMainHeaderPortal>
       )}
       <DesktopWorkbenchSplitLayout
+        overlay={overlay}
         wide={twoPanes}
         unified={unified}
         active={active}
@@ -531,6 +533,7 @@ export function RuntimeInteractionsPage({
           className={cn(
             'interaction-queue relative flex min-h-0 min-w-0 w-full shrink-0 flex-col',
             twoPanes ? 'h-full' : 'bg-[rgb(var(--color-bg-subtle))]',
+            overlay && 'bg-[rgb(var(--color-bg-surface))]',
             !twoPanes && !showList && 'hidden'
           )}
         >
@@ -565,12 +568,12 @@ export function RuntimeInteractionsPage({
           )}
           {!unified && filters}
           <div
+            key={history ? historyPage : 'pending'}
             className={cn(
               'min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-3 pt-2',
               unified && 'md:pt-1'
             )}
           >
-            <InteractionDraftRecovery />
             {dismissFailed && (
               <p role="alert" className="px-3 py-2 text-sm text-status-error">
                 {t('interactions.dismiss_failed')}
@@ -602,10 +605,13 @@ export function RuntimeInteractionsPage({
                       waitingSince={entry.waitingSince}
                       projectItem={entry.projectItem}
                       dismissed={entry.dismissed}
-                      historyLabel={
-                        history ? (entry.dismissed ? dismissedLabel : handledLabel) : null
+                      historyLabel={history ? historyStatus(entry) : null}
+                      draftLabel={
+                        history && unsent.has(entry.id) ? t('interactions.draft') : undefined
                       }
                       selected={row?.id === entry.id}
+                      anchorId={overlay && row?.id === entry.id ? anchorId : undefined}
+                      expanded={overlay && row?.id === entry.id ? closedId !== row.id : undefined}
                       dismissLabel={dismissLabel}
                       dismissDisabled={dismissing || interactions.busy.has(entry.id)}
                       onSelect={selectRow}
@@ -625,10 +631,7 @@ export function RuntimeInteractionsPage({
             )}
             {Object.entries(errors)
               .filter(
-                ([key]) =>
-                  !pendingQueue.byId.has(key) &&
-                  !interactions.history.some(item => item.id === key) &&
-                  !interactions.replyDrafts.some(draft => draft.interaction.id === key)
+                ([key]) => !pendingQueue.byId.has(key) && !archived.has(key) && !unsent.has(key)
               )
               .map(([key, error]) => (
                 <p key={key} role="alert" className="px-3 py-2 text-sm text-status-error">
@@ -656,12 +659,30 @@ export function RuntimeInteractionsPage({
                   </CollapsibleRoot>
                 ))}
           </div>
+          {history && pages > 1 && (
+            <div className="shrink-0 px-3 pb-3">
+              <ListPagination
+                page={historyPage}
+                pages={pages}
+                testId="interaction-history-pages"
+                navigation={{
+                  previous: t('workbench.portable_history_previous_page'),
+                  next: t('workbench.portable_history_next_page'),
+                }}
+                openPage={index => {
+                  setHistory(true)
+                  setRequestedPage(index)
+                }}
+              />
+            </div>
+          )}
           {unified && <WorkspaceSidebarAccount />}
         </section>
         <section
+          data-interaction-overlay={overlay || undefined}
           aria-label={t('interactions.context')}
           className={cn(
-            'flex min-h-0 min-w-0 flex-1 flex-col',
+            'relative flex min-h-0 min-w-0 flex-1 flex-col',
             compareContext && 'interaction-comparison',
             !twoPanes && showList && 'hidden'
           )}
@@ -687,189 +708,236 @@ export function RuntimeInteractionsPage({
               {t('interactions.back_to_list')}
             </ControlButton>
           )}
+          {overlay && (
+            <ControlButton
+              variant="unstyled"
+              showTooltip={false}
+              type="button"
+              data-testid="interaction-return-to-workspace"
+              aria-label={t('interactions.return_to', { name: returnName })}
+              className="absolute inset-0 cursor-default bg-black/[0.03]"
+              onClick={returnToWork}
+            />
+          )}
           {row ? (
-            <div
-              className={cn(
-                'flex min-h-0 flex-1',
-                compareContext ? 'interaction-comparison-layout' : 'flex-col'
-              )}
+            <InteractionPopover
+              key={overlay ? row.id : undefined}
+              enabled={overlay}
+              anchorId={anchorId}
+              label={row.question || row.title}
+              closed={closedId === row.id}
+              onClose={() => page.closePreview(row.id)}
             >
-              {history && (
-                <header
-                  key={row.id}
-                  data-testid="interaction-history-summary"
-                  className="shrink-0 border-b border-border px-5 py-4 md:px-6"
-                >
-                  <div className="mx-auto max-w-3xl">
-                    <h2
-                      ref={element => {
-                        detailFocus.current = element
-                      }}
-                      tabIndex={0}
-                      data-testid="interaction-question-heading"
-                      className="max-h-[22vh] overflow-y-auto overscroll-contain whitespace-pre-wrap text-heading-md font-medium leading-relaxed outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
-                    >
-                      {row.question || row.title}
-                    </h2>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-secondary">
-                      <HistoryStatus
-                        dismissed={row.dismissed}
-                        label={row.dismissed ? dismissedLabel : handledLabel}
-                      />
-                      <span className="shrink-0 tabular-nums">{detailTime}</span>
-                      <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
-                        <span className="shrink-0">{sourceIcons[row.source]}</span>
-                        <Tooltip label={row.title} onlyWhenTruncated="not-full">
-                          <span className="truncate">
-                            {row.title && row.title !== row.question
-                              ? row.title
-                              : t(`interactions.sources.${row.source}`)}
-                          </span>
-                        </Tooltip>
-                      </span>
-                      {openOriginal}
-                    </div>
-                  </div>
-                </header>
-              )}
-              {!history && !projectPreview && !portalHeader && (
-                <div
-                  key={row.id}
-                  className={cn(
-                    showContext
-                      ? 'shrink-0 border-border px-5 py-3'
-                      : 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6 md:px-10 md:pb-[clamp(32px,18vh,180px)]',
-                    showContext && (compareContext ? 'interaction-comparison-summary' : 'border-b')
-                  )}
-                >
-                  <div className={showContext ? 'contents' : 'mx-auto my-auto w-full max-w-2xl'}>
-                    <header
-                      className={cn('flex min-w-0 items-center gap-2', showContext && 'flex-wrap')}
-                    >
-                      {compareContext && (
-                        <ControlButton
-                          variant="ghost"
-                          size="sm"
-                          data-testid="interaction-show-pending"
-                          onClick={() => setContextRowId(null)}
-                          className="-ml-2 gap-1 px-2 text-text-secondary"
-                        >
-                          <ArrowLeft aria-hidden="true" />
-                          {t('interactions.back_to_question')}
-                        </ControlButton>
+              <div
+                className={cn(
+                  'flex min-h-0 flex-1',
+                  (privateReply || actionItem?.project || history) && 'interaction-issue-layout',
+                  compareContext ? 'interaction-comparison-layout' : 'flex-col'
+                )}
+              >
+                {history && (
+                  <header
+                    key={row.id}
+                    data-testid="interaction-history-summary"
+                    className={cn(
+                      'interaction-issue-actions min-h-0 overflow-y-auto',
+                      showContext
+                        ? 'max-h-[50%] shrink-0 border-b border-border py-4'
+                        : 'interaction-focus-panel flex-1'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'desktop-issue-column w-full',
+                        showContext
+                          ? 'mx-auto'
+                          : 'rounded-2xl border border-border bg-background p-4 shadow-sm'
                       )}
-                      {!showContext && (
-                        <span className="flex shrink-0 items-center gap-1.5 text-sm text-text-secondary">
-                          {sourceIcons[row.source]}
-                          {t(`interactions.sources.${row.source}`)}
-                          <span aria-hidden="true" className="mx-0.5 text-text-muted">
-                            /
-                          </span>
+                    >
+                      <h2
+                        ref={element => {
+                          detailFocus.current = element
+                        }}
+                        tabIndex={0}
+                        data-testid="interaction-question-heading"
+                        className="max-h-[22vh] overflow-y-auto overscroll-contain whitespace-pre-wrap text-heading-md font-medium leading-relaxed outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                      >
+                        {row.question || row.title}
+                      </h2>
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-secondary">
+                        <HistoryStatus
+                          dismissed={row.dismissed}
+                          label={
+                            row.issueClosure && !row.dismissed
+                              ? t(`interactions.issue_${row.issueClosure.status}`)
+                              : historyStatus(row)
+                          }
+                        />
+                        <span className="shrink-0 tabular-nums">{detailTime}</span>
+                        <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
+                          <span className="shrink-0">{sourceIcons[row.source]}</span>
+                          <Tooltip label={row.title} onlyWhenTruncated="not-full">
+                            <span className="truncate">
+                              {row.title && row.title !== row.question
+                                ? row.title
+                                : t(`interactions.sources.${row.source}`)}
+                            </span>
+                          </Tooltip>
                         </span>
-                      )}
-                      <Tooltip label={row.title || row.question} onlyWhenTruncated="not-full">
-                        <h2
-                          ref={element => {
-                            detailFocus.current = element
-                          }}
-                          tabIndex={0}
-                          data-testid="interaction-question-heading"
-                          className={cn(
-                            'min-w-0 outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-                            showContext
-                              ? 'line-clamp-2 flex-1 basis-48 text-heading-sm font-medium'
-                              : 'truncate text-sm font-normal text-text-secondary'
-                          )}
-                        >
-                          {row.title || row.question}
-                        </h2>
-                      </Tooltip>
-                      <span className="shrink-0 tabular-nums">{detailTime}</span>
-                      {showContext && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {discuss}
-                          {openOriginal}
-                        </div>
-                      )}
-                    </header>
-                    {showProcessing && (
-                      <p
-                        data-testid="interaction-question"
-                        role="heading"
-                        aria-level={3}
+                        {contextButton}
+                        {openOriginal}
+                      </div>
+                      {draft && <InteractionDraftRecovery id={row.id} text={draft} />}
+                    </div>
+                  </header>
+                )}
+                {!history && !actionItem && !projectPreview && !portalHeader && (
+                  <div
+                    key={row.id}
+                    className={cn(
+                      showContext
+                        ? 'shrink-0 border-border px-5 py-3'
+                        : 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6 md:px-10 md:pb-[clamp(32px,18vh,180px)]',
+                      showContext &&
+                        (compareContext ? 'interaction-comparison-summary' : 'border-b')
+                    )}
+                  >
+                    <div className={showContext ? 'contents' : 'mx-auto my-auto w-full max-w-2xl'}>
+                      <header
                         className={cn(
-                          'mt-4 whitespace-pre-wrap [overflow-wrap:anywhere]',
-                          showContext
-                            ? 'interaction-comparison-question text-base leading-relaxed'
-                            : 'text-heading-md font-medium leading-relaxed md:text-heading-lg md:leading-normal'
+                          'flex min-w-0 items-center gap-2',
+                          showContext && 'flex-wrap'
                         )}
                       >
-                        {row.question}
-                      </p>
-                    )}
-                    {!showContext && (
-                      <>
-                        {quickReply && (
-                          <div className="mt-6">
-                            <RuntimeInteractionReply item={quickReply} detail />
+                        {compareContext && (
+                          <ControlButton
+                            variant="ghost"
+                            size="sm"
+                            data-testid="interaction-show-pending"
+                            onClick={() => setContextRowId(null)}
+                            className="-ml-2 gap-1 px-2 text-text-secondary"
+                          >
+                            <ArrowLeft aria-hidden="true" />
+                            {t('interactions.back_to_question')}
+                          </ControlButton>
+                        )}
+                        {!showContext && (
+                          <span className="flex shrink-0 items-center gap-1.5 text-sm text-text-secondary">
+                            {sourceIcons[row.source]}
+                            {t(`interactions.sources.${row.source}`)}
+                            <span aria-hidden="true" className="mx-0.5 text-text-muted">
+                              /
+                            </span>
+                          </span>
+                        )}
+                        <Tooltip label={row.title || row.question} onlyWhenTruncated="not-full">
+                          <h2
+                            ref={element => {
+                              detailFocus.current = element
+                            }}
+                            tabIndex={0}
+                            data-testid="interaction-question-heading"
+                            className={cn(
+                              'min-w-0 outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+                              showContext
+                                ? 'line-clamp-2 flex-1 basis-48 text-heading-sm font-medium'
+                                : 'truncate text-sm font-normal text-text-secondary'
+                            )}
+                          >
+                            {row.title || row.question}
+                          </h2>
+                        </Tooltip>
+                        <span className="shrink-0 tabular-nums">{detailTime}</span>
+                        {showContext && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {discuss}
+                            {openOriginal}
                           </div>
                         )}
-                        {pendingQuestion?.cached && (
-                          <p className="mt-4 text-sm text-text-secondary">
-                            {t('interactions.cached')}
-                          </p>
-                        )}
-                        <div
+                      </header>
+                      {showProcessing && (
+                        <p
+                          data-testid="interaction-question"
+                          role="heading"
+                          aria-level={3}
                           className={cn(
-                            'mt-6 flex flex-wrap items-center gap-1',
-                            quickReply && 'border-t border-border/60 pt-3'
+                            'mt-4 whitespace-pre-wrap [overflow-wrap:anywhere]',
+                            showContext
+                              ? 'interaction-comparison-question text-base leading-relaxed'
+                              : 'text-heading-md font-medium leading-relaxed md:text-heading-lg md:leading-normal'
                           )}
                         >
-                          <ControlButton
-                            variant={quickReply ? 'ghost' : 'primary'}
-                            size="sm"
-                            data-testid="interaction-show-context"
-                            className={
-                              quickReply
-                                ? '-ml-2 gap-1.5 px-2 font-normal text-text-secondary'
-                                : undefined
-                            }
-                            onClick={() => setContextRowId(row.id)}
+                          {row.question}
+                        </p>
+                      )}
+                      {!showContext && (
+                        <>
+                          {quickReply && (
+                            <div className="mt-6">
+                              <RuntimeInteractionReply item={quickReply} detail />
+                            </div>
+                          )}
+                          {pendingQuestion?.cached && (
+                            <p className="mt-4 text-sm text-text-secondary">
+                              {t('interactions.cached')}
+                            </p>
+                          )}
+                          <div
+                            className={cn(
+                              'mt-6 flex flex-wrap items-center gap-1',
+                              quickReply && 'border-t border-border/60 pt-3'
+                            )}
                           >
-                            <ScrollText aria-hidden="true" />
-                            {t('interactions.context')}
-                          </ControlButton>
-                          {discuss}
-                          {openOriginal}
-                        </div>
-                      </>
-                    )}
+                            <ControlButton
+                              variant={quickReply ? 'ghost' : 'primary'}
+                              size="sm"
+                              data-testid="interaction-show-context"
+                              className={
+                                quickReply
+                                  ? '-ml-2 gap-1.5 px-2 font-normal text-text-secondary'
+                                  : undefined
+                              }
+                              onClick={() => setContextRowId(row.id)}
+                            >
+                              <ScrollText aria-hidden="true" />
+                              {t('interactions.context')}
+                            </ControlButton>
+                            {discuss}
+                            {openOriginal}
+                          </div>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-              {showContext && (
-                <div
-                  className={cn(
-                    'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-                    projectPreview && 'notification-issue-preview'
-                  )}
-                  data-testid="interaction-entity-container"
-                >
-                  <WorkbenchErrorBoundary key={originalUrl(row)}>
-                    <NotificationEntitySurface
-                      interactionId={row.id}
-                      sourceMessageIds={row.sourceMessageIds}
-                      focusedRequest={liveQuestion?.payload ?? null}
-                      onOriginalUrlChange={onOriginalUrlChange}
-                      url={originalUrl(row)}
-                      address={row.address}
-                      active={active && showContext}
-                      issueHeaderActions={issueHeaderActions}
-                    />
-                  </WorkbenchErrorBoundary>
-                </div>
-              )}
-            </div>
+                )}
+                {!privateReply && actionSummary}
+                {showContext && (
+                  <div
+                    className={cn(
+                      'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                      projectPreview && 'notification-issue-preview'
+                    )}
+                    data-testid="interaction-entity-container"
+                  >
+                    <WorkbenchErrorBoundary key={originalUrl(row)}>
+                      <ReplyDestinationContext.Provider value={replyDestination}>
+                        <NotificationEntitySurface
+                          interactionId={row.id}
+                          sourceMessageIds={row.sourceMessageIds}
+                          focusedRequest={liveQuestion?.payload ?? null}
+                          onOriginalUrlChange={onOriginalUrlChange}
+                          url={originalUrl(row)}
+                          address={row.address}
+                          active={active && showContext}
+                          issueHeaderActions={issueHeaderActions}
+                        />
+                      </ReplyDestinationContext.Provider>
+                    </WorkbenchErrorBoundary>
+                  </div>
+                )}
+                {privateReply && actionSummary}
+              </div>
+            </InteractionPopover>
           ) : (
             <div
               data-testid={

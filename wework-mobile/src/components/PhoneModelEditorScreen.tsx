@@ -15,10 +15,7 @@ import {
   createPresetProviderModel,
   detectProviderPreset,
 } from '../../../wework/src/features/model-settings/providerPresets'
-import {
-  createDefaultLocalModelCatalogEntry,
-  normalizeLocalModelCatalogEntry,
-} from '../../../wework/src/features/model-settings/localModelCatalog'
+import { createDefaultLocalModelCatalogEntry } from '../../../wework/src/features/model-settings/localModelCatalog'
 import { localModelSupportsImageInput } from '../../../wework/src/features/model-settings/localModelProviders'
 import { SettingsAction, SettingsPage, settingsStyles } from './SettingsScreen'
 import {
@@ -398,14 +395,7 @@ export function PhoneModelEditorScreen({
                         const parsed: unknown = JSON.parse(catalogDraft)
                         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
                           throw new Error('请输入 JSON 对象')
-                        patch({
-                          catalog_entry: normalizeLocalModelCatalogEntry(parsed, {
-                            id: model.id,
-                            displayName: model.display_name || model.model_id,
-                            toolProfile: model.tool_profile ?? 'function',
-                            contextWindow: model.context_window,
-                          }),
-                        })
+                        patch({ catalog_entry: { ...parsed } })
                         setCatalogDraft(null)
                         setModelError(null)
                       } catch (cause) {

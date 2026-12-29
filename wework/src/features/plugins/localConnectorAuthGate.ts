@@ -105,11 +105,34 @@ function blockAuthHint(block: MessageBlock): ConnectorAuthHint | null {
   return stringAuthHint(block, text, output)
 }
 
-export function latestConnectorAuthMessage(
-  messages: WorkbenchMessage[]
-): { message: WorkbenchMessage; hint: ConnectorAuthHint } | null {
+export function latestConnectorAuthMessage(messages: WorkbenchMessage[]): {
+  message: WorkbenchMessage
+  hint: ConnectorAuthHint
+  alternatives?: ConnectorAuthHint[]
+} | null {
   const message = messages.at(-1)
   if (!message || (message.role !== 'assistant' && message.role !== 'system')) return null
+
+  const native = message.connectorAuth
+  if (native) {
+    const hints: ConnectorAuthHint[] = []
+    const additional = Array.isArray(native.alternatives) ? native.alternatives.slice(0, 7) : []
+    for (const item of [native, ...additional]) {
+      if (item?.code !== 'connector_auth_required' || typeof item.marketplaceId !== 'string')
+        continue
+      const hint = resolveConnectorAuthTarget(
+        item.pluginKey,
+        item.connectorSlug,
+        undefined,
+        item.marketplaceId
+      )
+      if (!hint) continue
+      if (item.sdkRejection) hint.sdkRejection = item.sdkRejection
+      hints.push(hint)
+    }
+    const [hint, ...alternatives] = hints
+    return hint ? { message, hint, alternatives } : null
+  }
 
   const error = message.error
   let hint = error

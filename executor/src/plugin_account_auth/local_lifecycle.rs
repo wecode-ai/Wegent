@@ -232,6 +232,59 @@ pub async fn exchange_target(
     action: &str,
     target: &Value,
 ) -> Result<Option<Value>, AuthError> {
+    let lookup = || exchange_once(root, slug, action, target);
+    let Some((connector, status)) = lookup().await? else {
+        return Ok(None);
+    };
+    if action != "status"
+        || target["chatRecovery"] != true
+        || target["purpose"] != "managed_recovery"
+        || status["probeOutcome"] != "reauth_required"
+        || (status["localSyncPending"] != true && !login_pending(root, slug))
+    {
+        return Ok(Some(status));
+    }
+    let wait_ms = target["chatSyncWaitMs"]
+        .as_u64()
+        .unwrap_or(45_000)
+        .min(45_000);
+    if wait_ms == 0 {
+        let mut pending = status;
+        pending["localSyncPending"] = json!(true);
+        return Ok(Some(pending));
+    }
+    let Some((logins, revision)) = &connector.scope.epoch else {
+        return Ok(Some(status));
+    };
+    // A local login may have committed while the provider was rejecting the
+    // previous credential. Wait outside the broker queue, then check once.
+    tokio::time::timeout(
+        Duration::from_millis(wait_ms),
+        logins.wait_for_chat_sync(*revision, connector.id, root, slug, || async {
+            Ok(outbox::device_login(connector.id, slug)
+                .await?
+                .login_pending)
+        }),
+    )
+    .await
+    .map_err(|_| AuthError("plugin_auth_source_busy"))??;
+    connector.scope.ensure_current()?;
+    let Some((current, confirmed)) = lookup().await? else {
+        return Err(AuthError("plugin_auth_package_sync_required"));
+    };
+    connector.scope.ensure_current()?;
+    if current.id != connector.id {
+        return Err(AuthError("plugin_auth_package_sync_required"));
+    }
+    Ok(Some(confirmed))
+}
+
+async fn exchange_once<'a>(
+    root: &'a Path,
+    slug: &'a str,
+    action: &str,
+    target: &Value,
+) -> Result<Option<(ResolvedConnector<'a>, Value)>, AuthError> {
     bounded(async {
         let Some(connector) = resolve(root, slug, action == "logout", true).await? else {
             return Ok(None);
@@ -255,6 +308,7 @@ pub async fn exchange_target(
             && target["purpose"] == "managed_recovery"
             && target["accountId"].is_null()
             && target["connectionId"].is_null()
+            && target["sdkRejection"].is_null()
             && status["localSyncPending"] != true
             && status["probeOutcome"] == "confirmed"
         {
@@ -266,7 +320,7 @@ pub async fn exchange_target(
                 );
             }
         }
-        Ok(Some(status))
+        Ok(Some((connector, status)))
     })
     .await
 }
@@ -396,8 +450,12 @@ impl ResolvedConnector<'_> {
         self.scope.ensure_current()?;
         // Registration may have activated a different account since the login request.
         let owned_slug = slug.to_owned();
-        let binding =
-            authorization::blocking(move || authorization::binding(id, &owned_slug)).await?;
+        // Never combine the command's account with the default account's connection.
+        let binding = if target["accountId"].is_null() && target["connectionId"].is_null() {
+            authorization::blocking(move || authorization::binding(id, &owned_slug)).await?
+        } else {
+            None
+        };
         self.scope.ensure_current()?;
         let mut payload = json!({"installed_plugin_id":id,"connector_slug":slug,"action":action});
         for (public, wire) in [
@@ -425,8 +483,16 @@ impl ResolvedConnector<'_> {
         target: &Value,
         proof: Option<&AuthorizedAttempt>,
     ) -> Result<Value, AuthError> {
-        let payload = self.payload(action, target, proof).await?;
-        let response = self.send(payload, None).await?;
+        let response = if action == "status" && target.get("sdkRejection").is_some() {
+            let rejection = super::broker::chat::resolve(self.id, self.slug, target)?;
+            // A chat probe must not switch the device's saved account.
+            let mut response = self.send(rejection.query(), None, false).await?;
+            rejection.apply(&mut response)?;
+            response
+        } else {
+            let payload = self.payload(action, target, proof).await?;
+            self.send(payload, None, true).await?
+        };
         project_managed_response(&response, action)
     }
 
@@ -434,18 +500,21 @@ impl ResolvedConnector<'_> {
         &self,
         payload: Value,
         ticket: Option<watch::Receiver<()>>,
+        remember_status: bool,
     ) -> Result<Value, AuthError> {
         self.scope.ensure_current()?;
         let sender = super::broker::lifecycle_sender()?;
         let (reply, result) = oneshot::channel();
         sender
             .try_send(Request {
-                projection: (payload["action"] == "status").then(|| StatusProjection {
-                    scope: self.scope.clone(),
-                    root: self.root.to_owned(),
-                    slug: self.slug.to_owned(),
-                    unbound_query: payload["account_id"].is_null()
-                        && payload["connection_id"].is_null(),
+                projection: (remember_status && payload["action"] == "status").then(|| {
+                    StatusProjection {
+                        scope: self.scope.clone(),
+                        root: self.root.to_owned(),
+                        slug: self.slug.to_owned(),
+                        unbound_query: payload["account_id"].is_null()
+                            && payload["connection_id"].is_null(),
+                    }
                 }),
                 payload,
                 account_scope: self.scope.account.clone(),
@@ -484,10 +553,16 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
             }
             Ok(projected)
         }
-        None if action == "status" && response["status"].is_null() => Ok(json!({
-            "status":"need_login", "managedState":"needs_auth",
-            "probeOutcome":"reauth_required", "actionScope":"managed"
-        })),
+        None if action == "status" && response["status"].is_null() => {
+            let mut result = json!({
+                "status":"need_login", "managedState":"needs_auth",
+                "probeOutcome":"reauth_required", "actionScope":"managed"
+            });
+            if let Some(account) = response["account_id"].as_str() {
+                result["accountId"] = json!(account);
+            }
+            Ok(result)
+        }
         _ => Err(AuthError("plugin_auth_invalid_response")),
     }
 }

@@ -26,7 +26,7 @@ use tokio::{
 use crate::{
     agents::{
         runtime_capabilities,
-        task_identity::{is_backend_task, task_identity_env, TASK_SCOPED_ENV_KEYS},
+        task_identity::{is_backend_task, shell_identity_env, TASK_SCOPED_ENV_KEYS},
     },
     attachments::{process_prompt, AttachmentPromptProcessor, AttachmentRecord},
     image_preprocessor::prepare_image_bytes_for_model_with_short_edge_limit,
@@ -3191,6 +3191,15 @@ async fn drive_codex_turn(
         if let Some(admit) = input_admission.as_ref() { admit()?; }
         let mut state = CodexRunState::default();
         state.manager = launch_config.manager.clone();
+        let chat_shell = if private_owner.is_none() && direct_thread_id.is_none()
+            && fork_thread_id.is_none() && !request.uses_ephemeral_codex_thread()
+            && event_goal.is_none() && initial_thread_goal.is_none() && !resume_goal_only
+            && quota_resume.is_none() && interrupted_turn.is_none()
+        {
+            client.bind_chat_shell(request, &mut launch_config.thread_config, resume_thread_id.as_deref()).await
+        } else {
+            None
+        };
         let thread_plan = codex_thread_plan(
             direct_thread_id.as_deref(),
             fork_thread_id.as_deref(),
@@ -3515,6 +3524,9 @@ async fn drive_codex_turn(
                     _ => None,
                 };
                 deliver(&thread_id, text)?;
+            }
+            if let Some(key) = chat_shell.filter(|_| !wait_for_goal_continuation && !process_restarted) {
+                runtime_notifications.native_activity.lock().expect("native activity").watch_chat_shell(&thread_id, key);
             }
             turn_fields.push(("input_items", turn_input.len().to_string()));
             log_executor_event("codex shared turn request started", &turn_fields);
@@ -5779,7 +5791,9 @@ pub(crate) fn task_identity_thread_config(request: &ExecutionRequest) -> Map<Str
             && crate::task_runtime::mcp::native_project_manager(request).unwrap_or(true));
     let mut config = external_work::permission_config(request);
     config.extend(
-        task_identity_env(request)
+        // Temporary threads never resume and retain their original environment.
+        // Keep their business broker available without reusing a chat bearer.
+        shell_identity_env(request, !request.uses_ephemeral_codex_thread())
             .into_iter()
             // External work can declare local files without inheriting account credentials.
             .filter(|(key, _)| {

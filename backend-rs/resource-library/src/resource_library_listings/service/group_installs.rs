@@ -521,7 +521,7 @@ impl<M: Mysql> Reader<'_, M> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value};
     use wegent_directory::erp_provider::NoopErpProvider;
@@ -598,7 +598,12 @@ mod tests {
         assert_eq!(parse_query(&query).unwrap().groups, ["same"]);
     }
 
-    pub(super) fn kind(id: i64, kind: &str, name: &str, document: &str) -> Row {
+    pub(in crate::resource_library_listings::service) fn kind(
+        id: i64,
+        kind: &str,
+        name: &str,
+        document: &str,
+    ) -> Row {
         vec![
             ("kinds_id", Value::I64(id)),
             ("kinds_user_id", Value::I64(15)),

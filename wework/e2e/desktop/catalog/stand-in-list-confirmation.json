@@ -17,6 +17,7 @@
   },
   "order": 32000,
   "scenario": "./scenarios/stand-in-list-confirmation.scenario.mjs",
+  "paths": ["wework/e2e/desktop/modules/stand-in-issue-questions.mjs"],
   "scenarioOnly": true,
   "ci": {
     "cloud": {

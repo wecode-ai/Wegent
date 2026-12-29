@@ -285,7 +285,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+      "text": "On desktop, select a private question in Pending → Stand-in to reply in a popover beside the row. Press Esc to close it and leave the question pending."
     },
     {
       "id": "browserLogin",
@@ -1303,9 +1303,19 @@
       "text": "Hover over a task in the left sidebar. When the preview shows a device name, copy the full ID from the separate ID row if it differs from the name, or copy the name if they match."
     },
     {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
+    },
+    {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
       "text": "In Task, Assistants or Collaboration, select More tools → Open in new tab to keep the current page open separately. Click its top tab to return to that page."
+    },
+    {
+      "id": "openPendingPreview",
+      "module": "workbench",
+      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
     }
   ]
 }

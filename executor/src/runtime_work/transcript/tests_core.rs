@@ -349,6 +349,8 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
                         "payload": {
                             "type": "function_call_output",
                             "call_id": "call-1",
+                            "timestamp": 1_780_000_000_500_i64,
+                            "completedAt": 1_780_000_000_550_i64,
                             "output": "{\"accepted\":true}"
                         }
                     }
@@ -366,6 +368,7 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
 
     assert_eq!(block["type"], "tool");
     assert_eq!(block["timestamp"], 1_780_000_000_000_i64);
+    assert_eq!(block["createdAtInferred"], true);
     // The async tool call itself returns immediately, so only the render payload
     // marks the interaction; it stays unanswered until the next user message.
     assert_eq!(block["render_payload"]["kind"], "request_user_input");
@@ -396,6 +399,8 @@ fn transcript_restores_async_question_recorded_as_agent_message() {
                     {
                         "type": "AgentMessage",
                         "id": "call-question",
+                        "startedAtMs": 1_780_000_000_300_i64,
+                        "completedAtMs": 1_780_000_000_500_i64,
                         "content": [{"type": "Text", "text": "Which state jitters?\n- Following\n- Reading"}],
                         "phase": "final_answer",
                         "delivery": "async",
@@ -419,6 +424,8 @@ fn transcript_restores_async_question_recorded_as_agent_message() {
     assert_eq!(block["render_payload"]["kind"], "request_user_input");
     assert_eq!(block["render_payload"]["delivery"], "async");
     assert_eq!(block["render_payload"]["itemId"], "call-question");
+    assert_eq!(block["timestamp"], 1_780_000_000_500_i64);
+    assert!(block.get("createdAtInferred").is_none());
     assert_eq!(
         block["render_payload"]["questions"][0]["question"],
         "Which state jitters?"
@@ -505,7 +512,10 @@ fn turn_completion_preserves_async_question_block_timestamp() {
                     .collect::<Vec<_>>()
             })
             .find(|block| block["tool_name"] == "request_user_input")
-            .and_then(|block| block["timestamp"].as_i64())
+            .and_then(|block| {
+                assert_eq!(block["createdAtInferred"], true);
+                block["timestamp"].as_i64()
+            })
     };
     assert_eq!(
         find_question_timestamp(&in_progress),
