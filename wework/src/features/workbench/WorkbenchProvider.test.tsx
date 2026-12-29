@@ -136,6 +136,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { writeCachedRemoteRuntimeWork, workbenchCacheScope } from './remoteRuntimeWorkCache'
 import { modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import {
+  abortRuntimeConversationHydration,
+  beginRuntimeConversationHydration,
   applyRuntimeConversationAction,
   archiveRuntimeConversation,
   cacheRuntimeConversationQueuePaused,
@@ -7517,12 +7519,13 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test.each([
-    [undefined, 1],
-    ['first-thread', 1],
-    ['replacement-thread', 2],
+    [undefined, 1, false],
+    ['first-thread', 1, false],
+    ['first-thread', 2, true],
+    ['replacement-thread', 2, false],
   ] as const)(
-    'keeps a newly created task running across a stale accepted-task refresh with %s',
-    async (threadId, reads) => {
+    'keeps a newly created task running across a stale accepted-task refresh with %s (%i reads, superseded %s)',
+    async (threadId, reads, superseded) => {
       const inventory = deferred<void>()
       let createdTaskId = ''
       const initialRuntimeWork = createRuntimeWork({
@@ -7558,14 +7561,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
       const runtimeWorkApi = createRuntimeWorkApiMock({
         listRuntimeWork,
-        getRuntimeTranscript: vi.fn(async (address: RuntimeTaskAddress) => ({
-          taskId: address.taskId,
-          threadId: threadId && 'first-thread',
-          runtime: 'codex',
-          workspacePath: '/workspace/project-alpha',
-          turns: [],
-          messages: [],
-        })),
+        getRuntimeTranscript: vi.fn(async (address: RuntimeTaskAddress) => {
+          if (superseded && !address.threadId) {
+            const competing = beginRuntimeConversationHydration(address)
+            abortRuntimeConversationHydration(address, competing)
+          }
+          return {
+            taskId: address.taskId,
+            threadId: threadId && 'first-thread',
+            runtime: 'codex',
+            workspacePath: '/workspace/project-alpha',
+            turns: [],
+            messages: [],
+          }
+        }),
         createRuntimeTask: vi.fn(async request => {
           createdTaskId = request.taskId
           return {

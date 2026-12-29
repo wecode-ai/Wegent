@@ -15,6 +15,7 @@ import {
   runtimeConversationSnapshotSettlesLatestTurn,
 } from '@/features/workbench/runtimeConversationCache'
 
+import { isCommittedRuntimeTranscript } from '@/features/workbench/runtimeConversationCacheStore'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
 import { emptyTranscriptPage, type PaneTranscriptState } from './workbenchPaneSessionState'
 import {
@@ -161,7 +162,8 @@ export function hydrateRuntimePaneTranscript(
           !hasMoreBefore &&
           !transcript.hasMoreAfter &&
           !transcript.historyUnavailable &&
-          transcript.runtime === address.runtime
+          transcript.runtime === address.runtime &&
+          isCommittedRuntimeTranscript(address, transcript)
             ? runtimeTaskLoadAddressKey(address, transcript.threadId)
             : loadKey
         publishTranscript({
