@@ -74,6 +74,7 @@ jobs:
       wework_desktop_other_e2e_matrix: ${{ steps.classify.outputs.wework_desktop_other_e2e_matrix }}
       wework_desktop_macos_inspector_e2e: ${{ steps.classify.outputs.wework_desktop_macos_inspector_e2e }}
       wework_desktop_macos_segments: ${{ steps.classify.outputs.wework_desktop_macos_segments }}
+      previous_fork_head: ${{ steps.previous-build.outputs.sha }}
       wework_desktop_renderer_profile: ${{ steps.classify.outputs.renderer_profile == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
 
     steps:
@@ -149,6 +150,19 @@ jobs:
             else
               .github/scripts/classify-wework-desktop-e2e.sh --pull-request < "$changed_files"
             fi
+          fi
+
+      - name: Identify unchanged desktop inputs on a fork update
+        id: previous-build
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.fork && !contains(github.event.pull_request.labels.*.name, 'ci:all')
+        env:
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only a test-only descendant can consume the previous head's verified application.
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BEFORE" "$HEAD_SHA" &&
+            git diff --quiet --no-renames "$BEFORE" "$HEAD_SHA" -- . ':(exclude)wework/e2e/**'; then
+            echo "sha=$BEFORE" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Balance Windows Core checkpoints by measured duration
@@ -1602,6 +1616,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
       packages: write
     env:
@@ -1623,6 +1638,7 @@ jobs:
         id: macos-build
         uses: ./.github/actions/build-wework-macos-e2e
         with:
+          previous-fork-head: ${{ needs.changes.outputs.previous_fork_head }}
           save-cache: ${{ !inputs.macos_codex_native_catalog_only && github.ref == 'refs/heads/main' }}
           publish: ${{ !inputs.macos_codex_native_catalog_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}

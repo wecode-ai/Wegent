@@ -25,6 +25,7 @@ import {
 } from './verified-build-oci.mjs'
 import {
   restoreMacosBuildFromCi,
+  restorePreviousForkBuild,
   validateMacosBuildProducer,
 } from './restore-macos-ci-build.mjs'
 
@@ -293,6 +294,98 @@ function producer() {
   }
   return { run, job }
 }
+
+test('a read-only fork update only reuses a complete build from its previous head', async (t) => {
+  const { root, directory } = fixture(t)
+  const { run, job } = producer()
+  const head = {
+    repo: { id: 42, fork: true },
+    ref: 'fix/example',
+    sha: 'c'.repeat(40),
+  }
+  const event = {
+    action: 'synchronize',
+    before: identity.headSha,
+    after: head.sha,
+    repository: {
+      id: 11,
+      full_name: identity.repository,
+      owner: { login: 'example' },
+    },
+    pull_request: { head, base: { repo: { id: 11 } } },
+  }
+  run.head_repository = head.repo
+  run.head_branch = head.ref
+  const source = {
+    id: run.id,
+    head_sha: run.head_sha,
+    head_branch: head.ref,
+    head_repository_id: head.repo.id,
+    repository_id: event.repository.id,
+  }
+  const artifact = {
+    name: 'macos-desktop-e2e-build',
+    expired: false,
+    workflow_run: source,
+  }
+  let downloads = 0
+  const consumer = { ...identity, headSha: head.sha, runId: '456' }
+  const restore = (candidate = artifact, expected = metadata) =>
+    restorePreviousForkBuild(
+      event,
+      event.before,
+      join(root, 'fork-' + downloads),
+      expected,
+      consumer,
+      {
+        json: async (path) => {
+          if (path.startsWith('actions/artifacts?'))
+            return { artifacts: [candidate] }
+          if (path.includes('/jobs?')) return { jobs: [job] }
+          return run
+        },
+        download: (_run, target) => {
+          downloads++
+          mkdirSync(target)
+          for (const name of [archiveName, manifestName])
+            copyFileSync(join(directory, name), join(target, name))
+        },
+      },
+    )
+  for (const mismatch of [
+    { head_repository_id: 99 },
+    { repository_id: 99 },
+    { head_sha: head.sha },
+    { head_branch: 'fix/different' },
+  ]) {
+    assert.equal(
+      await restore({ ...artifact, workflow_run: { ...source, ...mismatch } }),
+      null,
+    )
+  }
+  assert.equal(await restore({ ...artifact, expired: true }), null)
+  const conclusion = run.conclusion
+  run.conclusion = 'cancelled'
+  assert.equal(await restore(), null)
+  run.conclusion = conclusion
+  run.head_repository = { id: 99 }
+  await assert.rejects(restore())
+  run.head_repository = head.repo
+  job.conclusion = 'failure'
+  await assert.rejects(restore())
+  job.conclusion = 'success'
+  assert.equal(downloads, 0)
+  await restore()
+  const verified = verifyMacosBuild(join(root, 'fork-0'), metadata, consumer)
+  assert.deepEqual(verified.origin, identity)
+  assert.deepEqual(verified.validatedProducer.identity, identity)
+  assert.equal(verified.validatedProducer.job, job.html_url)
+  await assert.rejects(
+    restore(artifact, { sourceKey: 'f'.repeat(64) }),
+    /input mismatch/,
+  )
+  assert.equal(downloads, 2)
+})
 
 test('promotion requires the exact successful Inspector, archive and upload producer', async (t) => {
   const { root, directory } = fixture(t)

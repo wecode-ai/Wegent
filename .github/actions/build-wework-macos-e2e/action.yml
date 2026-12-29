@@ -1,6 +1,9 @@
 name: Prepare shared macOS desktop E2E build
 description: Restore or build one macOS application for cache warmup and desktop E2E.
 inputs:
+  previous-fork-head:
+    description: Previous PR head with unchanged application inputs, for read-only use.
+    default: ""
   save-cache:
     description: Allow trusted main cache writes.
     default: "false"
@@ -60,11 +63,9 @@ runs:
       id: macos-source
       env:
         EXECUTOR_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || inputs.optimized-executor == 'true' && '1' || '0' }}
-        EXECUTOR_TARGET_PREFIX: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh', '.github/actions/build-wework-macos-e2e/rustc.sh') }}-
       run: |
         echo "Minimum Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
         echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
-        echo "executor-target-prefix=$EXECUTOR_TARGET_PREFIX" >> "$GITHUB_OUTPUT"
         # A lockfile does not identify changes to local path dependencies.
         workspace="$(git rev-parse HEAD:executor/Cargo.toml HEAD:executor/crates HEAD:executor/vendor HEAD:shared/rust | shasum -a 256 | cut -d ' ' -f 1)"
         echo "executor-workspace=$workspace" >> "$GITHUB_OUTPUT"
@@ -73,14 +74,31 @@ runs:
         echo "executor=$executor_digest" >> "$GITHUB_OUTPUT"
         echo "backend-rs=$backend_digest" >> "$GITHUB_OUTPUT"
 
+    - name: Verify the previous fork build for test-only updates
+      id: previous-build
+      if: inputs.previous-fork-head != '' && github.repository == 'wecode-ai/Wegent' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork && inputs.include-backend == 'false' && inputs.publish == 'false' && inputs.save-cache == 'false'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        PREVIOUS_FORK_HEAD: ${{ inputs.previous-fork-head }}
+        EXECUTOR_SOURCE_DIGEST: ${{ steps.macos-source.outputs.executor }}
+        BACKEND_RS_SOURCE_DIGEST: ${{ steps.macos-source.outputs.backend-rs }}
+      run: node .github/scripts/restore-macos-ci-build.mjs --previous-fork .ci-artifacts/macos-complete
+
     - name: Resolve shared macOS Wework E2E build
       shell: bash
       id: macos-build
       env:
         EXECUTOR_SOURCE_DIGEST: ${{ steps.macos-source.outputs.executor }}
         BACKEND_RS_SOURCE_DIGEST: ${{ steps.macos-source.outputs.backend-rs }}
+        VERIFIED_REFERENCE: ${{ steps.previous-build.outputs.reference }}
       run: |
-        node .github/scripts/macos-e2e-build.mjs restore .ci-artifacts/macos-complete
+        if [[ -n "$VERIFIED_REFERENCE" ]]; then
+          echo "reference=$VERIFIED_REFERENCE" >> "$GITHUB_OUTPUT"
+          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+        else
+          node .github/scripts/macos-e2e-build.mjs restore .ci-artifacts/macos-complete
+        fi
 
     - name: Set up pnpm
       if: steps.macos-build.outputs.cache-hit != 'true'
@@ -213,14 +231,15 @@ runs:
       id: macos-executor-target-cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
-        # The final binary has its own source-keyed cache. Always relink it on a miss.
-        path: |
-          executor/target/release
-          executor/target/aarch64-apple-darwin/release/build/*
-          !executor/target/aarch64-apple-darwin/release/build/wegent-executor
-        key: ${{ steps.macos-source.outputs.executor-target-prefix }}${{ hashFiles('executor/Cargo.lock') }}
-        # Read-only jobs may reuse older dependencies.
-        restore-keys: ${{ inputs.save-cache != 'true' && steps.macos-source.outputs.executor-target-prefix || '' }}
+        # Both path and key must match the dependencies already produced on main.
+        path: executor/target
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        restore-keys: ${{ inputs.save-cache != 'true' && format('{0}-{1}-wework-executor-release-target-v1-', runner.os, runner.arch) || '' }}
+
+    - name: Discard previous Executor outputs before restoring incremental objects
+      if: steps.macos-executor-target-cache.outputs.cache-matched-key != ''
+      shell: bash
+      run: .github/actions/build-wework-macos-e2e/clean-executor.sh
 
     - name: Restore matching macOS Executor incremental objects
       id: macos-executor-incremental
@@ -228,7 +247,7 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: executor/target/aarch64-apple-darwin/release/incremental
-        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}-${{ steps.macos-source.outputs.executor-workspace }}
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-incremental-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh', '.github/actions/build-wework-macos-e2e/rustc.sh') }}-${{ steps.macos-source.outputs.executor-workspace }}
 
     - name: Restore macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true'
@@ -413,16 +432,6 @@ runs:
         path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-backend-rs
         key: ${{ steps.macos-backend-rs-runtime-cache.outputs.cache-primary-key }}
 
-    - name: Save macOS Executor build dependencies
-      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: |
-          executor/target/release
-          executor/target/aarch64-apple-darwin/release/build/*
-          !executor/target/aarch64-apple-darwin/release/build/wegent-executor
-        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
-
     # A local crate can change without changing Cargo.lock. Refill this cache
     # independently, once per dependency tree, never once per Executor source edit.
     - name: Save macOS Executor incremental objects
@@ -431,6 +440,19 @@ runs:
       with:
         path: executor/target/aarch64-apple-darwin/release/incremental
         key: ${{ steps.macos-executor-incremental.outputs.cache-primary-key }}
+
+    - name: Keep only dependencies in the shared Cargo target
+      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
+      id: clean-executor
+      shell: bash
+      run: .github/actions/build-wework-macos-e2e/clean-executor.sh
+
+    - name: Save macOS Executor build dependencies
+      if: steps.clean-executor.outcome == 'success' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target
+        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
 
     - name: Save macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-backend-target-cache.outputs.cache-hit != 'true'

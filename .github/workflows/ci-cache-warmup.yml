@@ -12,6 +12,8 @@ on:
       - ".github/actions/**"
       - ".github/claude-code-cli/**"
       - ".github/scripts/classify-ci-cache-warmup.sh"
+      - ".github/scripts/build-macos-e2e-runtimes.sh"
+      - ".github/scripts/macos-e2e-source-digest.mjs"
       - ".github/scripts/frontend-e2e-build*.mjs"
       - ".github/scripts/macos-e2e-build*.mjs"
       - ".github/scripts/restore-macos-ci-build.mjs"
@@ -94,7 +96,8 @@ permissions:
 
 concurrency:
   group: ci-cache-warmup-${{ github.ref }}
-  cancel-in-progress: true
+  # Finish publishing the active build. GitHub retains only the latest pending push.
+  cancel-in-progress: false
 
 jobs:
   changes:
