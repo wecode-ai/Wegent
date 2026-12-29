@@ -76,7 +76,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 ### macOS Renderer 和 Executor CPU 门禁
 
-`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
+`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer CPU 占用率分别须低于 3%、10%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
 若空闲采样已完成、后续阶段失败，`renderer-threshold-measurements.json` 会用 `idleCpuWindow` 保留采样起止时的进程 CPU 计数和时间戳。`incomplete: true` 表示这次运行仅供诊断，不能作为门禁通过的依据。
 

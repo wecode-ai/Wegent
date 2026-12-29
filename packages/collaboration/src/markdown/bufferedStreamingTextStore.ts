@@ -4,25 +4,17 @@ import {
   type SafeAnimationFrameHandle,
 } from './safeAnimationFrame'
 
-interface StreamingInput {
-  content: string
-  isStreaming: boolean
-  flushIntervalMs: number
-}
+const noop = () => {}
 
-/** Keep a single flush deadline while streamed deltas replace the pending target. */
+/** One hook owns one deadline while streamed deltas replace its pending target. */
 export function createBufferedStreamingTextStore(initialContent: string) {
   let snapshot = initialContent
-  let input: StreamingInput = { content: initialContent, isStreaming: false, flushIntervalMs: 0 }
+  let pending: { content: string; notify: () => void } | undefined
   let frame: SafeAnimationFrameHandle | null = null
   let fallback: ReturnType<typeof setTimeout> | null = null
   let batch: ReturnType<typeof setTimeout> | null = null
-  let revision = 0
-  let teardownRevision = 0
-  const listeners = new Set<() => void>()
 
   const cancel = () => {
-    revision++
     if (frame) cancelSafeAnimationFrame(frame)
     if (fallback !== null) clearTimeout(fallback)
     if (batch !== null) clearTimeout(batch)
@@ -32,50 +24,47 @@ export function createBufferedStreamingTextStore(initialContent: string) {
   }
   const flush = () => {
     cancel()
-    if (!listeners.size || snapshot === input.content) return
-    snapshot = input.content
-    listeners.forEach(listener => listener())
+    if (!pending) return
+    const { content, notify } = pending
+    pending = undefined
+    snapshot = content
+    notify()
   }
-  const update = () => {
-    if (
-      !input.isStreaming ||
-      !input.content.startsWith(snapshot) ||
-      (input.flushIntervalMs > 0 && !snapshot)
-    ) {
-      flush()
-      return
-    }
-    if (frame !== null || batch !== null || snapshot === input.content) return
-    const pending = ++revision
-    const complete = () => {
-      if (pending === revision) flush()
-    }
-    const scheduleFrame = () => {
-      if (pending !== revision || !listeners.size) return
-      batch = null
-      frame = requestSafeAnimationFrame(complete)
-      fallback = setTimeout(complete, 100)
-    }
-    if (input.flushIntervalMs > 0) batch = setTimeout(scheduleFrame, input.flushIntervalMs)
-    else scheduleFrame()
+  const scheduleFrame = () => {
+    batch = null
+    frame = requestSafeAnimationFrame(flush)
+    fallback = setTimeout(flush, 100)
+  }
+  const cancelIfDetached = () => {
+    if (!pending) cancel()
+  }
+  const unsubscribe = () => {
+    if (!pending) return
+    pending = undefined
+    // Replacing the input within one commit must preserve its existing deadline.
+    queueMicrotask(cancelIfDetached)
   }
 
   return {
     getSnapshot: () => snapshot,
-    subscribe(listener: () => void, next: StreamingInput) {
-      teardownRevision++
-      listeners.add(listener)
-      input = next
-      update()
-      return () => {
-        listeners.delete(listener)
-        if (listeners.size) return
-        const closing = ++teardownRevision
-        // Replacing the query within one commit must preserve its existing deadline.
-        queueMicrotask(() => {
-          if (closing === teardownRevision && !listeners.size) cancel()
-        })
+    subscribe(notify: () => void, content: string, isStreaming: boolean, flushIntervalMs: number) {
+      if (
+        !isStreaming ||
+        content === snapshot ||
+        (flushIntervalMs > 0 && !snapshot) ||
+        !content.startsWith(snapshot)
+      ) {
+        // The caller already displays this value. Commit its baseline for the next append.
+        if (frame !== null || batch !== null) cancel()
+        snapshot = content
+        return noop
       }
+      pending = { content, notify }
+      if (frame === null && batch === null) {
+        if (flushIntervalMs > 0) batch = setTimeout(scheduleFrame, flushIntervalMs)
+        else scheduleFrame()
+      }
+      return unsubscribe
     },
   }
 }

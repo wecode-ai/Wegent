@@ -1,9 +1,9 @@
-import { memo, type ComponentProps, type Dispatch, type SetStateAction } from 'react'
+import { memo, use, type ComponentProps, type Dispatch, type SetStateAction } from 'react'
 import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
-import { AssistantMessage } from './AssistantMessage'
+import { AssistantMessage, BatchedAssistantMessageContext } from './AssistantMessage'
 import { UserMessage } from './UserMessage'
 import type { MessageListProps } from './MessageList'
 
@@ -49,8 +49,8 @@ type MessageListMessageProps = Pick<
 // Virtual coordinates change independently of message content. Keep scroll commits
 // outside the body while retaining React's default comparison of every input.
 export const MessageListMessage = memo(function MessageListMessage({
-  message,
-  runtimeTurn,
+  message: row,
+  runtimeTurn: rowTurn,
   forceExpanded,
   isActiveTurn,
   isHistoricalTurn,
@@ -84,6 +84,12 @@ export const MessageListMessage = memo(function MessageListMessage({
   hiddenRequestUserInputIds,
   onForkMessage,
 }: MessageListMessageProps) {
+  // Only the live row follows text deltas. Preserve any answers projected onto its tools.
+  const batch = isActiveTurn ? use(BatchedAssistantMessageContext) : null
+  const live = batch?.message.id === row.id ? batch : null
+  const latest = live?.message ?? row
+  const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
+  const runtimeTurn = rowTurn && live?.turn?.id === rowTurn.id ? live.turn : rowTurn
   return message.role === 'user' ? (
     <UserMessage
       services={userMessageServices}
@@ -112,6 +118,7 @@ export const MessageListMessage = memo(function MessageListMessage({
     />
   ) : (
     <AssistantMessage
+      textBatched={Boolean(live)}
       showProcessingStatus={showProcessingStatus}
       forceExpanded={forceExpanded}
       imageServices={userMessageServices.images}

@@ -1,4 +1,5 @@
 export { MessageTurnNavigation } from './MessageTurnNavigation'
+export { hasStableAssistantPreview } from './turnNavigationUtils'
 export type { MessageTurnNavigationProps, NavigationMessage } from './turnNavigationTypes'
 export * from './ConversationTranslation'
 export * from './AssistantThinkingIndicator'

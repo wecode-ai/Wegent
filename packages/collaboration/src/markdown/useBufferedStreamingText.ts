@@ -8,13 +8,11 @@ export function useBufferedStreamingText(
 ): string {
   const [store] = useState(() => createBufferedStreamingTextStore(content))
   const subscribe = useCallback(
-    (listener: () => void) => store.subscribe(listener, { content, isStreaming, flushIntervalMs }),
+    (listener: () => void) => store.subscribe(listener, content, isStreaming, flushIntervalMs),
     [store, content, isStreaming, flushIntervalMs]
   )
   const read = isStreaming ? store.getSnapshot : () => content
   const bufferedContent = useSyncExternalStore(subscribe, read, read)
   const canUseBufferedContent = isStreaming && (bufferedContent !== '' || flushIntervalMs <= 0)
-  return canUseBufferedContent && content.startsWith(bufferedContent)
-    ? bufferedContent
-    : content
+  return canUseBufferedContent && content.startsWith(bufferedContent) ? bufferedContent : content
 }

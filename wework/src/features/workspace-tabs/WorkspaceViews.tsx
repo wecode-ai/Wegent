@@ -1,5 +1,5 @@
 import { createElement, useSyncExternalStore, type ComponentType } from 'react'
-import type { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { DshSurfaceLoading } from '@/features/dsh-runtime/DshSurfaceLoading'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -37,3 +37,11 @@ function workspaceView<P extends object>(
 export const PersonalStandInWorkspace = workspaceView(workspaceViewModules.assistant)
 export const WeworkCollaborationPlatform = workspaceView(workspaceViewModules.board)
 export const RuntimeInteractionsPage = workspaceView(workspaceViewModules.pending)
+
+// Keep AG Grid out of the idle preload queue until an AI table is opened.
+export const AITableView = workspaceView(
+  createAsyncResource(
+    'ai-table',
+    async () => (await import('@/features/todo/AITableView')).AITableView
+  )
+)

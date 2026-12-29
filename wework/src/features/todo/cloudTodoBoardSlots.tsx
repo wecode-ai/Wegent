@@ -39,7 +39,7 @@ import {
   type ProjectBoardGroupBy,
 } from '@wegent/collaboration/project-board'
 import { Tooltip } from '@/components/ui/tooltip'
-import { AITableView } from '@/features/todo/AITableView'
+import { AITableView } from '@/features/workspace-tabs/WorkspaceViews'
 import { CloudTodoBoardCard, type BoardCardProgressDisplay } from './CloudTodoBoardCard'
 import { CloudProjectManageView } from './CloudProjectManageView'
 import { canEditProjectSpaceIssue } from './projectSpaceSelection'
