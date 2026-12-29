@@ -418,6 +418,23 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     let routed = snapshot(&ready).await.unwrap();
     assert_eq!(routed["events"].as_array().unwrap().len(), 1);
     assert_eq!(routed["events"][0]["id"], event_id(&tomorrow));
+    // A failed dispatch keeps its original claim across polls. Once the run
+    // settles it must no longer reserve every subsequent calendar occurrence.
+    store
+        .save_stand_in_processing_state(7, &json!({"batchId":"failed-batch"}))
+        .unwrap();
+    let mut action = store
+        .queue_stand_in_action(
+            7,
+            "device",
+            "failed-batch",
+            "create_work",
+            json!({"eventIds":[event_id(&tomorrow)],"roleId":"@primary"}),
+        )
+        .unwrap();
+    action["status"] = json!("failed");
+    store.save_stand_in_action(7, &action).unwrap();
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
     insert_receipt(&restored, &tomorrow, CommandState::Queued);
     restored.reconcile_arrangement(&tomorrow).await.unwrap();
     assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
@@ -428,6 +445,26 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     assert_eq!(routed["events"].as_array().unwrap().len(), 1);
     assert_eq!(routed["events"][0]["id"], event_id(&last));
     assert_eq!(restored.command_journal.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn rejected_calendar_dispatch_without_a_receipt_settles_the_run() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let run = due(&handler);
+    let mut entry = handler.automation_store.get("once").unwrap();
+    entry.prompt = "Changed before admission".into();
+    handler.automation_store.update(entry).unwrap();
+
+    let error = handler
+        .dispatch_arrangement(&run, &json!({}))
+        .await
+        .unwrap_err();
+
+    let settled = handler.automation_store.get_run(&run.id).unwrap();
+    assert_eq!(settled.status, AutomationRunStatus::NeedsAttention);
+    assert_eq!(settled.error, Some(error.message));
+    assert!(settled.task_id.is_none());
 }
 
 #[test]

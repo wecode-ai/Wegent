@@ -596,15 +596,6 @@ impl RuntimeWorkRpcHandler {
                     match self.dispatch_arrangement(&run, settings).await {
                         Ok(()) => action["status"] = json!("succeeded"),
                         Err(error) => {
-                            // A native acceptance may precede an IPC failure. Its receipt wins.
-                            if !self.reconcile_arrangement(&run).await? {
-                                self.settle_arrangement(
-                                    &run,
-                                    AutomationRunStatus::NeedsAttention,
-                                    None,
-                                    Some(error.message.clone()),
-                                )?;
-                            }
                             action["status"] = json!("failed");
                             action["error"] = json!({"code":error.code,"message":error.message});
                         }
@@ -619,6 +610,29 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn dispatch_arrangement(
+        &self,
+        run: &AutomationRun,
+        settings: &Value,
+    ) -> Result<(), AppIpcError> {
+        let result = self.try_dispatch_arrangement(run, settings).await;
+        // A native acceptance may precede an IPC failure. Check the original
+        // receipt once before settling either dispatch path as unsuccessful.
+        if self.reconcile_arrangement(run).await? {
+            return result;
+        }
+        let error = result
+            .err()
+            .unwrap_or_else(|| arrangement_error("The scheduled command has no durable receipt"));
+        self.settle_arrangement(
+            run,
+            AutomationRunStatus::NeedsAttention,
+            None,
+            Some(error.message.clone()),
+        )?;
+        Err(error)
+    }
+
+    async fn try_dispatch_arrangement(
         &self,
         run: &AutomationRun,
         settings: &Value,
@@ -655,11 +669,6 @@ impl RuntimeWorkRpcHandler {
         .await?;
         if response["accepted"] == false || response["success"] == false {
             return Err(arrangement_error("The scheduled command was rejected"));
-        }
-        if !self.reconcile_arrangement(run).await? {
-            return Err(arrangement_error(
-                "The scheduled command has no durable receipt",
-            ));
         }
         Ok(())
     }
