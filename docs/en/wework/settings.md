@@ -80,7 +80,11 @@ In a personal task you started directly, use `get_conversation_goal` to inspect 
 
 In a personal task you started directly, inspect the target with `get_conversation_supervisor`. For a writable local conversation that supports supervision, call `set_conversation_supervisor` with `conversation_id`, `model`, `mode` and `interval_seconds` (10, 30, 60 or 300). Optionally include `instructions`. Select a model by its unique available name or full desktop model key. Use `suggest` for suggestions only. In `auto` mode the supervisor may send corrections automatically.
 
+The `set_conversation_supervisor` tool schedules fast conversation checks at the specified interval. It clears any previous workspace access and review scope, even if the supervisor previously used deep checks. To include files or Git changes, confirm access again in the target conversation’s supervisor settings.
+
 Saving starts a check when the session is ready. To check again, wait for the current check to finish and call `run_conversation_supervisor_now`. An `accepted` response confirms scheduling. Read `lastEvaluatedAt` and `lastError` to verify the result. Use `clear_conversation_supervisor` to disable supervision.
+
+Older versions that lack trigger modes ignore supervisor settings saved by newer versions. If you edit a conversation after rolling back, check its supervisor settings when you upgrade again. You may need to configure them again.
 
 ## General controls
 
