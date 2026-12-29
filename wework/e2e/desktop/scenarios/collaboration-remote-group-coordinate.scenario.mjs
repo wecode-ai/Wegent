@@ -1021,7 +1021,8 @@ export async function createDesktopScenario({
       assert.equal(rootComment.publication_source, 'ai')
       assert.equal(rootComment.reply_to_comment_id, null)
       await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
-      const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
+      assert.equal(decisionQuestion.reply_to_comment_id, decisionQuestion.root_comment_id)
+      const decisionCard = `cloud-task-activity-card-${decisionQuestion.id}`
       await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
         text: MANAGER_RESUME_QUESTION,
         timeoutMs: uiTimeoutMs,
