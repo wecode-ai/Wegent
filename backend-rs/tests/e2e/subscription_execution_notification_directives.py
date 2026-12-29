@@ -912,6 +912,9 @@ class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
         second_device = os.environ.get(
             "E2E_COMPACTION_DEVICE_ID", "e2e-claudecode-compaction-device"
         )
+        self.assertNotEqual(
+            first_device, second_device, "The switch test needs distinct device IDs"
+        )
         devices = {
             item["device_id"]: item
             for item in self._api("GET", "/api/devices").json()["items"]
@@ -921,6 +924,9 @@ class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
             self.assertEqual(devices[device]["status"], "online")
         first_route = devices[first_device].get("socket_device_id") or first_device
         second_route = devices[second_device].get("socket_device_id") or second_device
+        self.assertNotEqual(
+            first_route, second_route, "The switch test needs distinct device routes"
+        )
         first_prompt = f"device-switch-first-{self.suffix}"
         first_reply = f"device-switch-reply-{self.suffix}"
         second_prompt = f"device-switch-second-{self.suffix}"

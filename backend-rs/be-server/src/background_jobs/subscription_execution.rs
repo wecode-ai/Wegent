@@ -259,29 +259,8 @@ pub(crate) async fn mark_running(
 }
 
 #[path = "subscription_cancel.rs"]
-mod cancel;
+pub(super) mod cancel;
 pub(crate) use cancel::cancel_task;
-
-pub(super) async fn cancel_linked_task(
-    mysql: &MysqlService,
-    redis: Option<&RedisService>,
-    task_store: &Arc<dyn TaskStore>,
-    jobs: &crate::background_jobs::BackgroundJobsClient,
-    task: i64,
-    owner: i64,
-    execution: i64,
-) -> Result<bool> {
-    cancel::cancel_scoped_task(
-        mysql,
-        redis,
-        task_store,
-        jobs,
-        task,
-        owner,
-        cancel::CancellationScope::Execution(execution),
-    )
-    .await
-}
 
 pub(super) async fn bots(
     mysql: &MysqlService,
