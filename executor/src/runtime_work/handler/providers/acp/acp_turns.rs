@@ -731,7 +731,11 @@ impl RuntimeWorkRpcHandler {
             }
         };
 
-        let (result, stopped_by_owner) = {
+        let mut subagent_observer = antigravity::subagent_observer::SubagentObserver::new(
+            antigravity::subagent_observer::brain_root_from_launch(&launch),
+            actual_session,
+        );
+        let (result, stopped_by_owner, cancel_timed_out) = {
             if scope_changed() {
                 return source_changed();
             }
@@ -754,6 +758,9 @@ impl RuntimeWorkRpcHandler {
                             && update["availableCommands"].is_array()
                         {
                             commands_updated = true;
+                        }
+                        if subagent_observer.handle_acp_update(&update, builder, sink) {
+                            return;
                         }
                         project_update(
                             &update,
@@ -854,13 +861,18 @@ impl RuntimeWorkRpcHandler {
                     let _ = control.try_send(Control::Cancel);
                     let stopped = tokio::time::timeout(Duration::from_secs(2), &mut prompt).await;
                     match stopped {
-                        Ok(result) => (result, true),
-                        Err(_) => return cancelled(),
+                        Ok(result) => (result, true, false),
+                        Err(_) => (Err(wegent_acp_harness::AcpError::Closed), true, true),
                     }
                 }
-                result = &mut prompt => (result, false),
+                result = &mut prompt => (result, false, false),
             }
         };
+        if cancel_timed_out {
+            let outcome = cancelled();
+            subagent_observer.finish(&outcome).await;
+            return outcome;
+        }
         let outcome = if stopped_by_owner {
             cancelled()
         } else {
@@ -905,6 +917,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             outcome
         };
+        subagent_observer.finish(&outcome).await;
         trace_stage(match outcome {
             ExecutionOutcome::Completed { .. } => "prompt_finished",
             ExecutionOutcome::Cancelled { .. } => "prompt_cancelled",

@@ -139,6 +139,33 @@ impl ShellRuntimeEventSink {
         self
     }
 
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn snapshot_blocks(&self) -> Vec<Value> {
+        self.transcript.lock().unwrap().blocks()
+    }
+
+    pub(in crate::runtime_work::handler) fn send_terminal_block_event(&self, event: EventEnvelope) {
+        let active = self
+            .handler
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        if !active
+            .get(&self.local_task_id)
+            .is_some_and(|control| control.execution_id == self.execution_id)
+        {
+            return;
+        }
+        drop(active);
+        if let Ok(mut transcript) = self.transcript.lock() {
+            if transcript.closed {
+                return;
+            }
+            transcript.record(&event);
+        }
+        self.emit(event.event_type.as_str(), event.data);
+    }
+
     fn emit(&self, event_type: &str, data: Value) {
         super::super::events::emit_shell_response_event(
             &self.handler.event_tx,

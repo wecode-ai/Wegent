@@ -43,8 +43,9 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
       if (!next.currentRuntimeTask || !selected) return
       const { status } = selected
       if (status !== 'done' && status !== 'error') return
-      // A projected spawn can terminate before a child thread exists.
-      if (selected.anchorBlockId && !selected.agentThreadId && !selected.agentId) return
+      // Only subagents backed by a separate child thread need a transcript fetch.
+      // Inline subagents (such as Claude Code or Antigravity) already carry children/output.
+      if (!selected.agentThreadId && !selected.agentId) return
       const threadId = getSubagentConversationId(selected)
       if (requested.has(threadId)) return
       if (
