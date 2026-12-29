@@ -44,6 +44,10 @@ if [[ ! -x "$executor_destination" ]]; then
       if [[ "${RUSTC_WRAPPER:-}" == sccache ]]; then
         export CC="${CC:-sccache cc}" CXX="${CXX:-sccache c++}"
       fi
+      if [[ "$OSTYPE" == darwin* ]]; then
+        sysroot="$("${RUSTC:-rustc}" --print sysroot)"
+        export WEWORK_RUSTC_LIB="${sysroot:?}/lib"
+      fi
       export WEWORK_PARENT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
       export RUSTC_WRAPPER="$PWD/.github/actions/build-wework-macos-e2e/rustc.sh"
       export WEWORK_EXECUTOR_INCREMENTAL_DIR=""
