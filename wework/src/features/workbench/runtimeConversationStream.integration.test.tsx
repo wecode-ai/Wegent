@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import {
   clearTaskProjectSelection,
   setProjectSelectionOwner,
+  selectionClearedAt,
   clearSessionProjectSelections,
 } from '@/features/todo/projectTaskSelectionState'
 import { createDeliveryApi, type CloudProject } from '@/api/deliveries'
@@ -344,9 +345,20 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     // The offline local writer cannot deselect D on the server.
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
+    setProjectSelectionOwner('offline', 'example-owner')
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
     publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+    const offlineClear = selectionClearedAt(task)
+    expect(offlineClear).toBeDefined()
+    setProjectSelectionOwner('another-owner')
+    expect(selectionClearedAt(task)).toBeUndefined()
+    setProjectSelectionOwner('example-owner')
+    expect(selectionClearedAt(task)).toBe(offlineClear)
+    // Unlinking an unrelated cloud Issue can report D, which predates the clear.
+    await act(async () => publishProjectSpaceTaskBindingChanged(change))
+    expect(source.prepareSubmission('older cloud receipt').origin).toBeUndefined()
+    expect(selectionClearedAt(task)).toBe(offlineClear)
     readCloud.mockClear()
     readLocal.mockClear()
     readIssue.mockClear()
@@ -425,6 +437,8 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     vi.restoreAllMocks()
     unsubscribe()
     release()
+    clearTaskProjectSelection(task)
+    setProjectSelectionOwner('offline')
     clearTaskProjectSelection(task)
     setProjectSelectionOwner(undefined)
   }

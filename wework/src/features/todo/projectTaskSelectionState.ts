@@ -61,14 +61,16 @@ export function clearSessionProjectSelections() {
 // Offline local changes cannot update the cloud writer. Remember only the
 // explicit empty selection, never a grant or a copy of the Issue.
 let owner: string | undefined
-export function setProjectSelectionOwner(scope: string | undefined) {
-  if (owner === scope) return
+let reconnectOwner: string | undefined
+export function setProjectSelectionOwner(scope: string | undefined, reconnect?: string) {
+  if (owner === scope && reconnectOwner === reconnect) return
   clearSessionProjectSelections()
   owner = scope
+  reconnectOwner = reconnect
 }
 
-function storageKey(key: string) {
-  return 'wework:unbound:' + JSON.stringify([owner, key])
+function storageKey(key: string, scope = owner) {
+  return 'wework:unbound:' + JSON.stringify([scope, key])
 }
 
 export function setSelectionCleared(key: string, cleared: boolean) {
@@ -77,8 +79,12 @@ export function setSelectionCleared(key: string, cleared: boolean) {
   else clearedTaskSelections.delete(key)
   if (!owner) return
   try {
-    if (cleared) localStorage.setItem(storageKey(key), String(clearedAt))
-    else localStorage.removeItem(storageKey(key))
+    if (cleared) {
+      localStorage.setItem(storageKey(key), String(clearedAt))
+      // Mirror only a negative marker to the known reconnecting account.
+      // A signed-out user has no reconnect owner.
+      if (reconnectOwner) localStorage.setItem(storageKey(key, reconnectOwner), String(clearedAt))
+    } else localStorage.removeItem(storageKey(key))
   } catch (error) {
     console.warn('[Wework] Task selection could only be updated in memory', error)
   }

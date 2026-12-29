@@ -11,7 +11,10 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
 import { RunnerUiContext, RunnerSelectionHost } from '@wegent/collaboration'
-import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
+import {
+  reconnectOwnershipKey,
+  resolveWorkbenchOwnership,
+} from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
 import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
@@ -243,11 +246,13 @@ function AppShellContent() {
     !isIsolatedSurface &&
     path !== '/login' &&
     path !== '/login/oidc'
+  const reconnectKey = reconnectOwnershipKey(cloudConnection)
   const [appSession] = useState(createAppShellSession)
   const subscribeApp = useCallback(
     (listener: () => void) =>
       appSession.subscribe(listener, {
         ownershipKey,
+        reconnectKey,
         telemetry: {
           user: cloudConnection.user ?? user,
           isLoading,
@@ -281,6 +286,7 @@ function AppShellContent() {
     [
       appSession,
       ownershipKey,
+      reconnectKey,
       cloudConnection.user,
       user,
       telemetryEnabled,

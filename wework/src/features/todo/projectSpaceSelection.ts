@@ -281,8 +281,10 @@ export function reconcileProjectSpaceTaskBindings(
 export function publishProjectSpaceTaskContextChanged(change: ProjectSpaceTaskChange) {
   cancelPendingUnlinks(runtimeTaskKey(change.task))
   uncertainUnlinks.delete(runtimeTaskKey(change.task))
-  setSelectionCleared(runtimeTaskKey(change.task), false)
-  rememberProjectSpaceTaskBinding(change.task, change.project)
+  if (!change.manualRetry || selectionClearedAt(change.task) === undefined) {
+    setSelectionCleared(runtimeTaskKey(change.task), false)
+    rememberProjectSpaceTaskBinding(change.task, change.project)
+  }
   for (const listener of projectSpaceTaskContextListeners) listener(change)
 }
 
@@ -392,8 +394,12 @@ function applyBindingChange(change: ProjectSpaceTaskBindingChange) {
   uncertainUnlinks.delete(key)
   const selected = change.type === 'bound' ? change.project : change.selectedProject
   if (selected) {
-    setSelectionCleared(key, false)
-    projectSpaceByRuntimeTask.set(key, selected)
+    // A surviving cloud link may predate a local clear. Let the context
+    // lookup verify its linked_at before accepting an unlink receipt.
+    if (change.type === 'bound' || selectionClearedAt(change.task) === undefined) {
+      setSelectionCleared(key, false)
+      projectSpaceByRuntimeTask.set(key, selected)
+    }
   } else if (
     !projectSpaceByRuntimeTask.has(key) ||
     sameProjectSpace(projectSpaceByRuntimeTask.get(key), change.project)

@@ -41,6 +41,7 @@ import { registerAppWorkbenchCommands } from './appWorkbenchCommands'
 interface AppShellInput {
   telemetry?: TelemetrySessionInput
   ownershipKey: string
+  reconnectKey?: string
   dshContext: Context | null
   t: ReturnType<typeof useTranslation>['t']
   isDesktop: boolean
@@ -207,7 +208,7 @@ export function createAppShellSession() {
       listeners.add(listener)
       if (next.telemetry) telemetry.update(next.telemetry)
       const ownershipChanged = snapshot.ownershipKey !== next.ownershipKey
-      if (!started || ownershipChanged) setProjectSelectionOwner(next.ownershipKey)
+      setProjectSelectionOwner(next.ownershipKey, next.reconnectKey)
       if (ownershipChanged) {
         idleMaintenance?.dispose()
         idleMaintenance = undefined
