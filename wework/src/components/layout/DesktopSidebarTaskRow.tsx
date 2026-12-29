@@ -16,6 +16,7 @@ import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 import { SidebarTaskRenameContext } from './sidebarTaskRenameContext'
 import {
+  AppWindow,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -293,6 +294,15 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     void onOpenRuntimeTask?.(taskAddress)
     onAfterOpen?.()
   }
+  const handleOpenInNewWindow = () => {
+    if (disabled) return
+    void openWorkspaceRouteWindow('task', buildRuntimeTaskRoute(taskAddress), task.title).catch(
+      error => {
+        console.error('Failed to open conversation window', error)
+        workbench?.setWorkbenchError(t('workbench.conversation_window_failed'))
+      }
+    )
+  }
   const toggleTaskPinned = async () => {
     if (!workspace.available || !threadId || !onSetRuntimeTaskPinned) return
     const nextMarked = !marked
@@ -423,15 +433,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             )
             if (interactive && !interactive.hasAttribute('data-sidebar-task-open')) return
             event.stopPropagation()
-            if (disabled) return
-            void openWorkspaceRouteWindow(
-              'task',
-              buildRuntimeTaskRoute(taskAddress),
-              task.title
-            ).catch(error => {
-              console.error('Failed to open conversation window', error)
-              workbench?.setWorkbenchError(t('workbench.conversation_window_failed'))
-            })
+            handleOpenInNewWindow()
           }}
           className={cn(
             'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 leading-5',
@@ -811,6 +813,13 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           setMovePending={setMovePending}
           movePendingRef={movePendingRef}
           beforeProject={[
+            {
+              label: t('workbench.workspace_tab_open_new_window'),
+              icon: AppWindow,
+              testId: `runtime-local-task-menu-open-new-window-${task.taskId}`,
+              disabled,
+              onSelect: handleOpenInNewWindow,
+            },
             ...(queued
               ? [
                   {
