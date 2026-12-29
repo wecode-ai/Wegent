@@ -531,9 +531,15 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
     assert_eq!(invoke(task_link::UNLINK, spoofed).await["isError"], true);
     assert_eq!((count(&first), count(&second)), (1, 1));
     assert_eq!(result_value(unlink(&second).await)["state"], "unlinked");
-    assert_eq!(events.try_recv().unwrap()["event"], "project.task.unlinked");
-    assert_eq!(result_value(read().await)["item_id"], first["id"]);
+    let removed = events.try_recv().unwrap();
+    assert_eq!(removed["event"], "project.task.unlinked");
+    assert!(removed["payload"]["selectedProject"].is_null());
+    assert_eq!(result_value(read().await)["bound"], false);
     assert_eq!((count(&first), count(&second)), (1, 0));
+    assert_eq!(result_value(link(target(&first)).await)["state"], "linked");
+    assert_eq!(events.try_recv().unwrap()["event"], "project.task.linked");
+    assert_eq!(result_value(read().await)["item_id"], first["id"]);
+    assert_eq!(count(&first), 1);
     assert_eq!(result_value(link(target(&second)).await)["state"], "linked");
     assert_eq!(events.try_recv().unwrap()["event"], "project.task.linked");
     assert_eq!(result_value(unlink(&first).await)["state"], "unlinked");
@@ -559,49 +565,51 @@ async fn personal_issue_creation_retains_links_and_only_unlinks_the_requested_ta
     let call = |name, args| call_tool_with_context(&runtime, name, args, &original);
     let initial = result_value(call("get_current_context", json!({})).await);
     assert_eq!(initial["item_id"], first["id"]);
+    // Removing an unrelated link keeps the grant. Removing the explicit
+    // selection must never make that old grant the default again.
+    result_value(call(task_link::UNLINK, target(&second)).await);
+    assert_eq!(
+        result_value(call("get_current_context", json!({})).await)["item_id"],
+        first["id"]
+    );
     for _ in 0..2 {
         result_value(call(task_link::NAME, target(&second)).await);
         result_value(call(task_link::UNLINK, target(&second)).await);
         assert_eq!(
-            result_value(call("get_current_context", json!({})).await)["item_id"],
-            first["id"]
+            result_value(call("get_current_context", json!({})).await)["bound"],
+            false
         );
     }
 }
 
 #[tokio::test]
 async fn cloud_task_link_uses_the_callers_address_and_reads_the_stored_issue() {
-    exercise_cloud_unlink(false, None, None).await;
+    exercise_cloud_unlink(None, None).await;
 }
 
 #[tokio::test]
-async fn cloud_unlink_retries_only_the_interrupted_local_restoration() {
-    exercise_cloud_unlink(true, None, None).await;
-    exercise_cloud_unlink(true, Some("DEV-10"), None).await;
-    exercise_cloud_unlink(true, Some(""), None).await;
+async fn cloud_unlink_preserves_newer_explicit_selections_after_a_lost_receipt() {
+    exercise_cloud_unlink(Some(true), Some("DEV-10")).await;
+    exercise_cloud_unlink(Some(true), Some("")).await;
 }
 
 #[tokio::test]
 async fn cloud_unlink_recovers_a_lost_response_without_repeating_a_committed_delete() {
-    exercise_cloud_unlink(false, None, Some(true)).await;
-    exercise_cloud_unlink(false, None, Some(false)).await;
+    exercise_cloud_unlink(Some(true), None).await;
+    exercise_cloud_unlink(Some(false), None).await;
 }
 
-async fn exercise_cloud_unlink(
-    interrupt: bool,
-    replacement_item: Option<&str>,
-    lost_commit: Option<bool>,
-) {
+async fn exercise_cloud_unlink(lost_commit: Option<bool>, replacement_item: Option<&str>) {
     let replaced = replacement_item.is_some();
     use axum::{
         http::StatusCode,
         routing::{get, post},
         Json, Router,
     };
-    let task_id = if lost_commit.is_some() {
+    let task_id = if replaced {
+        "replacement"
+    } else if lost_commit.is_some() {
         "missing"
-    } else if interrupt {
-        "recover"
     } else {
         "mine"
     };
@@ -777,17 +785,38 @@ async fn exercise_cloud_unlink(
         result_value(invoke(task_link::NAME, cloud.clone()).await)["state"],
         "linked"
     );
+    if lost_commit.is_none() {
+        for _ in 0..2 {
+            result_value(invoke(task_link::NAME, target.clone()).await);
+            result_value(invoke(task_link::UNLINK, target.clone()).await);
+            assert_eq!(
+                result_value(invoke("get_current_context", json!({})).await)["bound"],
+                false
+            );
+            // The cloud link still exists, but only explicit selection should activate it.
+            assert_eq!(
+                result_value(invoke(task_link::NAME, cloud.clone()).await)["state"],
+                "linked"
+            );
+        }
+        result_value(invoke(task_link::NAME, target.clone()).await);
+        result_value(invoke(task_link::NAME, cloud.clone()).await);
+    }
     // The replica has not seen the most recent bind. Only the writer knows what survives.
     linked.store(false, Ordering::SeqCst);
+    let mut events = tx.subscribe();
     if let Some(committed) = lost_commit {
         assert_eq!(
             invoke(task_link::UNLINK, cloud.clone()).await["isError"],
             true
         );
+        assert!(events.try_recv().is_err());
         assert!(matches!(
             runtime.find_user_task_binding("mac", task_id),
             Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
         ));
+        // Another writer may select a new Issue before the client verifies the delete.
+        changed.store(replaced, Ordering::SeqCst);
         receipt.notify_one();
         assert_eq!(
             result_value(invoke(task_link::UNLINK, cloud).await)["state"],
@@ -797,50 +826,21 @@ async fn exercise_cloud_unlink(
             attempts.load(Ordering::SeqCst),
             if committed { 1 } else { 2 }
         );
-        assert_eq!(
-            result_value(invoke("get_current_context", json!({})).await)["item_id"],
-            local["id"]
-        );
-        server.abort();
-        return;
-    }
-    if interrupt {
-        let db = rusqlite::Connection::open(runtime.stand_in_store().path()).unwrap();
-        db.execute_batch(
-            "CREATE TRIGGER interrupt_restore BEFORE UPDATE OF is_default ON loop_items
-            WHEN OLD.is_default=0 AND NEW.is_default=1 BEGIN SELECT RAISE(ABORT, 'busy'); END;",
-        )
-        .unwrap();
-        let mut events = tx.subscribe();
-        receipt.notify_one();
-        let failed = invoke(task_link::UNLINK, cloud.clone()).await;
-        assert_eq!(failed["isError"], true);
         let event = events.try_recv().unwrap();
         assert_eq!(event["event"], "project.task.unlinked");
-        assert_eq!(event["payload"]["restorationFailed"], true);
-        assert!(event["payload"]["selectedProject"].is_null());
-        assert!(failed["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Cloud link removed"));
+        assert!(matches!(
+            runtime.find_user_task_binding("mac", task_id),
+            Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
+        ));
         assert_eq!(
-            result_value(invoke("get_current_context", json!({})).await)["bound"],
-            false
+            runtime
+                .list_task_bindings(local["id"].as_str().unwrap())
+                .unwrap()
+                .len(),
+            1
         );
-        db.execute_batch("DROP TRIGGER interrupt_restore").unwrap();
-        // An independent desktop writer can select another cloud Issue before retry.
-        changed.store(replaced, Ordering::SeqCst);
-        assert_eq!(
-            result_value(invoke(task_link::UNLINK, cloud).await)["state"],
-            "unlinked"
-        );
-        let recovered = events.try_recv().unwrap();
         if replaced {
-            assert_eq!(recovered["payload"]["selectedProject"]["projectId"], "43");
-            assert!(matches!(
-                runtime.find_user_task_binding("mac", task_id),
-                Err(crate::task_runtime::TaskRuntimeError::TaskNotFound)
-            ));
+            assert_eq!(event["payload"]["selectedProject"]["projectId"], "43");
             linked.store(true, Ordering::SeqCst);
             let read = result_value(invoke("get_current_context", json!({})).await);
             if replacement_item == Some("") {
@@ -848,22 +848,18 @@ async fn exercise_cloud_unlink(
             } else {
                 assert_eq!(read["item_id"], "DEV-10");
             }
-            server.abort();
-            return;
+        } else {
+            assert!(event["payload"]["selectedProject"].is_null());
+            assert_eq!(
+                result_value(invoke("get_current_context", json!({})).await)["bound"],
+                false
+            );
         }
-        assert_eq!(
-            result_value(invoke("get_current_context", json!({})).await)["item_id"],
-            local["id"]
-        );
-        assert_eq!(
-            recovered["payload"]["selectedProject"]["projectId"],
-            project.id
-        );
         server.abort();
         return;
     }
-    // A second session selecting the suspended Issue must wait until the
-    // deletion receipt has restored it, then observe an idempotent link.
+    // A second session must wait for the unlink to finish. Only that explicit
+    // selection can make the retained local Issue current again.
     let second = project_space_request_context(&request).unwrap();
     let (removed, selected) = tokio::join!(invoke(task_link::UNLINK, cloud.clone()), async {
         committed.notified().await;
@@ -877,16 +873,23 @@ async fn exercise_cloud_unlink(
         select.await
     });
     assert_eq!(result_value(removed)["state"], "unlinked");
-    assert_eq!(result_value(selected)["state"], "already_linked");
+    let event = events.try_recv().unwrap();
+    assert_eq!(event["event"], "project.task.unlinked");
+    assert!(event["payload"]["selectedProject"].is_null());
+    assert_eq!(result_value(selected)["state"], "linked");
     assert_eq!(
-        result_value(invoke("get_current_context", json!({})).await)["item_id"],
-        local["id"]
+        result_value(invoke("get_current_context", json!({})).await)["bound"],
+        false
     );
+    let read_second =
+        || call_tool_with_context(&runtime, "get_current_context", json!({}), &second);
+    assert_eq!(result_value(read_second().await)["item_id"], local["id"]);
     linked.store(true, Ordering::SeqCst);
     assert_eq!(invoke(task_link::NAME, cloud).await["isError"], true);
+    assert_eq!(result_value(read_second().await)["item_id"], local["id"]);
     assert_eq!(
-        result_value(invoke("get_current_context", json!({})).await)["item_id"],
-        local["id"]
+        result_value(invoke("get_current_context", json!({})).await)["bound"],
+        false
     );
     server.abort();
 }

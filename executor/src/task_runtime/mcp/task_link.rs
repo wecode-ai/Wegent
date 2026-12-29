@@ -19,7 +19,7 @@ pub(super) enum Change {
     Cleared,
 }
 
-// Serialize the writer receipt, local restoration and publication together,
+// Serialize the writer receipt and publication together,
 // including overlapping MCP sessions for the same device and task.
 type TaskKey = (String, String);
 static CHANGES: LazyLock<Mutex<HashMap<TaskKey, Weak<TaskChanges>>>> =
@@ -28,7 +28,7 @@ static CHANGES: LazyLock<Mutex<HashMap<TaskKey, Weak<TaskChanges>>>> =
 #[derive(Debug)]
 struct TaskChanges {
     key: TaskKey,
-    // A failed restoration pins this entry until retry or session release.
+    // An uncertain conditional DELETE pins this entry until retry or session release.
     gate: tokio::sync::Mutex<Option<PendingUnlink>>,
 }
 
@@ -37,8 +37,7 @@ struct PendingUnlink {
     owner: Weak<Mutex<Selection>>,
     project: String,
     item: String,
-    // Only an uncertain conditional delete may still need to run.
-    expected: Option<String>,
+    expected: String,
 }
 
 impl TaskChanges {
@@ -79,8 +78,7 @@ pub(super) struct CurrentTask {
 #[derive(Debug, Default)]
 struct Selection {
     change: Change,
-    fallback: Change,
-    pending_restore: Option<Arc<TaskChanges>>,
+    pending_delete: Option<Arc<TaskChanges>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -269,7 +267,7 @@ impl Cloud {
     async fn selection_after_unlink(
         &self,
         address: &RuntimeTaskAddress,
-        expected: Option<&str>,
+        expected: &str,
     ) -> Result<Option<Binding>, String> {
         let request = self
             .client
@@ -278,11 +276,7 @@ impl Cloud {
                 ("device_id", &address.device_id),
                 ("task_id", &address.task_id),
             ]);
-        let request = if let Some(id) = expected {
-            request.query(&[("expected_binding_id", id)])
-        } else {
-            request
-        };
+        let request = request.query(&[("expected_binding_id", expected)]);
         Self::selection_receipt(self.send(request).await?).await
     }
 
@@ -441,7 +435,7 @@ async fn change_inner(
     let recovery = pending.as_ref().filter(|op| {
         unlink && !local && op.owner.ptr_eq(&owner) && op.project == project && op.item == item
     });
-    let expected_delete = recovery.and_then(|op| op.expected.as_deref());
+    let expected_delete = recovery.map(|op| op.expected.as_str());
     let cloud = if local {
         None
     } else {
@@ -449,9 +443,9 @@ async fn change_inner(
     };
     let previous_local = task.local(runtime)?;
     let current = if let Some(client) = &cloud {
-        if recovery.is_some() {
+        if let Some(expected) = expected_delete {
             client
-                .selection_after_unlink(&task.address, expected_delete)
+                .selection_after_unlink(&task.address, expected)
                 .await?
         } else {
             match updated_binding(context)? {
@@ -478,12 +472,12 @@ async fn change_inner(
                     owner: owner.clone(),
                     project: project.to_owned(),
                     item: item.to_owned(),
-                    expected: Some(id.to_owned()),
+                    expected: id.to_owned(),
                 });
                 task.linked
                     .lock()
                     .map_err(|_| "Task binding unavailable")?
-                    .pending_restore = Some(changes.clone());
+                    .pending_delete = Some(changes.clone());
             }
             let response = client
                 .unlink(&task.address, project, item, target_id)
@@ -496,7 +490,7 @@ async fn change_inner(
                 task.linked
                     .lock()
                     .map_err(|_| "Task binding unavailable")?
-                    .pending_restore = None;
+                    .pending_delete = None;
             }
             Cloud::selection_receipt(response).await?
         } else {
@@ -540,11 +534,7 @@ async fn change_inner(
         }
         Some(binding)
     };
-    let switching_store = !local && previous_local.is_some() && !unlink;
-    let mut restoration_error = None;
-    let surviving_local = if local {
-        next.clone()
-    } else if !unlink {
+    if !local && !unlink {
         runtime
             .stand_in_store()
             .suspend_local_issue(
@@ -553,61 +543,50 @@ async fn change_inner(
                 previous_local.as_ref().map(|row| row.id.as_str()),
             )
             .map_err(|e| format!("Cloud link saved but local selection changed: {e}"))?;
-        None
-    } else if next.is_none() {
-        match runtime
-            .stand_in_store()
-            .resume_local_issue(&task.address.device_id, &task.address.task_id)
-        {
-            Ok(active) => active.map(|row| Binding {
-                id: row.id,
-                cloud_project_id: row.cloud_project_id,
-                loop_item_id: row.loop_item_id,
-                local: true,
-            }),
-            Err(error) => {
-                // Commit the empty selection and notify the desktop before returning the failure.
-                restoration_error = Some(error);
-                None
-            }
-        }
+    }
+    // A cloud unlink may overlap an explicit local selection. Never activate
+    // a retained link or fall back to the original grant when clearing one.
+    let next = if !local && unlink {
+        task.local(runtime)?.or(next)
     } else {
-        task.local(runtime)?
+        next
     };
-    let selection = {
+    let (selection, already_linked) = {
         let mut selected = task.linked.lock().map_err(|_| "Task binding unavailable")?;
-        *pending = restoration_error.as_ref().map(|_| PendingUnlink {
-            owner,
-            project: project.to_owned(),
-            item: item.to_owned(),
-            expected: None,
-        });
-        selected.pending_restore = pending.as_ref().map(|_| changes.clone());
-        if !local {
-            selected.fallback = next.map_or(Change::Cleared, Change::Linked);
-        } else if unlink
-            && matches!(selected.fallback, Change::Original)
-            && context.bound_project_store.as_deref() != Some("backend")
-            && context.grant().is_some_and(|grant| {
-                grant.space_id.as_deref() == Some(project) && grant.item_id.as_deref() == Some(item)
-            })
+        *pending = None;
+        selected.pending_delete = None;
+        let matches_selection = match &selected.change {
+            Change::Linked(row) => {
+                row.local == local
+                    && row.cloud_project_id == project
+                    && row.loop_item_id.as_deref() == Some(item)
+            }
+            Change::Original => {
+                context
+                    .bound_project_store
+                    .as_deref()
+                    .is_none_or(|store| space["project_store"] == store)
+                    && context.grant().is_some_and(|grant| {
+                        grant.space_id.as_deref() == Some(project)
+                            && grant.item_id.as_deref() == Some(item)
+                    })
+            }
+            Change::Cleared => false,
+        };
+        let already_linked = same && matches_selection && (local || previous_local.is_none());
+        if !unlink
+            || same
+            || matches_selection
+            || (next.is_some() && !matches!(selected.change, Change::Cleared))
         {
-            // Never revive a grant default that was itself unlinked.
-            selected.fallback = Change::Cleared;
+            selected.change = next.map_or(Change::Cleared, Change::Linked);
         }
-        if !local || !unlink || same {
-            selected.change = surviving_local
-                .clone()
-                .map_or_else(|| selected.fallback.clone(), Change::Linked);
-        }
-        surviving_local
-            .map(Change::Linked)
-            .unwrap_or_else(|| selected.change.clone())
+        (selected.change.clone(), already_linked)
     };
     if let Some(sender) = context
         .event_sender
         .as_ref()
-        .filter(|_| unlink || !same || switching_store)
+        .filter(|_| unlink || !already_linked)
     {
         let selected_project = match selection {
             Change::Linked(row) => Some(json!({"projectId":row.cloud_project_id,
@@ -623,14 +602,11 @@ async fn change_inner(
             "type":"event","event":if unlink {"project.task.unlinked"} else {"project.task.linked"},"payload":{
                 "deviceId":task.address.device_id,"taskId":task.address.task_id,
                 "projectId":project,"projectStore":space["project_store"],"itemId":item,
-                "selectedProject":selected_project,"restorationFailed":restoration_error.is_some()
+                "selectedProject":selected_project
             }
         }));
     }
-    if let Some(error) = restoration_error {
-        return Err(format!("Cloud link removed but local selection could not be restored: {error}. Retry the same unlink to restore locally."));
-    }
     Ok(
-        json!({"state":if unlink {"unlinked"} else if same && !switching_store {"already_linked"} else {"linked"},"space":space,"item_id":item}),
+        json!({"state":if unlink {"unlinked"} else if already_linked {"already_linked"} else {"linked"},"space":space,"item_id":item}),
     )
 }

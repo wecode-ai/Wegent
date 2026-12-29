@@ -11,6 +11,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
 import { RunnerUiContext, RunnerSelectionHost } from '@wegent/collaboration'
+import { useProjectSelectionOwner } from '@/features/todo/projectTaskSelectionState'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
@@ -62,6 +63,7 @@ export function AppShell() {
   const { user } = useAuth()
   const connection = useCloudConnection()
   const { key } = resolveWorkbenchOwnership(connection, user)
+  useProjectSelectionOwner(key)
   return (
     <RunnerUiContext.Provider value={runnerUi}>
       {user && <RunnerSelectionHost key={key} />}

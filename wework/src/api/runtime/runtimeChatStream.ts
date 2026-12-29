@@ -79,11 +79,6 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           task: { deviceId, taskId },
           project: { projectStore, projectId },
           itemId,
-          ...(event.event === 'project.task.unlinked' &&
-          projectStore === 'backend' &&
-          event.payload.restorationFailed === true
-            ? { restorationFailed: true }
-            : {}),
           ...(typeof selected.projectId === 'string' &&
           (selected.projectStore === 'local' || selected.projectStore === 'backend')
             ? {

@@ -32,9 +32,8 @@ import {
   rememberProjectSpaceTaskBinding,
   sameProjectSpace,
   projectTaskBindingEffect,
-  needsLocalRestoration,
-  isRestoringLocalIssue,
-  retryLocalRestoration,
+  needsCloudUnlinkVerification,
+  verifyCloudUnlink,
   subscribeProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskContextChanged,
   unlinkProjectTaskContext,
@@ -250,14 +249,13 @@ export function createWorkbenchCloudProjectContextSource(
     const scope = contextIdentity(address)
     const revision = ++lookupRevision
     const valid = () => current(scope) && revision === lookupRevision && input.active
-    if (address && isRestoringLocalIssue(address)) return clearBound()
     if (!address || !input.active || input.runtimeTaskCreationPending) return
-    if (needsLocalRestoration(address)) {
-      const message = input.t('workbench.cloud_project_restore_failed')
+    if (needsCloudUnlinkVerification(address)) {
+      const message = contextLoadError()
       if (!retry) return clearBound(message)
       publish({ contextAvailabilityError: null })
       try {
-        await retryLocalRestoration(address, input.services?.projectSpaceApis?.local)
+        await verifyCloudUnlink(address)
         if (!valid()) return
       } catch {
         if (valid()) clearBound(message)
@@ -285,7 +283,7 @@ export function createWorkbenchCloudProjectContextSource(
     }
     const started = performance.now()
     try {
-      let context: Awaited<ReturnType<ProjectTaskRuntimeApi['findCloudContextForTask']>> | undefined
+      let context: Awaited<ReturnType<typeof find>> | undefined
       for (let attempt = 0; attempt <= 50; attempt++) {
         if (!valid()) return
         try {
@@ -303,7 +301,7 @@ export function createWorkbenchCloudProjectContextSource(
           await new Promise(done => setTimeout(done, 100))
         }
       }
-      if (!context) return
+      if (!context) return clearBound()
       logRuntimeTaskCreateStage('project-space-context-resolved', {
         taskId: address.taskId,
         deviceId: address.deviceId,
@@ -922,18 +920,15 @@ export function createWorkbenchCloudProjectContextSource(
       const scope = contextIdentity(address)
       // A delayed second click must not remove the next Issue.
       const itemId = snapshot.boundCloudItem?.id
-      const local = input.services?.projectSpaceApis?.local
-      void unlinkProjectTaskContext(api, local, address, projectSpaceRef(project), itemId).catch(
-        cause => {
-          if (current(scope) && !isUncertainUnlink(cause))
-            publish({
-              todoBindingError:
-                cause instanceof Error
-                  ? cause.message
-                  : input.t('workbench.cloud_project_unbind_failed', '从工作空间移除失败'),
-            })
-        }
-      )
+      void unlinkProjectTaskContext(api, address, projectSpaceRef(project), itemId).catch(cause => {
+        if (current(scope) && !isUncertainUnlink(cause))
+          publish({
+            todoBindingError:
+              cause instanceof Error
+                ? cause.message
+                : input.t('workbench.cloud_project_unbind_failed', '从工作空间移除失败'),
+          })
+      })
     },
     subscribe(next: CloudProjectContextObservation, listener: () => void) {
       input = next
@@ -942,8 +937,6 @@ export function createWorkbenchCloudProjectContextSource(
         releases.push(
           registry.subscribe(update => {
             if (!listeners.size || !matches(update.task)) return
-            registry.confirmBound(update)
-
             lookupRevision++
             apply(update.task, update.project, update.item)
             clearPending(update.task)
@@ -953,10 +946,10 @@ export function createWorkbenchCloudProjectContextSource(
             ({ task: address, manualRetry }) => {
               if (matches(address)) void resolve(manualRetry)
             },
-            (address, reason) => {
+            address => {
               if (!matches(address)) return
               lookupRevision++
-              clearBound(reason === 'uncertain' ? contextLoadError() : undefined)
+              clearBound(contextLoadError())
             }
           ),
           subscribeProjectSpaceTaskBindingChanged(change => {
@@ -967,12 +960,13 @@ export function createWorkbenchCloudProjectContextSource(
             )
               return
 
-            if (change.restorationFailed) {
+            const effect = projectTaskBindingEffect(change, snapshot)
+            if (effect === 'ignore') return
+            if (effect === 'unbound') {
               lookupRevision++
-              clearBound(input.t('workbench.cloud_project_restore_failed'))
+              clearBound()
               return
             }
-            const effect = projectTaskBindingEffect(change, snapshot)
             if (effect === 'clear') clearBound()
             if (effect === 'replace') {
               publish({ replacingIssue: true, boundCloudItem: null, deliveryItem: null })
