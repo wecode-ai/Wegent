@@ -27,7 +27,7 @@ static int sample_input(int pid, uint64_t tid, mach_timebase_info_data_t scale) 
                thread.pth_run_state, thread.pth_curpri, task.pti_faults, task.pti_pageins,
                thread.pth_user_time + thread.pth_system_time,
                (uint64_t)((__uint128_t)task_ticks * scale.numer / scale.denom));
-        // The controller closes stdin at the streaming CPU boundary or on error.
+        // Sample through the first visible response, including turn-start delivery.
         int result = poll(&input, 1, 10);
         if (result != 0) return result < 0 ? 1 : 0;
     }
