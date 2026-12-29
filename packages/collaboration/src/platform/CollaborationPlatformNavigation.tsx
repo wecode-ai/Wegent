@@ -521,7 +521,6 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
                 domain={domain}
                 host={navigationHost}
                 messages={messages}
-                locale={locale}
                 homeLabel={workbench ? navigationMessages[locale].myWork : messages.personalHome}
               />
             )

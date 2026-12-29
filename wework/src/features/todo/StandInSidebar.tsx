@@ -1,6 +1,8 @@
-import { useCallback, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
+import { SidebarToolActionsContext } from '@/components/layout/sidebarToolContext'
 import { SidebarTools } from '@/components/layout/SidebarTools'
 import { useTranslation } from '@/hooks/useTranslation'
+import { useStandInSchedules } from './standInScheduleContext'
 import { StandInDirectoryHeading } from './StandInDirectoryHeading'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import {
@@ -28,35 +30,40 @@ function StandInMenuActions({ close }: { close: () => void }) {
 }
 
 /** The overview owns the directory, including device and account selection. */
-export function StandInSidebar({ assistantBadge }: { assistantBadge?: ReactNode }) {
+export function StandInSidebar({ searchAction }: { searchAction?: ReactNode }) {
   const { t } = useTranslation('common')
+  const schedules = useStandInSchedules()
+  const actions = useMemo(
+    () =>
+      schedules ? new Map([['automations.navigation', () => schedules.show('personal')]]) : null,
+    [schedules]
+  )
   const create = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-create'))
   const list = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-list'))
   const teams = usePortalTargetRef(useWorkspaceTabPortalTargetId('stand-in-sidebar-teams'))
   return (
-    <>
-      <DesktopViewNavigation view="assistant" assistantBadge={assistantBadge} />
-      <div className="px-1 pt-2">
-        <StandInDirectoryHeading
-          actions={
-            <>
-              <SidebarTools placement="shortcut" view="assistant" />
-              <SidebarTools
-                placement="menu"
-                view="assistant"
-                menuActions={close => <StandInMenuActions close={close} />}
-              />
-              <div className="empty:hidden" ref={create} />
-            </>
-          }
-        >
-          <span className="block truncate">{t('standIn.assignment.assistants')}</span>
-        </StandInDirectoryHeading>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-1">
+    <SidebarToolActionsContext.Provider value={actions}>
+      <DesktopViewNavigation
+        view="assistant"
+        menuActions={close => <StandInMenuActions close={close} />}
+        searchAction={searchAction}
+        action={
+          <StandInDirectoryHeading
+            actions={
+              <>
+                <SidebarTools placement="shortcut" view="assistant" showLabel />
+                <div className="empty:hidden" ref={create} />
+              </>
+            }
+          >
+            <span className="block truncate">{t('standIn.assignment.assistants')}</span>
+          </StandInDirectoryHeading>
+        }
+      />
+      <div className="sidebar-directory min-h-0 flex-1 overflow-y-auto">
         <div ref={list} />
         <div ref={teams} />
       </div>
-    </>
+    </SidebarToolActionsContext.Provider>
   )
 }

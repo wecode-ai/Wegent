@@ -117,7 +117,7 @@ function WorkspaceTabButton({
     ? t('workbench.workspace_tab_main')
     : pendingTab
       ? t('interactions.title', '待你处理')
-      : path === '/stand-in'
+      : path === '/stand-in' && tab.title === t('workbench.workspace_tab_task')
         ? t('workbench.assistant_view')
         : tab.kind === 'agent'
           ? t('workbench.workspace_tab_agent', 'Wegent')

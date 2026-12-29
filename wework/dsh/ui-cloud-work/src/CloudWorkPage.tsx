@@ -2,6 +2,7 @@ import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDevic
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
+import { cloudDeviceScope } from './cloudDeviceNavigation'
 import { CloudWorkDevices } from './CloudWorkDevices'
 import { CloudWorkPagination } from './CloudWorkPagination'
 import { pageFor } from './cloudWorkInventory'
@@ -117,10 +118,13 @@ export function CloudWorkPage({ active = true }: { active?: boolean } = {}) {
   )
   const cloudConnection = useOptionalCloudConnection()
   const deviceCheck = cloudWorkStatus.deviceInventory
-  const loadingDevices =
-    cloudConnection.isConnected &&
-    cloudDevices.length === 0 &&
-    (deviceCheck === 'idle' || deviceCheck === 'syncing')
+  const deviceStatus =
+    deviceCheck === 'unavailable'
+      ? 'error'
+      : cloudConnection.isConnected && (deviceCheck === 'idle' || deviceCheck === 'syncing')
+        ? 'loading'
+        : 'ready'
+  const loadingDevices = deviceStatus === 'loading' && cloudDevices.length === 0
   const refreshCloudDevices = useCallback(async () => {
     try {
       await refreshDevices({ cloudOnly: true })
@@ -146,10 +150,12 @@ export function CloudWorkPage({ active = true }: { active?: boolean } = {}) {
     computerCollection.getSnapshot,
     computerCollection.getServerSnapshot
   )
-  const loadingComputers =
-    cloudConnection.isConnected &&
-    computerSnapshot.data === undefined &&
-    computerSnapshot.status !== 'error'
+  const computerStatus = !cloudConnection.isConnected
+    ? 'ready'
+    : computerSnapshot.status === 'idle'
+      ? 'loading'
+      : computerSnapshot.status
+  const loadingComputers = computerStatus === 'loading' && computerSnapshot.data === undefined
   const currentRuntimeInstanceId = useMemo(
     () =>
       isDesktop
@@ -245,14 +251,12 @@ export function CloudWorkPage({ active = true }: { active?: boolean } = {}) {
                       />
                     ) : null
                   }
-                  navigationScope={
-                    active && cloudConnection.isConnected ? cloudConnection.serviceKey : undefined
-                  }
+                  navigationScope={active ? cloudDeviceScope(cloudConnection) : undefined}
                   cloud={cloudDevices}
                   registrations={computerSnapshot.data}
                   currentInstance={currentRuntimeInstanceId}
-                  pending={loadingDevices || loadingComputers}
-                  failed={deviceCheck === 'unavailable' || computerSnapshot.status === 'error'}
+                  deviceStatus={deviceStatus}
+                  computerStatus={computerStatus}
                   onComputerChanged={async deletedId => {
                     if (deletedId === undefined) {
                       await Promise.all([computerCollection.reload(), refreshCloudDevices()])

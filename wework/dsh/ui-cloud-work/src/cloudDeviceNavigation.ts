@@ -1,11 +1,19 @@
 import { useCallback, useSyncExternalStore } from 'react'
+import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 import type { DeviceInfo } from '@/types/api'
+
+export function cloudDeviceScope(connection: CloudConnectionContextValue) {
+  return connection.isConnected && connection.status === 'connected'
+    ? connection.serviceKey
+    : undefined
+}
 
 // One transient handoff per window, including while the route is lazy-loading.
 // Device identifiers never become part of a URL or a persisted workspace tab.
 interface DeviceRequest {
   serviceKey: string
   deviceId: string
+  catalog: 'computers' | 'devices'
   instance?: string | null
 }
 
@@ -46,16 +54,15 @@ export function matchesCloudDevice(device: DeviceInfo, current?: ActivePage) {
 }
 
 export function requestCloudDevice(serviceKey: string, device: DeviceInfo) {
+  const computer = device.device_type === 'local' || device.device_type === 'app'
   pending = {
     serviceKey,
+    catalog: computer ? 'computers' : 'devices',
     deviceId:
       device.device_type === 'app'
         ? device.execution_target_id || device.device_id
         : device.device_id,
-    instance:
-      device.device_type === 'local' || device.device_type === 'app'
-        ? device.runtime_instance_id
-        : undefined,
+    instance: computer ? device.runtime_instance_id : undefined,
   }
   activePage?.notify()
 }

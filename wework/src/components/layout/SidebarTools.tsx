@@ -1,6 +1,6 @@
 import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
-import { type ReactNode, useCallback, useState } from 'react'
-import { Ellipsis, Search } from 'lucide-react'
+import { type ReactNode, useCallback, useContext, useState } from 'react'
+import { Ellipsis } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
@@ -20,7 +20,7 @@ import {
 } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { DshSidebarNavigationSurface } from '@/features/dsh-runtime/DshSidebarNavigationSurface'
 import { rightWorkspaceDshSidebar } from './workspace-panels/rightWorkspaceDshSidebar'
-import { useSidebarServices } from './sidebarToolContext'
+import { SidebarToolActionsContext, useSidebarServices } from './sidebarToolContext'
 import type { OpenSettingsOptions } from './desktopSidebarTypes'
 
 type Placement = 'list' | 'menu' | 'account' | 'shortcut'
@@ -29,13 +29,16 @@ function SidebarTool({
   item,
   placement,
   close,
+  showLabel,
 }: {
   item: WeworkDshSidebarNavigationItem
   placement: Placement
   close?: () => void
+  showLabel?: boolean
 }) {
   const { t } = useTranslation('common')
   const tabs = useOptionalWorkspaceTabs()
+  const actions = useContext(SidebarToolActionsContext)
   const {
     devices,
     cloudWorkStatus,
@@ -80,29 +83,38 @@ function SidebarTool({
   }
 
   const activate = () => {
-    if (item.workspaceSidebarTab) {
+    const localAction = actions?.get(item.id)
+    if (localAction) {
+      close?.()
+      localAction()
+    } else if (item.workspaceSidebarTab) {
       close?.()
       rightWorkspaceDshSidebar.openTab({ type: item.workspaceSidebarTab })
     } else if (item.path) go(item.path)
   }
   const prefetch = item.prefetch ? () => prefetchDshSidebarNavigation(item) : undefined
-  const icon = <DshIcon name={item.icon} aria-hidden="true" className="size-4 text-current" />
+  const icon = (
+    <DshIcon name={item.icon} aria-hidden="true" className="size-4 shrink-0 text-current" />
+  )
   if (placement === 'shortcut' || placement === 'account') {
     return (
       <Button
         type="button"
         variant="unstyled"
         className={cn(
-          SIDEBAR_HEADER_ICON_BUTTON_CLASS,
-          placement === 'shortcut' && 'max-md:hidden'
+          showLabel
+            ? 'inline-flex h-7 w-max shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-sm font-medium text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus max-md:h-11'
+            : SIDEBAR_HEADER_ICON_BUTTON_CLASS,
+          placement === 'shortcut' && !showLabel && 'max-md:hidden'
         )}
         data-testid={item.testId ?? item.id}
         aria-label={title}
-        tooltip={title}
+        tooltip={showLabel ? undefined : title}
         onClick={activate}
         onPointerEnter={prefetch}
       >
         {icon}
+        {showLabel && <span>{title}</span>}
       </Button>
     )
   }
@@ -124,14 +136,14 @@ export function SidebarTools({
   placement,
   view,
   menuActions,
-  searchVisible = false,
+  showLabel,
 }: {
   placement: Placement
   view?: SidebarView
-  searchVisible?: boolean
+  showLabel?: boolean
   menuActions?: (close: () => void) => ReactNode
 }) {
-  const { sidebarNavigation, onOpenSearch } = useSidebarServices()
+  const { sidebarNavigation } = useSidebarServices()
   const { t } = useTranslation('common')
   const [open, setOpen] = useState(false)
   const theme = useCollaborationPortalTheme()
@@ -142,6 +154,7 @@ export function SidebarTools({
     (!menu || open) &&
     entries.map(item => (
       <SidebarTool
+        showLabel={showLabel}
         key={item.id}
         item={item}
         placement={placement}
@@ -149,7 +162,7 @@ export function SidebarTools({
       />
     ))
   if (!menu) return placement === 'list' ? <nav>{actions}</nav> : actions
-  if (!entries.length && (!onOpenSearch || searchVisible) && !menuActions) return null
+  if (!entries.length && !menuActions) return null
   const label = t('workbench.more_tools')
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -178,17 +191,6 @@ export function SidebarTools({
       >
         <nav>
           {open && menuActions?.(close)}
-          {onOpenSearch && !searchVisible && (
-            <DesktopSidebarNavItem
-              icon={Search}
-              label={t('workbench.search')}
-              testId="sidebar-more-search"
-              onClick={() => {
-                close()
-                onOpenSearch()
-              }}
-            />
-          )}
           {actions}
         </nav>
       </PopoverContent>

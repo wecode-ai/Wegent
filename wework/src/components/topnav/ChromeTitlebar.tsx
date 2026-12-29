@@ -279,7 +279,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         }}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
-      {!sidebarCollapsed && <PendingPreview enabled={activeTabId !== INTERACTIONS_TAB_ID} />}
+      {!sidebarCollapsed && activeTabId !== INTERACTIONS_TAB_ID && <PendingPreview />}
     </div>
   )
 }

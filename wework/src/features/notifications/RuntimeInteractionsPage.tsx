@@ -1,13 +1,16 @@
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
-import { SidebarTools, WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
+import { WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
+import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
+import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
+import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import {
   WorkbenchMainHeaderPortal,
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
@@ -124,7 +127,7 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
         data-interaction-id={id}
         aria-pressed={selected}
         className={cn(
-          'mb-0.5 flex min-h-12 w-full items-start rounded-lg px-3 py-1.5 text-left font-normal text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
+          'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
           !history && 'pr-12 md:pr-9',
           selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
         )}
@@ -169,7 +172,7 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
           data-testid="interaction-dismiss"
           aria-label={dismissLabel}
           disabled={dismissDisabled}
-          className="absolute right-1 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           onClick={() => onDismiss(id)}
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -178,6 +181,30 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
     </div>
   )
 })
+
+function PendingSearchDialog({ onClose }: { onClose: () => void }) {
+  const { searchRuntimeWork } = useWorkbenchPaneContext()
+  return (
+    <WorkbenchSearchDialog
+      open
+      onClose={onClose}
+      onSearchRuntimeWork={searchRuntimeWork}
+      onOpenRuntimeTask={address => {
+        openWeworkScheme(weworkTaskScheme(address))
+      }}
+    />
+  )
+}
+
+function PendingSearchAction() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <SidebarSearchButton testId="pending-search-button" onClick={() => setOpen(true)} />
+      {open && <PendingSearchDialog onClose={() => setOpen(false)} />}
+    </>
+  )
+}
 
 export function RuntimeInteractionsPage({
   selectedId,
@@ -387,6 +414,73 @@ export function RuntimeInteractionsPage({
       <span className={portalHeader ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
   )
+  const filters = (
+    <div
+      className={cn(
+        'flex items-center gap-1 border-b border-border [container-type:inline-size]',
+        unified ? 'ml-2 min-w-0 flex-1' : 'mx-3 my-2 shrink-0'
+      )}
+    >
+      <TabsRoot
+        value={history ? 'history' : 'pending'}
+        onValueChange={value => {
+          if (!value) return
+          setHistory(value === 'history')
+          setContextRowId(null)
+        }}
+        render={<div className="contents" />}
+      >
+        <TabsList
+          aria-label={t('interactions.title')}
+          className="min-w-0 flex-1 gap-3 border-0 [@container(width<270px)]:gap-1"
+        >
+          {(
+            [
+              ['pending', Inbox, t('interactions.pending'), pendingQueue.rows.length],
+              ['history', CircleCheck, handledLabel, interactions.history.length],
+            ] as const
+          ).map(([value, Icon, label, count]) => {
+            const current = history === (value === 'history')
+            return (
+              <TabsTab
+                key={value}
+                value={value}
+                data-testid={current ? 'interactions-current' : 'interactions-history'}
+                className="-mb-px flex min-w-0 shrink items-center gap-2 px-0 text-base"
+              >
+                <Icon
+                  className="size-4 shrink-0 [@container(width<270px)]:hidden"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{label}</span>
+                <span
+                  className="text-xs font-normal tabular-nums text-text-secondary"
+                  data-testid={current ? 'interactions-' + value + '-count' : undefined}
+                >
+                  {count}
+                </span>
+              </TabsTab>
+            )
+          })}
+        </TabsList>
+      </TabsRoot>
+      {unified
+        ? refresh
+        : canDismissAll && (
+            <ControlButton
+              variant="ghost"
+              type="button"
+              data-testid="interactions-dismiss-all"
+              disabled={dismissDisabled}
+              size="sm"
+              className="shrink-0 px-1 text-xs font-normal text-text-secondary"
+              onClick={() => void dismissRows(rows)}
+            >
+              {t('interactions.dismiss_all')}
+            </ControlButton>
+          )}
+    </div>
+  )
   return (
     <main
       data-testid="runtime-interactions-page"
@@ -440,7 +534,25 @@ export function RuntimeInteractionsPage({
           {unified ? (
             <div className="shrink-0 px-1">
               <h1 className="sr-only">{t('interactions.title')}</h1>
-              <DesktopViewNavigation view="pending" />
+              <DesktopViewNavigation
+                view="pending"
+                action={filters}
+                searchAction={active && <PendingSearchAction />}
+                menuActions={close =>
+                  canDismissAll && (
+                    <DesktopSidebarNavItem
+                      icon={CircleMinus}
+                      testId="interactions-dismiss-all"
+                      label={t('interactions.dismiss_all')}
+                      disabled={dismissDisabled}
+                      onClick={() => {
+                        close()
+                        void dismissRows(rows)
+                      }}
+                    />
+                  )
+                }
+              />
             </div>
           ) : (
             <header className="flex shrink-0 items-center justify-between gap-3 pb-2 pl-5 pr-3 pt-3">
@@ -448,94 +560,8 @@ export function RuntimeInteractionsPage({
               {refresh}
             </header>
           )}
-          <div
-            className={cn(
-              'mx-3 mb-2 flex shrink-0 items-center gap-1 border-b border-border [container-type:inline-size]',
-              !unified && 'mt-2'
-            )}
-          >
-            <TabsRoot
-              value={history ? 'history' : 'pending'}
-              onValueChange={value => {
-                if (!value) return
-                setHistory(value === 'history')
-                setContextRowId(null)
-              }}
-              render={<div className="contents" />}
-            >
-              <TabsList
-                aria-label={t('interactions.title')}
-                className="min-w-0 flex-1 gap-3 border-0 [@container(width<270px)]:gap-1"
-              >
-                {(
-                  [
-                    ['pending', Inbox, t('interactions.pending'), pendingQueue.rows.length],
-                    ['history', CircleCheck, handledLabel, interactions.history.length],
-                  ] as const
-                ).map(([value, Icon, label, count]) => {
-                  const current = history === (value === 'history')
-                  return (
-                    <TabsTab
-                      key={value}
-                      value={value}
-                      data-testid={current ? 'interactions-current' : 'interactions-history'}
-                      className="-mb-px flex min-w-0 shrink items-center gap-1.5 px-0.5"
-                    >
-                      <Icon
-                        className="size-3.5 shrink-0 [@container(width<270px)]:hidden"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{label}</span>
-                      <span
-                        className="text-xs font-normal tabular-nums text-text-secondary"
-                        data-testid={current ? 'interactions-' + value + '-count' : undefined}
-                      >
-                        {count}
-                      </span>
-                    </TabsTab>
-                  )
-                })}
-              </TabsList>
-            </TabsRoot>
-            {unified ? (
-              <>
-                {refresh}
-                <SidebarTools
-                  placement="menu"
-                  view="pending"
-                  menuActions={close =>
-                    canDismissAll && (
-                      <DesktopSidebarNavItem
-                        icon={CircleMinus}
-                        testId="interactions-dismiss-all"
-                        label={t('interactions.dismiss_all')}
-                        disabled={dismissDisabled}
-                        onClick={() => {
-                          close()
-                          void dismissRows(rows)
-                        }}
-                      />
-                    )
-                  }
-                />
-              </>
-            ) : (
-              canDismissAll && (
-                <ControlButton
-                  variant="ghost"
-                  type="button"
-                  data-testid="interactions-dismiss-all"
-                  disabled={dismissDisabled}
-                  size="sm"
-                  className="shrink-0 px-1 text-xs font-normal text-text-secondary"
-                  onClick={() => void dismissRows(rows)}
-                >
-                  {t('interactions.dismiss_all')}
-                </ControlButton>
-              )
-            )}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+          {!unified && filters}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-3 pt-2">
             <InteractionDraftRecovery />
             {dismissFailed && (
               <p role="alert" className="px-3 py-2 text-sm text-status-error">
@@ -547,11 +573,12 @@ export function RuntimeInteractionsPage({
               return (
                 <div
                   role="group"
+                  className="mb-6 last:mb-0"
                   key={source}
                   data-testid={`interaction-source-group-${source}`}
                   aria-label={t(`interactions.sources.${source}`)}
                 >
-                  <h2 className="flex items-center gap-1.5 px-3 pb-1 pt-3 text-xs font-normal text-text-secondary">
+                  <h2 className="sidebar-section-heading gap-2">
                     {sourceIcons[source]}
                     {t(`interactions.sources.${source}`)}
                     <span data-testid={`interaction-source-count-${source}`}>{entries.length}</span>

@@ -1,3 +1,4 @@
+import { ActiveIssuePage } from './DesktopCollaborationShell'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
@@ -6,13 +7,9 @@ import {
   useResizableRightPanel,
 } from '@/components/layout/workspace-panels/useResizableWorkspacePanel'
 import { WorkspaceTitleTab } from '@/components/layout/workspace-panels/WorkspaceTitleTab'
-import {
-  WorkbenchMainHeaderPortal,
-  WorkbenchSideHeaderPortal,
-} from '@/components/topnav/TitlebarActionsPortal'
+import { WorkbenchSideHeaderPortal } from '@/components/topnav/TitlebarActionsPortal'
 import { useRightPanelTitlebarRef } from '@/components/topnav/useRightPanelTitlebarRef'
-import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
-import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useMyWorkHeaderSlot } from './useMyWorkHeaderSlot'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import type {
@@ -35,6 +32,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
   type UIEvent,
@@ -100,6 +98,7 @@ export function WeworkPersonalHome({
   actions,
   createIssue,
   renderIssueDetail,
+  onOpenProject,
   onOpenProjectIssue,
   onSearchIssues,
   conversation,
@@ -124,21 +123,14 @@ export function WeworkPersonalHome({
   }
   onCreatedIssueHandled?(key: string): void
   renderIssueDetail(context: PersonalHomeIssueDetailContext): ReactNode
+  onOpenProject(project: CollaborationProject): void
   onOpenProjectIssue?(projectId: string, issueId: string): void
   onSearchIssues?(): void
   conversation(active: boolean, work: PersonalHomeCollaborationWork): ReactNode
 }) {
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
-  const unified = useUnifiedWorkspace()
-  const workspace = useOptionalWorkspaceTabs()
-  const headerInTitlebar =
-    active &&
-    isDesktop &&
-    unified &&
-    workspace &&
-    !workspace.focusedWindow &&
-    (workspace.display?.tabs ?? workspace.tabs).length === 1
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(active && isDesktop)
   const panelId = useId()
   // Mount the project editor on demand, then keep local drafts and attachments across toggles.
   const [composerOpen, setComposerOpen] = useState<boolean>()
@@ -166,8 +158,10 @@ export function WeworkPersonalHome({
     [composerFocusTarget]
   )
   useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: composerOpen === true })
-  const [showCompleted, setShowCompleted] = useState(false)
-  const [assignedOnly, setAssignedOnly] = useState(true)
+  const [scope, setScope] = useState<ComponentProps<typeof PersonalHome>['scope']>('assigned')
+  const [status, setStatus] = useState<ComponentProps<typeof PersonalHome>['status']>('open')
+  const showCompleted = status !== 'open'
+  const assignedOnly = scope === 'assigned'
   const [order, setOrder] = useState<PersonalHomeIssueOrder>('attention')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const sidebarVisible = !isDesktop || !sidebarCollapsed
@@ -280,7 +274,7 @@ export function WeworkPersonalHome({
     }
   }, [workspaceFocus, isDesktop])
   const independent = useIndependentIssues()
-  const workSources = usePersonalIssueSources(sources, independent)
+  const workSources = usePersonalIssueSources(sources, independent, status === 'archived')
   const activeIssueTab = issueTabs.find(tab => tab.id === activeTab)
   const changeTabExpansion = (id: string, expanded: boolean) =>
     setExpandedTabs(current => {
@@ -314,7 +308,7 @@ export function WeworkPersonalHome({
     showCompleted,
     localUserIds ?? [userId],
     order,
-    undefined,
+    scope,
     createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined,
     subscribePersonalIssueChanges,
     selectPendingIssue
@@ -355,7 +349,7 @@ export function WeworkPersonalHome({
   const [recentCreation, setRecentCreation] = useState<{
     issueId: WorkspaceMyWorkItem['id']
     projectId: WorkspaceMyWorkItem['cloud_project_id']
-    assignedOnly: boolean
+    scope: typeof scope
     order: PersonalHomeIssueOrder
   }>()
   const [detailScope, setDetailScope] = useState({ userId, sources })
@@ -379,13 +373,17 @@ export function WeworkPersonalHome({
       createdIssue.project.project_store === 'local'
         ? (localUserIds ?? [userId])
         : [createdIssue.project.current_user_id ?? userId]
-    const scope = ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
-    setAssignedOnly(scope)
-    setShowCompleted(false)
+    const createdScope = ownIds.some(
+      id => String(id) === String(createdIssue.issue.assignee_user_id)
+    )
+      ? 'assigned'
+      : 'created'
+    setScope(createdScope)
+    setStatus('open')
     setRecentCreation({
       issueId: createdIssue.issue.id,
       projectId: createdIssue.issue.cloud_project_id,
-      assignedOnly: scope,
+      scope: createdScope,
       order,
     })
     const id = issueTabId(createdIssue.project, createdIssue.issue)
@@ -430,6 +428,13 @@ export function WeworkPersonalHome({
   }
   return (
     <IssueDetailDraftProvider key={userId} scope={draftScope}>
+      {activeIssueTab && (
+        <ActiveIssuePage
+          active={active && sidebarVisible}
+          issueId={activeIssueTab.issue.id}
+          project={activeIssueTab.project}
+        />
+      )}
       <div
         ref={setViewportRef}
         onScroll={handleViewportScroll}
@@ -438,7 +443,7 @@ export function WeworkPersonalHome({
       >
         <PersonalHome
           workbench
-          workbenchHeaderSlot={headerInTitlebar ? WorkbenchMainHeaderPortal : undefined}
+          workbenchHeaderSlot={workbenchHeaderSlot}
           onSearchIssues={onSearchIssues}
           composerRegion={composerRegion}
           composerOpen={composerOpen}
@@ -446,8 +451,11 @@ export function WeworkPersonalHome({
           focusComposer={focusComposer}
           actions={actions}
           createIssue={createIssue}
-          setAssignedOnly={setAssignedOnly}
-          setShowCompleted={setShowCompleted}
+          scope={scope}
+          setScope={setScope}
+          status={status}
+          setStatus={setStatus}
+          allowArchived={Boolean(independent?.api)}
           setOrder={setOrder}
           headerAction={
             <ControlButton
@@ -474,13 +482,14 @@ export function WeworkPersonalHome({
             userId,
             currentUserName,
             localUserIds,
-            projects,
+            projects: status === 'archived' ? [] : projects,
             state,
             showCompleted,
             assignedOnly,
             order,
             active,
             unassignedUserId: independent?.userId,
+            onOpenProject,
             selectedIssue: activeIssueTab?.issue,
             onOpenIssue: issue => openIssue(issue, undefined, true),
             onOpenTask: (issue, binding) =>
@@ -491,7 +500,8 @@ export function WeworkPersonalHome({
             revealRecentIssueInList: isDesktop,
             recentIssue:
               recentCreation &&
-              recentCreation.assignedOnly === assignedOnly &&
+              recentCreation.scope === scope &&
+              status === 'open' &&
               recentCreation.order === order
                 ? issueTabs.find(
                     (

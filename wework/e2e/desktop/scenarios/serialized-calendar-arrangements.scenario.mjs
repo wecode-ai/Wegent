@@ -200,23 +200,31 @@ export function createDesktopScenario(options) {
         )
         assert.equal(calls, 2, 'Each deadline must execute exactly once')
 
-        const scheduledItem = `[data-testid="automation-open-${PERSONAL_AUTOMATION}"]`
-        const projectPicker = '[data-testid="automation-project-select"]'
-        const saveButton = '[data-testid="automation-save-button"]'
-        await openAssistantSchedules(control, options.uiTimeoutMs)
+        const schedules = await openAssistantSchedules(control, options.uiTimeoutMs)
+        const inSchedules = id => `${schedules} [data-testid="${id}"]`
+        const scheduledItem = inSchedules(`automation-open-${PERSONAL_AUTOMATION}`)
+        const projectPicker = inSchedules('automation-project-select')
+        const saveButton = inSchedules('automation-save-button')
+        await control.command('waitFor', scheduledItem, { visible: true })
+        const assistantItem = inSchedules(`automation-open-${AUTOMATION}`)
+        assert.equal(
+          Number(await control.command('getElementCount', assistantItem)),
+          0,
+          'Scheduled must not expose a calendar entry outside the active assistant directory'
+        )
         await control.command('clickWhenEnabled', scheduledItem)
-        const interruptedStatus = `[data-testid="automation-run-status-${interruptedRunId}"]`
+        const interruptedStatus = inSchedules(`automation-run-status-${interruptedRunId}`)
         await control.command('waitFor', interruptedStatus, { text: '需要关注' })
         await control.command('scrollIntoView', interruptedStatus)
         await options.captureScreenshot(control, 'automation-interrupted-run.png')
         await control.command('waitFor', projectPicker, { text: 'Arrangement workspace' })
-        await control.command('fill', '[data-testid="automation-prompt-input"]', {
+        await control.command('fill', inSchedules('automation-prompt-input'), {
           value: PERSONAL_PROMPT,
         })
         await control.command('clickWhenEnabled', saveButton)
         await control.command('waitFor', saveButton, { visible: false })
         await control.command('waitFor', projectPicker, { text: 'Arrangement workspace' })
-        await control.command('click', '[data-testid="automation-detail-close"]')
+        await control.command('click', inSchedules('automation-detail-close'))
         await control.command('clickWhenEnabled', scheduledItem)
         await control.command('waitFor', projectPicker, { text: 'Arrangement workspace' })
         await control.command('scrollIntoView', projectPicker)
@@ -225,7 +233,7 @@ export function createDesktopScenario(options) {
         assert.equal(saved.automation.taskRequest.runtimeProjectKey, WORKSPACE_PROJECT)
 
         const actionsId = `automation-detail-actions-${PERSONAL_AUTOMATION}`
-        const actions = `[data-testid="${actionsId}"]`
+        const actions = inSchedules(actionsId)
         const menu = `[data-testid="${actionsId}-menu"]`
         await control.command('clickWhenEnabled', actions)
         await control.command('waitFor', menu, { visible: true, timeoutMs: 5000 })
@@ -236,7 +244,7 @@ export function createDesktopScenario(options) {
           'The scheduled actions menu must open below its trigger'
         )
         await control.command('clickWhenEnabled', '[data-testid="automation-run-now-button"]')
-        await control.command('waitFor', '[data-testid="automation-run-history"]', {
+        await control.command('waitFor', inSchedules('automation-run-history'), {
           text: '已完成',
           timeoutMs: options.modelResponseTimeoutMs,
         })
@@ -245,7 +253,7 @@ export function createDesktopScenario(options) {
         })
         const manualRun = personalRuns.items.find(run => run.trigger === 'manual')
         assert.ok(manualRun?.taskId, 'The personal schedule must create a workbench task')
-        const openRun = `[data-testid="automation-run-open-${manualRun.id}"]`
+        const openRun = inSchedules(`automation-run-open-${manualRun.id}`)
         await control.command('scrollIntoView', openRun)
         await control.command('clickWhenEnabled', openRun, { timeoutMs: 5000 })
         const assistant = '[data-testid="assistant-message-content"]'

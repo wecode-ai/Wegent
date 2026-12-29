@@ -23,14 +23,49 @@ export async function selectDesktopView(control, view, timeoutMs) {
   await control.command('waitFor', `${selector}[aria-selected="true"]`, options)
 }
 
-export function assertSidebarActionRow(create, search, more) {
-  const centerY = item => item.top + item.height / 2
-  for (const item of [create, search, more]) {
+const centerY = item => item.top + item.height / 2
+
+function assertSidebarHeader(brand, search, more, views) {
+  assert.equal(brand.text, 'WeWork')
+  assert.ok(brand.width > 0 && brand.left >= views.left && brand.right <= search.left)
+  for (const item of [search, more]) {
     assert.ok(item.hitTestVisible, `Sidebar action ${item.testId} must be unobstructed`)
-    assert.equal(centerY(item), centerY(create), `Align ${item.testId} with ${create.testId}`)
+    assert.equal(item.width, 28)
+    assert.equal(item.height, 28)
+    assert.equal(centerY(item), centerY(brand), `Align ${item.testId} with WeWork`)
   }
-  assert.equal(search.left - create.right, 4, 'Keep search immediately after the create action')
-  assert.equal(more.left - search.right, 4, 'Keep more tools immediately after search')
+  assert.equal(more.left - search.right, 4, 'Keep More tools immediately after search')
+  assert.equal(views.right - more.right, 2, 'Inset the toolbar from the view strip')
+  assert.ok(Math.max(brand.bottom, more.bottom) <= views.top, 'Place the views below the toolbar')
+}
+
+export function assertSidebarNavigation(
+  brand,
+  search,
+  more,
+  views,
+  create,
+  label,
+  lastAction = create
+) {
+  assertSidebarHeader(brand, search, more, views)
+  assert.ok(create.hitTestVisible, `Sidebar action ${create.testId} must be unobstructed`)
+  assert.equal(create.top - views.bottom, 8, 'Leave 8px between the tabs and the create action')
+  assert.equal(create.height, 32, 'Keep the create action one directory row high')
+  assert.equal(views.left - create.left, 4, 'Align the create action with the directory rows')
+  assert.equal(label.left - create.left, 32, 'Use the directory inset, 16px icon and 8px gap')
+  assert.equal(lastAction.right, more.right, 'Align the end of the action row with More tools')
+}
+
+export function assertTaskViewSplit(create, primary, trigger) {
+  assert.equal(primary.left - create.right, 4, 'Place task view controls beside New task')
+  assert.equal(primary.right, trigger.left, 'Keep both task view targets contiguous')
+  for (const button of [primary, trigger]) {
+    assert.ok(button.hitTestVisible, 'Task view controls must be unobstructed')
+    assert.equal(button.width, 24)
+    assert.equal(button.height, 28)
+    assert.equal(centerY(button), centerY(create), 'Center task view controls with New task')
+  }
 }
 
 export async function verifyTaskNavigation(control, timeoutMs) {
@@ -38,21 +73,26 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'workspace-tab-add',
     'titlebar-main-actions',
     'wework-notifications-button',
-    'new-chat-button',
+    'workspace-rail-brand',
     'runtime-search-button',
     'sidebar-more-tools',
+    'desktop-views',
+    'new-chat-button',
+    'runtime-priority-filter-button',
+    'runtime-task-view-menu-button',
     'workspace-tab-select-fixed-task',
     'personal-stand-in-button',
     'workspace-tab-select-fixed-board',
     'workspace-tab-select-pending-interactions',
   ]
-  const selector = [...ids, 'automation-button'].map(id => `[data-testid="${id}"]`).join(', ')
+  const selectors = [...ids, 'automation-button'].map(id => `[data-testid="${id}"]`)
+  selectors.push('[data-testid="new-chat-button"] > span')
   await control.command('waitFor', '[data-testid="titlebar-main-actions"]', {
     visible: true,
     timeoutMs,
   })
   const controls = JSON.parse(
-    await control.command('getElementMetrics', selector, {
+    await control.command('getElementMetrics', selectors.join(', '), {
       value: JSON.stringify({ includeText: true, attributeNames: ['aria-selected'] }),
     })
   ).filter(control => control.visible)
@@ -60,15 +100,19 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     !controls.some(item => item.testId === 'automation-button'),
     'Scheduled must not appear in the task view'
   )
-  const [launcher, tools, bell, create, search, more, ...views] = ids.map(id =>
-    singleControl(controls, id)
-  )
+  const [launcher, tools, bell, brand, search, more, strip, create, primary, trigger, ...views] =
+    ids.map(id => singleControl(controls, id))
   const sameRow = items =>
     Math.max(...items.map(item => item.top)) < Math.min(...items.map(item => item.bottom))
   assert.ok(sameRow([launcher, tools, bell]), 'Conversation and window tools share one row')
   assert.ok(tools.right <= launcher.left && launcher.right <= bell.left, 'Header actions must fit')
   assert.ok(sameRow(views), 'All four views must fit on one row')
-  assertSidebarActionRow(create, search, more)
+  const label = controls[controls.indexOf(create) + 1]
+  assertSidebarNavigation(brand, search, more, strip, create, label, trigger)
+  assertTaskViewSplit(create, primary, trigger)
+  assert.ok(launcher.bottom <= brand.top, 'Keep the sidebar title below the window controls')
+  assert.equal(views[0].left, strip.left)
+  assert.ok(Math.abs(views.at(-1).right - strip.right) <= 0.5, 'Fill the entire view strip')
   assert.ok(views.every(view => launcher.bottom <= view.top && view.bottom <= create.top))
   assert.ok(
     [...views, launcher, bell].every(item => item.hitTestVisible),
@@ -76,29 +120,74 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   )
   assert.equal(views[0].attributes['aria-selected'], 'true')
   for (const [index, view] of views.slice(1).entries()) {
-    assert.ok(views[index].right <= view.left, `Sidebar buttons overlap at ${view.testId}`)
+    const gap = view.left - views[index].right
+    assert.ok(gap >= 0 && gap <= 0.5, `No gap or overlap before ${view.testId}`)
   }
+}
+
+async function verifyScheduledShortcut(control, shortcut) {
+  const navigation = `${ACTIVE_WORKSPACE} [data-testid="desktop-view-navigation"]`
+  const heading = `${navigation} .sidebar-section-heading:has([data-testid="automation-button"])`
+  const ids = [
+    'workspace-rail-brand',
+    'runtime-search-button',
+    'sidebar-more-tools',
+    'desktop-views',
+  ]
+  const selectors = [
+    ...ids.map(id => `${navigation} [data-testid="${id}"]`),
+    `${heading} > h3`,
+    shortcut,
+    `${shortcut} > svg`,
+    `${shortcut} > span`,
+  ]
+  const buttons = JSON.parse(
+    await control.command('getElementMetrics', selectors.join(', '), { value: 'includeText' })
+  )
+  assert.equal(buttons.length, ids.length + 4, 'Expected a single heading and labeled clock')
+  const [brand, search, more, views, directory, clock, icon, label] = buttons
+  assert.deepEqual(
+    buttons.slice(0, ids.length).map(button => button.testId),
+    ids
+  )
+  assert.equal(clock.testId, 'automation-button')
+  assertSidebarHeader(brand, search, more, views)
+  assert.match(directory.text, /^(个人助理|Personal assistants)$/)
+  assert.equal(directory.left - views.left, 4, 'Keep the section heading on the icon inset')
+  assert.equal(centerY(directory) - views.bottom, 24, 'Align Personal assistants with New task')
+  assert.match(label.text, /^(已安排|Scheduled)$/)
+  assert.ok(label.width > 0 && label.scrollWidth <= label.clientWidth, 'Show the entire label')
+  assert.equal(icon.width, 16)
+  assert.equal(icon.height, 16)
+  assert.equal(centerY(icon), centerY(clock))
+  assert.equal(icon.left - clock.left, 6)
+  assert.equal(label.left - icon.right, 4)
+  assert.equal(clock.right - label.right, 6)
+  assert.equal(clock.height, 28)
+  assert.ok(clock.hitTestVisible, 'The Scheduled shortcut must be unobstructed')
+  assert.ok(views.bottom <= clock.top && directory.right <= clock.left)
+  assert.equal(centerY(clock), centerY(directory), 'Align Scheduled with Personal assistants')
 }
 
 export async function openAssistantSchedules(control, timeoutMs) {
   await selectDesktopView(control, 'assistant', timeoutMs)
   const shortcut = `${ACTIVE_WORKSPACE} [data-testid="automation-button"]`
-  const menu = `${ACTIVE_WORKSPACE} [data-testid="sidebar-more-tools"]`
   const visible = { visible: true, timeoutMs }
   await control.command('waitFor', shortcut, visible)
-  const buttons = JSON.parse(
-    await control.command('getElementMetrics', `${shortcut}, ${menu}`, { value: 'includeText' })
-  )
-  const clock = singleControl(buttons, 'automation-button')
-  const more = singleControl(buttons, 'sidebar-more-tools')
-  for (const button of buttons) {
-    assert.equal(button.width, 28, 'Assistant toolbar controls must be 28px wide')
-    assert.equal(button.height, 28, 'Assistant toolbar controls must be 28px tall')
-    assert.ok(button.hitTestVisible, 'Assistant toolbar controls must be unobstructed')
-  }
-  assert.equal(clock.top, more.top)
-  assert.equal(more.left - clock.right, 4, 'Keep the clock immediately before More tools')
+  await verifyScheduledShortcut(control, shortcut)
+  const currentTab = () =>
+    control.command('getAttribute', ACTIVE_WORKSPACE, { value: 'data-workspace-tab-content' })
+  const tabCount = () =>
+    control.command('getElementCount', '[data-testid="workspace-tab-strip"] [role="tab"]')
+  const tab = await currentTab()
+  const count = await tabCount()
+  assert.ok(tab, 'The assistant must own the current workspace')
   await control.command('clickWhenEnabled', shortcut, visible)
+  const schedules = `${ACTIVE_WORKSPACE} [data-testid="stand-in-schedules"][data-scope="personal"]`
+  await control.command('waitFor', schedules, visible)
+  assert.equal(await currentTab(), tab, 'Scheduled must keep the assistant workspace active')
+  assert.equal(await tabCount(), count, 'Scheduled must not add another workspace tab')
+  return schedules
 }
 
 export async function verifyPendingPreview(control, { question, context, draft, timeoutMs }) {
@@ -109,25 +198,35 @@ export async function verifyPendingPreview(control, { question, context, draft, 
   const selected = `${page} [data-testid="interaction-list-item"][aria-pressed="true"]`
   const visible = { visible: true, timeoutMs }
   await control.command('waitFor', preview, { ...visible, text: question })
-  const tab = `${ACTIVE_WORKSPACE} [data-testid="workspace-tab-select-pending-interactions"]`
+  const selectors = [
+    '[data-testid="workspace-rail-header"]',
+    '[data-testid="pending-preview"]',
+    '[data-testid="pending-preview-pointer"]',
+    ...['workspace-rail-brand', 'desktop-views', 'workspace-tab-select-pending-interactions'].map(
+      id => `${ACTIVE_WORKSPACE} [data-testid="${id}"]`
+    ),
+  ]
   const metrics = JSON.parse(
-    await control.command(
-      'getElementMetrics',
-      `[data-testid="pending-preview"], [data-testid="pending-preview-pointer"], ${tab}`,
-      { value: 'includeText' }
-    )
+    await control.command('getElementMetrics', selectors.join(', '), { value: 'includeText' })
   )
+  const header = singleControl(metrics, 'workspace-rail-header')
   const rail = singleControl(metrics, 'pending-preview')
-  const pointer = singleControl(metrics, 'pending-preview-pointer')
+  const brand = singleControl(metrics, 'workspace-rail-brand')
+  const views = singleControl(metrics, 'desktop-views')
   const pending = singleControl(metrics, 'workspace-tab-select-pending-interactions')
+  assert.ok(!metrics.some(item => item.testId === 'pending-preview-pointer'), 'No preview arrow')
   assert.ok(rail.hitTestVisible, 'Pending preview must be clickable in the titlebar')
-  assert.ok(pointer.width > 0 && pointer.height > 0 && pending.width > 0)
-  assert.equal(pointer.top, rail.bottom, 'The pointer must start at the pending preview')
-  const center = item => item.left + item.width / 2
   assert.ok(
-    Math.abs(center(pointer) - center(pending)) <= 0.5,
-    'Center the pointer on the full Pending tab'
+    header.left <= rail.left &&
+      rail.right <= header.right &&
+      header.top <= rail.top &&
+      rail.bottom <= header.bottom,
+    'Keep the single pending preview in the upper-left window header'
   )
+  assert.equal(brand.text, 'WeWork')
+  assert.ok(header.bottom <= brand.top && brand.bottom <= views.top)
+  assert.ok(pending.width > 0 && pending.hitTestVisible)
+  assert.ok(views.top <= pending.top && pending.bottom <= views.bottom)
   const id = await control.command('getAttribute', preview, { value: 'data-interaction-id' })
   assert.ok(id, 'The preview must identify its pending request')
   await control.command('hover', preview, visible)
@@ -144,6 +243,7 @@ export async function verifyPendingPreview(control, { question, context, draft, 
     text: context,
   })
   await control.command('waitFor', card, { visible: false, timeoutMs })
+  await control.command('waitFor', preview, { visible: false, timeoutMs })
   // Restore the collaboration surface for the independent notification entry.
   await selectDesktopView(control, 'board', timeoutMs)
   await control.command(

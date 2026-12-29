@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { createPortal } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -11,23 +10,7 @@ import { projectItemId } from './usePendingProjectIssues'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
-function RailBrand() {
-  const { t } = useTranslation('common')
-  return (
-    <span
-      data-testid="workspace-rail-brand"
-      className="electron-titlebar-drag-region mr-1 w-full min-w-0 max-w-72 truncate px-1 text-sm font-medium text-sidebar-text-secondary"
-    >
-      {t('workbench.brand')}
-    </span>
-  )
-}
-
-export function PendingPreview({ enabled }: { enabled: boolean }) {
-  return enabled ? <QueuePreview /> : <RailBrand />
-}
-
-function QueuePreview() {
+export function PendingPreview() {
   const queue = usePendingSummary()
   const open = useOpenPendingQueue()
   const { t } = useTranslation('common')
@@ -37,7 +20,7 @@ function QueuePreview() {
   if (pinnedId && !pinned) setPinnedId(undefined)
   const request = pinned ?? queue?.request
   const project = queue?.project
-  if (!request && !project) return <RailBrand />
+  if (!request && !project) return null
   const id = request?.id ?? projectItemId(project!)
   const title = request ? request.task.task.title : project!.item.project_name
   const question = request ? request.question || title : project!.item.title
@@ -47,15 +30,6 @@ function QueuePreview() {
   const handleOpen = () => open(id)
   return (
     <div className="electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
-      {/* Both anchors must precede the pointer, outside the scrollable sidebar. */}
-      {createPortal(
-        <span
-          data-testid="pending-preview-pointer"
-          aria-hidden="true"
-          className="pointer-events-none fixed left-[anchor(--pending-tab_center,-100px)] top-[anchor(--pending-preview_bottom,-100px)] z-chrome h-1.5 w-3 -translate-x-1/2 bg-[rgb(var(--color-sidebar-attention))] [clip-path:polygon(0_0,100%_0,50%_100%)]"
-        />,
-        document.body
-      )}
       <HoverCard
         key={id}
         testId="pending-preview-card"
@@ -95,7 +69,7 @@ function QueuePreview() {
           data-testid="pending-preview"
           data-interaction-id={id}
           aria-label={`${t('interactions.pending')} · ${label} · ${question}`}
-          className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary [anchor-name:--pending-preview] hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
+          className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
           onClick={handleOpen}
         >
           <Icon

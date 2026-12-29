@@ -17,8 +17,8 @@ function append(group: ToolGroup, item: Tool) {
     group[item.placement].push(item)
 }
 
-// The legacy list and launcher span all views. Each scoped group inherits the
-// shared entries in registration order, including those before its first tool.
+// Only the launcher spans all views. The sidebar list and menu share the same
+// view-specific entries in registration order.
 function groupTools(registered: readonly Tool[], experimental: boolean) {
   const list = registered
     .filter(
@@ -54,9 +54,8 @@ function groupTools(registered: readonly Tool[], experimental: boolean) {
   return {
     launcher,
     entries(placement: keyof ToolGroup | 'list', view?: SidebarView): readonly Tool[] {
-      if (placement === 'list') return list
       const group = view && groups.get(view)
-      return (group ?? shared)[placement]
+      return (group ?? shared)[placement === 'list' ? 'menu' : placement]
     },
   }
 }

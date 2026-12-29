@@ -9,7 +9,6 @@ type SidebarServices = Pick<
   | 'cloudWorkStatus'
   | 'onOpenSettings'
   | 'onSelectStandaloneDevice'
-  | 'onOpenSearch'
   | 'user'
   | 'onLogout'
 > & {
@@ -17,6 +16,9 @@ type SidebarServices = Pick<
   onAddRemoteDevice: () => void
   setToolDialog: (dialog: ReactNode) => void
 }
+
+// Views can handle a registered tool locally without changing its global route.
+export const SidebarToolActionsContext = createContext<ReadonlyMap<string, () => void> | null>(null)
 
 export const SidebarToolContext = createContext<SidebarServices | null>(null)
 

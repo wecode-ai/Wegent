@@ -210,7 +210,7 @@ export function SidebarWorklistsScroll({
             'shadow-[inset_0_1px_rgb(var(--color-border))] [mask-image:linear-gradient(to_bottom,transparent_0,black_12px,black_calc(100%_-_16px),transparent_100%)]'
         )}
       >
-        <ScrollAreaContent ref={handleContentMount} className="space-y-6 pt-2">
+        <ScrollAreaContent ref={handleContentMount} className="space-y-6 pt-1">
           {children}
         </ScrollAreaContent>
       </ScrollAreaViewport>

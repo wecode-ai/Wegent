@@ -70,11 +70,13 @@ function StandInConversationHeading({ name, onBack }: { name: string; onBack(): 
 
 export function StandInNavigation({
   conversationName,
+  directoryTitle,
   assigning,
   unified,
   ...roles
 }: ComponentProps<typeof StandInRoleSelector> & {
   conversationName?: string
+  directoryTitle?: string
   assigning: boolean
   unified: boolean
 }) {
@@ -84,11 +86,13 @@ export function StandInNavigation({
     role =>
       role.id === roles.roleId && (!roles.matchDevice || role.executionDeviceId === roles.deviceId)
   )
-  const title = assigning
-    ? t('standIn.assignment.title')
-    : selected?.name || t('standIn.personal.default_role')
+  const title =
+    directoryTitle ??
+    (assigning
+      ? t('standIn.assignment.title')
+      : selected?.name || t('standIn.personal.default_role'))
   const heading =
-    conversationName !== undefined ? (
+    !directoryTitle && conversationName !== undefined ? (
       <StandInConversationHeading name={conversationName} onBack={() => roles.chooseRole()} />
     ) : (
       <h2
@@ -108,7 +112,11 @@ export function StandInNavigation({
     <>
       {heading}
       {createPortal(
-        <StandInRoleSelector {...roles} sidebar inactive={conversationName !== undefined} />,
+        <StandInRoleSelector
+          {...roles}
+          sidebar
+          inactive={!!directoryTitle || conversationName !== undefined}
+        />,
         list
       )}
     </>

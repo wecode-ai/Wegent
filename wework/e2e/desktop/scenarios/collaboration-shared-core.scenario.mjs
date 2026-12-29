@@ -1,4 +1,4 @@
-import { assertSidebarActionRow } from '../modules/workbench-navigation.mjs'
+import { assertSidebarNavigation } from '../modules/workbench-navigation.mjs'
 import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import {
@@ -178,13 +178,15 @@ async function verifySharedDesktopLayout(control) {
   const boardCollapse = `${header} [data-testid="collapse-sidebar-button"]`
   const navigation = `${boardSidebar} [data-testid="desktop-view-navigation"]`
   const rowIds = [
-    'desktop-views',
-    'collaboration-primary-create-issue',
+    'workspace-rail-brand',
     'collaboration-issue-search-open',
     'sidebar-more-tools',
+    'desktop-views',
+    'collaboration-primary-create-issue',
   ]
   const rowSelectors = rowIds.map(id => `${navigation} [data-testid="${id}"]`)
-  const [, , boardSearch] = rowSelectors
+  rowSelectors.push(`${rowSelectors.at(-1)} > span`)
+  const [, boardSearch] = rowSelectors
   const verifyBoardAlignment = async () => {
     await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
@@ -197,13 +199,16 @@ async function verifySharedDesktopLayout(control) {
       })
     )
     assert.deepEqual(
-      controls.map(item => item.testId),
+      controls.slice(0, -1).map(item => item.testId),
       rowIds,
-      'Expected one ordered Collaboration action row'
+      'Expected one ordered Collaboration sidebar header, view strip and create action'
     )
-    const [views, create, search, more] = controls
-    assertSidebarActionRow(create, search, more)
+    const [brand, search, more, views, create, label] = controls
+    assertSidebarNavigation(brand, search, more, views, create, label)
     const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
+    assert.equal(create.left, homeBounds.left, 'Align New issue with My work')
+    assert.equal(homeBounds.top, create.bottom, 'Place My work directly below New issue')
+    assert.equal(homeBounds.height, 32, 'Keep My work on a single sidebar row')
     assert.equal(
       await style(`${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-app`, 'display'),
       'flex'
@@ -218,10 +223,10 @@ async function verifySharedDesktopLayout(control) {
     )
     assert.ok(
       collapseBounds.right <= search.left &&
-        collapseBounds.bottom <= views.top &&
-        views.bottom <= create.top,
-      'Keep the view switcher between the titlebar and the create/search actions'
+        collapseBounds.bottom <= Math.min(brand.top, search.top),
+      'Keep the sidebar title and search below the window controls'
     )
+    assert.equal(sidebarBounds.right - more.right, 10, 'Keep the sidebar toolbar inset')
     assert.ok(
       create.left >= sidebarBounds.left && more.right < sidebarBounds.right,
       'The action row must fit inside the Collaboration sidebar'

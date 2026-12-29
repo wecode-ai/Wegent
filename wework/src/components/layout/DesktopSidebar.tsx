@@ -1,18 +1,20 @@
-import { DesktopViewNavigation } from './DesktopViewNavigation'
+import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
+import { buildRuntimeTaskRoute } from '@/lib/navigation'
+import { AssistantNavigationBadge, DesktopViewNavigation } from './DesktopViewNavigation'
+import { SidebarSearchButton } from './SidebarSearchButton'
 import { SidebarTools } from './SidebarTools'
 import { SidebarToolContext } from './sidebarToolContext'
 import { StandInSidebar } from '@/features/todo/StandInSidebar'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { SidebarTaskRenameProvider } from './SidebarTaskRename'
 import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTree'
-import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { SidebarDeviceList } from './SidebarDeviceList'
 import { useSidebarDeviceLabels, useTaskDeviceActions } from './useSidebarDevices'
 import { getSidebarDeviceIndex, indexSidebarTasks, orderSidebarGroups } from './sidebarDeviceGroups'
 import { standaloneTaskTargets } from '@/lib/workbench-device'
 import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Archive, FolderPlus, Plus, Search, UserRound } from 'lucide-react'
+import { Archive, FolderPlus, Plus, UserRound } from 'lucide-react'
 import {
   DesktopSidebarArchiveDialogs,
   DesktopSidebarProjectEditDialogs,
@@ -116,7 +118,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     expandReadTaskView,
     onNewChat,
     onOpenStandIn,
-    standInUnreadCount,
     activeItem,
     sidebarWorklistsScrollRef,
     sidebarScrolled,
@@ -214,25 +215,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
   } = model
 
   const unified = useUnifiedWorkspace()
-  const search = onOpenSearch && (
-    <Tooltip
-      label={t('workbench.search')}
-      side="bottom"
-      align="end"
-      testId="runtime-search-tooltip"
-    >
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid="runtime-search-button"
-        onClick={onOpenSearch}
-        className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
-        aria-label={t('workbench.search')}
-      >
-        <Search className="h-4 w-4" />
-      </ControlButton>
-    </Tooltip>
-  )
+  const search = onOpenSearch && <SidebarSearchButton onClick={onOpenSearch} />
   const taskViewProps = {
     action: selectedTaskViewAction,
     boardAvailable: Boolean(onToggleMyWork),
@@ -259,9 +242,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
       testId="new-chat-button"
       onClick={onNewChat}
     />
-  )
-  const unreadBadge = standInUnreadCount > 0 && (
-    <StandInUnreadBadge count={standInUnreadCount} testId="personal-stand-in-unread-count" />
   )
 
   const deviceIndex = getSidebarDeviceIndex(devices)
@@ -343,7 +323,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
       onOpenSettings,
       onSelectStandaloneDevice,
       onAddRemoteDevice,
-      onOpenSearch,
       user,
       onLogout,
       setToolDialog,
@@ -356,7 +335,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
       onOpenSettings,
       onSelectStandaloneDevice,
       onAddRemoteDevice,
-      onOpenSearch,
       user,
       onLogout,
       setToolDialog,
@@ -381,22 +359,35 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
           style={{ width: sidebarWidth }}
         >
           {unified && activeItem === 'stand-in' ? (
-            !collapsed && <StandInSidebar assistantBadge={unreadBadge} />
+            !collapsed && <StandInSidebar searchAction={search} />
           ) : (
             <>
               {unified ? (
                 !collapsed && (
-                  <DesktopSidebarTaskViewControlWithAttention {...taskViewProps}>
-                    {menuActions => (
-                      <DesktopViewNavigation
-                        view={activeItem === 'chat' ? 'task' : null}
-                        assistantBadge={unreadBadge}
-                        headerActions={search}
-                        menuActions={menuActions}
-                        action={newTask}
-                      />
-                    )}
-                  </DesktopSidebarTaskViewControlWithAttention>
+                  <DesktopViewNavigation
+                    view={activeItem === 'chat' ? 'task' : null}
+                    menuActions={
+                      activeItem === 'chat'
+                        ? close => (
+                            <OpenWorkspacePageAction
+                              close={close}
+                              contentRoute={() =>
+                                currentRuntimeTask
+                                  ? buildRuntimeTaskRoute(currentRuntimeTask)
+                                  : undefined
+                              }
+                            />
+                          )
+                        : undefined
+                    }
+                    searchAction={search}
+                    action={
+                      <>
+                        {newTask}
+                        <DesktopSidebarTaskViewControlWithAttention {...taskViewProps} />
+                      </>
+                    }
+                  />
                 )
               ) : (
                 <>
@@ -423,7 +414,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                         icon={UserRound}
                         label={t('standIn.title')}
                         testId="personal-stand-in-button"
-                        badge={unreadBadge}
+                        badge={<AssistantNavigationBadge />}
                         selected={activeItem === 'stand-in'}
                         onClick={onOpenStandIn ?? (() => navigateTo('/stand-in'))}
                       />
@@ -462,7 +453,12 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                   setSidebarScrolled(viewport.scrollTop > 0)
                 }}
               >
-                {!unified && <SidebarTools placement="list" />}
+                {!unified && (
+                  <SidebarTools
+                    placement="list"
+                    view={activeItem === 'stand-in' ? 'assistant' : 'task'}
+                  />
+                )}
                 {priorityFilterActive && runtimeWorkLoadStatus}
                 {priorityFilterActive ? (
                   <DesktopSidebarPrioritySection
@@ -522,7 +518,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                       <section data-testid="sidebar-pinned-section">
                         <div
                           data-testid="sidebar-pinned-section-header"
-                          className="sidebar-section-heading text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75"
+                          className="sidebar-section-heading"
                         >
                           {t('workbench.pinned')}
                         </div>

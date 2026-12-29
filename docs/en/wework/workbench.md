@@ -43,11 +43,23 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
-The first row in the desktop sidebar lists **Task**, **Assistants**, **Collaboration** and **Pending**. In **Task** or **Collaboration**, select **New task** or **New issue** in the row below. In **Assistants**, open **…** (More tools) and select **Delegate work**. Enter the details on the right. Select a list item to return to existing work.
+Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-In **Task**, use the magnifying glass to the right of **New task** to search conversations. To change how tasks are listed, open **…** (More tools) in the same row and use the task view control. In any main view, use **…** (More tools) to open **Plugins**, **Applications** or **Cloud work**. For **Scheduled**, switch to **Assistants** and click the clock or **More tools → Scheduled** beside **Personal assistants**. On narrow screens, use **More tools**. The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly. Tabs appear above the right pane when you open another page and disappear when you close the last extra page.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. Collaboration and Pending show **0** when the count is known to be zero. Assistants hides the badge when all messages are read. Switching views restores the last page you selected in each view without adding a top tab.
 
-In **Collaboration**, use the magnifying glass to the right of **New issue** to find issues. **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
+In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
+
+In **Task**, the button next to **New task** has two parts. Click the icon on the left to run the current action or the arrow on the right to open **Task views**. The three-line filter icon indicates **Filter by priority**. In any main view, use **More tools** to open **Plugins**, **Applications** or **Cloud work**.
+
+In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. One list shows independent tasks and schedules for the personal assistants you can access. When connected, your current personal assistant runs new schedules by default, including those created from templates. To configure a task yourself, select **Custom task** at the bottom of **Run by**. Existing schedules keep their original assignments and stay enabled or paused as before.
+
+Select a personal assistant and click **Schedule** in the right pane header to manage its events. To create one, click **Schedule** beside the composer. Your draft stays in the chat when you return. Team chats do not have these two actions.
+
+If the **WeWork** title is hidden in a narrow window, expand the sidebar. In **Collaboration**, open **Collaboration navigation** to reach the menu. In pending item details, click **Back to list** to see the title and menu.
+
+The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly.
+
+In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
 
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
@@ -62,6 +74,8 @@ The Tasks sidebar no longer includes Cross-device history. Updating Wework also 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 
 On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
+
+To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
 To open another page, click the **Workbenches** grid icon just left of the bell in the upper right. Choose Task, Collaboration, Wegent or another available tool. The icon remains available when the sidebar is collapsed. With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
@@ -97,7 +111,7 @@ Click **Save** after editing. The editor stays in its saving state until the rul
 
 The top-level **Workspace** tab is where users browse boards, issues, and their linked tasks. It remains independent from Task tabs, preserving its selected board, route, and interface state.
 
-In **Task**, open **…** (More tools) to the right of **New task** and select **Board** from the task view menu. After it opens, the system-managed personal board is still titled **My tasks**, distinguishing the top-level product area from the specific board being viewed. **My tasks** exposes only board-oriented task tracking, including search, creation, filters, and task details. It does not show the table, files, automation, management, or project-action menus; those advanced capabilities remain available only in ordinary project spaces.
+In **Task**, click the arrow to the right of **New task** and select **Board** from **Task views**. After it opens, the system-managed personal board is still titled **My tasks**, distinguishing the top-level product area from the specific board being viewed. **My tasks** exposes only board-oriented task tracking, including search, creation, filters, and task details. It does not show the table, files, automation, management, or project-action menus; those advanced capabilities remain available only in ordinary project spaces.
 
 Selecting the fixed top-level **Workspace** tab from another page opens **My tasks**; selecting it again while it is active preserves the current board. Even when both local and cloud storage contain a system-generated `default-work-items` space, the sidebar presents a single logical **My tasks** entry instead of two identically named destinations.
 
@@ -187,7 +201,9 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. When work is waiting, a lightly tinted strip beside the upper-left sidebar toggle shows a small source icon and a gray summary of one item. A small pointer on its lower edge points to the center of the **Pending** tab below. Hover to see the source and reply to supported questions, or click to open **Pending** with the original conversation or issue on the right. When the queue is empty or **Pending** is open, Wework replaces the preview. Collapsing the sidebar hides both. Selecting **Pending** directly opens the first item. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the first row.
+The count next to **Pending** shows how many items still need your attention. When work is waiting, a strip beside the upper-left sidebar toggle shows a source icon and a summary of one item. Hover to see the source and reply to supported questions, or click to open **Pending** with the original conversation or issue on the right. When the queue is empty or **Pending** is open, you can drag the window from the empty space beside the toggle. Collapsing the sidebar hides the preview.
+
+Selecting **Pending** directly opens the first item. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the sidebar.
 
 For task questions that support quick replies, choosing an option sends it immediately. When available, select **Add a note** to write and send your own answer. When opening a question from a notification, select **Context** if shown to read the original conversation. Wide windows show the question and conversation side by side. Narrow windows prioritize the conversation. Select **Back to question** to continue editing an unsent reply.
 
@@ -201,7 +217,7 @@ When in-app notifications are enabled for the relevant source, new questions sho
 
 To access another computer's personal tasks, enable **Allow remote access to tasks on this computer** under **Settings → Personal → Cloud connection** on that computer and keep it online. Each computer manages this setting independently. See [Access this computer's tasks from a phone or another computer](devices.md#access-this-computers-tasks-from-a-phone-or-another-computer).
 
-To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. To dismiss all currently loaded pending items in the main window, select **More tools → Dismiss all** to the right of the **Pending / Handled** selector. In other windows, select **Dismiss all** above the list. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
+To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. To dismiss all currently loaded pending items in the main window, open the **Pending** list and select **More tools → Dismiss all** beside the sidebar magnifying glass. In other windows, select **Dismiss all** above the list. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
 
 Select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
 
@@ -283,7 +299,9 @@ When a split pane has limited height, an idle composer automatically collapses t
 
 Open the project menu in the composer to search by project name, path or device. Use the local device label to find projects on this computer. Check the folder and device when names match. Expand a project with multiple device workspaces to see its options.
 
-In **Task**, click the magnifying glass to the right of **New task** to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
+<a id="conversation-search"></a>
+
+In **Task**, **Assistants** or **Pending**, click the magnifying glass to the right of **WeWork** in the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
 
 Inside a task or assistant conversation, press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) to open in-conversation find across current and historical messages. While the find bar is open, move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux), and press `Esc` to close. When the right-side built-in browser is open, `⌘F` / `Ctrl+F` follows the active surface: it opens browser find when focus is inside the browser or when the browser is expanded full-width, and switches back to conversation find when focus returns to the conversation without showing both find bars at once.
 

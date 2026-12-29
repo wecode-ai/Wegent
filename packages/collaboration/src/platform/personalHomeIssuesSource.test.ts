@@ -54,7 +54,7 @@ it('indexes mobile headers and visible rows without changing assignment counts o
     {
       projects: [project],
       userId: 7,
-      workbenchScope: 'assigned',
+      status: 'open',
       assignedOnly: true,
       showCompleted: false,
       order: 'attention',
@@ -396,7 +396,7 @@ it('shows only directly invited issues outside the project catalog and drops rev
     userId: 8,
     assignedOnly: false,
     showCompleted: false,
-    workbenchScope: 'participating',
+    status: 'open',
     order: 'attention',
   })
   const guest = {
@@ -443,7 +443,8 @@ it('partitions mixed pages and rechecks pinned items after a status change on My
       userId: 0,
       localUserIds: [0, '7'],
       unassignedUserId: 8,
-      workbenchScope,
+      status: workbenchScope === 'completed' ? 'completed' : 'open',
+      excludeAssigned: workbenchScope === 'participating',
       assignedOnly: workbenchScope === 'assigned',
       showCompleted: workbenchScope === 'completed',
       order: 'attention',

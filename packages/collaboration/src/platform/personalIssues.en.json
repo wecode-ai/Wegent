@@ -43,6 +43,8 @@
     "newIssue": "Start work",
     "filter": "Filter issues",
     "open": "Unfinished",
+    "archived": "Archived",
+    "excludeAssigned": "Exclude issues assigned to me",
     "all": "All",
     "collapseAllGroups": "Collapse all",
     "expandAllGroups": "Expand all",

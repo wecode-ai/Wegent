@@ -17,17 +17,32 @@ const HOME_TASK_PROMPT = 'Personal home start work'
 const HOME_TASK_RESULT = 'Personal home task complete'
 const HOME_ISSUE_TITLE = '首页任务执行验证'
 
+export async function selectHomeStatus(control, region, status) {
+  const filter = '[data-testid="personal-home-filter"]'
+  const visible = { visible: true, timeoutMs: 3000 }
+  await control.command('clickWhenEnabled', `${region} ${filter}`, visible)
+  const option = `[role="menuitemradio"][data-testid="personal-home-filter-${status}"]`
+  await control.command('clickWhenEnabled', option, visible)
+  await control.command(
+    'waitFor',
+    `${region}[aria-busy="false"] ${filter}[data-value="${status}"]`,
+    { visible: true, timeoutMs: 5000 }
+  )
+}
+
 /** Reuse the paged My work list after its narrow-window checks. */
 export async function verifyPersonalHomeStickyToolbar(control, region) {
   await control.command('setMainWindowSize', 'body', {
     value: JSON.stringify({ width: 1440, height: 760 }),
   })
+  const scopes = ['assigned', 'participating', 'created'].map(
+    scope => `personal-home-scope-${scope}`
+  )
+  const filterIds = [...scopes, 'personal-home-filter', 'personal-home-sort']
   const selectors = [
     region,
     ...['search', 'toggle-create', 'toggle-sidebar'].map(homeAction),
-    `${region} [data-testid^="personal-home-scope-"][aria-pressed="true"]`,
-    `${region} [data-testid="personal-home-scope-select"]`,
-    `${region} [data-testid="personal-home-sort"]`,
+    ...filterIds.map(id => `${region} [data-testid="${id}"]`),
   ].join(', ')
   const firstResult = `${region} :is([data-personal-home-group-key]:first-child > section > h3, [data-testid="personal-home-empty"], [data-testid="personal-home-no-matches-yet"])`
   // Portal actions precede the scroll region in DOM order. Identify controls by ID.
@@ -37,7 +52,7 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
         'getElementMetrics',
         checkResult ? selectors + ', ' + firstResult : selectors,
         {
-          value: JSON.stringify({ attributeNames: ['data-testid'] }),
+          value: JSON.stringify({ attributeNames: ['data-testid', 'aria-pressed'] }),
         }
       )
     ).filter(item => item.width > 0)
@@ -45,9 +60,7 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
     // Results follow both toolbars in document order, including an empty state.
     const result = checkResult ? metrics.pop() : undefined
     const list = metrics.find(item => id(item) === 'personal-home-items-region')
-    const filters = metrics.filter(
-      item => id(item)?.startsWith('personal-home-scope-') || id(item) === 'personal-home-sort'
-    )
+    const filters = metrics.filter(item => filterIds.includes(id(item)))
     const actions = metrics.filter(item => item !== list && !filters.includes(item))
     return { list, actions, filters, result }
   }
@@ -59,12 +72,16 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
         (!i || items[i - 1].right <= item.left) &&
         Math.abs(item.top + item.bottom - items[0].top - items[0].bottom) <= 2
     )
+  const filterRow = filters =>
+    row(filters, filterIds.length) &&
+    filters.every((item, i) => item.attributes['data-testid'] === filterIds[i]) &&
+    scopes.every((_, i) => filters[i].attributes['aria-pressed'] === String(i === 0))
   const expanded = ({ list, actions, filters }) =>
     list?.viewportWidth === 1440 &&
     list.scrollHeight > list.clientHeight + 200 &&
     list.scrollTop === 0 &&
     row(actions, 3) &&
-    row(filters, 2) &&
+    filterRow(filters) &&
     filters[0].top >= actions[0].bottom
   const initial = await waitForValue(
     measure,
@@ -73,18 +90,18 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
     5000
   )
   const docked = initial.actions[0].bottom <= initial.list.top
-  const pinned = ({ list, actions, filters, result }) =>
+  const pinned = ({ list, actions, filters }) =>
     list &&
     row(actions, 3) &&
-    // A settled empty scope hides sort.
-    row(filters, result?.attributes['data-testid'] === 'personal-home-empty' ? 1 : 2) &&
+    filterRow(filters) &&
     filters.every(item => item.top >= list.top) &&
     filters[0].top < list.top + actions[0].height &&
     (docked
       ? actions.every(
           (item, i) => item.bottom <= list.top && Math.abs(item.top - initial.actions[i].top) <= 1
         )
-      : actions.every(item => item.top >= list.top) && row([...filters, ...actions], 5))
+      : actions.every(item => item.top >= list.top) &&
+        row([...filters, ...actions], filterIds.length + 3))
   await control.command('scrollToRatioAsUser', region, { value: '0.5' })
   const scrolled = await waitForValue(
     measure,
@@ -94,22 +111,8 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
   )
   // With a docked title and closed composer the list starts at offset zero.
   const pinnedOffset = initial.filters[0].top - scrolled.filters[0].top
-  const scopeSelect = 'personal-home-scope-select'
-  for (const scope of ['completed', 'assigned']) {
-    const target = `[data-testid="personal-home-scope-${scope}"]`
-    if (initial.filters[0].attributes['data-testid'] === scopeSelect) {
-      const option = `[role="listbox"] [role="option"][data-value="${scope}"]`
-      await control.command('click', `${region} [data-testid="${scopeSelect}"]`)
-      await control.command('waitFor', option, { visible: true, timeoutMs: 3000 })
-      await control.command('click', option, { visible: true })
-    } else {
-      await control.command('click', `${region} ${target}`)
-    }
-    await control.command(
-      'waitFor',
-      `${region}[aria-busy="false"] ${target}[aria-pressed="true"]`,
-      { timeoutMs: 5000 }
-    )
+  for (const status of ['completed', 'open']) {
+    await selectHomeStatus(control, region, status)
     await waitForValue(
       () => measure(true),
       metrics =>
@@ -119,7 +122,7 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
         metrics.result.bottom <= metrics.list.bottom &&
         Math.abs(metrics.list.scrollTop - pinnedOffset) <= 1 &&
         Math.abs(metrics.filters[0].top - scrolled.filters[0].top) <= 1,
-      `Switching to ${scope} must keep the toolbar pinned above the first result`,
+      `Switching to ${status} must keep the toolbar pinned above the first result`,
       5000
     )
   }

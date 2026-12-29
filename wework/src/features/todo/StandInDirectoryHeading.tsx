@@ -10,7 +10,7 @@ export function StandInDirectoryHeading({
   actions: ReactNode
 }) {
   return (
-    <div className="sidebar-section-heading gap-1 pr-0.5 text-text-secondary max-md:h-11">
+    <div className="sidebar-section-heading gap-1 pr-0.5 max-md:h-11">
       <h3 className="min-w-0 flex-1">{children}</h3>
       {actions}
     </div>

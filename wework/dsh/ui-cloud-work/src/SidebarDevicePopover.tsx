@@ -11,6 +11,7 @@ import { getWorkbenchDeviceDisplayName } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkStatus } from '@/types/workbench'
 import {
+  cloudDeviceScope,
   matchesCloudDevice,
   requestCloudDevice,
   useActiveCloudDevice,
@@ -221,7 +222,7 @@ export function SidebarDevicePopover({
           <DeviceList
             devices={devices}
             serviceKey={cloud.serviceKey}
-            onOpen={cloud.isConnected && !unavailable ? openDevice : undefined}
+            onOpen={cloudDeviceScope(cloud) ? openDevice : undefined}
           />
         )}
         <hr className="mx-1 my-1 border-border" />

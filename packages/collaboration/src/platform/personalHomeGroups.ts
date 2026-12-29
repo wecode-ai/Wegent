@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import type { MyWorkStatus } from './MyWorkControls'
 import type { CollaborationProject } from '../types'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type {
@@ -47,7 +48,8 @@ export interface PersonalHomeGroupConfig {
   userId: number
   localUserIds?: readonly (string | number)[]
   unassignedUserId?: number
-  workbenchScope?: 'assigned' | 'participating' | 'completed'
+  status?: MyWorkStatus
+  excludeAssigned?: boolean
   assignedOnly: boolean
   showCompleted: boolean
   showUnassignedEmpty?: boolean
@@ -257,23 +259,29 @@ export class PersonalHomeGroupStore {
     project: CollaborationProject | null,
     pinned = false
   ): boolean {
-    const { workbenchScope, userId, unassignedUserId, assignedOnly, showCompleted } = this.config
-    if (!item.cloud_project_id && !workbenchScope) return true
+    const { status, excludeAssigned, userId, unassignedUserId, assignedOnly, showCompleted } =
+      this.config
+    if (!item.cloud_project_id && !status) return true
     if (!project && item.cloud_project_id && (!item.invited_only || item.can_view_detail === false))
       return false
     const viewer =
       project?.project_store === 'local'
         ? this.localViewerIds
         : ((project ? project.current_user_id : unassignedUserId) ?? userId)
-    if (workbenchScope === 'assigned') return isOpenHomeAssignment(item, viewer)
-    if (item.archived_at) return false
-    // The paged APIs can include completed work, but also return open and cancelled rows.
-    if (workbenchScope === 'completed') return item.status === 'completed'
-    if (workbenchScope && item.status === 'archived') return false
-    if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled')) return false
-    if (!workbenchScope && (!assignedOnly || pinned)) return true
+    if (status === 'open' && assignedOnly) return isOpenHomeAssignment(item, viewer)
+    if (status === 'archived') {
+      // Only the archived independent-issue API feeds this list.
+      if (item.cloud_project_id) return false
+    } else {
+      if (item.archived_at || (status && item.status === 'archived')) return false
+      if (status === 'completed' && item.status !== 'completed') return false
+      if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled'))
+        return false
+    }
+    if (!status && pinned) return true
+    if (!assignedOnly && !excludeAssigned) return true
     const mine = isHomeAssignee(item, viewer)
-    return workbenchScope === 'participating' ? !mine : mine
+    return assignedOnly ? mine : !mine
   }
 
   private upsertItem(item: WorkspaceMyWorkItem): void {
@@ -472,7 +480,8 @@ export function usePersonalHomeGroups({
   userId,
   localUserIds,
   unassignedUserId,
-  workbenchScope,
+  status,
+  excludeAssigned,
   assignedOnly,
   showCompleted,
   showUnassignedEmpty,
@@ -492,7 +501,8 @@ export function usePersonalHomeGroups({
     userId,
     localUserIds,
     unassignedUserId,
-    workbenchScope,
+    status,
+    excludeAssigned,
     assignedOnly,
     showCompleted,
     showUnassignedEmpty,
@@ -509,7 +519,8 @@ export function usePersonalHomeGroups({
     owner.userId !== userId ||
     !sameLocalUserIds(owner.localUserIds, localUserIds) ||
     owner.unassignedUserId !== unassignedUserId ||
-    owner.workbenchScope !== workbenchScope ||
+    owner.status !== status ||
+    owner.excludeAssigned !== excludeAssigned ||
     owner.assignedOnly !== assignedOnly ||
     owner.showCompleted !== showCompleted ||
     owner.showUnassignedEmpty !== showUnassignedEmpty ||

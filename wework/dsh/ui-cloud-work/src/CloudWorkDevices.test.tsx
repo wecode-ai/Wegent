@@ -27,8 +27,8 @@ it('keeps a late current registration visible and recovers after deleting the la
       currentInstance="instance-38"
       registrations={devices}
       cloud={[]}
-      pending={false}
-      failed={false}
+      deviceStatus="ready"
+      computerStatus="ready"
       onComputerChanged={async () => {}}
       onDeviceChanged={async () => {}}
     />
@@ -74,14 +74,22 @@ it('reveals the requested registration once, after its account and page are read
     device_id: 'native',
     execution_target_id: null,
   }
-  function AccountList() {
+  type ConnectionStatus = 'connected' | 'expired' | 'error'
+  function AccountList({ status }: { status: ConnectionStatus }) {
     const cloud = useOptionalCloudConnection()
     return (
-      <CloudConnectionContext.Provider value={{ ...cloud, serviceKey: 'owner' }}>
+      <CloudConnectionContext.Provider value={{ ...cloud, status, serviceKey: 'owner' }}>
         <div data-testid="desktop-sidebar-account">
           <SidebarDevicePopover
             devices={[local, records[0], records[1]]}
             count={2}
+            cloudWorkStatus={{
+              availability: 'unavailable',
+              checks: { devices: 'available', teams: 'unavailable', runtimeWork: 'available' },
+              deviceInventory: 'available',
+              error: 'Teams could not be loaded',
+              updatedAt: null,
+            }}
             onAddDevice={() => {}}
             onOpenCloudWork={() => {}}
             renderEntry={() => null}
@@ -90,15 +98,19 @@ it('reveals the requested registration once, after its account and page are read
       </CloudConnectionContext.Provider>
     )
   }
-  const view = (scope: string, registrations?: DeviceInfo[]) => (
+  const view = (
+    scope: string,
+    registrations?: DeviceInfo[] | null,
+    status: ConnectionStatus = 'connected'
+  ) => (
     <>
-      <AccountList />
+      <AccountList status={status} />
       <CloudWorkDevices
         navigationScope={scope}
-        registrations={registrations}
+        registrations={registrations ?? undefined}
         cloud={[]}
-        pending={!registrations}
-        failed={false}
+        deviceStatus="ready"
+        computerStatus={registrations === null ? 'error' : registrations ? 'ready' : 'loading'}
         onComputerChanged={async () => {}}
         onDeviceChanged={async () => {}}
       />
@@ -110,11 +122,20 @@ it('reveals the requested registration once, after its account and page are read
   fireEvent.click(screen.getByTestId('sidebar-devices-button'))
   const devices = await screen.findAllByTestId('sidebar-device-details')
   expect(devices.every(button => !button.hasAttribute('aria-current'))).toBe(true)
+  rerender(view('owner', null))
+  expect(screen.queryByRole('alert')).toBeNull()
   rerender(view('owner'))
   expect(screen.queryByRole('alert')).toBeNull()
   rerender(view('owner', records))
   expect(screen.getByTestId('cloud-work-select-target-7')).toHaveAttribute('aria-pressed', 'true')
   expect(devices[0]).toHaveAttribute('aria-current', 'true')
+  for (const status of ['expired', 'error'] as const) {
+    rerender(view('owner', records, status))
+    fireEvent.click(devices[1])
+    expect(screen.getByTestId('cloud-work-select-target-7')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('sidebar-devices-popover')).toBeVisible()
+  }
+  rerender(view('owner', records))
   fireEvent.click(devices[1])
   expect(screen.getByTestId('cloud-work-select-target-0')).toHaveAttribute('aria-pressed', 'true')
   fireEvent.click(screen.getByTestId('cloud-work-select-target-1'))
@@ -125,6 +146,124 @@ it('reveals the requested registration once, after its account and page are read
     'aria-current',
     'true'
   )
+})
+
+function device(device_type: DeviceInfo['device_type'], id: number): DeviceInfo {
+  return {
+    id,
+    name: 'Machine ' + id,
+    device_type,
+    device_id: device_type + '-' + id,
+    runtime_instance_id: 'runtime-' + id,
+    status: 'offline',
+    is_default: false,
+    bind_shell: 'claudecode',
+  }
+}
+
+it('reveals known devices immediately and preserves selection when computer registrations arrive', () => {
+  const hosts = Array.from({ length: 5 }, (_, i) => device('cloud', i))
+  const remote = device('remote', 6)
+  const view = (registrations?: DeviceInfo[], cloud = [...hosts, remote]) => (
+    <CloudWorkDevices
+      navigationScope="offsets"
+      currentInstance="runtime-5"
+      cloud={cloud}
+      registrations={registrations}
+      deviceStatus="ready"
+      computerStatus={registrations ? 'ready' : 'loading'}
+      onComputerChanged={async () => {}}
+      onDeviceChanged={async () => {}}
+    />
+  )
+  requestCloudDevice('offsets', hosts[4])
+  const first = render(view())
+  expect(screen.getByTestId('cloud-work-select-cloud-4')).toHaveAttribute('aria-pressed', 'true')
+  first.unmount()
+  requestCloudDevice('offsets', remote)
+  const { rerender } = render(view())
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByTestId('cloud-work-select-remote-6')).toHaveAttribute('aria-pressed', 'true')
+  const local = [device('local', 5)]
+  rerender(view(local))
+  expect(screen.getByTestId('cloud-work-select-remote-6')).toHaveAttribute('aria-pressed', 'true')
+  const replacement = device('remote', 7)
+  rerender(view(local, [...hosts, replacement]))
+  expect(screen.getByTestId('cloud-work-select-remote-7')).toHaveAttribute('aria-pressed', 'true')
+  rerender(view([], [...hosts, remote, replacement]))
+  expect(screen.getByTestId('cloud-work-select-remote-7')).toHaveAttribute('aria-pressed', 'true')
+})
+
+it.each(['sidebar', 'assistant'])(
+  'keeps the %s target across a failed registration retry until the user changes pages',
+  origin => {
+    const hosts = Array.from({ length: 5 }, (_, i) => device('cloud', i))
+    const remote = device('remote', 6)
+    const cloud = [...hosts, remote]
+    const local = [device('local', 5)]
+    const view = (registrations?: DeviceInfo[]) => (
+      <CloudWorkDevices
+        navigationScope={origin}
+        currentInstance="runtime-5"
+        cloud={cloud}
+        registrations={registrations}
+        deviceStatus="ready"
+        computerStatus={registrations ? 'ready' : 'error'}
+        onComputerChanged={async () => {}}
+        onDeviceChanged={async () => {}}
+        renderAssistant={locate => (
+          <button
+            type="button"
+            data-testid="stand-in-device-locate"
+            onClick={locate(remote.device_id)}
+          >
+            Locate
+          </button>
+        )}
+      />
+    )
+    if (origin === 'sidebar') requestCloudDevice(origin, remote)
+    const { rerender } = render(view())
+    if (origin === 'assistant') fireEvent.click(screen.getByTestId('stand-in-device-locate'))
+    expect(screen.getByTestId('cloud-work-select-remote-6')).toHaveAttribute('aria-pressed', 'true')
+    rerender(view(local))
+    expect(screen.getByTestId('cloud-work-select-remote-6')).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByTestId('cloud-work-devices-previous'))
+    rerender(view(local.slice()))
+    expect(screen.getByTestId('cloud-work-select-cloud-0')).toHaveAttribute('aria-pressed', 'true')
+  }
+)
+
+it('retains a device request across a failed inventory load, but reports a successful miss and respects a manual selection', () => {
+  const target = device('remote', 7)
+  const scope = 'inventory-retry'
+  const view = (failed: boolean, cloud: DeviceInfo[] = []) => (
+    <CloudWorkDevices
+      navigationScope={scope}
+      cloud={cloud}
+      registrations={[]}
+      deviceStatus={failed ? 'error' : 'ready'}
+      computerStatus="ready"
+      onComputerChanged={async () => {}}
+      onDeviceChanged={async () => {}}
+    />
+  )
+  requestCloudDevice(scope, target)
+  const first = render(view(true))
+  expect(screen.queryByRole('alert')).toBeNull()
+  first.rerender(view(false, [target]))
+  expect(screen.getByTestId('cloud-work-select-remote-7')).toHaveAttribute('aria-pressed', 'true')
+  first.unmount()
+  requestCloudDevice(scope, target)
+  const empty = render(view(false))
+  expect(screen.getByRole('alert')).toBeVisible()
+  empty.unmount()
+  const other: DeviceInfo = { ...device('remote', 1), status: 'online' }
+  requestCloudDevice(scope, target)
+  const manual = render(view(true, [other]))
+  fireEvent.click(screen.getByTestId('cloud-work-select-remote-1'))
+  manual.rerender(view(false, [other, target]))
+  expect(screen.getByTestId('cloud-work-select-remote-1')).toHaveAttribute('aria-pressed', 'true')
 })
 
 it('cancels a stalled metrics read when the device leaves the results', async () => {
@@ -157,8 +296,8 @@ it('cancels a stalled metrics read when the device leaves the results', async ()
             bind_shell: 'claudecode',
           })
         )}
-        pending={false}
-        failed={false}
+        deviceStatus="ready"
+        computerStatus="ready"
         onComputerChanged={async () => {}}
         onDeviceChanged={async () => {}}
       />
@@ -199,8 +338,8 @@ it('keeps a pending terminal start scoped to its device while switching details'
             bind_shell: 'claudecode',
           })
         )}
-        pending={false}
-        failed={false}
+        deviceStatus="ready"
+        computerStatus="ready"
         onComputerChanged={async () => {}}
         onDeviceChanged={async () => {}}
       />

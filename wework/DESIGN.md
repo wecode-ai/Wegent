@@ -391,13 +391,13 @@ Use the `4px` grid for spacing in the main desktop sidebar. Measure in CSS
 pixels from the rail edge. Row height includes the entire hit area and is
 independent of the text line height.
 
-| Element                                                             | Layout                                                                                                                               |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.                                                |
-| Section heading                                                     | `8px` above the first task or assistant group, `24px` between groups. Center actions on the `24px` heading and leave `8px` below it. |
-| Device group                                                        | `8px` between groups, no extra space after the device row.                                                                           |
-| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.                                         |
-| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.                                                 |
+| Element                                                             | Layout                                                                                                                |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.                                 |
+| Section heading                                                     | `4px` above an initial `24px` heading, `24px` between groups. Center actions on the heading and leave `8px` below it. |
+| Device group                                                        | `8px` between groups, no extra space after the device row.                                                            |
+| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.                          |
+| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.                                  |
 
 Use `sidebar-row` and `sidebar-section-heading` from the shared stylesheet.
 Keep margins off sortable items and list wrappers. Check that adjacent row
@@ -416,24 +416,54 @@ monochrome four-square workspace launcher immediately left of the notification
 bell in the upper right, including when the sidebar is collapsed. Use secondary
 text for resting toolbar icons. Preserve hover, selection and focus feedback.
 
-In the 48px left header, show one keyboard-accessible pending preview beside
-the sidebar toggle. Use a small source icon and a gray summary on a lightly
-tinted background. Aim a small pointer on the bottom edge at the center of
-the Pending tab below. Omit the duplicate Pending label and trailing arrow.
-Show the source on hover. Show Wework in place of the preview when the queue
-is empty or Pending is open. Hide both when the sidebar is collapsed.
-Below the header, place the 32px view switcher (Task, Assistants, Collaboration, Pending). Use the neutral list
-selection for the current view. In Task and Collaboration, leave a 6px gap
-before the 36px primary action row. In Assistants, place Delegate work only
-in More tools.
-Pending omits the return row. Switch views directly to leave the queue.
-Give the action label weight 600 and leave 12px between icon and label.
-Place Search on the right of the action. In Task, place the task view split
-button in More tools. In the main window, offer the clock and More tools →
-Scheduled only beside Personal assistants in Assistants. Keep the menu entry
-on narrow screens. To prevent accidental dismissal, place Dismiss all in More
-tools to the right of the Pending / Handled selector in the main window.
-Other windows retain the button above the list.
+In the 48px window bar, show one keyboard-accessible pending preview beside
+the sidebar toggle. Use only a small source icon and a gray summary on a
+lightly tinted background, with no arrow. Show the source on hover. When
+the queue is empty or Pending is open, leave this space clear for dragging
+the window. Hide the preview when the sidebar is collapsed.
+
+All four views share one row below the window bar. Place WeWork on the left
+and the magnifying glass followed by More tools (…) on the right. Search
+conversations in Task, Assistants and Pending. Search issues in Collaboration.
+Keep both controls in place as the menu options change with the view.
+
+Below the title, place Task, Assistants, Collaboration and Pending in a single
+32px tab strip. Use a full-width bottom border and underline the selected tab.
+Move the underline to the next tab as the previous view fades out over 150ms.
+Switch immediately when reduced motion is enabled.
+Restore each view’s last selected page when switching sidebar views. Keep
+the number of top tabs stable. In Task, Assistants and Collaboration,
+More tools → Open in new tab opens the current page separately. Use its top
+tab to return to that page.
+
+Use the same neutral count badges in tabs and the assistant list. Set the
+text to sidebar secondary and tint the surface with 7% sidebar primary.
+Keep digits tabular and columns stable as the counts change.
+Show known zero counts in Collaboration and Pending. Hide the assistant
+badge when there are no unread messages.
+
+In wider windows, leave 8px between the tabs and the 32px action row.
+Keep the first two row centers 32px apart. Put the
+Task views split button to the right of New task. Show New issue in
+Collaboration. Align both actions with the directory rows. Center the icon
+20px from the left edge of the sidebar, leave an 8px gap and start the label
+at 36px with weight 600.
+In Assistants, put Delegate work in More tools. Place Scheduled as a small
+text button on the right of the Personal assistants heading, just before +.
+Use one page for independent tasks and events from visible personal
+assistants. Keep the existing sidebar row and a single level of navigation.
+Preserve task bindings and chat drafts when switching views.
+
+In personal assistant chats, keep Schedule in the right pane header for
+managing the selected assistant’s events. The Schedule button by the composer
+starts a new event with the draft text. Leave attachments in the chat.
+Wait for confirmation before saving or running. Hide both actions in team
+chats. Switch tabs to leave Pending.
+
+In the main window, show Dismiss all in More tools only when the Pending list
+has entries. Other windows retain the button above the list. In narrow
+windows, open Collaboration navigation or choose Back to list in pending
+item details to reach the menu.
 
 Keep the header, navigation, tools and account controls fixed. In Collaboration,
 My work, Projects, Agents and groups share one scroll area. In narrow windows,
@@ -449,7 +479,10 @@ controls beside the account. Align panel headers with their pane boundaries.
   inset for a standard icon. The `4px` rail gutter, `2px` optical inset and
   half of the `28px` button establish that axis. Keep it through hover,
   focus, selection and resizing.
-- Give each half of the task view split button its own focus and click target.
+- Use the shared sidebar hover and selected states for Task views. Show the
+  three-line filter icon for priority filtering. The left button runs the
+  current action and the right arrow opens the menu. Give each half its
+  own focus and click target.
 - Keep mobile targets at least `44px × 44px`.
 
 Reserve icon and trailing columns so labels stay aligned across mixed rows.

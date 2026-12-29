@@ -330,8 +330,7 @@ button.collaboration-sidebar-action:hover,
 }
 
 .collaboration-sidebar-action svg,
-.collaboration-workspace-folder > svg,
-.collaboration-my-work-row > svg {
+.collaboration-workspace-folder > svg {
   width: 16px;
   height: 16px;
   stroke-width: 1.75;

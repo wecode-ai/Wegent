@@ -13,6 +13,7 @@ import { TextField as Input } from '@wegent/collaboration/controls/TextField'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { useState } from 'react'
@@ -43,6 +44,7 @@ export function StandInTeamControl({
   ...props
 }: TeamControlProps) {
   const { t } = useTranslation('common')
+  const unified = useUnifiedWorkspace()
   const sidebar = usePortalTarget('stand-in-sidebar-teams', false)
   const [dialog, setDialog] = useState<{ draft: StandInTeam | null } | null>(null)
   const manage = () => beforeOpen(() => setDialog({ draft: null }))
@@ -51,7 +53,7 @@ export function StandInTeamControl({
       {active &&
         sidebar &&
         createPortal(
-          <section className="pt-2">
+          <section className="pt-6">
             <StandInDirectoryHeading
               actions={
                 <StandInDirectoryCreate
@@ -64,12 +66,15 @@ export function StandInTeamControl({
               <ControlButton
                 variant="unstyled"
                 type="button"
-                data-testid="stand-in-sidebar-manage-teams"
+                data-testid="stand-in-teams-open"
+                aria-expanded={!!dialog}
                 className="h-6 max-w-full truncate hover:text-text-primary max-md:h-11"
                 aria-haspopup="dialog"
                 onClick={manage}
               >
-                {t('standIn.assignment.teams')}
+                <span data-testid="stand-in-sidebar-manage-teams">
+                  {t('standIn.assignment.teams')}
+                </span>
               </ControlButton>
             </StandInDirectoryHeading>
             {props.settings.teams?.map(team => (
@@ -85,15 +90,17 @@ export function StandInTeamControl({
           </section>,
           sidebar
         )}
-      <StandInToolbarAction
-        icon={UsersRound}
-        label={t('standIn.teams.title')}
-        aria-expanded={!!dialog}
-        aria-current={selected ? 'page' : undefined}
-        data-testid="stand-in-teams-open"
-        aria-haspopup="dialog"
-        onClick={manage}
-      />
+      {!unified && (
+        <StandInToolbarAction
+          icon={UsersRound}
+          label={t('standIn.teams.title')}
+          aria-expanded={!!dialog}
+          aria-current={selected ? 'page' : undefined}
+          data-testid="stand-in-teams-open"
+          aria-haspopup="dialog"
+          onClick={manage}
+        />
+      )}
       {active && dialog && (
         <StandInTeamsDialog
           {...props}
