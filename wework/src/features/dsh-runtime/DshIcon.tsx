@@ -3,7 +3,7 @@ import {
   Cloud,
   Download,
   Grid3X3,
-  Plug,
+  Puzzle,
   type LucideIcon,
   type LucideProps,
 } from 'lucide-react'
@@ -15,7 +15,7 @@ const DSH_ICON_ALIASES: Record<string, LucideIcon> = {
   applications: Grid3X3,
   cloud: Cloud,
   download: Download,
-  plug: Plug,
+  puzzle: Puzzle,
 }
 
 interface DshIconProps extends LucideProps {

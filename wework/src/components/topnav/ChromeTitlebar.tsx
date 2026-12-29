@@ -87,25 +87,29 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
       data-testid="chrome-titlebar"
       className={cn(
         'relative z-titlebar flex h-12 shrink-0 items-center bg-[rgb(var(--color-titlebar))] pr-2 select-none sm:max-md:h-11 md:h-[38px]',
-        isDesktop && platform !== 'mac' && 'max-sm:h-24 max-sm:pb-12',
-        unified && 'md:h-[46px]',
+        !unified && isDesktop && platform !== 'mac' && 'max-sm:h-24 max-sm:pb-12',
+        unified && 'workspace-split-header bg-background pr-0 sm:max-md:h-12 md:h-12',
         props.className
       )}
     >
       {unified ? <WorkspaceRailHeader>{nativeControls}</WorkspaceRailHeader> : nativeControls}
 
-      {focusedWindow ? (
-        <FocusedTitlebar tab={focusedWindow.tab} onExpand={focusedWindow.expand} />
-      ) : (
-        <WorkspaceTitlebar {...props} unified={unified} />
-      )}
+      <div
+        className={unified ? 'relative flex h-full min-w-0 flex-1 items-center pr-2' : 'contents'}
+      >
+        {focusedWindow ? (
+          <FocusedTitlebar tab={focusedWindow.tab} onExpand={focusedWindow.expand} />
+        ) : (
+          <WorkspaceTitlebar {...props} unified={unified} />
+        )}
 
-      {/* Windows and Linux share the Electron window controls. */}
-      {isElectron && (platform === 'win' || platform === 'linux') && (
-        <div className="electron-titlebar-interactive-region relative z-chrome w-[138px] shrink-0 self-stretch">
-          <WindowFrameControls className="h-full justify-end" />
-        </div>
-      )}
+        {/* Windows and Linux share the Electron window controls. */}
+        {isElectron && (platform === 'win' || platform === 'linux') && (
+          <div className="electron-titlebar-interactive-region relative z-chrome w-[138px] shrink-0 self-stretch">
+            <WindowFrameControls className="h-full justify-end" />
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -223,7 +227,10 @@ function WorkspaceTitlebar({
           )}
           <div
             data-testid="titlebar-notifications"
-            className="electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center"
+            className={cn(
+              'electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center',
+              unified && 'ml-1 h-5 border-l border-border pl-1'
+            )}
           >
             <NotificationCenter />
           </div>
@@ -259,7 +266,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
     <div
       className={cn(
         'flex h-full shrink-0 items-center gap-1 pr-1',
-        !sidebarCollapsed && 'workspace-rail-expanded'
+        !sidebarCollapsed && 'workspace-rail-expanded bg-[rgb(var(--color-sidebar))]'
       )}
       data-testid="workspace-rail-header"
       style={{ width: sidebarCollapsed ? 'auto' : width }}

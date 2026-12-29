@@ -43,9 +43,9 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
-In the desktop sidebar, switch between **Task**, **Collaboration**, **Assistants** and **Pending**. To start work, choose a view and select **New task**, **New issue** or **Delegate work** above the switcher. Enter the details on the right. Select a list item to return to existing work.
+In the desktop sidebar, switch between **Task**, **Assistants**, **Collaboration** and **Pending**. To start work, choose a view and select **New task**, **New issue** or **Delegate work** above the switcher. Enter the details on the right. Select a list item to return to existing work.
 
-In **Task**, click the alarm clock beside **New task** for **Scheduled**. Click **…** (More tools) for **Applications** or **Cloud work**. Open **Plugins** from the plug icon next to your account. All these tools also appear in **Workbenches** at the upper left. Tools open as tabs above the right pane.
+In **Task**, click the alarm clock beside **New task** for **Scheduled**. Click **…** (More tools) for **Applications** or **Cloud work**. Open **Plugins** from the puzzle icon next to your account. All these tools also appear in **Workbenches** at the upper left. Tools open as tabs above the right pane.
 
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
@@ -61,7 +61,7 @@ In narrow windows, the strip reveals the current tab and fits each tab within th
 
 On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
 
-To open another page, select **Workbenches** at the upper left and choose Task, Collaboration, Wegent or another available tool. If the sidebar is narrow, use the grid icon. With only the main workspace open, the right pane shows the current title. Additional pages appear as tabs in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
+To open another page, select **Workbenches** at the upper left and choose Task, Collaboration, Wegent or another available tool. If the sidebar is narrow, use the grid icon. With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
 The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
@@ -79,7 +79,7 @@ The Task page and auxiliary product pages such as Plugins and Cloud Work share t
 
 If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
 
-The Task, Collaboration, Assistants and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+The Task, Assistants, Collaboration and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
 
 <a id="board-automations"></a>
 

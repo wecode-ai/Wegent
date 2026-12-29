@@ -292,14 +292,14 @@ These map the [palette](../packages/collaboration/src/theme/presets.ts) and
 [theme catalogue](../packages/collaboration/src/theme/themeCatalogue.ts) to
 the active surface. Static CSS initial values can differ from runtime colors.
 
-| Intent                | Use                                                              | Check                                                                                |
-| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Main content          | `--color-bg-base` with `--color-text-primary`                    | The work leads on both light and dark backgrounds.                                   |
-| Shell                 | `--color-titlebar`, `--color-sidebar` and the sidebar text roles | The title bar and rail read as one base. Check translucency over a background image. |
-| Secondary information | `--color-text-secondary`                                         | Helpers, timestamps, summaries and placeholders stay legible at small sizes.         |
-| Quiet control or row  | `--color-muted` or the matching sidebar hover and active roles   | Hover, current selection and keyboard focus remain distinct.                         |
-| Raised layer          | `--color-popover` with an explicit semantic foreground           | A portaled menu inherits the originating theme even outside its DOM subtree.         |
-| Focus and links       | `--color-focus`, `--color-link`                                  | Check the painted ring or text against the surface beneath it.                       |
+| Intent                | Use                                                              | Check                                                                           |
+| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Main content          | `--color-bg-base` with `--color-text-primary`                    | The work leads on both light and dark backgrounds.                              |
+| Shell                 | `--color-titlebar`, `--color-sidebar` and the sidebar text roles | Each header continues its own pane. Check translucency over a background image. |
+| Secondary information | `--color-text-secondary`                                         | Helpers, timestamps, summaries and placeholders stay legible at small sizes.    |
+| Quiet control or row  | `--color-muted` or the matching sidebar hover and active roles   | Hover, current selection and keyboard focus remain distinct.                    |
+| Raised layer          | `--color-popover` with an explicit semantic foreground           | A portaled menu inherits the originating theme even outside its DOM subtree.    |
+| Focus and links       | `--color-focus`, `--color-link`                                  | Check the painted ring or text against the surface beneath it.                  |
 
 Separate surfaces with space first, then a small tone change, a hairline and
 finally elevation where depth explains a layer. A layout variant must not
@@ -361,7 +361,7 @@ relationships as content wraps or a pane opens.
 
 ### 5.2 Toolbars, panes, and tabs
 
-The desktop reference uses a `46px` main title bar, `40px` pane toolbar,
+The desktop reference uses a `48px` split header, `40px` pane toolbar,
 `36px` small menu bar and `32px` single-line workbench sidebar rows.
 Tabs and composer actions are `28px` tall. Compact icons use the shared
 control size, typically `28px`.
@@ -381,8 +381,8 @@ For mutually exclusive settings and filters within one view, see
 
 ### 5.3 Sidebar
 
-The title bar and sidebar share one continuous base. Raise the main frame
-above it as a single surface, including header and split panes. Keep resize
+Align the rail and main pane at the top. Continue their vertical divider through
+the header. Show tabs in the main pane only while extra pages are open. Keep resize
 handles and transient controls above the frame. Start at `300px`, preserve
 the user's width within `240px–520px` and float or collapse before squeezing
 the work area.

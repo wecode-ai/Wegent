@@ -165,7 +165,7 @@ export function DesktopEmptyTaskLauncher({
     >
       <ConversationFindBar find={find} />
       {!compact && (
-        <div className="flex min-h-0 flex-1 items-center justify-center pb-8">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-8 [&>*]:my-auto [&>*]:shrink-0">
           <DshContributionSlotSurface
             attachedClassName="w-full"
             slot={WEWORK_DSH_SLOTS.home}

@@ -4,9 +4,9 @@ sidebar_position: 1
 
 # 桌面工作台 · Desktop workbench
 
-标题栏和侧栏构成连续的底层，内容区承载当前工作。切换窗口、刷新数据或打开通知时，保留用户的位置和有效选择。
+主窗口左右两栏从顶部开始，标题与操作属于当前内容区。切换窗口、刷新数据或打开通知时，保留用户的位置和有效选择。
 
-The title bar and sidebar form one continuous base beneath the work. Preserve the reader’s position and valid selections across window changes, refreshes and notification navigation.
+Both panes start at the top edge of the main window. Preserve the reader’s position and valid selections across window changes, refreshes and notification navigation.
 
 [设计规范 · Design guide](../../../wework/DESIGN.md)
 
@@ -54,28 +54,14 @@ The title bar and sidebar form one continuous base beneath the work. Preserve th
   Trailing actions and metadata must remain outside the activator. Preserve
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
-- The desktop shell uses surface elevation. The title bar and task/conversation
-  sidebar share one continuous base surface. In the 2026-11-15 Codex capture,
-  this is the outer navigation rail and title-bar gray (`#F4F4F4`), not the
-  lighter inner conversation-list panel. Wework's main work surface is opaque
-  white above that base in the default light theme. Use the selected theme's
-  main-surface color in other themes. Configured background images retain
-  their chosen visibility.
-- Apply `16px` left corners and the quiet Codex elevation to the complete main
-  content frame, including its header and split panes. Use a `0.5px` foreground
-  stroke at `12%`, `0 3px 7.5px` black at `3%`, and `0 0 16px` black at `2%`.
-  The sidebar has no permanent divider or elevated stacking context. Paint the
-  main frame above its base so its shadow falls onto the sidebar. Keep resize
-  handles and transient menus above the frame. Collapsed sidebar previews use
-  their own floating layer. Mobile layouts and popout windows keep their
-  existing surface composition.
+- Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
 - 桌面主窗口左上角保留系统窗口按钮的安全区，放置侧栏开关、工作台入口和当前视图工具。右侧标题或标签与操作按钮共用一行。
 - Leave native window controls clear. Group the sidebar toggle, workspace
   launcher and view tools at the upper left. Use a single row on the right
   for the title or open tabs, current actions, notifications and feedback.
   Opening an extra page exposes tabs. Returning to the main workspace alone
   restores the title. Keep the launcher available with the sidebar collapsed.
-- 任务、协作、助理和待处理在左侧切换。新建任务、新建事项和交办工作随视图切换，在右侧填写。待处理入口旁的数字只统计仍需处理的工作。
+- 任务、助理、协作和待处理在左侧切换。新建任务、新建事项和交办工作随视图切换，在右侧填写。待处理入口旁的数字只统计仍需处理的工作。
 - Keep the action for the current view above the sidebar switcher. Show
   one pending item below it when available outside the pending list. Hover
   can expose a quick response. Activation opens the selected item in the

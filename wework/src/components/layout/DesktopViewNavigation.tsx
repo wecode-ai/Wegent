@@ -59,7 +59,7 @@ function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string
       title={title}
       data-tooltip-label={title}
     >
-      <span className="truncate">{label}</span>
+      <span className="whitespace-nowrap">{label}</span>
       {known && (
         <span
           data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
@@ -98,8 +98,8 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
   }
   const destinations = [
     { value: 'task', label: t('workbench.workspace_tab_task'), id: task?.id ?? 'fixed-task' },
-    { value: 'board', label: t('workbench.workspace_tab_board'), id: board?.id ?? 'fixed-board' },
     { value: 'assistant', label: t('workbench.assistant_view'), id: 'assistant' },
+    { value: 'board', label: t('workbench.workspace_tab_board'), id: board?.id ?? 'fixed-board' },
   ]
   return (
     <div className="flex shrink-0 flex-col gap-1 px-1 pb-1" data-testid="desktop-view-navigation">
@@ -126,7 +126,7 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="grid grid-cols-[1fr_1fr_1fr_1.35fr] items-center gap-0"
+          className="grid grid-cols-[repeat(3,minmax(0,1fr))_minmax(min-content,1.5fr)] items-center gap-0"
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab

@@ -19,11 +19,12 @@ import {
   CollapsibleRoot,
   CollapsibleTrigger,
 } from '@wegent/collaboration/controls/Collapsible'
-import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowLeft,
+  Inbox,
   ArrowUpRight,
   Bot,
   CircleCheck,
@@ -392,6 +393,13 @@ export function RuntimeInteractionsPage({
         twoPanes ? 'bg-transparent' : 'bg-background'
       )}
     >
+      {active && unified && history && (
+        <WorkbenchMainHeaderPortal>
+          <h2 className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center px-3 text-base font-medium">
+            {handledLabel}
+          </h2>
+        </WorkbenchMainHeaderPortal>
+      )}
       {portalHeader && row && (
         <WorkbenchMainHeaderPortal>
           <div className="flex h-full min-w-0 flex-auto items-center gap-2 pl-3">
@@ -455,48 +463,47 @@ export function RuntimeInteractionsPage({
               {refresh}
             </header>
           )}
-          <div className="flex shrink-0 items-center gap-2 px-3 pb-2 [container-type:inline-size]">
-            <SegmentedControl
-              label={t('interactions.title')}
-              className="min-w-0 flex-1 md:w-auto"
+          <div className="mx-3 mb-2 mt-2 flex shrink-0 items-center gap-1 border-b border-border">
+            <TabsRoot
               value={history ? 'history' : 'pending'}
-              options={[
-                {
-                  value: 'pending',
-                  label: (
-                    <>
-                      {t('interactions.pending')}
-                      <span
-                        className="ml-1.5 text-xs tabular-nums text-text-secondary"
-                        data-testid={!history ? 'interactions-pending-count' : undefined}
-                      >
-                        {pendingQueue.rows.length}
-                      </span>
-                    </>
-                  ),
-                  testId: history ? 'interactions-history' : 'interactions-current',
-                },
-                {
-                  value: 'history',
-                  label: (
-                    <>
-                      {handledLabel}
-                      <span
-                        className="ml-1.5 text-xs tabular-nums text-text-secondary"
-                        data-testid={history ? 'interactions-history-count' : undefined}
-                      >
-                        {interactions.history.length}
-                      </span>
-                    </>
-                  ),
-                  testId: history ? 'interactions-current' : 'interactions-history',
-                },
-              ]}
-              onChange={value => {
+              onValueChange={value => {
+                if (!value) return
                 setHistory(value === 'history')
                 setContextRowId(null)
               }}
-            />
+              render={<div className="contents" />}
+            >
+              <TabsList
+                aria-label={t('interactions.title')}
+                className="min-w-0 flex-1 gap-3 border-0"
+              >
+                {(
+                  [
+                    ['pending', Inbox, t('interactions.pending'), pendingQueue.rows.length],
+                    ['history', CircleCheck, handledLabel, interactions.history.length],
+                  ] as const
+                ).map(([value, Icon, label, count]) => {
+                  const current = history === (value === 'history')
+                  return (
+                    <TabsTab
+                      key={value}
+                      value={value}
+                      data-testid={current ? 'interactions-current' : 'interactions-history'}
+                      className="-mb-px flex min-w-0 shrink items-center gap-1.5 px-0.5"
+                    >
+                      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{label}</span>
+                      <span
+                        className="text-xs font-normal tabular-nums text-text-secondary"
+                        data-testid={current ? 'interactions-' + value + '-count' : undefined}
+                      >
+                        {count}
+                      </span>
+                    </TabsTab>
+                  )
+                })}
+              </TabsList>
+            </TabsRoot>
             <ControlButton
               variant="ghost"
               type="button"
@@ -504,8 +511,8 @@ export function RuntimeInteractionsPage({
               disabled={history || dismissing || !rows.length || interactions.busy.size > 0}
               size="sm"
               className={cn(
-                'shrink-0 px-1 text-xs font-normal text-text-secondary [@container_(max-width:239px)]:px-0',
-                (history || !rows.length) && 'invisible'
+                'shrink-0 px-1 text-xs font-normal text-text-secondary',
+                (history || !rows.length) && 'hidden'
               )}
               onClick={() => void dismissRows(rows)}
             >
@@ -814,8 +821,19 @@ export function RuntimeInteractionsPage({
           ) : (
             <div
               data-testid={unified && !listLoading && !selected ? 'interactions-empty' : undefined}
-              className="flex flex-1 items-center justify-center text-sm text-text-secondary"
+              className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary"
             >
+              {!selected &&
+                !listLoading &&
+                (history ? (
+                  <CircleCheck
+                    className="size-8 text-text-muted"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Inbox className="size-8 text-text-muted" strokeWidth={1.5} aria-hidden="true" />
+                ))}
               {selected
                 ? t('interactions.expired')
                 : listLoading

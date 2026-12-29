@@ -55,7 +55,7 @@ export function DesktopCollaborationShell({
   unified: boolean
 }) {
   const { editor, creatingInPane } = useIndependentIssues() ?? {}
-  const wide = useIsDesktop(768)
+  const wide = useIsDesktop(768, !unified)
   const { t } = useTranslation('common')
   const { sidebarCollapsed } = useDesktopSidebarCollapsed()
   const collapsed = wide && sidebarCollapsed

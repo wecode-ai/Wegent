@@ -2408,6 +2408,14 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-[data-unified-header] [data-testid='titlebar-actions'] {
-  background-color: rgb(var(--color-titlebar));
+/* Continue the two pane surfaces through the native window controls. */
+.workspace-split-header .workspace-rail-expanded {
+  box-shadow: 1px 0 rgb(var(--color-text-primary) / 12%);
+}
+
+.workspace-split-header
+  ~ [data-testid='app-route-host']
+  :is(.desktop-workbench-frame, .web-workbench-main) {
+  border-radius: 0;
+  box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
 }
