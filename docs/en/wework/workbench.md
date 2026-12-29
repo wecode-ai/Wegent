@@ -61,6 +61,10 @@ The cloud at the bottom left shows how many devices are online. Click it to chec
 
 In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
 
+<a id="panel-tabs"></a>
+
+In the right workspace, bottom terminal or Collaboration right pane, click the tab label to switch views. Hover over a closable tab or focus it with the keyboard to reveal **×** in place of its leading icon. Click **×** to close the tab. On touchscreens and in narrow windows, **×** stays visible on the right. Pinned tabs have no close button.
+
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
 With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. This can interrupt a running command. Other terminals keep running. Closing the last terminal hides the bottom panel.

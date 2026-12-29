@@ -363,7 +363,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         className={cn(
           'electron-titlebar-interactive-region relative z-chrome flex min-w-0 shrink-0 items-center pointer-events-auto',
           renderTabsInTitlebar
-            ? 'h-[38px] w-full gap-1 bg-transparent pl-4'
+            ? 'h-[38px] w-full gap-1 bg-transparent pl-1'
             : cn(
                 'h-10 gap-1.5 px-3',
                 platform === 'win' ? '' : 'border-b border-border',
