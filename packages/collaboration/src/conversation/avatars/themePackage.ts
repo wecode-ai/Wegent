@@ -186,15 +186,21 @@ async function loadImage(path: string, bytes: Uint8Array, maxHeight = 2048) {
   }
 }
 
-function encodePng(canvas: HTMLCanvasElement) {
-  return new Promise<string>((resolve, reject) => {
+function pngBlob(canvas: HTMLCanvasElement) {
+  return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(blob => {
-      if (!blob) return reject(new Error('Avatar encoding failed'))
-      const reader = new FileReader()
-      reader.onerror = () => reject(reader.error)
-      reader.onload = () => resolve(String(reader.result).split(',')[1])
-      reader.readAsDataURL(blob)
+      if (blob) resolve(blob)
+      else reject(new Error('Avatar encoding failed'))
     }, 'image/png')
+  })
+}
+
+function encodePng(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error)
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.readAsDataURL(blob)
   })
 }
 
@@ -223,7 +229,7 @@ function verifyFrames(
   }
 }
 
-function drawSprites(
+async function drawSprites(
   context: CanvasRenderingContext2D,
   image: HTMLImageElement,
   { cellWidth, cellHeight, clips, variants, rows, size }: ReturnType<typeof spriteLayout>
@@ -243,15 +249,26 @@ function drawSprites(
   const scale = size / Math.max(cellWidth, cellHeight)
   const w = cellWidth * scale
   const h = cellHeight * scale
+  let sliceStart = performance.now()
   for (let variant = 0; variant < variants; variant++) {
+    if (performance.now() - sliceStart >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
     for (const [index, { row, frames }] of clips.entries()) {
+      const srcY = (row + variant * rows) * cellHeight
+      const y = (index + variant * clips.length) * size
+      if (!frames) continue
+      if (cellWidth === size && cellHeight === size) {
+        context.drawImage(image, 0, srcY, frames * size, size, 0, y, frames * size, size)
+        continue
+      }
       for (let column = 0; column < frames; column++) {
         const x = column * size
-        const y = (index + variant * clips.length) * size
         context.drawImage(
           image,
           column * cellWidth,
-          (row + variant * rows) * cellHeight,
+          srcY,
           cellWidth,
           cellHeight,
           x + (size - w) / 2,
@@ -264,22 +281,39 @@ function drawSprites(
   }
 }
 
+async function renderSheet(
+  canvas: HTMLCanvasElement,
+  image: HTMLImageElement,
+  layout: ReturnType<typeof spriteLayout>
+) {
+  const { clips, variants, size } = layout
+  canvas.width = 8 * size
+  canvas.height = canvas.width * variants
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  check(context)
+  await drawSprites(context, image, layout)
+  verifyFrames(canvas, context, clips)
+  return pngBlob(canvas)
+}
+
 async function prepareSprites(
   source: Extract<Awaited<ReturnType<typeof readAvatarPackage>>, { version: 2 }>
 ) {
   const { manifest, path, files } = source
   const image = await loadImage(path, files.get(path)!, maxSpriteHeight)
   const layout = spriteLayout(manifest, image.naturalWidth, image.naturalHeight)
-  const { clips, variants, monochrome, size } = layout
+  const { clips, variants, monochrome } = layout
   const canvas = document.createElement('canvas')
-  canvas.width = 8 * size
-  canvas.height = canvas.width * variants
-  const context = canvas.getContext('2d', { willReadFrequently: true })
-  check(context)
-  drawSprites(context, image, layout)
-  verifyFrames(canvas, context, clips)
-  const imageData = await encodePng(canvas)
-  check(imageData.length <= maxSpriteBase64Length)
+  let png = await renderSheet(canvas, image, layout)
+  const limit = (maxSpriteBase64Length * 3) / 4
+  if (png.size > limit) {
+    // Several states can share a source row but need separate playback rows.
+    // Budget six base64 bytes per RGBA pixel including PNG overhead, then recheck.
+    const size = Math.floor(Math.sqrt(maxSpriteBase64Length / (6 * variants)) / 8)
+    check(size > 0 && size < layout.size)
+    png = await renderSheet(canvas, image, { ...layout, size })
+    check(png.size <= limit)
+  }
   // The settings preview only shows the leader and the first member.
   let previewImage: string | undefined
   if (variants > 1) {
@@ -288,13 +322,13 @@ async function prepareSprites(
     const target = preview.getContext('2d')
     check(target)
     target.drawImage(canvas, 0, 0)
-    previewImage = await encodePng(preview)
+    previewImage = await encodePng(await pngBlob(preview))
   }
   return {
     variants,
     monochrome,
     previewImage,
-    image: imageData,
+    image: await encodePng(png),
     clips: clips.map(({ frames, fps }) => ({ frames, fps })),
   }
 }

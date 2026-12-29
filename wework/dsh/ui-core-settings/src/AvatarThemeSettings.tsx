@@ -1,11 +1,4 @@
-import {
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ChangeEvent,
-} from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import {
   AgentFace,
@@ -36,7 +29,7 @@ import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSegmentedControl } from '@/components/settings/settings-ui'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
-import { avatarThemeChanges, AvatarThemeStatus } from '@/features/appearance/context'
+import { avatarThemeChanges, useAvatarTheme } from '@/features/appearance/context'
 import { useAppearance } from '@/features/appearance/useAppearance'
 import type { AppearanceConfig } from '@/features/appearance/types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -99,7 +92,7 @@ export function AvatarThemeSettings() {
   const { t } = useTranslation('common')
   const { appearance, setAppearance } = useAppearance()
   const current = appearance.subagentAvatar
-  const active = useContext(AvatarThemeStatus)
+  const active = useAvatarTheme()
   const custom = isImportedAvatarStyle(current) ? current.slice(7) : ''
   const desktop = isElectronRuntime()
   const catalogue = useMemo(
