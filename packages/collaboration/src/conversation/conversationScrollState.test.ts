@@ -493,6 +493,12 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 1360, behavior: 'smooth' })
   expect(state.getSnapshot().virtualAnchorToEnd).toBe(false)
 
+  const readOffset = vi.spyOn(viewport, 'scrollTop', 'get')
+  viewport.scrollTop = 900
+  state.scroll()
+  expect(readOffset).not.toHaveBeenCalled()
+  readOffset.mockRestore()
+
   scrollHeight += 100
   state.handleVirtualLayoutChange()
   requestFrame.mock.lastCall?.[0](32)
