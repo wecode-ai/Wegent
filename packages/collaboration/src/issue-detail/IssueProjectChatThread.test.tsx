@@ -154,7 +154,7 @@ describe("shared Issue threads", () => {
     const render = (items: ProjectChatMessage[]) =>
       act(() => root.render(
         <>
-          {issueDiscussionCards(items, '').map(thread => (
+          {issueDiscussionCards(items, '').cards.map(thread => (
             <IssueActivityThread
               key={thread.root.messageId}
               thread={thread}
@@ -186,22 +186,45 @@ describe("shared Issue threads", () => {
     ]);
   });
 
+  it('retains redacted progress sequences and quotes the task for a human assignment', () => {
+    const progress = { ...message, type: 'agent_status' as const, content: '', metadata: {} }
+    const assignment = { ...message, messageId: 'work', sequenceNumber: 2, content: '',
+      metadata: { activity_type: 'manager_assignment', dispatch_assignments: [
+        { assignee_type: 'human', human_user_name: 'Ada', task_title: 'Check result' },
+      ] } }
+    const reply = { ...message, messageId: 'ack', rootMessageId: 'work', replyToMessageId: 'work',
+      sequenceNumber: 3, sender: { type: 'user' as const, name: 'Ada', id: 'ada' } }
+    const { cards } = issueDiscussionCards([reply, progress, assignment], '')
+    expect(cards.map(card => card.root.messageId)).toEqual(['root', 'work', 'ack'])
+    expect(cards[2].quote?.text).toBe('Check result')
+  })
+
+  it('keeps a running native task reachable before its first response and after completion', () => {
+    const running = { ...message, runtimeAddress: { deviceId: 'device', taskId: 'run' }, status: 'streaming' as const, content: '' }
+    for (const run of [running, { ...message, runtimeAddress: running.runtimeAddress }]) {
+      const { cards, executions } = issueDiscussionCards([run], '')
+      expect(cards).toEqual([])
+      expect(executions.map(card => card.root)).toEqual([run])
+    }
+  })
+
   it('orders individual comments by creation, quoting only visible parents and ignoring automatic receipts', () => {
     const post = { ...message, sender: { type: 'user' as const, id: 'me', name: 'Ada' }, content: 'Retry' }
     const start = { ...message, messageId: 'start', content: 'Started', sequenceNumber: 2,
       metadata: { collaboration_turn_start: true } }
-    const update = { ...message, messageId: 'update', sequenceNumber: 3, content: 'Offline',
+    const update = { ...message, metadata: { execution_dispatch: 'comment_only' }, messageId: 'update', sequenceNumber: 3, content: 'Offline',
       createdAt: '2026-09-17T00:01:00Z', updatedAt: '2026-09-17T00:05:00Z' }
     const result = { ...post, messageId: 'reply', sequenceNumber: 4, content: 'Passed',
       rootMessageId: post.messageId, replyToMessageId: post.messageId, createdAt: '2026-09-17T00:02:00Z' }
     const receipt = { ...message, messageId: 'receipt', sequenceNumber: 5,
       metadata: { activity_type: 'manager_assignment', dispatch_assignments: [{ assignee_type: 'agent' }] } }
     const empty = { ...message, messageId: 'empty', content: '', sequenceNumber: 6 }
-    const cards = issueDiscussionCards([result, receipt, empty, update, start, post], '')
+    const { cards, executions } = issueDiscussionCards([result, receipt, empty, update, start, post], '')
+    expect(executions.map(card => card.root)).toEqual([receipt])
     const timeline = issueActivityTimeline({ cards, enabled: true, statusHistory: [], assignmentHistory: [] })
     expect(timeline.map(row => row.kind === 'comment' && row.card.root.messageId)).toEqual(['root', 'update', 'reply'])
     expect(cards.find(card => card.root === result)?.quote).toEqual({ targetId: 'root', author: 'Ada', text: 'Retry' })
-    expect(issueDiscussionCards([result], '')[0].quote).toBeUndefined()
+    expect(issueDiscussionCards([result], '').cards[0].quote).toBeUndefined()
   })
 
   it("places comment-triggered execution separately and keeps replies with their addressed card", () => {
@@ -337,7 +360,7 @@ describe("shared Issue threads", () => {
       metadata: { ...identity, workflow_task_title: "Task" },
     });
     expect(threads[0].replies).toEqual([result]);
-    const discussion = issueDiscussionCards([result, start, execution], '')
+    const discussion = issueDiscussionCards([result, start, execution], '').cards
     expect(discussion.map(card => card.root.messageId)).toEqual([result.messageId])
     expect(discussion[0].replyContext?.replies[0].runtimeAddress).toEqual(runtimeAddress)
     expect(discussion[0].quote).toBeUndefined()

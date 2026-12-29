@@ -392,13 +392,16 @@ export function useTaskActivityController({
     () => projectThreadMessages(sourceMessages, task.id, cloudProject),
     [sourceMessages, task.id, cloudProject]
   )
-  const commentCards = useMemo<IssueActivityThreadModel<ProjectChatMessage>[]>(
+  const { cards: commentCards, executions: executionCards } = useMemo(
     () =>
       separateHistory
         ? issueDiscussionCards(threadMessages, activityTranslate('activity.delegated_by_assistant'))
-        : issueTimeline
-          ? groupIssueTimelineThreads(threadMessages)
-          : groupIssueActivityThreads(threadMessages),
+        : {
+            cards: issueTimeline
+              ? groupIssueTimelineThreads(threadMessages)
+              : groupIssueActivityThreads(threadMessages),
+            executions: EMPTY_COMMENT_CARDS,
+          },
     [issueTimeline, threadMessages, separateHistory, activityTranslate]
   )
   const {
@@ -410,8 +413,11 @@ export function useTaskActivityController({
     beginReply,
   } = useIssueCommentDraft(commentDraftScope)
   const replyCards = useMemo(
-    () => (separateHistory ? commentCards.map(card => card.replyContext ?? card) : commentCards),
-    [commentCards, separateHistory]
+    () =>
+      separateHistory
+        ? [...executionCards, ...commentCards].map(card => card.replyContext ?? card)
+        : commentCards,
+    [commentCards, separateHistory, executionCards]
   )
   const replyTarget = selectedReplyTarget
     ? (replyCards.find(card => card.root.messageId === selectedReplyTarget.root.messageId) ??
@@ -482,6 +488,7 @@ export function useTaskActivityController({
     t('workbench.task_activity_stop_failed')
   )
   const cancellingMessageId = cancellation.stoppingMessageId
+  const [expandedExecutionScope, setExpandedExecutionScope] = useState<string | null>(null)
   const [expandedActivityScope, setExpandedActivityScope] = useState<string | null>(null)
   const activityScope = `${project.project_store}:${project.id}:${task.id}`
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
@@ -592,8 +599,8 @@ export function useTaskActivityController({
     setUnreadJumpPendingScope(current => (current === activityScope ? null : current))
   }, [activityScope])
   const scrollMessages = useMemo(
-    () => (separateHistory ? commentCards.map(card => card.root) : threadMessages),
-    [separateHistory, commentCards, threadMessages]
+    () => (separateHistory ? replyCards.map(card => card.root) : threadMessages),
+    [separateHistory, replyCards, threadMessages]
   )
   const { listRef, followCard, scrollToLatestActivity, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
@@ -606,7 +613,7 @@ export function useTaskActivityController({
       // A visible visit must still acknowledge them through the shared read API.
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
+      visibilityRevision: `${expandedExecutionScope ?? ''}:${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
       onReadSequence:
         issueTimeline &&
         projectDeliveryApi &&
@@ -700,6 +707,10 @@ export function useTaskActivityController({
   const discussionTimeline = useMemo(
     () => (separateHistory ? discussionTimelineForCards(commentCards) : EMPTY_ACTIVITY_ENTRIES),
     [commentCards, separateHistory]
+  )
+  const executionTimeline = useMemo(
+    () => discussionTimelineForCards(executionCards),
+    [executionCards]
   )
   const discussionMemberNames = useMemo(
     () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
@@ -849,6 +860,22 @@ export function useTaskActivityController({
         : collapsedActivity,
     [collapsedActivity, messages, discussionStructureMessages, streamPositions, separateHistory]
   )
+  const executionRows = useMemo(
+    () =>
+      collapsedIssueActivity(
+        executionTimeline,
+        expandedExecutionScope === activityScope,
+        anchorActivityMessageIds
+      ),
+    [executionTimeline, expandedExecutionScope, activityScope, anchorActivityMessageIds]
+  )
+  const visibleExecutions = useMemo(
+    () =>
+      messages !== discussionStructureMessages
+        ? projectDiscussionRows(executionRows, messages, streamPositions)
+        : executionRows,
+    [executionRows, messages, discussionStructureMessages, streamPositions]
+  )
   const currentReceipts = sameIssueAssignment(
     assignmentReceipts,
     task.id,
@@ -858,14 +885,6 @@ export function useTaskActivityController({
   )
     ? assignmentReceipts
     : null
-  const replySessionAddresses = useMemo(() => {
-    const addresses = new Map<string, RuntimeTaskAddress>()
-    for (const card of replyCards) {
-      const address = cardSessionAddress(card)
-      if (address) addresses.set(getRuntimeTaskLifecycleKey(address), address)
-    }
-    return addresses
-  }, [replyCards])
   const readReplySessionBusy = useCallback(
     (key: string) => {
       const runtime = lifecycleStore.getSnapshot().tasks.get(key)
@@ -873,6 +892,38 @@ export function useTaskActivityController({
     },
     [lifecycleStore]
   )
+  function cardSessionActive(card: TaskReplyCard) {
+    if (onStartHumanTaskFromReply && humanDispatchForCard(card)) return false
+    return sharedCardSessionActive(card, address =>
+      readReplySessionBusy(getRuntimeTaskLifecycleKey(address))
+    )
+  }
+  const replyQueue = useTaskReplyQueue({
+    store: taskReplyQueueStore,
+    scope: JSON.stringify([
+      'task-activity',
+      cloud?.apiBaseUrl ?? '',
+      cloud?.user?.id ?? null,
+      state.user?.id ?? currentUserId ?? LOCAL_USER.id,
+      currentUserId ?? null,
+      projectLocation,
+      project.id,
+      task.id,
+    ]),
+    cards: replyCards,
+    enabled: Boolean(client) && !sending,
+    busy: cardSessionActive,
+    dispatch: dispatchCardReply,
+    sendFailedText: t('workbench.project_chat_send_failed'),
+  })
+  const replySessionAddresses = useMemo(() => {
+    const addresses = new Map<string, RuntimeTaskAddress>()
+    for (const card of replyQueue.pendingCards) {
+      const address = cardSessionAddress(card)
+      if (address) addresses.set(getRuntimeTaskLifecycleKey(address), address)
+    }
+    return addresses
+  }, [replyQueue.pendingCards])
   const subscribeReplySessions = useCallback(
     (notify: () => void) => {
       let notifiedSnapshot: ReturnType<typeof lifecycleStore.getSnapshot> | undefined
@@ -901,30 +952,6 @@ export function useTaskActivityController({
     [readReplySessionBusy, replySessionAddresses]
   )
   useSyncExternalStore(subscribeReplySessions, getReplySessionsSnapshot, getReplySessionsSnapshot)
-  function cardSessionActive(card: TaskReplyCard) {
-    if (onStartHumanTaskFromReply && humanDispatchForCard(card)) return false
-    return sharedCardSessionActive(card, address =>
-      readReplySessionBusy(getRuntimeTaskLifecycleKey(address))
-    )
-  }
-  const replyQueue = useTaskReplyQueue({
-    store: taskReplyQueueStore,
-    scope: JSON.stringify([
-      'task-activity',
-      cloud?.apiBaseUrl ?? '',
-      cloud?.user?.id ?? null,
-      state.user?.id ?? currentUserId ?? LOCAL_USER.id,
-      currentUserId ?? null,
-      projectLocation,
-      project.id,
-      task.id,
-    ]),
-    cards: replyCards,
-    enabled: Boolean(client) && !sending,
-    busy: cardSessionActive,
-    dispatch: dispatchCardReply,
-    sendFailedText: t('workbench.project_chat_send_failed'),
-  })
   function messageRuntimeAddress(message: ProjectChatMessage): RuntimeTaskAddress | null {
     const address = message.runtimeAddress
     if (projectLocation === 'cloud' && message.traceState !== 'available') return null
@@ -1328,6 +1355,7 @@ export function useTaskActivityController({
     services,
     setExecutionDetail,
     setExpandedActivityScope,
+    setExpandedExecutionScope,
     setNewCommentDraft,
     setReplyTarget,
     stopRuntimeTask,
@@ -1338,5 +1366,6 @@ export function useTaskActivityController({
     taskSummaryForMessage,
     threadMessages,
     visibleActivity,
+    visibleExecutions,
   }
 }

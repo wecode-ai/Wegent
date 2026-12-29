@@ -68,4 +68,4 @@ export { createTagDraft, type TagDraftStore } from './tagDraft'
 
 export { AvatarMark } from './IssueEditorControls'
 
-export { issueDiscussionCards } from './issueDiscussionCards'
+export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'

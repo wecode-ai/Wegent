@@ -369,7 +369,7 @@ When delegating a new independent issue, check which resources the agent provide
 
 Issue **Participants → +** supports search and multiple selections. The assignee picker also searches outside the project; confirmation grants management of that Issue only. See [Issue collaboration](./projects.md#project-controls).
 
-In **Collaboration → Issue details**, open **Discussion** for chronological replies, **My tasks** for linked work, or **History** for Issue changes. See [Projects and Issues](./projects.md).
+In **Collaboration → Issue details**, open **Discussion** for chronological replies, **Execution details** for linked run status, **My tasks** for linked work, or **History** for Issue changes. See [Projects and Issues](./projects.md).
 
 Link an existing task: **Collaboration → Issue details → My tasks → Link existing task**. See [Projects and Issues](./projects.md).
 

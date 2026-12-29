@@ -588,6 +588,7 @@ export function IssueChatMessage({
           )}
         </div>
       ) : message.type === 'agent_status' &&
+        !discussion &&
         !isTurnStart &&
         !backendExecution &&
         (executionStatus === undefined || isStreaming) ? (
