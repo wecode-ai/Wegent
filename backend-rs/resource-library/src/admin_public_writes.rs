@@ -180,7 +180,7 @@ async fn create_public_model(
     let input = parse(Resource::Model, &body, true)?;
     let name = input.name.unwrap();
     let ns = input.namespace.unwrap_or("default");
-    let row = transaction_outcome::run(
+    let (id, row) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             unique(tx, Resource::Model, name, ns).await?;
@@ -195,12 +195,12 @@ async fn create_public_model(
                 .map_err(db)?;
             let id = result.last_insert_id as i64;
             let model = admin_public_models::refresh_in_transaction(tx, id).await?;
-            invalidate_kind(state, "Model", id, 0, ns, name).await;
-            Ok(Completion::Commit(model))
+            Ok(Completion::Commit((id, model)))
         },
         FastApiError::internal,
     )
     .await?;
+    invalidate_kind(state, "Model", id, 0, ns, name).await;
     let result = admin_public_models::saved_model_response(row)?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
@@ -215,7 +215,7 @@ async fn update(
     body: Value,
 ) -> Result<Value, FastApiError> {
     let input = parse(r, &body, false)?;
-    let model = transaction_outcome::run(
+    let (model, cache_identity) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let row = load(tx, r, id).await?;
@@ -272,14 +272,15 @@ async fn update(
                 Resource::Model => Some(admin_public_models::refresh_in_transaction(tx, id).await?),
                 Resource::Ghost => None,
             };
-            if assigned {
-                invalidate_kind(state, r.kind(), id, 0, ns, name).await;
-            }
-            Ok(Completion::Commit(model))
+            let cache_identity = assigned.then(|| (ns.to_owned(), name.to_owned()));
+            Ok(Completion::Commit((model, cache_identity)))
         },
         FastApiError::internal,
     )
     .await?;
+    if let Some((ns, name)) = cache_identity {
+        invalidate_kind(state, r.kind(), id, 0, &ns, &name).await;
+    }
     match model {
         Some(model) => admin_public_models::saved_model_response(model),
         None => admin_public_ghosts::refresh(state, id).await,
