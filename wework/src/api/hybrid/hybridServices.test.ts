@@ -688,6 +688,20 @@ test('remote device catalog isolates devices, converts Antigravity models, and c
   unsubCloud()
 })
 
+const remoteRunnerCatalog: RemoteRunnerCatalogPayload = {
+  models: [
+    {
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'native',
+      local_model_id: 'native',
+      label: 'Native',
+      account_label: 'OpenAI',
+      is_default: true,
+    },
+  ],
+}
+
 test('an open model picker recovers its first offline catalog when the device returns', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   status.mockResolvedValue({ running: false, deviceId: 'desktop' })
@@ -699,7 +713,7 @@ test('an open model picker recovers its first offline catalog when the device re
     status: 'offline',
   }
   vi.stubGlobal('fetch', async () => Response.json({ items: [device], data: [] }))
-  remoteRequest.mockResolvedValue({ models: [] })
+  remoteRequest.mockResolvedValue(remoteRunnerCatalog)
   const { modelApi, cloudBackgroundApi } = createServices()
   const target = { deviceId: device.device_id }
   const release = modelApi.subscribe?.(() => {}, target)
@@ -709,9 +723,12 @@ test('an open model picker recovers its first offline catalog when the device re
   )
   device.status = 'online'
   await cloudBackgroundApi!.listDevices!()
-  await vi.waitFor(async () =>
-    expect((await modelApi.listModels(target)).deviceCatalogError).toBeNull()
-  )
+  await vi.waitFor(async () => {
+    const catalog = await modelApi.listModels(target)
+    expect(catalog.deviceCatalogLoading).toBe(false)
+    expect(catalog.deviceCatalogError).toBeNull()
+    expect(catalog.data).toContainEqual(expect.objectContaining({ name: 'native' }))
+  })
   await cloudBackgroundApi!.listDevices!()
   expect(
     remoteRequest.mock.calls.filter(([method]) => method === 'runtime.runner.catalog')
@@ -726,19 +743,7 @@ test.each(['reopen', 'detach during read', 'reconnect during read'])(
     const readCatalog = vi
       .fn<() => Promise<RemoteRunnerCatalogPayload>>()
       .mockRejectedValueOnce(new Error('executor-offline:remote'))
-      .mockResolvedValue({
-        models: [
-          {
-            runtime: 'codex',
-            provider: 'openai',
-            model_id: 'native',
-            local_model_id: 'native',
-            label: 'Native',
-            account_label: 'OpenAI',
-            is_default: true,
-          },
-        ],
-      })
+      .mockResolvedValue(remoteRunnerCatalog)
     const entry = createRemoteDeviceCatalogRegistry(readCatalog).getOrCreate('remote')
     const unsubscribe = entry.subscribe(() => void entry.loadIfNeeded())
     const pending = entry.loadIfNeeded()
