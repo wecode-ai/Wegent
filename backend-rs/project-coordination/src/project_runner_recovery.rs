@@ -5,10 +5,8 @@ use crate::{
     project_execution::{COLUMNS, Execution},
     project_store::{self as store, Node},
 };
-use anyhow::{Context, Result, bail};
-use brz_mysql::FromMysqlRow;
+use anyhow::{Context, Result};
 use brz_mysql::MysqlExecutor;
-use std::collections::BTreeSet;
 
 pub fn original_session(execution: &Execution) -> bool {
     !execution.runtime_device_id.is_empty()
@@ -61,7 +59,7 @@ pub async fn revalidate_on(
     let Some(locked) = locked else {
         return Ok(false);
     };
-    let binding = issue_binding_on(query, &locked).await?;
+    let binding = issue_binding(&locked.metadata.0)?;
     if route["execution_policy"]["mode"] == "fixed"
         && binding
             .as_deref()
@@ -96,47 +94,15 @@ pub async fn permits_on(
     available_on(query, &execution.loop_item_id, execution.id).await
 }
 
-pub async fn issue_binding_on(
-    query: &mut impl MysqlExecutor,
-    issue: &Node,
-) -> Result<Option<String>> {
-    let metadata = &issue.metadata.0;
-    if authority::truthy(&metadata["runner_binding_conflict"]) {
-        bail!(
-            "ISSUE_RUNNER_CONFIGURATION_REQUIRED: Historical executions used conflicting or unavailable runners; review the Issue binding"
-        )
-    }
-    if !metadata["runner_binding"].is_null() {
-        let id = authority::integer(&metadata["runner_binding"]["environment_id"])
-            .filter(|v| *v > 0)
-            .context("ISSUE_RUNNER_CONFIGURATION_REQUIRED: Invalid Issue runner binding")?;
-        return Ok(Some(id.to_string()));
-    }
-    #[derive(FromMysqlRow)]
-    struct History {
-        owner_id: i64,
-        alias: String,
-    }
-    let history:Vec<History>=query.fetch_all("SELECT DISTINCT executor_owner_user_id AS owner_id,runtime_device_id AS alias FROM loop_item_executions WHERE loop_item_id=? AND runtime_device_id<>'' UNION SELECT DISTINCT task_user_id AS owner_id,device_id AS alias FROM loop_items WHERE resource_type='execution' AND loop_item_id=? AND device_id IS NOT NULL AND device_id<>''",(issue.id.as_str(),issue.id.as_str())).await?;
-    let mut ids = BTreeSet::new();
-    for value in history {
-        let id = wegent_device_identity::resolve_owned_device_alias_on(
-            query,
-            value.owner_id,
-            &value.alias,
-        )
-        .await?
-        .map(|device| device.id.to_string())
-        .unwrap_or_else(|| format!("unresolved:{}:{}", value.owner_id, value.alias));
-        ids.insert(id);
-    }
-    if ids.is_empty() {
+/// Only a successful Agent claim establishes Issue affinity. Personal task links
+/// and legacy history conflict flags describe activity, not a claim.
+pub fn issue_binding(metadata: &serde_json::Value) -> Result<Option<String>> {
+    let binding = &metadata["runner_binding"];
+    if binding.is_null() {
         return Ok(None);
     }
-    if ids.len() == 1 && !ids.first().unwrap().starts_with("unresolved:") {
-        return Ok(ids.pop_first());
-    }
-    bail!(
-        "ISSUE_RUNNER_CONFIGURATION_REQUIRED: Historical executions used conflicting or unavailable runners; review the Issue binding"
-    )
+    let id = authority::integer(&binding["environment_id"])
+        .filter(|id| *id > 0)
+        .context("ISSUE_RUNNER_CONFIGURATION_REQUIRED: Invalid Issue runner binding")?;
+    Ok(Some(id.to_string()))
 }

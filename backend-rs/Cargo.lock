@@ -6575,6 +6575,7 @@ dependencies = [
  "brz-mysql",
  "brz-redis",
  "chrono",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",

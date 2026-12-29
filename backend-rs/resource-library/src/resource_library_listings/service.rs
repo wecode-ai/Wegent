@@ -313,6 +313,11 @@ enum ListingContext<'a> {
     CurrentUser {
         current_user_name: &'a str,
     },
+    Installed {
+        current_user_name: &'a str,
+        install_count: i64,
+        personal: bool,
+    },
     GroupSkill {
         publisher_name: Option<&'a str>,
         install_count: i64,
@@ -348,10 +353,11 @@ async fn project_listing<M: Mysql>(
         ListingContext::KnownCount(_) => fetch_user_name(mysql, publisher_user_id)
             .await?
             .map(|row| row.user_name),
-        ListingContext::CurrentUser { current_user_name } if publisher_user_id == user_id => {
-            Some(current_user_name.to_owned())
-        }
-        ListingContext::CurrentUser { .. } => {
+        ListingContext::CurrentUser { current_user_name }
+        | ListingContext::Installed {
+            current_user_name, ..
+        } if publisher_user_id == user_id => Some(current_user_name.to_owned()),
+        ListingContext::CurrentUser { .. } | ListingContext::Installed { .. } => {
             group_installs::publisher_name(mysql, publisher_user_id).await?
         }
         ListingContext::GroupSkill { publisher_name, .. } => publisher_name.map(str::to_owned),
@@ -404,6 +410,11 @@ async fn project_listing<M: Mysql>(
             detail::fetch_install_count(mysql, source.id).await?,
             Some(is_personally_installed(mysql, erp, source, user_id).await?),
         ),
+        ListingContext::Installed {
+            install_count,
+            personal,
+            ..
+        } => (install_count, personal.then_some(true)),
         ListingContext::GroupSkill {
             install_count,
             is_installed,
