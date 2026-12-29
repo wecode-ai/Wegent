@@ -45,7 +45,7 @@ Process attribution and collection have the following limits:
 
 Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. Collaboration and Pending show **0** when the count is known to be zero. Assistants hides the badge when all messages are read. Switching views restores the last page you selected in each view without adding a top tab.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
 
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 

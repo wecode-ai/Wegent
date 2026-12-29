@@ -49,12 +49,13 @@ export async function verifyPendingInteractionsTab(
     if (state === 'unsupported') assert.equal(Number(projectCount), 0)
     total = expectedQuestionCount + Number(projectCount)
   }
-  const title = total === null ? '待你处理' : `待你处理（${total}）`
+  const title = total ? `待你处理（${total}）` : '待你处理'
   const counters = metrics.filter(
     item => item.testId === 'workspace-tab-pending-count-pending-interactions'
   )
-  if (total === null) {
+  if (total === null || total === 0) {
     assert.equal(counters.length, 0)
+    assert.equal(tab.text, '待处理')
   } else {
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]
