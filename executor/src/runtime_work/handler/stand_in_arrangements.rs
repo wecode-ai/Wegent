@@ -94,7 +94,13 @@ impl RuntimeWorkRpcHandler {
             .map_err(arrangement_error)?
             .into_iter()
             .collect();
-        for run in &self.automation_store.list_matching_runs(active) {
+        let mut runs = self.automation_store.list_matching_runs(active);
+        self.automation_store
+            .coalesce_calendar_runs(&mut runs, chrono::Utc::now(), |run| {
+                self.has_arrangement_receipt(run)
+            })
+            .map_err(arrangement_error)?;
+        for run in runs.iter().filter(|run| active(run)) {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)
                     && run.status == AutomationRunStatus::Pending
@@ -289,16 +295,34 @@ impl RuntimeWorkRpcHandler {
         run: &AutomationRun,
     ) -> Result<Automation, AppIpcError> {
         let automation = self.arrangement_definition(run)?;
-        if !self
-            .automation_store
-            .allow_dispatch(&automation, run, chrono::Utc::now())
-            .map_err(arrangement_error)?
-        {
+        if !self.allow_arrangement_dispatch(&automation, run)? {
             return Err(arrangement_error(
-                "Scheduled execution skipped on a China non-workday",
+                "Scheduled occurrence is no longer eligible",
             ));
         }
         Ok(automation)
+    }
+
+    pub(super) fn allow_arrangement_dispatch(
+        &self,
+        automation: &Automation,
+        run: &AutomationRun,
+    ) -> Result<bool, AppIpcError> {
+        self.automation_store
+            .allow_calendar_dispatch(automation, run, chrono::Utc::now(), |candidate| {
+                self.has_arrangement_receipt(candidate)
+            })
+            .map_err(|error| AppIpcError::new("calendar_store_error", error))
+    }
+
+    fn has_arrangement_receipt(&self, run: &AutomationRun) -> bool {
+        run.coordination.as_ref().is_some_and(|binding| {
+            let key = super::command_journal::key(&binding.task_id, &command_id(run));
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .contains_key(&key)
+        })
     }
 
     pub(super) fn arrangement_definition(
@@ -313,9 +337,7 @@ impl RuntimeWorkRpcHandler {
             .automation_store
             .get(&run.automation_id)
             .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
-        if automation.version != binding.automation_version
-            || automation.task_request["standInOwner"]["userId"] != binding.user_id
-            || automation.task_request["standInOwner"]["roleId"] != binding.role_id
+        if !automation.owns_arrangement(binding)
             || (!automation.enabled
                 && run.trigger != "manual"
                 && !matches!(

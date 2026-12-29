@@ -1,12 +1,13 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import type { Attachment } from '@/types/api'
+import type { Attachment, DeviceInfo } from '@/types/api'
 import { renderHook } from '@testing-library/react'
 import * as runtimeMode from '@/lib/runtime-mode'
-import { readRegisteredDeviceNames } from '@/lib/workbench-device'
+import { mapWorkbenchDeviceMetadata, readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { formatOperationError } from '@/lib/operation-error'
 import { createHybridWorkbenchServices } from './hybridServices'
+import { getScheduleCatalog } from '../../../dsh/ui-automations/src/automationPageSource'
 import {
   createRemoteDeviceCatalogRegistry,
   type RemoteRunnerCatalogPayload,
@@ -115,6 +116,76 @@ const task = {
   runtime: 'claude_code',
   workspacePath: 'project',
 } as const
+
+test('pauses a previous device’s schedule even after the new executor lists the same ID', async () => {
+  const identity = { userId: 1, roleId: 'review' }
+  const member = { ...identity, deviceId: 'cloud', name: 'Review' }
+  const members = new Map([[JSON.stringify([member.roleId, member.deviceId]), member]])
+  const directory = {
+    userId: 1,
+    members,
+    byRole: new Map([[member.roleId, member]]),
+    open: vi.fn(),
+  }
+  const devices: DeviceInfo[] = [
+    {
+      id: 0,
+      device_id: 'desktop',
+      name: 'Desktop',
+      device_type: 'local',
+      status: 'online',
+      is_default: true,
+    },
+  ]
+  const row = (deviceId: string) => ({
+    id: 'shared',
+    enabled: true,
+    sourceDeviceId: 'cloud',
+    schedule: { type: 'interval', value: 1, unit: 'days' },
+    taskRequest: { deviceId, standInOwner: identity, standInCalendar: {} },
+  })
+  const local = row('desktop')
+  const cloud = row('cloud')
+  const executor = (item: typeof local) => async (method: string, params: { enabled: boolean }) => {
+    if (method === 'runtime.automations.list') return { items: [item] }
+    if (method === 'runtime.automations.toggle') {
+      item.enabled = params.enabled
+      return { automation: item }
+    }
+    throw new Error(method)
+  }
+  request.mockImplementation(executor(local))
+  remoteRequest.mockImplementation(executor(cloud))
+  const api = createServices().automationApi!
+  const { items } = await api.listAutomations()
+  const [schedule] = items
+  const catalog = getScheduleCatalog(directory, items, devices)
+  const target = catalog.target(schedule, devices, 'Current device')
+  expect(target).toMatchObject({ ...identity, deviceId: 'local-device', name: 'Review · Desktop' })
+  const renamed = mapWorkbenchDeviceMetadata(devices, device => ({
+    ...device,
+    name: 'Office',
+    status: 'busy',
+  }))
+  expect(getScheduleCatalog(directory, items, renamed).visible).toBe(catalog.visible)
+  expect(catalog.target(schedule, renamed, 'Current device')?.name).toBe('Review · Office')
+  const ambiguous = [...devices, { ...devices[0], id: 1, device_type: 'cloud' }]
+  expect(getScheduleCatalog(directory, items, ambiguous).visible).toEqual([])
+  expect([...members.values()]).toEqual([{ ...identity, deviceId: 'cloud', name: 'Review' }])
+  for (const overrides of [
+    { deviceId: undefined },
+    { deviceId: 'cloud' },
+    { standInOwner: { ...identity, userId: 2 } },
+    { standInOwner: { ...identity, roleId: 'retired' } },
+  ]) {
+    const other = { ...schedule, taskRequest: { ...schedule.taskRequest!, ...overrides } }
+    expect(getScheduleCatalog(directory, [other], devices).visible).toEqual([])
+  }
+  await api.listAutomations(member.deviceId)
+  await api.toggleAutomation(schedule.id, false, target!.deviceId)
+  expect(local.enabled).toBe(false)
+  expect(cloud.enabled).toBe(true)
+})
 
 test('shares a single local identity lookup across concurrent cold stand-in reads', async () => {
   status.mockResolvedValue({ running: true, ready: true, deviceId: task.deviceId })

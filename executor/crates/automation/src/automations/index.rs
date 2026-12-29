@@ -246,6 +246,15 @@ impl CalendarIndex {
 }
 
 impl AutomationState {
+    pub(super) fn active_calendar_runs(&self, id: &str) -> impl Iterator<Item = &AutomationRun> {
+        self.calendar_index
+            .active_by_calendar
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, key)| self.run(key))
+    }
+
     pub(super) fn put_automation(&mut self, item: Automation) {
         if let Some(previous) = self.automations.get(&item.id) {
             self.calendar_index.remove_entry(previous);

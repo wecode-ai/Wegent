@@ -162,12 +162,23 @@ export interface AutomationApi {
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
     automationId: string,
-    data: AutomationMutation
+    data: AutomationMutation,
+    deviceId?: string
   ) => Promise<{ automation: Automation }>
-  deleteAutomation: (automationId: string) => Promise<{ deleted: boolean }>
-  toggleAutomation: (automationId: string, enabled: boolean) => Promise<{ automation: Automation }>
-  runAutomationNow: (automationId: string) => Promise<{ run: AutomationRun | null }>
-  listAutomationRuns: (automationId?: string) => Promise<AutomationRunListResponse>
+  deleteAutomation: (automationId: string, deviceId?: string) => Promise<{ deleted: boolean }>
+  toggleAutomation: (
+    automationId: string,
+    enabled: boolean,
+    deviceId?: string
+  ) => Promise<{ automation: Automation }>
+  runAutomationNow: (
+    automationId: string,
+    deviceId?: string
+  ) => Promise<{ run: AutomationRun | null }>
+  listAutomationRuns: (
+    automationId?: string,
+    deviceId?: string
+  ) => Promise<AutomationRunListResponse>
 }
 
 /**
