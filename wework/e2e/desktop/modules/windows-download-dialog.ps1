@@ -16,8 +16,14 @@ using System.Text;
 public static class DownloadDialogInput {
   delegate bool Visit(IntPtr window, IntPtr data);
   [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr data);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr child);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
   [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -60,12 +66,44 @@ public static class DownloadDialogInput {
     MovePointer(pid, x, y);
     ClickLeftButton();
   }
-  public static void ClickDialogButton(IntPtr dialog, int x, int y) {
-    var target = WindowFromPoint(new Point { X = x, Y = y });
-    if (GetForegroundWindow() != dialog || GetAncestor(target, 2) != dialog)
-      throw new InvalidOperationException("The button is not exposed in the foreground download dialog");
-    if (!SetCursorPos(x, y)) throw new InvalidOperationException("Could not move the pointer onto the download dialog button");
+  public static string DescribeButtons(IntPtr dialog) {
+    var buttons = new List<string>();
+    var name = new StringBuilder(256);
+    EnumChildWindows(dialog, (child, data) => {
+      if (GetClassName(child, name, name.Capacity) > 0 && name.ToString() == "Button")
+        buttons.Add(GetDlgCtrlID(child) + ":visible=" + IsWindowVisible(child) + ",enabled=" + IsWindowEnabled(child));
+      return buttons.Count < 12;
+    }, IntPtr.Zero);
+    return String.Join("; ", buttons);
+  }
+  // IDOK and IDCANCEL are dialog control IDs. UI Automation need not expose
+  // them as AutomationIds, and unrelated file-list items can reuse those IDs.
+  public static string CheckDialogButton(IntPtr dialog, int pid, int id, bool click) {
+    if (GetForegroundWindow() != dialog) return "not foreground";
+    var button = GetDlgItem(dialog, id);
+    if (button == IntPtr.Zero) return "missing control";
+    int owner;
+    GetWindowThreadProcessId(button, out owner);
+    if (owner != pid || GetAncestor(button, 2) != dialog) return "different owner";
+    var name = new StringBuilder(256);
+    GetClassName(button, name, name.Capacity);
+    if (name.ToString() != "Button") return "unexpected class " + name;
+    if (!IsWindowVisible(button)) return "hidden";
+    if (!IsWindowEnabled(button)) return "disabled";
+    Rect rect;
+    if (!GetWindowRect(button, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+      return "missing bounds";
+    var center = new Point {
+      X = rect.Left + (rect.Right - rect.Left) / 2,
+      Y = rect.Top + (rect.Bottom - rect.Top) / 2
+    };
+    if (WindowFromPoint(center) != button) return "obscured";
+    if (!click) return null;
+    if (!SetCursorPos(center.X, center.Y)) throw new InvalidOperationException("Could not move the pointer onto the download dialog button");
+    if (GetForegroundWindow() != dialog || WindowFromPoint(center) != button || GetDlgItem(dialog, id) != button)
+      throw new InvalidOperationException("The download dialog lost its click target");
     ClickLeftButton();
+    return null;
   }
   static void ClickLeftButton() {
     mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
@@ -194,27 +232,22 @@ if ($Action -eq 'context-menu') {
 
 $existing = $env:WEWORK_E2E_DOWNLOAD_EXISTING_DIALOGS | ConvertFrom-Json
 $dialogState = $null
+$buttonId = if ($Action -eq 'save') { 1 } else { 2 }
 while ([DateTime]::UtcNow -lt $deadline) {
     $dialogs = @(Find-SaveDialogs | Where-Object { [string]$_.Current.NativeWindowHandle -notin $existing })
     if ($dialogs.Count -gt 1) { throw 'More than one new native Save As dialog was found' }
     if ($dialogs.Count -eq 1) {
         $dialog = $dialogs[0]
-        # File list items can share a standard button's AutomationId.
-        $buttonId = if ($Action -eq 'save') { '1' } else { '2' }
-        $button = Find-ById $dialog $buttonId ([System.Windows.Automation.ControlType]::Button)
         $handle = [IntPtr]$dialog.Current.NativeWindowHandle
-        $foreground = [DownloadDialogInput]::GetForegroundWindow() -eq $handle
-        $dialogState = "window=$handle foreground=$foreground"
-        if ($null -ne $button) {
-            $dialogState += " control=$($button.Current.ControlType.ProgrammaticName) enabled=$($button.Current.IsEnabled) offscreen=$($button.Current.IsOffscreen)"
-        }
-        if ($null -ne $button -and $button.Current.IsEnabled -and -not $button.Current.IsOffscreen -and $foreground) {
+        $blocker = [DownloadDialogInput]::CheckDialogButton($handle, $AppProcessId, $buttonId, $false)
+        $dialogState = "window=$handle control=$buttonId blocker=$blocker"
+        if (-not $blocker) {
             if ($Action -eq 'save') {
                 Set-SaveFilePath $dialog $env:WEWORK_E2E_DOWNLOAD_SAVE_PATH $deadline
             }
             $receipt = @{ windowId = [string]$dialog.Current.NativeWindowHandle; title = $dialog.Current.Name }
-            $point = $button.GetClickablePoint()
-            [DownloadDialogInput]::ClickDialogButton($handle, [int]$point.X, [int]$point.Y)
+            $changed = [DownloadDialogInput]::CheckDialogButton($handle, $AppProcessId, $buttonId, $true)
+            if ($changed) { throw "The native Save As button changed before clicking ($changed)" }
             do {
                 if (-not [DownloadDialogInput]::IsWindowVisible($handle)) {
                     ConvertTo-Json -Compress -InputObject $receipt
@@ -227,5 +260,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
     }
     Start-Sleep -Milliseconds 80
 }
-if ($dialogState) { throw "The owned native download dialog did not expose a clickable $Action button ($dialogState)" }
+if ($dialogState) {
+    $buttons = [DownloadDialogInput]::DescribeButtons($handle)
+    throw "The owned native download dialog did not expose a clickable $Action button ($dialogState buttons=[$buttons])"
+}
 throw 'Could not find the owned native Save As dialog'
