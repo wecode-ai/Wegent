@@ -209,8 +209,12 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             Some(&snapshot.binding),
         )
         .await?;
-        let failed = result.plugins.iter().find(|item| is_failed_item(item));
+        let failed = result
+            .plugin_failure
+            .as_ref()
+            .map(|failure| &result.plugins[failure.index]);
         if !result.success || !result.errors.is_empty() || failed.is_some() {
+            let (error, reason) = reconciliation_failure(&result, failed);
             tracing::warn!(
                 request_id_hash = %crate::plugins_installed::builtin_cloud::request_id_hash(correlation_id.unwrap_or_default()),
                 device_record_id = binding.record_id(),
@@ -221,13 +225,10 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                 error_count = result.errors.len(),
                 installed_plugin_id = failed.and_then(|item| sync_device_writes::parse_int(&item.id)),
                 retryable = failed.and_then(|item| item.retryable.as_bool()),
-                reason = failure_reason(&result, failed),
+                reason,
                 "plugin_reconcile_failed"
             );
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::BAD_GATEWAY,
-                reconciliation_failure_detail(&result, failed),
-            ));
+            return Err(error);
         }
         if result.scope.as_str() != Some("plugins") {
             return Err(FastApiError::detail(
@@ -535,8 +536,37 @@ async fn refresh_catalog_snapshot(
     outcome
 }
 
-fn is_failed_item(item: &SyncItem) -> bool {
-    item.status.as_str() == Some("failed")
+pub(super) fn reconciliation_failure<'a>(
+    result: &SyncResult,
+    failed: Option<&'a SyncItem>,
+) -> (FastApiError, &'a str) {
+    use brz_http_server::StatusCode;
+
+    let detail = reconciliation_failure_detail(result, failed);
+    // A failed snapshot must never reach receipt persistence. Mixed failures
+    // retain the gateway error even if the first plugin has a local conflict.
+    if !result.success
+        && result.acknowledged
+        && result.scope == "plugins"
+        && result.errors.is_empty()
+        && result
+            .desired_plugin_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot["plugin_sync"]["complete"] == true)
+        && let Some((reason, explanation)) = result
+            .plugin_failure
+            .as_ref()
+            .and_then(|failure| failure.conflict)
+    {
+        return (
+            FastApiError::detail(StatusCode::CONFLICT, format!("{detail} ({explanation})")),
+            reason,
+        );
+    }
+    (
+        FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
+        failure_reason(result, failed),
+    )
 }
 
 /// Source `plugin_snapshot`: signed URLs and expirations are excluded, and
