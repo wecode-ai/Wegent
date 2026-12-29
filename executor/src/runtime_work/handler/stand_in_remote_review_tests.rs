@@ -420,20 +420,23 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     assert_eq!(routed["events"][0]["id"], event_id(&tomorrow));
     // A failed dispatch keeps its original claim across polls. Once the run
     // settles it must no longer reserve every subsequent calendar occurrence.
-    store
-        .save_stand_in_processing_state(7, &json!({"batchId":"failed-batch"}))
-        .unwrap();
-    let mut action = store
-        .queue_stand_in_action(
-            7,
-            "device",
-            "failed-batch",
-            "create_work",
-            json!({"eventIds":[event_id(&tomorrow)],"roleId":"@primary"}),
-        )
-        .unwrap();
-    action["status"] = json!("failed");
-    store.save_stand_in_action(7, &action).unwrap();
+    let fail_dispatch = |run: &AutomationRun, batch: &str| {
+        store
+            .save_stand_in_processing_state(7, &json!({"batchId":batch}))
+            .unwrap();
+        let mut action = store
+            .queue_stand_in_action(
+                7,
+                "device",
+                batch,
+                "create_work",
+                json!({"eventIds":[event_id(run)],"roleId":"@primary"}),
+            )
+            .unwrap();
+        action["status"] = json!("failed");
+        store.save_stand_in_action(7, &action).unwrap();
+    };
+    fail_dispatch(&tomorrow, "failed-batch");
     assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
     insert_receipt(&restored, &tomorrow, CommandState::Queued);
     restored.reconcile_arrangement(&tomorrow).await.unwrap();
@@ -444,6 +447,37 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     let routed = snapshot(&ready).await.unwrap();
     assert_eq!(routed["events"].as_array().unwrap().len(), 1);
     assert_eq!(routed["events"][0]["id"], event_id(&last));
+    // Old executors could leave the dispatch pending after recording the failed
+    // start. The user may have archived that task before installing the fix.
+    let binding = last.coordination.as_ref().unwrap();
+    let mut link = RuntimeTaskLink {
+        local_task_id: binding.task_id.clone(),
+        runtime_handle: json!({"executionRequest":{"standInSchedule":{
+            "id":last.automation_id,"runId":last.id,"userId":7,
+            "version":binding.automation_version,"roleId":binding.role_id
+        }}}),
+        ..Default::default()
+    };
+    apply_local_task_failure(
+        &mut link,
+        &AppIpcError::new("runtime_queue_failed", "unknown"),
+    );
+    link.status = "archived".into();
+    restored.upsert_local_task(link.clone());
+    assert!(!restored.recover_pending_calendar_claim(&last, 7).unwrap());
+    link.runtime_handle["startupFailure"]["code"] = json!("runtime_schedule_capacity");
+    restored.upsert_local_task(link);
+    assert!(!restored.recover_pending_calendar_claim(&last, 8).unwrap());
+    fail_dispatch(&last, "archived-batch");
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
+    let recovered = restored.automation_store.get_run(&last.id).unwrap();
+    assert_eq!(recovered.status, AutomationRunStatus::NeedsAttention);
+    assert!(restored.calendar_claim_released(&recovered, 7));
+    assert!(store
+        .stand_in_events(7)
+        .unwrap()
+        .iter()
+        .any(|e| e["runId"] == last.id && e["status"] == "cancelled"));
     assert_eq!(restored.command_journal.lock().unwrap().len(), 3);
 }
 

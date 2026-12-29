@@ -328,20 +328,31 @@ impl RuntimeWorkRpcHandler {
         let mut busy_calendars = HashSet::new();
         let mut checked = HashSet::new();
         let mut settled = Vec::new();
+        // Settlement persists the automation store. Limit legacy repair to one
+        // write per snapshot, while releasing all previously settled events.
+        let mut repaired = false;
         for event in intake.iter().filter(|event| event["kind"] == "calendar") {
             let claimed = event["id"]
                 .as_str()
                 .is_some_and(|key| outstanding.contains(key));
             // Failed actions retain their claims for explicit retry. A settled run
             // can no longer be retried through intake or reserve the next deadline.
-            if claimed
-                && event["runId"]
+            if claimed {
+                if let Some(run) = event["runId"]
                     .as_str()
-                    .and_then(|key| self.automation_store.get_run(key))
-                    .is_some_and(|run| self.calendar_claim_released(&run, user))
-            {
-                settled.push(required(event, "id")?);
-                continue;
+                    .and_then(|id| self.automation_store.get_run(id))
+                {
+                    let released = if run.status == AutomationRunStatus::Pending && !repaired {
+                        repaired = self.recover_pending_calendar_claim(&run, user)?;
+                        repaired
+                    } else {
+                        self.calendar_claim_released(&run, user)
+                    };
+                    if released {
+                        settled.push(required(event, "id")?);
+                        continue;
+                    }
+                }
             }
             let Some(id) = event["automationId"].as_str() else {
                 continue;
