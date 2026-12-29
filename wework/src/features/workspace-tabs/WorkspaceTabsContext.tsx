@@ -1,3 +1,4 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useUnifiedWorkspace } from './useUnifiedWorkspace'
 import { workspaceDisplayTabs, workspaceTabForId } from './workspaceDisplayTabs'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -20,6 +21,7 @@ import {
 import {
   WorkspaceTabActivityContext,
   WorkspaceTabsContext,
+  WorkspaceTabsReaderContext,
   WorkspaceTabsSessionContext,
   type WorkspaceTabsContextValue,
 } from './workspaceTabsContextValue'
@@ -291,10 +293,13 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     ]
   )
 
+  const readTabs = useStableEvent(() => value)
   return (
     <WorkspaceTabActivityContext.Provider value={isWorkspaceTabActive}>
       <WorkspaceTabsSessionContext.Provider value={store}>
-        <WorkspaceTabsContext.Provider value={value}>{children}</WorkspaceTabsContext.Provider>
+        <WorkspaceTabsReaderContext.Provider value={readTabs}>
+          <WorkspaceTabsContext.Provider value={value}>{children}</WorkspaceTabsContext.Provider>
+        </WorkspaceTabsReaderContext.Provider>
       </WorkspaceTabsSessionContext.Provider>
     </WorkspaceTabActivityContext.Provider>
   )

@@ -1137,10 +1137,11 @@ export function createWorkbenchDataRefreshSource(
   }
 
   // Hidden tabs retain accepted reads, but changes need only one fresh read on return.
+  let viewActive = false
   let workInvalidated = false
   const refreshQueue = createRuntimeWorkRefreshQueue(async () => {
     if (!started) return
-    if (!listeners.size) {
+    if (!viewActive) {
       workInvalidated = true
       return
     }
@@ -1148,7 +1149,7 @@ export function createWorkbenchDataRefreshSource(
   })
   const invalidateWork = (restored?: RuntimeTaskAddress) => {
     if (restored) archivedTasks.release(restored)
-    if (listeners.size) return refreshQueue.refresh()
+    if (viewActive) return refreshQueue.refresh()
     invalidatedThrough = runtimeLoadGeneration
     workListRefreshRevision++
     workInvalidated = true
@@ -1606,14 +1607,22 @@ export function createWorkbenchDataRefreshSource(
     commands,
     invalidateWork,
     getSnapshot: () => cloudWorkStatus,
-    subscribe(listener: () => void) {
-      listeners.add(listener)
-      if (workInvalidated || readState().runtimeWorkLoad.phase === 'error') {
+    setViewActive(active: boolean, staleInventory: boolean) {
+      if (active === viewActive && !staleInventory) return
+      viewActive = active
+      if (
+        active &&
+        started &&
+        (staleInventory || workInvalidated || readState().runtimeWorkLoad.phase === 'error')
+      ) {
         workInvalidated = false
         void refreshQueue
           .refresh()
           .catch(error => console.warn('[Wework] Failed to refresh changed runtime work', error))
       }
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener)
       return () => {
         listeners.delete(listener)
       }

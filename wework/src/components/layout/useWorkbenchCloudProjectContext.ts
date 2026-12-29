@@ -2,7 +2,7 @@ import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import { useRuntimeTaskOwnerKey } from '@/features/workbench/useRuntimeTaskOwnerKey'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import {
   projectSpaceKey,
   projectSpaceRef,
@@ -28,7 +28,7 @@ const EMPTY_MENTION_CANDIDATES: ComposerCloudMentionCandidate[] = []
 
 export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjectContextOptions) {
   const { t } = useTranslation('common')
-  const tabs = useOptionalWorkspaceTabs()
+  const readTabs = useWorkspaceTabsReader()
   const { active, currentRuntimeTask, paneKey, services, userId } = options
   const taskOwnerKey = useRuntimeTaskOwnerKey(currentRuntimeTask, options.devices ?? [])
   const ownerKey = taskOwnerKey ?? paneKey
@@ -68,7 +68,7 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       backend: catalogs.backend.flatMap(api => projectCatalog.failed.get(api) ?? []),
     },
     t,
-    tabs,
+    readTabs,
   }
   const registry = workbenchCloudProjectPendingBindings(userId, services)
   const bindingTaskKey = currentRuntimeTask ? runtimeTaskKey(currentRuntimeTask) : null

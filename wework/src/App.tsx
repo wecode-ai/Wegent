@@ -17,12 +17,14 @@ import { DesktopDownloadNotice } from '@/desktop/DesktopDownloadNotice'
 import { TelemetryBridge } from '@/telemetry/TelemetryBridge'
 import type { ReactNode } from 'react'
 import { AppShell } from './AppShell'
-import { useCurrentPath } from './appLocation'
+import { useCurrentRoute } from './appLocation'
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 export { WorkspaceTabSurface } from './AppWorkspaceRoutes'
 
 export default function App() {
-  const path = useCurrentPath()
+  const path = useCurrentRoute(pathname =>
+    pathname === '/system-drag' || pathname === '/process-explorer' ? pathname : '/'
+  )
   const content =
     isDesktopRuntime() && path === '/system-drag' ? (
       <SystemDragPanel />

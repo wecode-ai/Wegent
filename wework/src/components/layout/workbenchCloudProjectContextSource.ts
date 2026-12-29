@@ -64,7 +64,7 @@ export interface CloudProjectContextObservation extends UseWorkbenchCloudProject
   catalogCompleteByStore: Record<RuntimeProjectSpaceRef['projectStore'], boolean>
   catalogFailuresByStore: Record<RuntimeProjectSpaceRef['projectStore'], object[]>
   t: ReturnType<typeof useTranslation>['t']
-  tabs: WorkspaceTabsContextValue | null
+  readTabs: (() => WorkspaceTabsContextValue) | null
 }
 interface ContextSnapshot {
   taskScope: string | null
@@ -549,7 +549,7 @@ export function createWorkbenchCloudProjectContextSource(
         ? { title: project.name }
         : {}),
     }
-    const tabs = input.tabs
+    const tabs = input.readTabs?.()
     if (!tabs) {
       navigateTo(route)
       return

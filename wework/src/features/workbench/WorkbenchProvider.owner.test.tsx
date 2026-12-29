@@ -191,7 +191,8 @@ describe('workbench lifecycle ownership', () => {
     )
     expect(read).toHaveBeenCalledOnce()
 
-    switchTab('hidden')
+    // Native tabs keep their effects attached while another tab owns the window.
+    act(() => tabs.dispatch({ type: 'select', tabId: other.id }))
     read.mockResolvedValueOnce(EMPTY_WORK)
     await act(async () => {
       changed?.(ADDRESS)

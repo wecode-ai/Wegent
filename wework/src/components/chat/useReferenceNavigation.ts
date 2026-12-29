@@ -1,6 +1,6 @@
 import { useCallback, useContext, useMemo } from 'react'
 import { WorkbenchPaneContext } from '@/features/workbench/useWorkbench'
-import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { buildRuntimeTaskRoute, navigateTo } from '@/lib/navigation'
 import { parseConversationMentionHref } from '@/lib/conversation-mentions'
 import { parseIssueMentionHref } from '@/lib/issue-mentions'
@@ -19,7 +19,7 @@ export interface ReferenceNavigation {
  */
 export function useReferenceNavigation(): ReferenceNavigation {
   const openRuntimeTask = useContext(WorkbenchPaneContext)?.openRuntimeTask
-  const workspaceTabs = useOptionalWorkspaceTabs()
+  const readTabs = useWorkspaceTabsReader()
 
   /** Opens a conversation reference in the current pane or route. */
   const openConversation = useCallback(
@@ -40,6 +40,7 @@ export function useReferenceNavigation(): ReferenceNavigation {
     (href: string, label: string) => {
       const issue = parseIssueMentionHref(href)
       if (!issue) return
+      const workspaceTabs = readTabs?.() ?? null
       const activeRoute =
         workspaceTabs?.activeTab.contentRoute ??
         `${window.location.pathname}${window.location.search}`
@@ -51,7 +52,7 @@ export function useReferenceNavigation(): ReferenceNavigation {
         navigate: navigateTo,
       })
     },
-    [workspaceTabs]
+    [readTabs]
   )
 
   /** Dispatches a composer reference to the conversation or Issue handler. */

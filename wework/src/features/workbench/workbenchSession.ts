@@ -283,7 +283,9 @@ export function createWorkbenchSession(
       }
       return
     }
-    state.setLifecycleEnabled(canSyncLifecycle())
+    const staleInventory = state.setLifecycleEnabled(canSyncLifecycle())
+    const active = canNavigate()
+    input.dataRefresh.source.setViewActive(active, staleInventory)
     if (!running) {
       running = true
       state.activate()
@@ -296,7 +298,6 @@ export function createWorkbenchSession(
         notifyComposerAppsListeners()
       })
     } else streams?.update()
-    const active = canNavigate()
     if (observers) {
       ownerObservations.observe(input.services, input.cloudConnected, active)
       workbenchTelemetry.activate()

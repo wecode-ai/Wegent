@@ -101,6 +101,12 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
   session.setLifecycleEnabled(false)
   session.setLifecycleEnabled(true)
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+
+  session.setLifecycleEnabled(false)
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Updated elsewhere' })
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
   session.dispose()
 })
 

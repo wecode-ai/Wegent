@@ -309,13 +309,11 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
     view-transition-name: none;
   }
 
-  :root:active-view-transition-type(workspace-outgoing) [data-testid='app-route-host'] {
+  .workspace-route-host[data-workspace-outgoing] {
     view-transition-name: workspace-body;
   }
 
-  :root:active-view-transition-type(workspace-view)
-    [aria-selected='true']
-    > .workspace-view-underline {
+  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
     view-transition-name: workspace-underline;
   }
 

@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/c
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
@@ -37,7 +37,7 @@ function SidebarTool({
   showLabel?: boolean
 }) {
   const { t } = useTranslation('common')
-  const tabs = useOptionalWorkspaceTabs()
+  const readTabs = useWorkspaceTabsReader()
   const actions = useContext(SidebarToolActionsContext)
   const {
     devices,
@@ -52,6 +52,7 @@ function SidebarTool({
   const selected = activeItem === (item.activeItem ?? item.id)
   const go = (path: string) => {
     close?.()
+    const tabs = readTabs?.()
     if (placement === 'list' || !tabs) navigateTo(path)
     else openWorkspaceTool(tabs, path, title)
   }
