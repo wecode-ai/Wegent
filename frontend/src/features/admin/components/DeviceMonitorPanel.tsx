@@ -870,10 +870,13 @@ export function DeviceMonitorPanel() {
             setDeviceTypeFilter(value)
           }}
         >
-          <SelectTrigger className="w-full sm:w-[140px]" data-testid="device-type-filter-select">
+          <SelectTrigger
+            className="w-full max-md:min-h-11 sm:w-[140px]"
+            data-testid="device-type-filter-select"
+          >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="max-md:[&_[role=option]]:min-h-11">
             <SelectItem value="all">{t('device_monitor.filters.all_device_type')}</SelectItem>
             <SelectItem value="local">{t('device_monitor.device_type.local')}</SelectItem>
             <SelectItem value="cloud">{t('device_monitor.device_type.cloud')}</SelectItem>
