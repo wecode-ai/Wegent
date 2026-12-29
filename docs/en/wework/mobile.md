@@ -14,7 +14,7 @@ Choose **Wework ▾ → New project** on the home screen. Select the phone-local
 
 For an external drive on a Mac, tap **Root → Volumes → drive name**. On Windows, tap the drive letter. Tap **Up** to go up one level or **Home** to return to the starting folder. Enable **Show hidden directories** to see folders whose names start with a dot. The device account’s permissions determine which directories you can browse. If the home folder is unavailable, you can still choose a root or drive. If the root or drive shortcuts are missing, update Wework on the execution device.
 
-Open the project folder, tap **Use this directory**, check the path and name, then tap **Create project**. The selected device validates the directory and saves the project.
+If you used **Browse**, open the folder and tap **Use this directory**. If you entered the absolute path directly, skip this step. Check the path and name, then tap **Create project**. The selected device validates the directory and saves the project.
 
 The **…** menu beside a project offers **Pin / Unpin, Rename, Archive all project chats, and Remove project**. Removal requires confirmation and removes only the Wework listing, preserving files and conversations. A multi-root project keeps one identity; same-name projects on different computers remain independent.
 
