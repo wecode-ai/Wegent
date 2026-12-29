@@ -67,7 +67,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const splitGroups = props.splitGroups
   const assistantSurface = props.assistantSurface
   const assistantRetained = assistantSurface !== undefined
-  const assistantVisible = props.visible !== false && assistantSurface?.active === true
+  const assistantSelected = assistantSurface?.active === true
+  const assistantVisible = props.visible !== false && assistantSelected
   const retainTaskPanes = props.retainTaskPanes !== false
   const taskVisible = retainTaskPanes && props.visible !== false && !assistantVisible
   const splitMode = !assistantVisible && (splitGroups?.splitMode ?? false)
@@ -392,7 +393,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     >
       {retainTaskPanes && (
         <div
-          className={assistantVisible ? 'hidden' : 'contents'}
+          className={assistantSelected ? 'hidden' : 'contents'}
           aria-hidden={assistantVisible}
           inert={assistantVisible}
         >
@@ -401,7 +402,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       )}
       {assistantSurface && (
         <div
-          className={assistantVisible ? 'contents' : 'hidden'}
+          className={assistantSelected ? 'contents' : 'hidden'}
           aria-hidden={!assistantVisible}
           inert={!assistantVisible}
         >

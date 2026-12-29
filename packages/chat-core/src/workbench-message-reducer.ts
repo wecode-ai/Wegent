@@ -35,6 +35,8 @@ export interface BaseWorkbenchProcessingBlock {
 
 export interface WorkbenchToolBlock extends BaseWorkbenchProcessingBlock {
   type: 'tool'
+  /** A message or turn timestamp can order a question but cannot prove it predates closure. */
+  createdAtInferred?: true
   toolName: string
   mcpServer?: string
   toolInput?: Record<string, unknown>

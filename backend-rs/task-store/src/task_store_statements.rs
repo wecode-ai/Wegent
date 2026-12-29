@@ -731,19 +731,16 @@ pub fn subtasks_by_task_unfiltered_statement(table: &str, owner_filter: bool) ->
     )
 }
 
-/// Read failed assistant rows before the bulk soft deletion.
+/// Read only the fields needed by the after-commit failure metrics.
 pub fn failed_assistant_subtasks_statement(table: &str, owner_filter: bool) -> String {
-    if owner_filter {
-        return format!(
-            "SELECT {projection} \nFROM {table} \nWHERE {predicate} \
-             AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'",
-            projection = subtask_projection(table),
-            predicate = qualified_task_predicate(table)
-        );
-    }
+    let predicate = if owner_filter {
+        qualified_task_predicate(table)
+    } else {
+        format!("{table}.task_id = ?")
+    };
     format!(
-        "{} AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'",
-        subtasks_by_task_unfiltered_statement(table, false)
+        "SELECT id, `role`, created_at, error_message, result \nFROM {table} \nWHERE {predicate} \
+         AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'"
     )
 }
 
