@@ -380,7 +380,8 @@ function AccountStandInWorkspace({
           ? {
               deviceId: verifiedRole.deviceId,
               roleId: verifiedRole.profileId,
-              settingsRequestKey: settingsRequest ? key : undefined,
+              // Rebinding the Executor changes the selection scope, not the one-shot settings link.
+              settingsRequestKey: settingsRequest,
             }
           : undefined),
     }

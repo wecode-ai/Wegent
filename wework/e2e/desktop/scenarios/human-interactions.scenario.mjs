@@ -172,7 +172,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
 }) {
   let held
-  const persistentNotice = createPersistentInteractionNoticeCase()
+  const persistentNotice = createPersistentInteractionNoticeCase(uiTimeoutMs)
   let cloud
   let environment
   let issueFixture

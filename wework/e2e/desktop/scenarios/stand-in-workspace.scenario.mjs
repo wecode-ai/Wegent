@@ -386,6 +386,8 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command('waitFor', '[data-testid="stand-in-overview"]')
       await control.command('waitFor', '[data-testid="stand-in-overview-status"]')
+      // Project settings leave the project role selected. Test instant return from the primary chat.
+      await control.command('clickWhenEnabled', selector('stand-in-primary-open'))
       await verifyStandInInstantReturn(control)
       // The selected project from the loaded inventory reaches native task creation.
       const previousDraft = await control.command('getValue', ASSISTANT_COMPOSER)

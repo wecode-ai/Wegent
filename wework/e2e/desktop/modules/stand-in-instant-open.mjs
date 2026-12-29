@@ -36,7 +36,7 @@ export async function verifyStandInInstantReturn(control) {
     shadow,
     'Tasks and My assistants must share the same content-frame elevation'
   )
-  // Assert readiness in the next browser macrotask, not after a data-loading wait.
+  // The composer must be ready on the next task after the view update, during the fade.
   await control.command('clickThenMacrotask', '[data-testid="personal-stand-in-button"]', {
     target: composer,
   })

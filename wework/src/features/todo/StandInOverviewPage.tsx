@@ -203,7 +203,7 @@ export function StandInOverviewPage({
     localDeviceId,
     { active }
   )
-  const { saved, reload } = state
+  const { saved, reload, refreshIfBehind } = state
   const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
   const manualCreate = Boolean(
     primaryDefinition?.stopped || primaryDefinition?.startPending || props.stoppedContent
@@ -388,6 +388,7 @@ export function StandInOverviewPage({
       onSelectLocation,
       onOpenTask,
       reload,
+      refreshIfBehind,
       refreshInbox: inbox.refresh,
       rememberProfileTrigger,
       requestLeave: leavePanel,
@@ -421,6 +422,7 @@ export function StandInOverviewPage({
       onSelectLocation,
       onOpenTask,
       reload,
+      refreshIfBehind,
       inbox.refresh,
       rememberProfileTrigger,
       leavePanel,

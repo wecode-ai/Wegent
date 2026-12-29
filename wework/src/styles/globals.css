@@ -309,7 +309,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
     view-transition-name: none;
   }
 
-  :root:active-view-transition-type(workspace-view) [data-testid='app-route-host'] {
+  :root:active-view-transition-type(workspace-outgoing) [data-testid='app-route-host'] {
     view-transition-name: workspace-body;
   }
 
@@ -329,14 +329,8 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   }
 
-  ::view-transition-new(workspace-body),
   ::view-transition-old(workspace-body) {
-    animation: none;
     mix-blend-mode: normal;
-  }
-
-  ::view-transition-old(workspace-body) {
-    z-index: 1;
     animation: workspace-view-leave 150ms ease-out both;
   }
 }

@@ -15,8 +15,11 @@ export function switchWorkspaceView(navigation: RefObject<HTMLElement | null>, s
 
   const origin = window.location.href
   const transition = document.startViewTransition({
-    types: ['workspace-view'],
+    types: ['workspace-view', 'workspace-outgoing'],
     update() {
+      // Snapshot only the outgoing route. Capturing the destination as well
+      // takes its controls out of hit testing until the crossfade finishes.
+      transition.types.delete('workspace-outgoing')
       const source = navigation.current
       if (
         request !== selection ||
