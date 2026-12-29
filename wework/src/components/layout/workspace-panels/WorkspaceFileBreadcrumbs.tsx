@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/c
 import { controlPopupSurface } from '@wegent/collaboration/controls/recipes'
 import { ChevronRight } from 'lucide-react'
 import { Fragment, useState } from 'react'
-import { WorkspaceDirectoryPicker } from './WorkspaceDirectoryPicker'
+import { WorkspaceDirectoryPicker } from './WorkspacePanelViews'
 import { workspaceFileBreadcrumbs } from './workspaceFileBreadcrumbModel'
 
 export function WorkspaceFileBreadcrumbs({
