@@ -26,7 +26,7 @@ from wegent_plugin_auth import (  # noqa: E402
     SourceChanged,
 )
 from wegent_plugin_auth import adapter as adapter_module  # noqa: E402
-from wegent_plugin_auth import (  # noqa: E402
+from wegent_plugin_auth import (
     authorization_context,
     emit_diagnostic,
     error_result,
@@ -540,8 +540,7 @@ class PackageTests(unittest.TestCase):
             root = Path(directory)
             plugin = tool.scaffold(root / "source", "sample", "password")
             # A synthetic provider exercises the public extension surface in a child.
-            (plugin / "scripts/auth_provider.py").write_text(
-                """
+            (plugin / "scripts/auth_provider.py").write_text("""
 import json
 import sys
 ALLOWED_COMMANDS = ("read", "fail")
@@ -558,8 +557,7 @@ def execute(value, arguments):
         raise RuntimeError(value["password"])
     print(json.dumps({"account": value["username"], "command": arguments[0]}))
     return 0
-"""
-            )
+""")
             archive = root / "plugin.zip"
             with zipfile.ZipFile(archive, "w") as output:
                 for source in plugin.rglob("*"):

@@ -14,12 +14,15 @@ export function switchWorkspaceView(navigation: RefObject<HTMLElement | null>, s
   }
 
   const origin = window.location.href
+  // Limit style invalidation to the snapshot owner, including on rapid switches.
+  const host = navigation.current?.closest<HTMLElement>('.workspace-route-host')
+  if (host) host.dataset.workspaceOutgoing = String(request)
   const transition = document.startViewTransition({
-    types: ['workspace-view', 'workspace-outgoing'],
+    types: ['workspace-view'],
     update() {
       // Snapshot only the outgoing route. Capturing the destination as well
       // takes its controls out of hit testing until the crossfade finishes.
-      transition.types.delete('workspace-outgoing')
+      if (host?.dataset.workspaceOutgoing === String(request)) delete host.dataset.workspaceOutgoing
       const source = navigation.current
       if (
         request !== selection ||

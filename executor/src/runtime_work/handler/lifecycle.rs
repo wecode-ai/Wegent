@@ -781,6 +781,14 @@ impl RuntimeWorkRpcHandler {
         let Some(state) = native_execution_state(&link) else {
             return;
         };
+        if state.outcome.is_some()
+            && crate::runtime_work::store::issue_publications::has_pending(
+                &link,
+                crate::runtime_work::store::issue_publications::PUBLIC_REPLIES,
+            )
+        {
+            self.sync_public_issue_replies(task_id);
+        }
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
         if state.phase == NativeExecutionPhase::Idle {

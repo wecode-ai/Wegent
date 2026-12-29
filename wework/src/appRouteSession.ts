@@ -36,11 +36,11 @@ interface MountedTabsSnapshot {
   nativeWorkbenchKinds: Map<string, 'task' | 'board'>
 }
 function projectMountedTabs(previous: MountedTabsSnapshot, tabs: WorkspaceTab[], activeId: string) {
-  const open = new Set(tabs.map(tab => tab.id))
-  const ids = new Set([...previous.ids].filter(id => open.has(id)))
+  const open = (id: string) => Boolean(workspaceTabForId(tabs, id))
+  const ids = new Set([...previous.ids].filter(open))
   if (activeId) ids.add(activeId)
   const nativeWorkbenchKinds = new Map(
-    [...previous.nativeWorkbenchKinds].filter(([id]) => open.has(id))
+    [...previous.nativeWorkbenchKinds].filter(([id]) => open(id))
   )
   for (const tab of tabs)
     if (tab.kind === 'task' || tab.kind === 'board') nativeWorkbenchKinds.set(tab.id, tab.kind)
@@ -76,6 +76,7 @@ export function createAppRouteSession({
   const pluginUpdates = createPluginAutoUpdateActor()
   let snapshot: MountedTabsSnapshot = { ids: new Set(), nativeWorkbenchKinds: new Map() }
   const initial = tabs?.getSnapshot()
+  let indexedTabs = initial?.tabs
   if (initial) snapshot = projectMountedTabs(snapshot, initial.tabs, initial.activeTabId)
   const listeners = new Set<() => void>()
   let release: (() => void) | undefined
@@ -86,10 +87,23 @@ export function createAppRouteSession({
   const synchronize = () => {
     const state = tabs?.getSessionSnapshot()
     if (!state?.active) return
-    setActiveWorkspaceTabPortalOwner(state.state.activeTabId)
-    const next = projectMountedTabs(snapshot, state.state.tabs, state.state.activeTabId)
-    if (next === snapshot) return
-    snapshot = next
+    const { tabs: openTabs, activeTabId } = state.state
+    setActiveWorkspaceTabPortalOwner(activeTabId)
+    // Revisiting a mounted tab changes only the destination for returning from the inbox.
+    if (openTabs === indexedTabs && snapshot.ids.has(activeTabId)) {
+      const current = workspaceTabForId(openTabs, activeTabId)
+      if (
+        snapshot.lastWorkspaceId === activeTabId ||
+        current?.contentRoute.startsWith(INTERACTIONS_PATH)
+      )
+        return
+      snapshot = { ...snapshot, lastWorkspaceId: activeTabId }
+    } else {
+      indexedTabs = openTabs
+      const next = projectMountedTabs(snapshot, openTabs, activeTabId)
+      if (next === snapshot) return
+      snapshot = next
+    }
     listeners.forEach(listener => listener())
   }
   return {

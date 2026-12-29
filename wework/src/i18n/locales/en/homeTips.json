@@ -1100,7 +1100,7 @@
     {
       "id": "linkTask",
       "module": "collab",
-      "text": "In issue details, open My tasks → Link existing task and search by title or ID to link a task without running it again."
+      "text": "Creating one Issue in a personal task links it automatically and keeps previous links. Say “Unlink this task from DEV-42” to remove just that link."
     },
     {
       "id": "stage",

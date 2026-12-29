@@ -11,8 +11,9 @@ function filename(name: string) {
   return Buffer.from(name).toString('hex') + suffix
 }
 
-const maxVariantBytes = 800 * 1024
-const maxSheetBytes = 3 * maxVariantBytes
+// Match the importer's encoded PNG budget. Infer the grid from the raster,
+// never from a caller-supplied variant count.
+const maxSheetBytes = 16 * 1024 * 1024
 
 // Accept only a normalized PNG and bounded numeric timing, never source artwork or CSS.
 function validateSheet(value: string, clips?: unknown, monochrome = false) {
@@ -33,13 +34,14 @@ function validateSheet(value: string, clips?: unknown, monochrome = false) {
     return value
   }
   const variants = height / width
-  const validGrid =
-    (width === 384 && variants >= 1 && variants <= 3) ||
-    (width === 224 && variants >= 4 && variants <= 8)
   if (
+    width < 8 ||
+    width % 8 !== 0 ||
+    width > 8 * 96 ||
+    height > 16_384 ||
+    variants < 1 ||
     !Number.isInteger(variants) ||
-    !validGrid ||
-    value.length > variants * maxVariantBytes ||
+    value.length > Math.max(800 * 1024, width * width * 6) * variants ||
     typeof monochrome !== 'boolean'
   )
     throw new Error('Invalid sprite variants')

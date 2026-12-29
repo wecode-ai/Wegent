@@ -1,3 +1,4 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useUnifiedWorkspace } from './useUnifiedWorkspace'
 import { workspaceDisplayTabs, workspaceTabForId } from './workspaceDisplayTabs'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -20,6 +21,7 @@ import {
 import {
   WorkspaceTabActivityContext,
   WorkspaceTabsContext,
+  WorkspaceTabsReaderContext,
   WorkspaceTabsSessionContext,
   type WorkspaceTabsContextValue,
 } from './workspaceTabsContextValue'
@@ -132,8 +134,10 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       const tab = workspaceTabForId(state.tabs, tabId)
       if (!tab) return
       const updated = { ...tab, ...updates }
-      flushSync(() => dispatch({ type: 'select', tabId, updates }))
-      navigateTo(workspaceTabRoute(updated))
+      flushSync(() => {
+        dispatch({ type: 'select', tabId, updates })
+        navigateTo(workspaceTabRoute(updated))
+      })
     },
     [dispatch, state.tabs]
   )
@@ -141,8 +145,10 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
   const openTab = useCallback(
     (kind: WorkspaceTabKind, overrides: Partial<WorkspaceTab> = {}) => {
       const tab = createWorkspaceTab(kind, labels, overrides)
-      flushSync(() => dispatch({ type: 'open', tab }))
-      navigateTo(workspaceTabRoute(tab))
+      flushSync(() => {
+        dispatch({ type: 'open', tab })
+        navigateTo(workspaceTabRoute(tab))
+      })
       return tab
     },
     [dispatch, labels]
@@ -287,10 +293,13 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     ]
   )
 
+  const readTabs = useStableEvent(() => value)
   return (
     <WorkspaceTabActivityContext.Provider value={isWorkspaceTabActive}>
       <WorkspaceTabsSessionContext.Provider value={store}>
-        <WorkspaceTabsContext.Provider value={value}>{children}</WorkspaceTabsContext.Provider>
+        <WorkspaceTabsReaderContext.Provider value={readTabs}>
+          <WorkspaceTabsContext.Provider value={value}>{children}</WorkspaceTabsContext.Provider>
+        </WorkspaceTabsReaderContext.Provider>
       </WorkspaceTabsSessionContext.Provider>
     </WorkspaceTabActivityContext.Provider>
   )

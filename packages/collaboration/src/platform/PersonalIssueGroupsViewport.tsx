@@ -86,10 +86,10 @@ export function PersonalIssueGroupsViewport({
   // Re-observe when a narrow viewport changes the scrolling ancestor.
   const geometry = useElementGeometry([region, owner], virtualized && ownerRevision > 0)
   const viewportStart =
-    geometry?.elements[0] && geometry.elements[1] && owner.current
+    virtualized && geometry?.elements[0] && geometry.elements[1] && owner.current
       ? geometry.elements[1].top + owner.current.clientTop - geometry.elements[0].top
       : 0
-  const viewportHeight = owner.current?.clientHeight ?? 0
+  const viewportHeight = virtualized ? (owner.current?.clientHeight ?? 0) : 0
   const focusedIndex = focusedKey ? snapshot.indexOfKey(focusedKey) : -1
   const recentIndex = recentGroupKey ? snapshot.indexOfKey(recentGroupKey) : -1
   const indices = new Set<number>()
@@ -143,7 +143,7 @@ export function PersonalIssueGroupsViewport({
 
   return (
     <div
-      ref={bindRegion}
+      ref={virtualized ? bindRegion : undefined}
       className={virtualized ? 'relative' : undefined}
       style={virtualized ? { height: snapshot.totalHeight, overflowAnchor: 'none' } : undefined}
       onFocusCapture={event => {

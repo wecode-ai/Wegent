@@ -34,7 +34,6 @@ import {
   useWorkspaceTabsSession,
 } from './workspaceTabsContextValue'
 
-export { IssueAssignmentBadge } from './WorkspaceAssignmentProvider'
 export { WorkspaceLauncher } from './WorkspaceLauncher'
 
 interface WorkspaceTabStripProps {

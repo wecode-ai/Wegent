@@ -446,8 +446,8 @@ tab to return to that page.
 Use the same neutral count badges in tabs and the assistant list. Set the
 text to sidebar secondary and tint the surface with 7% sidebar primary.
 Keep digits tabular and columns stable as the counts change.
-Show known zero counts in Collaboration and Pending. Hide the assistant
-badge when there are no unread messages.
+Show sidebar badges only for positive counts. Hide the entire badge
+when the count is zero or unknown.
 
 In wider windows, leave 8px between the tabs and the 32px action row.
 Keep the first two row centers 32px apart. Put the
