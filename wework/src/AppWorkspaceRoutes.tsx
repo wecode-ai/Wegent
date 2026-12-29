@@ -756,14 +756,16 @@ export function AppRoutes({
                         : undefined
                     }
                   >
-                    <RuntimeInteractionsPage
-                      backdropId={backdropId}
-                      active={tab.id === workspaceTabs.activeTabId}
-                      selectedId={new URL(
-                        tab.contentRoute,
-                        window.location.origin
-                      ).searchParams.get('interaction')}
-                    />
+                    <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>
+                      <RuntimeInteractionsPage
+                        backdropId={backdropId}
+                        active={tab.id === workspaceTabs.activeTabId}
+                        selectedId={new URL(
+                          tab.contentRoute,
+                          window.location.origin
+                        ).searchParams.get('interaction')}
+                      />
+                    </IssueDetailDraftProvider>
                   </WorkbenchProvider>
                 </WorkspacePanel>
               </WorkspaceTabPortalOwner>

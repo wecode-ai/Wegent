@@ -1315,7 +1315,7 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+      "text": "Click the preview beside the upper-left sidebar toggle to answer a question or work on an issue in Pending. In a wide desktop window, the popover keeps your workspace in view."
     },
     {
       "id": "openCustomWorkbench",
