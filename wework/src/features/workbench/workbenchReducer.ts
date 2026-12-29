@@ -96,7 +96,6 @@ export const initialWorkbenchState: WorkbenchState = {
 export type WorkbenchAction =
   | { type: 'runtime_work_scope_reset' }
   | { type: 'runtime_work_load_started' }
-  | { type: 'runtime_work_load_succeeded' }
   | { type: 'runtime_work_load_failed'; error: string }
   | {
       type: 'bootstrapped'
@@ -110,6 +109,7 @@ export type WorkbenchAction =
     }
   | {
       type: 'lists_refreshed'
+      projectionOnly?: boolean
       projects: ProjectWithTasks[]
       devices: DeviceInfo[]
       runtimeWork?: RuntimeWorkListResponse | null
@@ -127,7 +127,9 @@ export type WorkbenchAction =
     }
   | {
       type: 'runtime_work_refreshed'
+      projectionOnly?: boolean
       runtimeWork: RuntimeWorkListResponse
+      loadPhase?: 'ready' | 'refreshing'
     }
   | {
       type: 'runtime_task_pin_changed'
@@ -270,6 +272,11 @@ function releaseDraftDevice(state: WorkbenchState) {
   }
 }
 
+function reuseRefreshedState(state: WorkbenchState, next: WorkbenchState) {
+  // The inventory merge already compared runtime provenance as well as data.
+  return state.runtimeWork === next.runtimeWork ? reuseSnapshot(state, next) : next
+}
+
 function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
     case 'runtime_work_scope_reset':
@@ -290,18 +297,17 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         standaloneWorkspacePath: null,
         isBootstrapping: true,
       }
-    case 'runtime_work_load_started':
+    case 'runtime_work_load_started': {
+      const phase = state.runtimeWork ? 'refreshing' : 'loading'
+      if (state.runtimeWorkLoad.phase === phase && state.runtimeWorkLoad.error === null)
+        return state
       return {
         ...state,
-        runtimeWorkLoad: {
-          phase: state.runtimeWork ? 'refreshing' : 'loading',
-          error: null,
-        },
+        runtimeWorkLoad: { phase, error: null },
       }
+    }
     case 'runtime_work_load_failed':
       return { ...state, runtimeWorkLoad: { phase: 'error', error: action.error } }
-    case 'runtime_work_load_succeeded':
-      return { ...state, runtimeWorkLoad: { phase: 'ready', error: null } }
     case 'bootstrapped': {
       const devices = keepDevicesOnTransientEmpty(state.devices, action.devices)
       const runtimeWork = action.runtimeWork === undefined ? state.runtimeWork : action.runtimeWork
@@ -381,7 +387,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         previousTaskIds: summarizeRuntimeWorkTaskIds(state.runtimeWork ?? null),
         mergedTaskIds: summarizeRuntimeWorkTaskIds(runtimeWork),
       }))
-      return reuseSnapshot(state, refreshedState)
+      return reuseRefreshedState(state, refreshedState)
     }
     case 'devices_refreshed': {
       const devices = action.authoritative
@@ -420,9 +426,12 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         previousTaskIds: summarizeRuntimeWorkTaskIds(state.runtimeWork ?? null),
         mergedTaskIds: summarizeRuntimeWorkTaskIds(runtimeWork),
       }))
-      return reuseSnapshot(state, {
+      return reuseRefreshedState(state, {
         ...state,
         runtimeWork,
+        runtimeWorkLoad: action.loadPhase
+          ? { phase: action.loadPhase, error: null }
+          : state.runtimeWorkLoad,
         currentProject: reuseSnapshot(
           state.currentProject,
           resolveCurrentProjectAfterRefresh(
@@ -467,13 +476,17 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       const { device_id: deviceId, ...slotState } = action.payload
       return {
         ...state,
-        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
-          if (!workbenchDeviceMatchesId(device, deviceId)) return device
-          return {
-            ...device,
-            ...slotState,
-          }
-        }),
+        devices: mapWorkbenchDeviceMetadata(
+          state.devices,
+          device => {
+            if (!workbenchDeviceMatchesId(device, deviceId)) return device
+            return {
+              ...device,
+              ...slotState,
+            }
+          },
+          'slots'
+        ),
       }
     }
     case 'bootstrap_failed':

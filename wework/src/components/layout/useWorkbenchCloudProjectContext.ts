@@ -2,19 +2,19 @@ import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import { useRuntimeTaskOwnerKey } from '@/features/workbench/useRuntimeTaskOwnerKey'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import {
   projectSpaceKey,
   projectSpaceRef,
   type ProjectSpaceApi,
 } from '@/features/todo/projectSpaceSelection'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
+import { workbenchCloudMentionScope } from './workbenchCloudProjectMentions'
 import { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import { workbenchCloudProjectPendingBindings } from './workbenchCloudProjectPendingBindings'
 import {
   createWorkbenchCloudProjectContextSource,
   defaultWorkbenchCloudProject,
-  workbenchCloudMentionScope,
   type CloudProjectContextObservation,
 } from './workbenchCloudProjectContextSource'
 import {
@@ -28,7 +28,7 @@ const EMPTY_MENTION_CANDIDATES: ComposerCloudMentionCandidate[] = []
 
 export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjectContextOptions) {
   const { t } = useTranslation('common')
-  const tabs = useOptionalWorkspaceTabs()
+  const readTabs = useWorkspaceTabsReader()
   const { active, currentRuntimeTask, paneKey, services, userId } = options
   const taskOwnerKey = useRuntimeTaskOwnerKey(currentRuntimeTask, options.devices ?? [])
   const ownerKey = taskOwnerKey ?? paneKey
@@ -68,7 +68,7 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       backend: catalogs.backend.flatMap(api => projectCatalog.failed.get(api) ?? []),
     },
     t,
-    tabs,
+    readTabs,
   }
   const registry = workbenchCloudProjectPendingBindings(userId, services)
   const bindingTaskKey = currentRuntimeTask ? runtimeTaskKey(currentRuntimeTask) : null
@@ -216,7 +216,8 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
     pendingCloudProject,
     pendingTodoItem,
     prepareSubmission: source.prepareSubmission,
-    removeCloudProjectContext: source.removeCloudProjectContext,
+    removeCloudProjectContext:
+      sameTask && snapshot.replacingIssue ? undefined : source.removeCloudProjectContext,
     projectSpaceContextRetryAction,
     taskBoardAssociation: snapshot.taskBoardAssociation,
     closeTaskBoardAssociation: source.closeTaskBoardAssociation,

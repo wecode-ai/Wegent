@@ -149,6 +149,18 @@ const mockDefaultModel: Model = {
   modelId: '',
 }
 
+function renderModelSelector(props: Partial<React.ComponentProps<typeof ModelSelector>> = {}) {
+  return render(
+    <ModelSelector
+      selectedModel={null}
+      setSelectedModel={jest.fn()}
+      selectedTeam={null}
+      disabled={false}
+      {...props}
+    />
+  )
+}
+
 describe('ModelSelector', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -167,14 +179,7 @@ describe('ModelSelector', () => {
       displayModelGroup: selectedModel.modelGroup,
       filteredModels: [selectedModel, { ...mockAdvancedModel, modelGroup: 'Overseas' }],
     }
-    render(
-      <ModelSelector
-        selectedModel={selectedModel}
-        setSelectedModel={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({ selectedModel })
 
     const trigger = screen.getByTestId('model-selector')
     expect(trigger).toHaveTextContent(selectedModel.displayName!)
@@ -197,16 +202,11 @@ describe('ModelSelector', () => {
     const externalSetSelectedModel = jest.fn()
     const externalSetForceOverride = jest.fn()
 
-    const { rerender } = render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={externalSetSelectedModel}
-        forceOverride={false}
-        setForceOverride={externalSetForceOverride}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    const { rerender } = renderModelSelector({
+      setSelectedModel: externalSetSelectedModel,
+      forceOverride: false,
+      setForceOverride: externalSetForceOverride,
+    })
 
     expect(screen.getByTestId('model-selector')).toHaveTextContent('Select model')
 
@@ -230,16 +230,12 @@ describe('ModelSelector', () => {
     const externalSetSelectedModel = jest.fn()
     const externalSetForceOverride = jest.fn()
 
-    const { rerender } = render(
-      <ModelSelector
-        selectedModel={mockModel}
-        setSelectedModel={externalSetSelectedModel}
-        forceOverride={false}
-        setForceOverride={externalSetForceOverride}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    const { rerender } = renderModelSelector({
+      selectedModel: mockModel,
+      setSelectedModel: externalSetSelectedModel,
+      forceOverride: false,
+      setForceOverride: externalSetForceOverride,
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('model-selector')).toHaveTextContent('Claude 3.5 Sonnet')
@@ -263,16 +259,11 @@ describe('ModelSelector', () => {
   })
 
   it('does not show an override control in the dropdown', async () => {
-    render(
-      <ModelSelector
-        selectedModel={mockModel}
-        setSelectedModel={jest.fn()}
-        forceOverride={true}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      selectedModel: mockModel,
+      forceOverride: true,
+      setForceOverride: jest.fn(),
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('model-selector')).toHaveTextContent('Claude 3.5 Sonnet')
@@ -291,16 +282,11 @@ describe('ModelSelector', () => {
       showAdvancedModels: false,
     }
 
-    render(
-      <ModelSelector
-        selectedModel={mockModel}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      selectedModel: mockModel,
+      forceOverride: false,
+      setForceOverride: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -325,16 +311,7 @@ describe('ModelSelector', () => {
       showAdvancedModels: true,
     }
 
-    render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({ forceOverride: false, setForceOverride: jest.fn() })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -354,16 +331,11 @@ describe('ModelSelector', () => {
       showAdvancedModels: false,
     }
 
-    render(
-      <ModelSelector
-        selectedModel={mockAdvancedModel}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      selectedModel: mockAdvancedModel,
+      forceOverride: false,
+      setForceOverride: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -382,16 +354,11 @@ describe('ModelSelector', () => {
       showDefaultOption: true,
     }
 
-    render(
-      <ModelSelector
-        selectedModel={mockDefaultModel}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      selectedModel: mockDefaultModel,
+      forceOverride: false,
+      setForceOverride: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -410,16 +377,11 @@ describe('ModelSelector', () => {
       showDefaultOption: true,
     }
 
-    render(
-      <ModelSelector
-        selectedModel={mockDefaultModel}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      selectedModel: mockDefaultModel,
+      forceOverride: false,
+      setForceOverride: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -445,16 +407,7 @@ describe('ModelSelector', () => {
       filteredModels: [mockModel],
     }
 
-    render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({ forceOverride: false, setForceOverride: jest.fn() })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -474,16 +427,11 @@ describe('ModelSelector', () => {
       filteredModels: [mockModel],
     }
 
-    render(
-      <ModelSelector
-        selectedModel={mockModel}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      selectedModel: mockModel,
+      forceOverride: false,
+      setForceOverride: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -518,16 +466,7 @@ describe('ModelSelector', () => {
       filteredModels: [mockAdvancedModel],
     }
 
-    render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({ forceOverride: false, setForceOverride: jest.fn() })
 
     fireEvent.click(screen.getByTestId('model-selector'))
 
@@ -542,16 +481,11 @@ describe('ModelSelector', () => {
       filteredModels: [mockModel],
     }
 
-    render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={externalSetSelectedModel}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({
+      setSelectedModel: externalSetSelectedModel,
+      forceOverride: false,
+      setForceOverride: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('model-selector'))
     expect(await screen.findByTestId('model-option-claude-3-5-sonnet')).toBeInTheDocument()
@@ -565,16 +499,7 @@ describe('ModelSelector', () => {
       filteredModels: [mockModel],
     }
 
-    render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({ forceOverride: false, setForceOverride: jest.fn() })
 
     fireEvent.click(screen.getByTestId('model-selector'))
     await user.hover(await screen.findByTestId('model-info-claude-3-5-sonnet'))
@@ -618,16 +543,7 @@ describe('ModelSelector', () => {
       filteredModels: [mockAdvancedModel],
     }
 
-    render(
-      <ModelSelector
-        selectedModel={null}
-        setSelectedModel={jest.fn()}
-        forceOverride={false}
-        setForceOverride={jest.fn()}
-        selectedTeam={null}
-        disabled={false}
-      />
-    )
+    renderModelSelector({ forceOverride: false, setForceOverride: jest.fn() })
 
     fireEvent.click(screen.getByTestId('model-selector'))
     await user.hover(await screen.findByTestId('model-info-claude-opus-4-advanced'))

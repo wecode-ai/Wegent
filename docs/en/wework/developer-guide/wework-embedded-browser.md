@@ -184,6 +184,7 @@ Browser instances are bound by pane/task label:
 - After sending from a new conversation creates a runtime task, Wework relabels the temporary browser to the new task label.
 - When the user switches tasks, only the browser bound to the active pane/task is visible; pages from other tasks must not leak across panes.
 - Executor injects a task-specific label for an existing runtime task. Only temporary new conversations use the default or pane label, and only the active task may claim the default label.
+- Multiple windows can display the same task. The main process routes each open request to one workbench using mounted pane registrations. It prefers the focused window displaying that task, including in a split pane, then another visible pane or a retained pane for the task. One regular workbench loads an unmounted background task on demand. When a workbench loses its last pane or its window closes, reloads or loses its renderer, the affected registrations expire immediately. The bridge stops waiting for browser tabs that have yet to mount.
 - When a top-level task tab becomes inactive, its workbench effects must stay active so the task-specific bridge listener can handle background `open`, `waitFor`, and `inspect` requests. Hide the React surface with `hidden` and keep the native WebView invisible; non-task tabs should not pay this keep-alive cost.
 - When the right browser panel is closed, the native WebView is hidden offscreen and must not cover the chat area, debug panel, or splitter.
 

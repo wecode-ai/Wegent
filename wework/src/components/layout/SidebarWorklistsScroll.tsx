@@ -1,8 +1,4 @@
-import {
-  ScrollArea,
-  ScrollAreaContent,
-  ScrollAreaViewport,
-} from '@wegent/collaboration/controls/ScrollArea'
+import { ScrollAreaContent, ScrollAreaViewport } from '@wegent/collaboration/controls/ScrollArea'
 
 import { useMutationEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { navigationModifierHeld, navigationShortcutKey } from '@/lib/keybindings'
@@ -17,7 +13,7 @@ import {
   type RefObject,
   type UIEventHandler,
 } from 'react'
-import { WorkbenchScrollbar } from './WorkbenchScrollbar'
+import { SidebarScrollArea } from './WorkbenchScrollbar'
 
 const SHORTCUT_TASK_ATTRIBUTE = 'data-sidebar-shortcut-task'
 const SHORTCUT_NUMBERED_ATTRIBUTE = 'data-sidebar-shortcut-numbered'
@@ -195,11 +191,7 @@ export function SidebarWorklistsScroll({
     target.click()
   })
   return (
-    <ScrollArea
-      type="auto"
-      data-testid="sidebar-worklists-scroll-area"
-      className="relative -mr-1 mb-2 min-h-0 flex-1 pr-1"
-    >
+    <SidebarScrollArea testIdPrefix="sidebar-worklists" className="-mr-1 mb-2 pr-1">
       <ScrollAreaViewport
         ref={bindViewport}
         data-testid="sidebar-worklists-scroll"
@@ -218,15 +210,10 @@ export function SidebarWorklistsScroll({
             'shadow-[inset_0_1px_rgb(var(--color-border))] [mask-image:linear-gradient(to_bottom,transparent_0,black_12px,black_calc(100%_-_16px),transparent_100%)]'
         )}
       >
-        <ScrollAreaContent ref={handleContentMount}>{children}</ScrollAreaContent>
+        <ScrollAreaContent ref={handleContentMount} className="space-y-6 pt-1">
+          {children}
+        </ScrollAreaContent>
       </ScrollAreaViewport>
-      <WorkbenchScrollbar
-        orientation="vertical"
-        testId="sidebar-worklists-scrollbar"
-        thumbTestId="sidebar-worklists-scrollbar-thumb"
-        className="sidebar-worklists-scrollbar w-[8px] -translate-x-[3px] px-px opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 group-has-[:focus-visible]/sidebar:opacity-100 active:opacity-100 motion-reduce:transition-none"
-        thumbClassName="sidebar-worklists-scrollbar-thumb"
-      />
-    </ScrollArea>
+    </SidebarScrollArea>
   )
 }

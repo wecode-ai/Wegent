@@ -73,8 +73,10 @@ pub(super) async fn probe_local_health(
 ) -> Result<Value, AppIpcError> {
     let prepare = payload["prepareRuntime"] == true;
     let prepare_tool = prepare
-        && (AuthIntent::from_request(payload) == AuthIntent::LocalWithSync
-            || prefers_local_login(spec, payload));
+        && (matches!(
+            AuthIntent::from_request(payload),
+            AuthIntent::LocalWithSync | AuthIntent::Local
+        ) || prefers_local_login(spec, payload));
     let tool = resolve_auth_tool(spec.tool.as_ref(), prepare_tool).await?;
     if !prepare
         && crate::python_runtime::managed_python_bridge_configured()

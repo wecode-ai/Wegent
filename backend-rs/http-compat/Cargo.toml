@@ -7,6 +7,7 @@ license.workspace = true
 description = "FastAPI response compatibility for Wegent HTTP services"
 
 [dependencies]
+wegent-python-compat.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 brz-http-server = { workspace = true }
 brz-json = { workspace = true }

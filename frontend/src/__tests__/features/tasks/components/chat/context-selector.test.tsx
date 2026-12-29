@@ -246,7 +246,67 @@ describe('ContextSelector organization grouping', () => {
     })
   })
 
-  it('shows knowledge bases under the organization section when the organization namespace is dynamic', async () => {
+  async function openSpecsPicker() {
+    const contextChanges = jest.fn()
+    mockGetFolderTree.mockResolvedValue([
+      {
+        id: 10,
+        name: 'Specs',
+        children: [],
+      },
+    ])
+    mockListDocuments.mockResolvedValue({
+      items: [
+        {
+          id: 101,
+          name: 'API.md',
+          folder_id: 10,
+        },
+      ],
+    })
+
+    function StatefulSelector() {
+      const [contexts, setContexts] = useState<ContextItem[]>([])
+      const updateContexts = (next: ContextItem[]) => {
+        contextChanges(next)
+        setContexts(next)
+      }
+
+      return (
+        <ContextSelector
+          open={true}
+          onOpenChange={jest.fn()}
+          selectedContexts={contexts}
+          onSelect={context => updateContexts([...contexts, context])}
+          onDeselect={id => updateContexts(contexts.filter(context => context.id !== id))}
+          onReplaceContexts={(idsToRemove, contextsToAdd) => {
+            const idSet = new Set(idsToRemove)
+            updateContexts([
+              ...contexts.filter(context => !idSet.has(context.id)),
+              ...contextsToAdd,
+            ])
+          }}
+        >
+          <button>trigger</button>
+        </ContextSelector>
+      )
+    }
+
+    render(<StatefulSelector />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId('knowledge-picker-source-organization'))
+    await waitFor(() => {
+      expect(screen.getByTestId('knowledge-picker-kb-1')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('knowledge-picker-kb-1'))
+    return contextChanges
+  }
+
+  function renderEmptySelector() {
     render(
       <ContextSelector
         open={true}
@@ -258,6 +318,10 @@ describe('ContextSelector organization grouping', () => {
         <button>trigger</button>
       </ContextSelector>
     )
+  }
+
+  it('shows knowledge bases under the organization section when the organization namespace is dynamic', async () => {
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -282,17 +346,7 @@ describe('ContextSelector organization grouping', () => {
       has_more: false,
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -310,17 +364,7 @@ describe('ContextSelector organization grouping', () => {
   })
 
   it('opens above the input toolbar to match adjacent toolbar popovers', async () => {
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -441,17 +485,7 @@ describe('ContextSelector organization grouping', () => {
 
   it('uses a drill-down document view on narrow screens', async () => {
     mockIsMobile = true
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -504,17 +538,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-group')).toBeInTheDocument()
@@ -569,17 +593,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-group')).toBeInTheDocument()
@@ -683,17 +697,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-group')).toBeInTheDocument()
@@ -708,62 +712,7 @@ describe('ContextSelector organization grouping', () => {
   })
 
   it('toggles internal knowledge documents by clicking the document row', async () => {
-    const contextChanges = jest.fn()
-    mockGetFolderTree.mockResolvedValue([
-      {
-        id: 10,
-        name: 'Specs',
-        children: [],
-      },
-    ])
-    mockListDocuments.mockResolvedValue({
-      items: [
-        {
-          id: 101,
-          name: 'API.md',
-          folder_id: 10,
-        },
-      ],
-    })
-
-    function StatefulSelector() {
-      const [contexts, setContexts] = useState<ContextItem[]>([])
-      const updateContexts = (next: ContextItem[]) => {
-        contextChanges(next)
-        setContexts(next)
-      }
-
-      return (
-        <ContextSelector
-          open={true}
-          onOpenChange={jest.fn()}
-          selectedContexts={contexts}
-          onSelect={context => updateContexts([...contexts, context])}
-          onDeselect={id => updateContexts(contexts.filter(context => context.id !== id))}
-          onReplaceContexts={(idsToRemove, contextsToAdd) => {
-            const idSet = new Set(idsToRemove)
-            updateContexts([
-              ...contexts.filter(context => !idSet.has(context.id)),
-              ...contextsToAdd,
-            ])
-          }}
-        >
-          <button>trigger</button>
-        </ContextSelector>
-      )
-    }
-
-    render(<StatefulSelector />)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByTestId('knowledge-picker-source-organization'))
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-kb-1')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-1'))
+    const contextChanges = await openSpecsPicker()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-document-node-document-101')).toBeInTheDocument()
@@ -789,62 +738,7 @@ describe('ContextSelector organization grouping', () => {
   })
 
   it('selects internal folders as first-class knowledge scope', async () => {
-    const contextChanges = jest.fn()
-    mockGetFolderTree.mockResolvedValue([
-      {
-        id: 10,
-        name: 'Specs',
-        children: [],
-      },
-    ])
-    mockListDocuments.mockResolvedValue({
-      items: [
-        {
-          id: 101,
-          name: 'API.md',
-          folder_id: 10,
-        },
-      ],
-    })
-
-    function StatefulSelector() {
-      const [contexts, setContexts] = useState<ContextItem[]>([])
-      const updateContexts = (next: ContextItem[]) => {
-        contextChanges(next)
-        setContexts(next)
-      }
-
-      return (
-        <ContextSelector
-          open={true}
-          onOpenChange={jest.fn()}
-          selectedContexts={contexts}
-          onSelect={context => updateContexts([...contexts, context])}
-          onDeselect={id => updateContexts(contexts.filter(context => context.id !== id))}
-          onReplaceContexts={(idsToRemove, contextsToAdd) => {
-            const idSet = new Set(idsToRemove)
-            updateContexts([
-              ...contexts.filter(context => !idSet.has(context.id)),
-              ...contextsToAdd,
-            ])
-          }}
-        >
-          <button>trigger</button>
-        </ContextSelector>
-      )
-    }
-
-    render(<StatefulSelector />)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByTestId('knowledge-picker-source-organization'))
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-kb-1')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-1'))
+    const contextChanges = await openSpecsPicker()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-folder-scope-10')).toBeInTheDocument()
@@ -1028,62 +922,7 @@ describe('ContextSelector organization grouping', () => {
   })
 
   it('allows removing a child document from an inherited folder selection', async () => {
-    const contextChanges = jest.fn()
-    mockGetFolderTree.mockResolvedValue([
-      {
-        id: 10,
-        name: 'Specs',
-        children: [],
-      },
-    ])
-    mockListDocuments.mockResolvedValue({
-      items: [
-        {
-          id: 101,
-          name: 'API.md',
-          folder_id: 10,
-        },
-      ],
-    })
-
-    function StatefulSelector() {
-      const [contexts, setContexts] = useState<ContextItem[]>([])
-      const updateContexts = (next: ContextItem[]) => {
-        contextChanges(next)
-        setContexts(next)
-      }
-
-      return (
-        <ContextSelector
-          open={true}
-          onOpenChange={jest.fn()}
-          selectedContexts={contexts}
-          onSelect={context => updateContexts([...contexts, context])}
-          onDeselect={id => updateContexts(contexts.filter(context => context.id !== id))}
-          onReplaceContexts={(idsToRemove, contextsToAdd) => {
-            const idSet = new Set(idsToRemove)
-            updateContexts([
-              ...contexts.filter(context => !idSet.has(context.id)),
-              ...contextsToAdd,
-            ])
-          }}
-        >
-          <button>trigger</button>
-        </ContextSelector>
-      )
-    }
-
-    render(<StatefulSelector />)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByTestId('knowledge-picker-source-organization'))
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-kb-1')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-1'))
+    const contextChanges = await openSpecsPicker()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-folder-scope-10')).toBeInTheDocument()
@@ -1100,62 +939,7 @@ describe('ContextSelector organization grouping', () => {
   })
 
   it('selects internal folders from search results', async () => {
-    const contextChanges = jest.fn()
-    mockGetFolderTree.mockResolvedValue([
-      {
-        id: 10,
-        name: 'Specs',
-        children: [],
-      },
-    ])
-    mockListDocuments.mockResolvedValue({
-      items: [
-        {
-          id: 101,
-          name: 'API.md',
-          folder_id: 10,
-        },
-      ],
-    })
-
-    function StatefulSelector() {
-      const [contexts, setContexts] = useState<ContextItem[]>([])
-      const updateContexts = (next: ContextItem[]) => {
-        contextChanges(next)
-        setContexts(next)
-      }
-
-      return (
-        <ContextSelector
-          open={true}
-          onOpenChange={jest.fn()}
-          selectedContexts={contexts}
-          onSelect={context => updateContexts([...contexts, context])}
-          onDeselect={id => updateContexts(contexts.filter(context => context.id !== id))}
-          onReplaceContexts={(idsToRemove, contextsToAdd) => {
-            const idSet = new Set(idsToRemove)
-            updateContexts([
-              ...contexts.filter(context => !idSet.has(context.id)),
-              ...contextsToAdd,
-            ])
-          }}
-        >
-          <button>trigger</button>
-        </ContextSelector>
-      )
-    }
-
-    render(<StatefulSelector />)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByTestId('knowledge-picker-source-organization'))
-    await waitFor(() => {
-      expect(screen.getByTestId('knowledge-picker-kb-1')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-1'))
+    const contextChanges = await openSpecsPicker()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-document-node-document-101')).toBeInTheDocument()
@@ -1203,17 +987,7 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -1329,17 +1103,7 @@ describe('ContextSelector organization grouping', () => {
       has_more: false,
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -1635,17 +1399,7 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderEmptySelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-dingtalk-parent')).toBeInTheDocument()

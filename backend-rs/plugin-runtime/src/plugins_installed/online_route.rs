@@ -15,6 +15,29 @@ use crate::PluginState;
 use crate::device_identity::{DeviceBinding, DeviceKindRow};
 use crate::http_compat::FastApiError;
 
+/// A batch can pin the resolved Device throughout snapshot and dispatch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Destination<'a> {
+    Current,
+    Persisted,
+    Bound(&'a DeviceBinding),
+}
+
+impl Destination<'_> {
+    pub(super) async fn resolve(
+        self,
+        state: &PluginState,
+        owner: i64,
+        id: &str,
+    ) -> Result<OnlineRouteResolution, FastApiError> {
+        match self {
+            Self::Current => resolve_online_route(state, owner, id).await,
+            Self::Persisted => resolve_persisted_route(state, owner, id).await,
+            Self::Bound(binding) => resolve_bound_online_route(state, owner, binding).await,
+        }
+    }
+}
+
 /// A resolved, online Runtime route.
 pub(crate) struct OnlineRoute {
     pub binding: crate::device_identity::DeviceBinding,

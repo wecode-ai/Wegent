@@ -10,9 +10,7 @@ import { mcpProviderApis } from '@/apis/mcpProviders'
 import SingleMcpServerEditModal from '@/features/settings/components/SingleMcpServerEditModal'
 import { normalizeMcpServers, parseMcpConfig } from '@/features/settings/utils/mcpConfig'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/theme/ThemeProvider', () => ({
   useTheme: () => ({ theme: 'light' }),

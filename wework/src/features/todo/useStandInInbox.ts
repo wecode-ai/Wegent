@@ -86,7 +86,9 @@ export function useStandInInbox(
     return inbox
   }, [api, userId, deviceId, resourceScope, poll])
   const query = useSyncExternalStore(
-    enabled && api && deviceId ? resource.subscribe : subscribeIdleResource,
+    api && deviceId && (enabled || resource.getSnapshot().status === 'loading')
+      ? resource.subscribe
+      : subscribeIdleResource,
     resource.getSnapshot,
     getIdleResourceSnapshot
   )

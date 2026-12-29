@@ -5,28 +5,39 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import VideoSettingsPopover from '@/features/tasks/components/selector/VideoSettingsPopover'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
+
+function renderVideoSettingsPopover(
+  props: Partial<React.ComponentProps<typeof VideoSettingsPopover>> &
+    Pick<
+      React.ComponentProps<typeof VideoSettingsPopover>,
+      'availableRatios' | 'availableDurations' | 'availableResolutions'
+    >
+) {
+  return render(
+    <VideoSettingsPopover
+      selectedRatio="16:9"
+      onRatioChange={jest.fn()}
+      selectedDuration={5}
+      onDurationChange={jest.fn()}
+      selectedResolution="720p"
+      onResolutionChange={jest.fn()}
+      {...props}
+    />
+  )
+}
 
 describe('VideoSettingsPopover', () => {
   it('keeps unowned controls while hiding configured video parameters', () => {
     const onResolutionChange = jest.fn()
 
-    render(
-      <VideoSettingsPopover
-        selectedRatio="16:9"
-        onRatioChange={jest.fn()}
-        availableRatios={['16:9', '9:16']}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        availableDurations={[5, 10]}
-        selectedResolution="720p"
-        onResolutionChange={onResolutionChange}
-        availableResolutions={['720p', '1080p']}
-        hiddenVideoParams={['duration', 'ratio']}
-      />
-    )
+    renderVideoSettingsPopover({
+      availableRatios: ['16:9', '9:16'],
+      availableDurations: [5, 10],
+      onResolutionChange,
+      availableResolutions: ['720p', '1080p'],
+      hiddenVideoParams: ['duration', 'ratio'],
+    })
 
     expect(screen.getByTestId('video-settings-trigger')).toHaveTextContent('720P')
 
@@ -39,20 +50,12 @@ describe('VideoSettingsPopover', () => {
   })
 
   it('keeps the settings accessible while hiding the summary in compact mode', () => {
-    render(
-      <VideoSettingsPopover
-        selectedRatio="16:9"
-        onRatioChange={jest.fn()}
-        availableRatios={['16:9']}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        availableDurations={[5]}
-        selectedResolution="720p"
-        onResolutionChange={jest.fn()}
-        availableResolutions={['720p']}
-        iconOnly
-      />
-    )
+    renderVideoSettingsPopover({
+      availableRatios: ['16:9'],
+      availableDurations: [5],
+      availableResolutions: ['720p'],
+      iconOnly: true,
+    })
 
     const trigger = screen.getByTestId('video-settings-trigger')
 
@@ -62,20 +65,12 @@ describe('VideoSettingsPopover', () => {
   })
 
   it('labels the mobile menu item before showing its current values', () => {
-    render(
-      <VideoSettingsPopover
-        selectedRatio="16:9"
-        onRatioChange={jest.fn()}
-        availableRatios={['16:9']}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        availableDurations={[5]}
-        selectedResolution="720p"
-        onResolutionChange={jest.fn()}
-        availableResolutions={['720p']}
-        triggerVariant="menu-item"
-      />
-    )
+    renderVideoSettingsPopover({
+      availableRatios: ['16:9'],
+      availableDurations: [5],
+      availableResolutions: ['720p'],
+      triggerVariant: 'menu-item',
+    })
 
     const trigger = screen.getByTestId('video-settings-trigger')
 
@@ -87,20 +82,13 @@ describe('VideoSettingsPopover', () => {
   it('renders settings inline without a nested trigger', () => {
     const onRatioChange = jest.fn()
 
-    render(
-      <VideoSettingsPopover
-        selectedRatio="16:9"
-        onRatioChange={onRatioChange}
-        availableRatios={['16:9', '9:16']}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        availableDurations={[5, 10]}
-        selectedResolution="720p"
-        onResolutionChange={jest.fn()}
-        availableResolutions={['720p', '1080p']}
-        inline
-      />
-    )
+    renderVideoSettingsPopover({
+      onRatioChange,
+      availableRatios: ['16:9', '9:16'],
+      availableDurations: [5, 10],
+      availableResolutions: ['720p', '1080p'],
+      inline: true,
+    })
 
     expect(screen.getByTestId('video-settings-inline')).toBeInTheDocument()
     expect(screen.queryByTestId('video-settings-trigger')).not.toBeInTheDocument()
@@ -112,20 +100,12 @@ describe('VideoSettingsPopover', () => {
   })
 
   it('hides the settings trigger when every video parameter is hidden', () => {
-    render(
-      <VideoSettingsPopover
-        selectedRatio="16:9"
-        onRatioChange={jest.fn()}
-        availableRatios={['16:9']}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        availableDurations={[5]}
-        selectedResolution="720p"
-        onResolutionChange={jest.fn()}
-        availableResolutions={['720p']}
-        hiddenVideoParams={['duration', 'ratio', 'resolution']}
-      />
-    )
+    renderVideoSettingsPopover({
+      availableRatios: ['16:9'],
+      availableDurations: [5],
+      availableResolutions: ['720p'],
+      hiddenVideoParams: ['duration', 'ratio', 'resolution'],
+    })
 
     expect(screen.queryByTestId('video-settings-trigger')).not.toBeInTheDocument()
   })

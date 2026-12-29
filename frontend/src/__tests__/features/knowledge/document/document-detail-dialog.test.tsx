@@ -200,18 +200,20 @@ const baseDocument: KnowledgeDocument = {
   updated_at: '2026-04-02T00:00:00Z',
 }
 
+function renderDocumentDetailDialog(
+  props: Partial<React.ComponentProps<typeof DocumentDetailDialog>> &
+    Pick<React.ComponentProps<typeof DocumentDetailDialog>, 'document'>
+) {
+  return render(
+    <DocumentDetailDialog open onOpenChange={jest.fn()} knowledgeBaseId={21} {...props} />
+  )
+}
+
 describe('DocumentDetailDialog permissions', () => {
   it.each(['2026-10-07T01:47:00', '2026-10-07T01:47:00Z', '2026-10-07T01:47:00+08:00'])(
     'uses the list timestamp semantics for %s',
     updatedAt => {
-      render(
-        <DocumentDetailDialog
-          open
-          onOpenChange={jest.fn()}
-          document={{ ...baseDocument, updated_at: updatedAt }}
-          knowledgeBaseId={21}
-        />
-      )
+      renderDocumentDetailDialog({ document: { ...baseDocument, updated_at: updatedAt } })
 
       const expected = formatDateTime(new Date(updatedAt).getTime())
       expect(
@@ -239,16 +241,11 @@ describe('DocumentDetailDialog permissions', () => {
       .mockReturnValue('data:image/png;base64,watermark')
 
     try {
-      render(
-        <DocumentDetailDialog
-          open={true}
-          onOpenChange={jest.fn()}
-          document={baseDocument}
-          knowledgeBaseId={21}
-          allowDownload={false}
-          watermarkText="reader@example.com"
-        />
-      )
+      renderDocumentDetailDialog({
+        document: baseDocument,
+        allowDownload: false,
+        watermarkText: 'reader@example.com',
+      })
 
       const watermark = screen.getByTestId('knowledge-document-watermark')
       await waitFor(() => {
@@ -327,15 +324,7 @@ describe('DocumentDetailDialog external source info', () => {
   }
 
   it('shows provider, source link, last import time and accessibility', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={externalDocument}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+    renderDocumentDetailDialog({ document: externalDocument, kbType: 'notebook' })
 
     const info = screen.getByTestId('external-source-info')
     expect(info).toHaveTextContent('dingtalk')
@@ -349,47 +338,37 @@ describe('DocumentDetailDialog external source info', () => {
   })
 
   it('marks an inaccessible source while keeping the snapshot metadata', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={{
-          ...externalDocument,
-          source_config: {
-            external: {
-              ...externalMeta,
-              status: 'inaccessible',
-              last_error: 'node not found',
-            },
+    renderDocumentDetailDialog({
+      document: {
+        ...externalDocument,
+        source_config: {
+          external: {
+            ...externalMeta,
+            status: 'inaccessible',
+            last_error: 'node not found',
           },
-        }}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+        },
+      },
+      kbType: 'notebook',
+    })
 
     expect(screen.getByTestId('external-source-inaccessible')).toBeInTheDocument()
   })
 
   it('reports a failed source check as a synchronization failure', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={{
-          ...externalDocument,
-          source_config: {
-            external: {
-              ...externalMeta,
-              status: 'sync_error',
-              last_error: 'DingTalk metadata read timed out',
-            },
+    renderDocumentDetailDialog({
+      document: {
+        ...externalDocument,
+        source_config: {
+          external: {
+            ...externalMeta,
+            status: 'sync_error',
+            last_error: 'DingTalk metadata read timed out',
           },
-        }}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+        },
+      },
+      kbType: 'notebook',
+    })
 
     // The preview shares the source-state mapping with the list and the tree.
     expect(screen.getByTestId('external-source-inaccessible')).toHaveTextContent(
@@ -398,29 +377,24 @@ describe('DocumentDetailDialog external source info', () => {
   })
 
   it('identifies a deleted synchronized wiki source', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={{
-          ...externalDocument,
-          external_provider: 'wiki',
-          source_config: {
-            external: {
-              ...externalMeta,
-              provider: 'wiki',
-              status: 'inaccessible',
-              sync: {
-                enabled: true,
-                last_error_code: 'external_source_missing',
-              },
+    renderDocumentDetailDialog({
+      document: {
+        ...externalDocument,
+        external_provider: 'wiki',
+        source_config: {
+          external: {
+            ...externalMeta,
+            provider: 'wiki',
+            status: 'inaccessible',
+            sync: {
+              enabled: true,
+              last_error_code: 'external_source_missing',
             },
           },
-        }}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+        },
+      },
+      kbType: 'notebook',
+    })
 
     expect(screen.getByTestId('external-source-inaccessible')).toHaveTextContent(
       'document.document.wikiSourceMissing'
@@ -428,30 +402,25 @@ describe('DocumentDetailDialog external source info', () => {
   })
 
   it('labels a transient synchronization error separately from a missing source', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={{
-          ...externalDocument,
-          external_provider: 'wiki',
-          source_config: {
-            external: {
-              ...externalMeta,
-              provider: 'wiki',
-              status: 'sync_error',
-              last_error: 'temporary failure',
-              sync: {
-                enabled: true,
-                last_error_code: 'wiki_unreachable',
-              },
+    renderDocumentDetailDialog({
+      document: {
+        ...externalDocument,
+        external_provider: 'wiki',
+        source_config: {
+          external: {
+            ...externalMeta,
+            provider: 'wiki',
+            status: 'sync_error',
+            last_error: 'temporary failure',
+            sync: {
+              enabled: true,
+              last_error_code: 'wiki_unreachable',
             },
           },
-        }}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+        },
+      },
+      kbType: 'notebook',
+    })
 
     expect(screen.getByTestId('external-source-inaccessible')).toHaveTextContent(
       'document.document.sourceSyncFailed'
@@ -459,15 +428,7 @@ describe('DocumentDetailDialog external source info', () => {
   })
 
   it('hides the source info for regular documents', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={baseDocument}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+    renderDocumentDetailDialog({ document: baseDocument, kbType: 'notebook' })
 
     expect(screen.queryByTestId('external-source-info')).not.toBeInTheDocument()
   })
@@ -525,18 +486,13 @@ describe('DocumentDetailDialog external source info', () => {
     { ...externalMeta, title: null },
     { ...externalMeta, url: { unsafe: true } },
   ])('hides invalid external source metadata', invalidExternalMeta => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={{
-          ...externalDocument,
-          source_config: { external: invalidExternalMeta },
-        }}
-        knowledgeBaseId={21}
-        kbType="notebook"
-      />
-    )
+    renderDocumentDetailDialog({
+      document: {
+        ...externalDocument,
+        source_config: { external: invalidExternalMeta },
+      },
+      kbType: 'notebook',
+    })
 
     expect(screen.queryByTestId('external-source-info')).not.toBeInTheDocument()
   })
@@ -544,28 +500,23 @@ describe('DocumentDetailDialog external source info', () => {
 
 describe('DocumentDetailDialog processing errors', () => {
   it('shows stored external content alongside an indexing failure', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={{
-          ...baseDocument,
-          attachment_id: 641,
-          source_type: 'external',
-          is_active: false,
-          index_status: 'failed',
-          processing_error: {
-            stage: 'indexing',
-            code: 'indexing_failed',
-            message: 'Indexing failed.',
-            retryable: true,
-            generation: 2,
-            occurred_at: '2026-08-27T04:00:47Z',
-          },
-        }}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({
+      document: {
+        ...baseDocument,
+        attachment_id: 641,
+        source_type: 'external',
+        is_active: false,
+        index_status: 'failed',
+        processing_error: {
+          stage: 'indexing',
+          code: 'indexing_failed',
+          message: 'Indexing failed.',
+          retryable: true,
+          generation: 2,
+          occurred_at: '2026-08-27T04:00:47Z',
+        },
+      },
+    })
 
     expect(screen.getByText('plain text content')).toBeInTheDocument()
     expect(screen.getByTestId('document-processing-error-detail-11')).toBeInTheDocument()
@@ -588,14 +539,7 @@ describe('DocumentDetailDialog processing errors', () => {
       },
     }
 
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={failedDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: failedDocument })
 
     expect(screen.getByTestId('document-processing-error-detail-11')).toBeInTheDocument()
     expect(
@@ -618,14 +562,7 @@ describe('DocumentDetailDialog original file preview', () => {
 
   it('shows the original file by default and allows switching to parsed content', async () => {
     const user = userEvent.setup()
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={officeDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: officeDocument })
 
     const sourceTab = screen.getByTestId('knowledge-document-source-tab')
     const parsedTab = screen.getByTestId('knowledge-document-parsed-tab')
@@ -663,28 +600,14 @@ describe('DocumentDetailDialog original file preview', () => {
   })
 
   it('hides the source preview tab for non-file documents', () => {
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={baseDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: baseDocument })
 
     expect(screen.queryByTestId('knowledge-document-source-tab')).not.toBeInTheDocument()
   })
 
   it('enters source preview fullscreen without closing the dialog', async () => {
     const user = userEvent.setup()
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={officeDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: officeDocument })
 
     await user.click(screen.getByTestId('knowledge-source-preview-fullscreen'))
 
@@ -703,14 +626,7 @@ describe('DocumentDetailDialog original file preview', () => {
       short_summary: 'Derived summary content',
       topics: ['finance'],
     }
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={officeDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: officeDocument })
 
     const summaryToggle = screen.getByTestId('knowledge-document-summary-toggle')
     expect(summaryToggle).toHaveClass('max-md:min-h-[44px]')
@@ -735,14 +651,7 @@ describe('DocumentDetailDialog original file preview', () => {
       status: 'completed',
       short_summary: 'Derived summary content',
     }
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={officeDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: officeDocument })
 
     expect(screen.getByTestId('knowledge-document-summary-toggle')).toBeInTheDocument()
     await user.click(screen.getByTestId('knowledge-source-preview-fullscreen'))
@@ -752,14 +661,7 @@ describe('DocumentDetailDialog original file preview', () => {
 
   it('resets fullscreen before rendering a reopened dialog', async () => {
     const user = userEvent.setup()
-    const { rerender } = render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={officeDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    const { rerender } = renderDocumentDetailDialog({ document: officeDocument })
 
     await user.click(screen.getByTestId('knowledge-source-preview-fullscreen'))
     rerender(
@@ -791,14 +693,7 @@ describe('DocumentDetailDialog original file preview', () => {
   it('downloads the original file from the dialog header and preserves the preview on failure', async () => {
     const user = userEvent.setup()
     mockDownloadDocument.mockRejectedValue(new Error('download failed'))
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={officeDocument}
-        knowledgeBaseId={21}
-      />
-    )
+    renderDocumentDetailDialog({ document: officeDocument })
 
     await user.click(screen.getByTestId('knowledge-source-preview-download'))
 
@@ -860,18 +755,13 @@ describe('DocumentDetailDialog wiki-link routing', () => {
       }),
     }))
 
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={markdownDocument}
-        knowledgeBaseId={21}
-        kbType="notebook"
-        knowledgeBaseName="my-wiki"
-        knowledgeBaseNamespace="default"
-        isOrganization={false}
-      />
-    )
+    renderDocumentDetailDialog({
+      document: markdownDocument,
+      kbType: 'notebook',
+      knowledgeBaseName: 'my-wiki',
+      knowledgeBaseNamespace: 'default',
+      isOrganization: false,
+    })
 
     // Find the rendered wiki link button and click it
     const linkButton = screen.queryByTitle('../other-kb/doc.md')
@@ -887,18 +777,13 @@ describe('DocumentDetailDialog wiki-link routing', () => {
     // Mock listKnowledgeBases to return empty (KB not found)
     mockListKnowledgeBases.mockResolvedValue({ items: [] })
 
-    render(
-      <DocumentDetailDialog
-        open={true}
-        onOpenChange={jest.fn()}
-        document={markdownDocument}
-        knowledgeBaseId={21}
-        kbType="notebook"
-        knowledgeBaseName="my-wiki"
-        knowledgeBaseNamespace="default"
-        isOrganization={false}
-      />
-    )
+    renderDocumentDetailDialog({
+      document: markdownDocument,
+      kbType: 'notebook',
+      knowledgeBaseName: 'my-wiki',
+      knowledgeBaseNamespace: 'default',
+      isOrganization: false,
+    })
 
     // The dialog content renders (document name is visible in the mocked DialogTitle)
     expect(screen.getByText('index.md')).toBeInTheDocument()
@@ -946,27 +831,22 @@ const syncedWikiDocument: KnowledgeDocument = {
 describe('DocumentDetailDialog manual source sync', () => {
   it('shows the DingTalk authorization error and offers only a source retry for an empty copy', async () => {
     mockSynchronizeExternalDocument.mockResolvedValue(createDingtalkCopy())
-    render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={createDingtalkCopy({
-          attachment_id: null,
-          index_status: 'failed',
-          processing_error: {
-            code: 'dingtalk_authorization_required',
-            stage: 'system',
-            message: 'Reconnect the service',
-            retryable: true,
-            generation: 1,
-            occurred_at: '2026-04-02T00:00:00Z',
-          },
-        })}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={jest.fn()}
-      />
-    )
+    renderDocumentDetailDialog({
+      document: createDingtalkCopy({
+        attachment_id: null,
+        index_status: 'failed',
+        processing_error: {
+          code: 'dingtalk_authorization_required',
+          stage: 'system',
+          message: 'Reconnect the service',
+          retryable: true,
+          generation: 1,
+          occurred_at: '2026-04-02T00:00:00Z',
+        },
+      }),
+      canEdit: true,
+      onDocumentSynced: jest.fn(),
+    })
 
     expect(
       screen.getByText(
@@ -986,16 +866,7 @@ describe('DocumentDetailDialog manual source sync', () => {
     mockSynchronizeExternalDocument.mockResolvedValue(createDingtalkCopy())
     const onDocumentSynced = jest.fn()
 
-    render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={createDingtalkCopy()}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={onDocumentSynced}
-      />
-    )
+    renderDocumentDetailDialog({ document: createDingtalkCopy(), canEdit: true, onDocumentSynced })
 
     await act(async () => {})
     expect(mockSynchronizeExternalDocument).not.toHaveBeenCalled()
@@ -1011,16 +882,11 @@ describe('DocumentDetailDialog manual source sync', () => {
     mockFullContent =
       '[current.pdf](https://cdn.example.com/current.pdf?Expires=4102444800&Signature=current)'
 
-    render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={createDingtalkCopy()}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={jest.fn()}
-      />
-    )
+    renderDocumentDetailDialog({
+      document: createDingtalkCopy(),
+      canEdit: true,
+      onDocumentSynced: jest.fn(),
+    })
 
     await act(async () => {})
     expect(mockSynchronizeExternalDocument).not.toHaveBeenCalled()
@@ -1028,16 +894,11 @@ describe('DocumentDetailDialog manual source sync', () => {
 
   it('reloads the body after the synchronized document version changes', async () => {
     const document = createDingtalkCopy()
-    const { rerender } = render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={document}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={jest.fn()}
-      />
-    )
+    const { rerender } = renderDocumentDetailDialog({
+      document,
+      canEdit: true,
+      onDocumentSynced: jest.fn(),
+    })
 
     rerender(
       <DocumentDetailDialog
@@ -1054,16 +915,11 @@ describe('DocumentDetailDialog manual source sync', () => {
   })
 
   it('offers no manual sync for documents that are not DingTalk copies', () => {
-    const { rerender } = render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={baseDocument}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={jest.fn()}
-      />
-    )
+    const { rerender } = renderDocumentDetailDialog({
+      document: baseDocument,
+      canEdit: true,
+      onDocumentSynced: jest.fn(),
+    })
 
     expect(screen.queryByTestId('document-detail-sync-dingtalk-11')).not.toBeInTheDocument()
 
@@ -1088,16 +944,7 @@ describe('DocumentDetailDialog manual source sync', () => {
     mockSynchronizeExternalDocument.mockResolvedValue(synchronizedDocument)
     const onDocumentSynced = jest.fn()
 
-    render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={createDingtalkCopy()}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={onDocumentSynced}
-      />
-    )
+    renderDocumentDetailDialog({ document: createDingtalkCopy(), canEdit: true, onDocumentSynced })
 
     fireEvent.click(screen.getByTestId('document-detail-sync-dingtalk-41'))
 
@@ -1115,16 +962,11 @@ describe('DocumentDetailDialog manual source sync', () => {
         })
     )
 
-    render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={createDingtalkCopy()}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={jest.fn()}
-      />
-    )
+    renderDocumentDetailDialog({
+      document: createDingtalkCopy(),
+      canEdit: true,
+      onDocumentSynced: jest.fn(),
+    })
 
     fireEvent.click(screen.getByTestId('document-detail-sync-dingtalk-41'))
 
@@ -1146,16 +988,7 @@ describe('DocumentDetailDialog manual source sync', () => {
     mockSynchronizeExternalDocument.mockRejectedValue(new Error('无法连接钉钉'))
     const onDocumentSynced = jest.fn()
 
-    render(
-      <DocumentDetailDialog
-        open
-        onOpenChange={jest.fn()}
-        document={createDingtalkCopy()}
-        knowledgeBaseId={21}
-        canEdit
-        onDocumentSynced={onDocumentSynced}
-      />
-    )
+    renderDocumentDetailDialog({ document: createDingtalkCopy(), canEdit: true, onDocumentSynced })
 
     fireEvent.click(screen.getByTestId('document-detail-sync-dingtalk-41'))
 
@@ -1175,17 +1008,12 @@ describe('DocumentDetailDialog manual source sync', () => {
 it('copies the document URL with both the selected KB ID and document ID', async () => {
   const user = userEvent.setup()
   const writeText = jest.spyOn(navigator.clipboard, 'writeText')
-  render(
-    <DocumentDetailDialog
-      open={true}
-      onOpenChange={jest.fn()}
-      document={baseDocument}
-      knowledgeBaseId={21}
-      knowledgeBaseName="Same name"
-      knowledgeBaseNamespace="company"
-      isOrganization={true}
-    />
-  )
+  renderDocumentDetailDialog({
+    document: baseDocument,
+    knowledgeBaseName: 'Same name',
+    knowledgeBaseNamespace: 'company',
+    isOrganization: true,
+  })
   const displayedUrl = screen.getByText(text =>
     text.startsWith('http://localhost/knowledge/public/')
   )

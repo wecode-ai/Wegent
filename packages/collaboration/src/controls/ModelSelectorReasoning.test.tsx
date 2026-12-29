@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestRoot } from "../test/setupTestRoot";
+import { describe, expect, it, vi } from "vitest";
 import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
 import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
 import { createCollaborationTranslator } from "../i18n";
@@ -11,8 +11,6 @@ import { ReasoningSlider } from "./ReasoningSlider";
 import { getControlsForModel, normalizeModelOptions } from "./model-ui";
 import { selectedModelExecutionFields } from "./runtimeModelSelection";
 
-let root: Root;
-let container: HTMLDivElement;
 const efforts = [
   "none",
   "minimal",
@@ -148,21 +146,11 @@ function renderSelector(
       </>
     );
   }
-  act(() => root.render(<Harness />));
+  act(() => view.root.render(<Harness />));
   act(() => element("model-selector-button").click());
 }
 
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-});
-
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
+const view = setupTestRoot();
 
 describe("Catalog reasoning and independent recommended presets", () => {
   const astra = {
@@ -205,6 +193,47 @@ describe("Catalog reasoning and independent recommended presets", () => {
     act(() => element('model-selector-button').click())
     act(() => element('model-persistent-mode-toggle').click())
     expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
+  })
+
+  it('keeps persistent mode visible on showModelNameOnly triggers while hiding normal effort labels', () => {
+    act(() =>
+      view.root.render(
+        <ModelSelector
+          translate={createCollaborationTranslator('zh-CN')}
+          isMobile={false}
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={{ reasoning: 'high', modelSelection: 'model' }}
+          disabled={false}
+          persistentModeEnabled
+          showModelNameOnly
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    )
+    expect(element('model-selector-button').textContent).toBe('gpt-6.3-astra')
+    expect(element('model-selector-button').textContent).not.toContain('高')
+
+    act(() =>
+      view.root.render(
+        <ModelSelector
+          translate={createCollaborationTranslator('zh-CN')}
+          isMobile={false}
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={{ reasoning: 'persistent', modelSelection: 'model' }}
+          disabled={false}
+          persistentModeEnabled
+          showModelNameOnly
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    )
+    expect(element('model-selector-button').textContent).toBe('gpt-6.3-astra 持续')
   })
 
   it.each(['high', 'ultra'])(
@@ -309,7 +338,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
         />
       )
     }
-    act(() => root.render(<Harness />))
+    act(() => view.root.render(<Harness />))
     act(() => element('model-selector-button').click())
     const thumb = element('model-control-reasoning-thumb')
     const track = thumb.closest('[data-slot="slider-track"]')!
@@ -389,7 +418,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
         />
       )
     }
-    act(() => root.render(<Harness />))
+    act(() => view.root.render(<Harness />))
     act(() => element('model-selector-button').click())
     const thumb = element('model-control-reasoning-thumb')
     const track = thumb.closest('[data-slot="slider-track"]')!
@@ -485,7 +514,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
         />
       )
     }
-    act(() => root.render(<MobilePersistentOnlyHarness />))
+    act(() => view.root.render(<MobilePersistentOnlyHarness />))
     act(() => element('model-selector-button').click())
     expect(element('model-persistent-mode-toggle').getAttribute('aria-pressed')).toBe('true')
     act(() => element('model-persistent-mode-toggle').click())
@@ -547,7 +576,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
       )
     }
 
-    act(() => root.render(<FallbackHarness />))
+    act(() => view.root.render(<FallbackHarness />))
     act(() => element('model-selector-button').click())
     const toggle = element('model-persistent-mode-toggle') as HTMLButtonElement
     toggle.setPointerCapture = vi.fn()
@@ -637,7 +666,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
     }
 
     act(() =>
-      root.render(
+      view.root.render(
         <Harness
           initialOptions={{
             reasoning: 'persistent',
@@ -690,7 +719,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
     // Restored persistent state without reasoningBeforePersistent still stays in the preset.
     onSelectModelAndOptions.mockClear()
     act(() =>
-      root.render(
+      view.root.render(
         <Harness
           key="restored"
           initialOptions={{ reasoning: 'persistent', modelSelection: presetKey }}
@@ -757,7 +786,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
       ({ id }) => id === "reasoning",
     )!;
     act(() =>
-      root.render(
+      view.root.render(
         <ReasoningSlider
           translate={createCollaborationTranslator("en")}
           control={{
@@ -950,7 +979,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
       const targetModel = models.find((model) => model.name === targetName)!;
 
       act(() =>
-        root.render(
+        view.root.render(
           <FixedModelHarness
             models={models}
             initialModel={presetModel}

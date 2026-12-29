@@ -13,9 +13,7 @@ import { RunHistory } from '@/features/knowledge/code-wiki/RunHistory'
 import { codeWikiApi } from '@/apis/code-wiki'
 import type { CodeWikiRunRecord } from '@/types/code-wiki'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/apis/code-wiki', () => ({
   codeWikiApi: { history: jest.fn(), republish: jest.fn(), scheduledUpdate: jest.fn() },

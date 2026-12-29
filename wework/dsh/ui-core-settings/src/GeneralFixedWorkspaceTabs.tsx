@@ -1,7 +1,8 @@
-import type { HarnessAppInstallation } from '@/api/local/harnessApps'
+import { useInstalledWorkbenches } from '@/features/harness-apps/useInstalledWorkbenches'
 import type { FixedWorkspaceTabPreference } from '@/desktop/appPreferences'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useTranslation } from '@/hooks/useTranslation'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 import {
   SelectContent,
   SelectItem,
@@ -11,18 +12,40 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowDown, ArrowUp, Pin, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { SettingsRow } from '@/components/settings/settings-ui'
 
 interface GeneralFixedWorkspaceTabsProps {
   fixedWorkspaceTabs: FixedWorkspaceTabPreference[]
   startupWorkspaceTabId: string
-  experimentalFeaturesEnabled: boolean
-  installedSmartApps: HarnessAppInstallation[]
   disabled: boolean
   onSave: (tabs: FixedWorkspaceTabPreference[], startupWorkspaceTabId?: string) => Promise<void>
 }
 
 const BUILT_IN_FIXED_TAB_OPTIONS = ['task', 'board', 'agent'] as const
+
+function useFixedTabWorkbenches(fixedTabs: FixedWorkspaceTabPreference[]) {
+  const [open, setOpen] = useState(false)
+  const { data, status, reload } = useInstalledWorkbenches(open && isElectronRuntime())
+  const options = useMemo(() => {
+    const available = new Map<string, FixedWorkspaceTabPreference>()
+    if (!data?.length) return available
+    const pinned = new Set(
+      fixedTabs.filter(tab => tab.kind === 'smart_app').map(tab => tab.installationId)
+    )
+    for (const app of data) {
+      if (pinned.has(app.id)) continue
+      available.set(`smart_app:${app.id}`, {
+        id: `fixed-smart-app-${app.id}`,
+        kind: 'smart_app',
+        installationId: app.id,
+        title: app.displayName,
+      })
+    }
+    return available
+  }, [data, fixedTabs])
+  return { options, status, reload, open, setOpen }
+}
 
 function moveFixedTab(
   tabs: FixedWorkspaceTabPreference[],
@@ -39,12 +62,11 @@ function moveFixedTab(
 export function GeneralFixedWorkspaceTabs({
   fixedWorkspaceTabs,
   startupWorkspaceTabId,
-  experimentalFeaturesEnabled,
-  installedSmartApps,
   disabled,
   onSave,
 }: GeneralFixedWorkspaceTabsProps) {
   const { t } = useTranslation('common')
+  const workbenches = useFixedTabWorkbenches(fixedWorkspaceTabs)
   const builtInLabel = (kind: (typeof BUILT_IN_FIXED_TAB_OPTIONS)[number], title?: string) =>
     kind === 'agent'
       ? t('workbench.workspace_tab_agent', 'Wegent')
@@ -140,22 +162,14 @@ export function GeneralFixedWorkspaceTabs({
           <SelectRoot
             disabled={disabled}
             value={normalizeSelectValue('')}
+            open={workbenches.open}
+            onOpenChange={workbenches.setOpen}
             onValueChange={selectedValue => {
-              if (selectedValue === null) return
-              const value = selectedValue
-              if (!value) return
-              const builtIn = BUILT_IN_FIXED_TAB_OPTIONS.find(kind => kind === value)
-              const smartApp = installedSmartApps.find(app => `smart_app:${app.id}` === value)
-              const nextTab: FixedWorkspaceTabPreference | null = builtIn
+              if (!selectedValue) return
+              const builtIn = BUILT_IN_FIXED_TAB_OPTIONS.find(kind => kind === selectedValue)
+              const nextTab = builtIn
                 ? { id: `fixed-${builtIn}`, kind: builtIn }
-                : smartApp
-                  ? {
-                      id: `fixed-smart-app-${smartApp.id}`,
-                      kind: 'smart_app',
-                      installationId: smartApp.id,
-                      title: smartApp.manifest.displayName,
-                    }
-                  : null
+                : workbenches.options.get(selectedValue)
               if (nextTab) {
                 void onSave([...fixedWorkspaceTabs, nextTab])
               }
@@ -177,20 +191,42 @@ export function GeneralFixedWorkspaceTabs({
                   {builtInLabel(kind)}
                 </SelectItem>
               ))}
-              {(experimentalFeaturesEnabled ? installedSmartApps : [])
-                .filter(
-                  app =>
-                    !fixedWorkspaceTabs.some(
-                      tab => tab.kind === 'smart_app' && tab.installationId === app.id
-                    )
-                )
-                .map(app => (
-                  <SelectItem key={app.id} value={String(`smart_app:${app.id}`)}>
-                    {app.manifest.displayName}
-                  </SelectItem>
-                ))}
+              {Array.from(workbenches.options, ([value, tab]) => (
+                <SelectItem
+                  key={value}
+                  value={value}
+                  data-testid={`general-fixed-tab-add-${tab.id}`}
+                >
+                  {tab.title}
+                </SelectItem>
+              ))}
+              {workbenches.status === 'loading' && (
+                <SelectItem value="loading" disabled>
+                  {t('workbench.smart_apps_loading')}
+                </SelectItem>
+              )}
             </SelectContent>
           </SelectRoot>
+          {workbenches.status === 'error' && (
+            <div
+              data-testid="general-smart-apps-error"
+              role="alert"
+              className="text-sm text-destructive"
+            >
+              <span>{t('workbench.smart_apps_load_failed')}</span>
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="general-smart-apps-retry"
+                onClick={() =>
+                  workbenches.open ? void workbenches.reload() : workbenches.setOpen(true)
+                }
+                className="ml-2 min-h-11 rounded-md border border-border px-3 text-sm md:min-h-8"
+              >
+                {t('common.retry')}
+              </ControlButton>
+            </div>
+          )}
         </div>
       }
     />

@@ -2,6 +2,7 @@ import { deferRuntimeDiagnostic, logRuntimeTaskCreateStage } from '@/lib/runtime
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
+import { publishProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
 import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
 import {
   isRuntimeChatStreamDebugEnabled,
@@ -62,6 +63,39 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           })
         }
       }
+    }
+    if (event.event === 'project.task.linked' || event.event === 'project.task.unlinked') {
+      const { deviceId, taskId, projectId, projectStore, itemId } = event.payload
+      if (
+        typeof deviceId === 'string' &&
+        typeof taskId === 'string' &&
+        typeof projectId === 'string' &&
+        (projectStore === 'local' || projectStore === 'backend') &&
+        typeof itemId === 'string'
+      ) {
+        const selected = asRecord(event.payload.selectedProject)
+        publishProjectSpaceTaskBindingChanged({
+          type: event.event === 'project.task.linked' ? 'bound' : 'unbound',
+          task: { deviceId, taskId },
+          project: { projectStore, projectId },
+          itemId,
+          ...(event.event === 'project.task.unlinked' &&
+          projectStore === 'backend' &&
+          event.payload.restorationFailed === true
+            ? { restorationFailed: true }
+            : {}),
+          ...(typeof selected.projectId === 'string' &&
+          (selected.projectStore === 'local' || selected.projectStore === 'backend')
+            ? {
+                selectedProject: {
+                  projectId: selected.projectId,
+                  projectStore: selected.projectStore,
+                },
+              }
+            : {}),
+        })
+      }
+      return
     }
     try {
       observeRuntimePluginInvocation(event)
@@ -602,6 +636,7 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onRuntimeGoalUpdated ||
     handlers.onRuntimeGoalCleared ||
     handlers.onRuntimeSupervisorUpdated ||
+    handlers.onRuntimeTaskHandoff ||
     handlers.onRuntimeTurnUpdated ||
     handlers.onRuntimePlanUpdated ||
     handlers.onGuidanceApplied ||

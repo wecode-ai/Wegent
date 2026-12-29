@@ -1,0 +1,150 @@
+import { memo } from 'react'
+import { CircleCheck, CircleMinus, X } from 'lucide-react'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Tooltip } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
+import { InteractionTime } from './InteractionTime'
+import { IssueWaitingTime } from './IssueWaitingTime'
+import type { PendingWorkRow } from './pendingWorkRows'
+
+export function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label: string }) {
+  const Icon = dismissed ? CircleMinus : CircleCheck
+  return (
+    <span
+      data-testid="interaction-history-status"
+      data-status={dismissed ? 'dismissed' : 'handled'}
+      className="inline-flex shrink-0 items-center gap-1 text-xs font-normal text-text-secondary"
+    >
+      <Icon className={cn('size-3.5', !dismissed && 'text-success')} aria-hidden="true" />
+      {label}
+    </span>
+  )
+}
+
+export const PendingWorkListRow = memo(function PendingWorkListRow({
+  id,
+  source,
+  timestamp,
+  title,
+  question,
+  waitingSince,
+  projectItem,
+  dismissed,
+  historyLabel,
+  draftLabel,
+  selected,
+  anchorId,
+  expanded,
+  dismissLabel,
+  dismissDisabled,
+  onSelect,
+  onDismiss,
+}: Pick<
+  PendingWorkRow,
+  | 'id'
+  | 'source'
+  | 'timestamp'
+  | 'title'
+  | 'question'
+  | 'waitingSince'
+  | 'projectItem'
+  | 'dismissed'
+> & {
+  historyLabel: string | null
+  draftLabel?: string
+  selected: boolean
+  anchorId?: string
+  expanded?: boolean
+  dismissLabel: string
+  dismissDisabled: boolean
+  onSelect: (id: string) => void
+  onDismiss: (id: string) => void
+}) {
+  const history = historyLabel !== null
+  const questionFirst = projectItem || history || source === 'stand_in'
+  const heading = questionFirst ? question || title : title || question
+  const summary = questionFirst ? title : question
+  const showSummary = summary && summary !== heading
+  return (
+    <div className="group relative">
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid="interaction-list-item"
+        id={anchorId}
+        aria-haspopup={anchorId ? 'dialog' : undefined}
+        aria-expanded={expanded}
+        data-project-issue={projectItem ? 'true' : undefined}
+        data-interaction-id={id}
+        aria-pressed={selected}
+        className={cn(
+          'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
+          !history && 'pr-12 md:pr-9',
+          selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
+        )}
+        onClick={() => onSelect(id)}
+      >
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-start justify-between gap-2">
+            <Tooltip label={heading} onlyWhenTruncated="not-full">
+              <span
+                data-testid="interaction-list-title"
+                className={cn(
+                  'min-w-0 text-base leading-5',
+                  source === 'stand_in' && !history
+                    ? 'line-clamp-2 [overflow-wrap:anywhere]'
+                    : 'truncate'
+                )}
+              >
+                {heading}
+              </span>
+            </Tooltip>
+            <span className="mt-0.5 shrink-0 font-normal tabular-nums">
+              <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
+            </span>
+          </span>
+          {(history || showSummary) && (
+            <span className="mt-0.5 flex items-center gap-1.5 text-xs font-normal text-text-secondary">
+              {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
+              {draftLabel && (
+                <span
+                  data-testid="interaction-draft-label"
+                  className="shrink-0 font-medium text-text-primary"
+                >
+                  <span aria-hidden="true" className="mr-1.5 text-text-secondary">
+                    ·
+                  </span>
+                  {draftLabel}
+                </span>
+              )}
+              {history && showSummary && <span aria-hidden="true">·</span>}
+              {showSummary && (
+                <Tooltip label={summary} onlyWhenTruncated="not-full">
+                  <span data-testid="interaction-list-summary" className="min-w-0 truncate">
+                    {summary}
+                  </span>
+                </Tooltip>
+              )}
+            </span>
+          )}
+          {!history && source === 'project' && waitingSince && (
+            <IssueWaitingTime since={waitingSince} />
+          )}
+        </span>
+      </ControlButton>
+      {!history && (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="interaction-dismiss"
+          aria-label={dismissLabel}
+          disabled={dismissDisabled}
+          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+          onClick={() => onDismiss(id)}
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </ControlButton>
+      )}
+    </div>
+  )
+})

@@ -71,6 +71,7 @@ export function usePersonalStandIn(
     setError: resource.setError,
     setMoving: resource.setMoving,
     save: resource.save,
+    refreshIfBehind: resource.refreshIfBehind,
     reload: resource.reload,
     setDeviceId,
   }

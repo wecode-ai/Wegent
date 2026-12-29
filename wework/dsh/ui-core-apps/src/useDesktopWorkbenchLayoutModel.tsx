@@ -242,21 +242,20 @@ export function useDesktopWorkbenchLayoutModel({
   const standInOpen = !routeWorkItemsOpen && standInContentRoute.split('?')[0] === '/stand-in'
   const standInActive = standInOpen && routeActive && !settingsOpen
   const [standInRetention, setStandInRetention] = useState({
-    open: standInOpen,
     visited: standInActive,
     contentRoute: standInContentRoute,
     entryKey: 0,
   })
   if (
-    standInRetention.open !== standInOpen ||
     (standInOpen && standInRetention.contentRoute !== standInContentRoute) ||
     (standInActive && !standInRetention.visited)
   ) {
     setStandInRetention({
-      open: standInOpen,
       visited: standInRetention.visited || standInActive,
       contentRoute: standInOpen ? standInContentRoute : standInRetention.contentRoute,
-      entryKey: standInRetention.entryKey + (standInOpen ? 1 : 0),
+      // Revealing an already mounted assistant must not replay its entry intent.
+      entryKey:
+        standInRetention.entryKey + Number(standInRetention.contentRoute !== standInContentRoute),
     })
   }
   const taskBoardOpen = !standInOpen && taskView === 'default-work-items'

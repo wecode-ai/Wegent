@@ -11,6 +11,26 @@ use crate::runtime_work::{
 use crate::runtime_work::lifecycle::*;
 use wegent_protocol::chat_errors::error_info;
 
+// Only accepted native boundaries can retire recommendations. Reprojecting a
+// snapshot, entering the queue or recovering the same turn must not change them.
+fn project_native_turn(link: &mut RuntimeTaskLink, state: &NativeExecutionState) {
+    if link.status == "archived" {
+        return;
+    }
+    if let (Some(turn), Some(supervisor)) = (&state.latest_turn_id, &mut link.supervisor) {
+        let previous = link
+            .execution_state
+            .as_ref()
+            .filter(|prior| prior.epoch == state.epoch)
+            .and_then(|prior| prior.latest_turn_id.as_deref())
+            .or_else(|| link.runtime_handle["lastTurnId"].as_str());
+        if Some(turn.as_str()) != previous {
+            supervisor.supersede_pending();
+        }
+    }
+    project_native_execution(link, state);
+}
+
 pub(super) fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
     if let Some(handle) = link.runtime_handle.as_object_mut() {
         if handle.remove("startupFailure").is_some() {
@@ -64,17 +84,21 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn native_task_holds_capacity(&self, task_id: &str) -> bool {
         self.store
-            .read_task(task_id, |link| {
-                link.runtime == "codex"
-                    && native_execution_state(link).is_some_and(|state| {
-                        state.process_generation.is_some()
-                            && state.phase != NativeExecutionPhase::Idle
-                            && !state.awaits_admission()
-                    })
-            })
+            .read_task(task_id, native_task_holds_capacity_for_link)
             .unwrap_or(false)
     }
+}
 
+pub(super) fn native_task_holds_capacity_for_link(link: &RuntimeTaskLink) -> bool {
+    link.runtime == "codex"
+        && native_execution_state(link).is_some_and(|state| {
+            state.process_generation.is_some()
+                && state.phase != NativeExecutionPhase::Idle
+                && !state.awaits_admission()
+        })
+}
+
+impl RuntimeWorkRpcHandler {
     pub(super) fn release_settled_native_capacity(
         &self,
         task_id: &str,
@@ -181,7 +205,7 @@ impl RuntimeWorkRpcHandler {
             state.revision = next_runtime_event_sequence().to_string();
             state.updated_at = now_ms();
             clear_preparation_failure(link);
-            project_native_execution(link, &state);
+            project_native_turn(link, &state);
             changed = true;
         });
         if let Some(link) = link.filter(|_| changed) {
@@ -594,7 +618,7 @@ impl RuntimeWorkRpcHandler {
                 link.goal_execution_status = Some("running".to_owned());
                 goal_recovered = true;
             }
-            project_native_execution(link, &state);
+            project_native_turn(link, &state);
             if let (Some(thread), Some(outcome)) = (thread_id.as_deref(), state.outcome.as_deref())
             {
                 super::stand_in_subagents::record_native_child_parent_outcome(
@@ -615,7 +639,10 @@ impl RuntimeWorkRpcHandler {
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
-        if !started && link.runtime_handle["portableInitialCodexTurn"].is_object() {
+        if !started
+            && link.active_segment_id.is_none()
+            && link.runtime_handle["portableInitialCodexTurn"].is_object()
+        {
             log_executor_event(
                 "codex portable terminal admission",
                 &[
@@ -651,6 +678,28 @@ impl RuntimeWorkRpcHandler {
             })
         }) {
             self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
+        }
+        if owned_turn
+            && settling_execution_id.is_some()
+            && request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                == Some(&Value::Bool(true))
+        {
+            if let Some(completed) = result.as_ref().filter(|turn| {
+                matches!(
+                    turn.outcome,
+                    ExecutionOutcome::Completed { .. }
+                        | ExecutionOutcome::WaitingForUserInput { .. }
+                ) && !turn.thread_id.trim().is_empty()
+            }) {
+                if !self.settle_codex_handoff(task_id, request, Some(&completed.thread_id)) {
+                    // The terminal receipt reports the persistence failure. Release
+                    // native capacity without publishing or syncing a successful reply.
+                    if let Some(state) = native_execution_state(&link) {
+                        self.release_settled_native_capacity(task_id, &state);
+                    }
+                    return;
+                }
+            }
         }
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some((snapshot, delivery))) = (result, terminal_snapshot) {
@@ -781,6 +830,14 @@ impl RuntimeWorkRpcHandler {
         let Some(state) = native_execution_state(&link) else {
             return;
         };
+        if state.outcome.is_some()
+            && crate::runtime_work::store::issue_publications::has_pending(
+                &link,
+                crate::runtime_work::store::issue_publications::PUBLIC_REPLIES,
+            )
+        {
+            self.sync_public_issue_replies(task_id);
+        }
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
         if state.phase == NativeExecutionPhase::Idle {

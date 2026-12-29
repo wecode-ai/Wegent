@@ -125,8 +125,12 @@ struct InitialSupervisor {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SupervisorMode {
+pub(super) enum SupervisorMode {
+    // Older executors reject unknown modes but ignore new scheduling fields.
+    // The wire aliases make them reject a review they cannot run as requested.
+    #[serde(alias = "v2_suggest")]
     Suggest,
+    #[serde(alias = "v2_auto")]
     Auto,
 }
 

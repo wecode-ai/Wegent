@@ -7,9 +7,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KnowledgeLibraryFilter } from '@/features/knowledge/document/components/KnowledgeLibraryFilter'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const counts = { personalCount: 1, organizationCount: 2, companyCount: 0 }
 

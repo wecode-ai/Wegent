@@ -68,8 +68,10 @@ export interface IssueParticipationSource {
   }[]
 }
 
-function isTerminal(item: IssueParticipationSource): boolean {
-  return ['completed', 'cancelled', 'archived'].includes(item.status ?? '')
+export type TerminalIssueStatus = 'completed' | 'cancelled' | 'archived'
+
+export function isTerminalIssueStatus(status: unknown): status is TerminalIssueStatus {
+  return status === 'completed' || status === 'cancelled' || status === 'archived'
 }
 
 function isPendingRequest(request: IssueHumanRequest): boolean {
@@ -80,7 +82,7 @@ export function pendingIssueHumanRequests(
   item: IssueParticipationSource,
   viewer?: IssueParticipationViewer
 ): IssueHumanRequest[] {
-  if (isTerminal(item)) return []
+  if (isTerminalIssueStatus(item.status)) return []
   return (
     item.human_requests?.filter(
       request =>
@@ -95,7 +97,7 @@ export function hasPendingIssueInput(item: IssueParticipationSource): boolean {
 }
 
 export function issueParticipation(item: IssueParticipationSource): 'ai' | 'human' | null {
-  if (isTerminal(item)) return null
+  if (isTerminalIssueStatus(item.status)) return null
   if (hasPendingIssueInput(item)) return 'human'
   return item.processing_actor ||
     executionDisplayStatus(item.execution_state ?? item.ai_state?.status) === 'running'
@@ -146,7 +148,7 @@ function earlierWait(current?: string | null, candidate?: string | null) {
 const inputByIssue = new WeakMap<IssueParticipationSource, PendingInputs | null>()
 
 function pendingInputs(item: IssueParticipationSource): PendingInputs | null {
-  if (isTerminal(item)) return null
+  if (isTerminalIssueStatus(item.status)) return null
   const { pendingReply, pendingMemberReplies } = item.coordination ?? {}
   if (!pendingReply && !pendingMemberReplies?.length && !item.human_requests?.length) return null
   const cached = inputByIssue.get(item)

@@ -34,6 +34,7 @@ import { resolveStandInEntry, type StandInEntry } from './standInEntry'
 import { availableStandInDevices } from './standInDevices'
 
 interface SetupObservation {
+  active: boolean
   preferredDevice?: string
   initialEntry?: StandInEntry
   devices: DeviceInfo[]
@@ -117,7 +118,9 @@ async function loadSetup(
   })
   if (account) return { account, local: undefined }
   signal.throwIfAborted()
-  const requestedEntry = explicitPrimaryEntry(readObservation().initialEntry)
+  const initial = readObservation()
+  if (!initial.active) return { account: null }
+  const requestedEntry = explicitPrimaryEntry(initial.initialEntry)
   if (requestedEntry?.userId && requestedEntry.userId !== String(userId))
     throw Object.assign(new Error(), { code: 'permission_denied' })
   const api = services.standInApi
@@ -188,7 +191,9 @@ async function loadSetup(
   )
   signal.throwIfAborted()
   if (entryDevice === null) return waitForCatalog
-  const initialDevice = entryDevice ?? readObservation().preferredDevice ?? device.deviceId
+  const current = readObservation()
+  if (!current.active) return { account: null }
+  const initialDevice = entryDevice ?? current.preferredDevice ?? device.deviceId
   return {
     account: await cloud.initialize(name, undefined, initialDevice),
     local: undefined,
@@ -203,6 +208,7 @@ export function PersonalAssistantAccountSetup({
   initialEntry,
   devices = [],
   deviceCatalogStatus = 'unavailable',
+  renderSetup,
   children,
 }: {
   services: WorkbenchServices
@@ -212,6 +218,7 @@ export function PersonalAssistantAccountSetup({
   initialEntry?: StandInEntry
   devices?: DeviceInfo[]
   deviceCatalogStatus?: CloudWorkCheckStatus
+  renderSetup?(content: ReactNode): ReactNode
   children(
     account: PersonalAssistantAccount | undefined,
     publish: (account: PersonalAssistantAccount) => void,
@@ -222,13 +229,15 @@ export function PersonalAssistantAccountSetup({
   const { t } = useTranslation('common')
   const name = t('standIn.personal.default_role')
   const readObservation = useStableEvent(() => ({
+    active,
     preferredDevice,
     initialEntry,
     devices,
     deviceCatalogStatus,
   }))
-  const load = useStableEvent((signal: AbortSignal) =>
-    loadSetup(services, userId, name, signal, readObservation)
+  const load = useStableEvent(
+    (signal: AbortSignal) => loadSetup(services, userId, name, signal, readObservation),
+    services.personalAssistantAccountApi
   )
   const resource = useMemo(
     () =>
@@ -259,11 +268,15 @@ export function PersonalAssistantAccountSetup({
       ? JSON.stringify([entry?.userId, entry?.deviceId, catalogState])
       : ''
   const subscribe = useCallback(
-    (listener: () => void) => resource.subscribe(listener, catalogVersion),
-    [resource, catalogVersion]
+    (listener: () => void) =>
+      readObservation().active
+        ? resource.subscribe(listener, catalogVersion)
+        : subscribeIdleResource(),
+    [resource, catalogVersion, readObservation]
   )
+  // Keep the current read through a brief hide, but never start setup for an inactive view.
   const snapshot = useSyncExternalStore(
-    active ? subscribe : subscribeIdleResource,
+    active || resource.getSnapshot().status === 'loading' ? subscribe : subscribeIdleResource,
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
@@ -366,7 +379,7 @@ export function PersonalAssistantAccountSetup({
   }
 
   const showingImport = Boolean(data?.local && !data.recoveryDevice && !failure)
-  return (
+  const setup = (
     <>
       <section
         className={
@@ -438,4 +451,5 @@ export function PersonalAssistantAccountSetup({
       </section>
     </>
   )
+  return renderSetup ? renderSetup(setup) : setup
 }

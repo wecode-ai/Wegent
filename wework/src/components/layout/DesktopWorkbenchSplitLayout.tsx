@@ -3,6 +3,7 @@ import { WorkbenchBackground } from '@/features/appearance'
 import { DesktopSidebarFrame } from './DesktopSidebarFrame'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { DesktopWorkbenchFrame } from './DesktopWorkbenchFrame'
+import { WorkspaceSidebarHost } from './WorkspaceSidebarHost'
 import {
   useDesktopSidebarCollapsed,
   useDesktopSidebarToggleRequest,
@@ -18,7 +19,9 @@ export function DesktopWorkbenchSplitLayout({
   resizeTestId,
   expandTestId,
   frameTestId,
-  showCollapsedControls = true,
+  unified,
+  overlay = false,
+  showCollapsedControls = !unified,
 }: {
   children: [sidebar: ReactNode, main: ReactNode]
   wide: boolean
@@ -28,6 +31,8 @@ export function DesktopWorkbenchSplitLayout({
   resizeTestId: string
   expandTestId: string
   frameTestId?: string
+  unified: boolean
+  overlay?: boolean
   showCollapsedControls?: boolean
 }) {
   const { sidebarCollapsed, setSidebarCollapsed } = useDesktopSidebarCollapsed()
@@ -38,7 +43,7 @@ export function DesktopWorkbenchSplitLayout({
 
   return (
     <div className={className}>
-      {wide && <WorkbenchBackground />}
+      {wide && !overlay && <WorkbenchBackground />}
       <DesktopSidebarFrame
         as="div"
         containerTestId={sidebarTestId}
@@ -54,11 +59,11 @@ export function DesktopWorkbenchSplitLayout({
             className={wide ? 'h-full' : 'contents'}
             style={wide ? { width: sidebarWidth } : undefined}
           >
-            {sidebar}
+            {unified ? <WorkspaceSidebarHost>{sidebar}</WorkspaceSidebarHost> : sidebar}
           </div>
         </div>
       </DesktopSidebarFrame>
-      <DesktopWorkbenchFrame frameless={!wide} testId={frameTestId}>
+      <DesktopWorkbenchFrame frameless={!wide || overlay} testId={frameTestId}>
         {showCollapsedControls && wide && sidebarCollapsed && (
           <div className="flex h-[38px] shrink-0 items-center px-2">
             <DesktopWindowControls

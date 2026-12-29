@@ -3927,7 +3927,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       const targetSelector = command.target?.trim()
       if (!targetSelector) throw new Error('clickThenMacrotask requires target')
 
+      const previous = document.activeViewTransition
       element.click()
+      // A View Transition defers the DOM update until after the old frame is captured.
+      // Probe the next task after that update, without waiting for animation or data.
+      const transition = document.activeViewTransition
+      if (transition && transition !== previous) await transition.updateCallbackDone
       await new Promise(resolve => window.setTimeout(resolve, 0))
 
       const target = findDesktopControlElements(targetSelector)[0]

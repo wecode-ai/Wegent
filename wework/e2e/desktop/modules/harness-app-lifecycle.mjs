@@ -7,6 +7,7 @@ import {
   assertExportedPackage,
   waitForNewExport,
   MODEL_LABEL,
+  openWorkbenchMenu,
   APP_ROUTE,
   SMART_APP_ALT_ICON_DATA_URL,
   SMART_APP_ALT_SCREENSHOT_DATA_URL,
@@ -14,6 +15,7 @@ import {
   SMART_APP_SCREENSHOT_DATA_URL,
   waitForElementCount,
   setExperimentalFeatures,
+  verifyInstalledWorkbenchMenu,
 } from './harness-app-fixture.mjs'
 import assert from 'node:assert/strict'
 import { basename, join } from 'node:path'
@@ -337,15 +339,7 @@ export async function verifyHarnessLifecycle(
     initialModelKey,
     'Changing the installed Smart app model did not persist a new selection'
   )
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command(
-    'waitFor',
-    `[data-testid="workspace-tab-add-smart-app-${INSTALLATION_ID}"]`,
-    {
-      stableMs: 300,
-      timeoutMs: uiTimeoutMs,
-    }
-  )
+  await verifyInstalledWorkbenchMenu(control, uiTimeoutMs)
   await captureScreenshot(control, 'harness-apps-06-direct-add-menu.png', 'body')
   await control.command('press', 'body', { key: 'Escape' })
 
@@ -374,8 +368,8 @@ export async function verifyHarnessLifecycle(
     }
   )
   await captureScreenshot(control, 'harness-apps-08a-workbench-loaded.png', 'body')
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command('waitFor', '[data-testid="workspace-tab-add-menu"]', {
+  await control.command('click', '[data-testid="workbench-launcher"]')
+  await control.command('waitFor', '[data-testid="workbench-launcher-menu"]', {
     visible: true,
     stableMs: 300,
     timeoutMs: uiTimeoutMs,
@@ -562,18 +556,7 @@ export async function verifyHarnessLifecycle(
     Buffer.from(stoppedSnapshot.slice('data:image/png;base64,'.length), 'base64')
   )
   await control.awaitReadyAfter(readyCountBeforeReload)
-  await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
-    timeoutMs: uiTimeoutMs,
-  })
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command(
-    'waitFor',
-    `[data-testid="workspace-tab-add-smart-app-${INSTALLATION_ID}"]`,
-    {
-      stableMs: 300,
-      timeoutMs: uiTimeoutMs,
-    }
-  )
+  await verifyInstalledWorkbenchMenu(control, uiTimeoutMs)
   await control.command('click', `[data-testid="workspace-tab-add-smart-app-${INSTALLATION_ID}"]`)
   await control.command('waitFor', `[data-testid="harness-app-launch-${INSTALLATION_ID}"]`, {
     timeoutMs: uiTimeoutMs,
@@ -582,10 +565,7 @@ export async function verifyHarnessLifecycle(
     timeoutMs: 600_000,
   })
   await captureScreenshot(control, 'harness-apps-11-direct-add-opened.png', 'body')
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command('waitFor', '[data-testid="workspace-tab-add-smart-app"]', {
-    timeoutMs: uiTimeoutMs,
-  })
+  await openWorkbenchMenu(control, uiTimeoutMs)
   await control.command('click', '[data-testid="workspace-tab-add-smart-app"]')
   await control.command(
     'click',
@@ -739,21 +719,12 @@ export async function verifyHarnessLifecycle(
   await control.command('waitFor', '[data-testid="sites-workspace"]', {
     timeoutMs: uiTimeoutMs,
   })
-  assert.equal(
-    Number(await control.command('getElementCount', '[data-testid="applications-tab-smart-app"]')),
-    0,
-    'Smart apps remained visible in Applications after experimental features were disabled'
-  )
-  await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
+  await control.command('waitFor', '[data-testid="applications-tab-smart-app"]', {
+    visible: true,
     timeoutMs: uiTimeoutMs,
   })
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  assert.equal(
-    Number(await control.command('getElementCount', '[data-testid="workspace-tab-add-smart-app"]')),
-    0,
-    'Smart apps remained visible after experimental features were disabled'
-  )
+  await control.command('navigate', 'body', { value: '/' })
+  await openWorkbenchMenu(control, uiTimeoutMs)
   await captureScreenshot(control, 'harness-apps-16-experimental-disabled.png', 'body')
 }
 

@@ -36,6 +36,7 @@ interface DesktopSidebarNavItemProps {
   tooltip?: string
   badge?: ReactNode
   onClick: MouseEventHandler<HTMLButtonElement>
+  disabled?: boolean
   selected?: boolean
   testId?: string
   onPointerEnter?: () => void
@@ -49,6 +50,7 @@ export function DesktopSidebarNavItem({
   tooltip,
   badge,
   onClick,
+  disabled,
   selected,
   testId,
   onPointerEnter,
@@ -60,6 +62,7 @@ export function DesktopSidebarNavItem({
       type="button"
       {...(tooltip && { tooltip })}
       data-testid={testId}
+      disabled={disabled}
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
       onPointerEnter={onPointerEnter}
@@ -112,9 +115,7 @@ export function DesktopSidebarSectionHeader({
         aria-expanded={expanded}
         className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-md text-left"
       >
-        <span className="truncate text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-          {title}
-        </span>
+        <span className="truncate">{title}</span>
         <ChevronRight
           data-testid={iconTestId}
           className={cn(

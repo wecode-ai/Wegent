@@ -5,7 +5,11 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 mod dispatch;
+mod receipts;
 pub(super) use dispatch::dispatch_batch;
+#[cfg(test)]
+pub(in crate::runtime_work::handler) use receipts::test_merge_failure;
+pub(super) use receipts::Renewal;
 
 // An executor owns one event database. Queue its writes before acquiring a SQLite lock.
 static WRITER: Mutex<()> = Mutex::new(());
@@ -125,7 +129,8 @@ pub(super) enum Scope<'a> {
     #[cfg(test)]
     ActiveOperations,
     InquiryPolling(bool),
-    Observers,
+    Maintenance(i64, &'a RuntimeWorkStore),
+    MergeReceipt(&'a str, i64),
     PendingStops,
     #[cfg(test)]
     All,
@@ -290,6 +295,7 @@ fn save(
         }
         "observers" => record["status"] != "stopped",
         "inquiries" => inquiries::is_active(record),
+        receipts::WAITS => true,
         _ => false,
     };
     let metadata = if section == "observations" {
@@ -482,7 +488,8 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::ActiveOperations => (dispatch::ACTIVE_OPERATIONS, vec![&now]),
         Scope::InquiryPolling(true) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('submitting','receipting','waiting','archived','recovered') AND expires>?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires<=?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires IS NULL", vec![&now]),
         Scope::InquiryPolling(false) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('waiting','recovered')", vec![]),
-        Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),
+        Scope::MergeReceipt(id, at) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2 AND (active=1 OR expires>?3)", vec![&merge_failure::SECTION,id,at]),
+        Scope::Maintenance(at, _) => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![at]),
         Scope::PendingStops => ("SELECT section,id,value FROM records WHERE section='observers' AND stop_pending=1 ORDER BY stop_attempt LIMIT 1", vec![]),
         #[cfg(test)]
         Scope::All => ("SELECT section,id,value FROM records", vec![]),
@@ -617,6 +624,9 @@ fn edit<T>(
             .ok_or_else(|| storage("Invalid connection event section"))?;
         for (id, record) in rows {
             if original[section].get(id) != Some(record) {
+                if section == "operations" && original[section][id]["status"] != record["status"] {
+                    receipts::transition(transaction, id, &original[section][id], record)?;
+                }
                 save(transaction, section, id, record)?;
             }
         }
@@ -626,6 +636,9 @@ fn edit<T>(
             .keys()
             .filter(|id| !rows.contains_key(*id))
         {
+            if section == "operations" {
+                receipts::transition(transaction, id, &original[section][id], &Value::Null)?;
+            }
             transaction
                 .execute(
                     "DELETE FROM records WHERE section=?1 AND id=?2",
@@ -647,6 +660,9 @@ pub(super) fn update<T>(
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
+    if let Scope::Maintenance(at, tasks) = scope {
+        receipts::expire(&transaction, path, at, tasks)?;
+    }
     let result = edit(&transaction, scope, update)?;
     transaction.commit().map_err(storage)?;
     Ok(result)
@@ -953,6 +969,7 @@ pub(super) fn fail_resuming_goal_operations(
         return Ok(None);
     }
     for (id, mut record) in matches {
+        receipts::transition(&transaction, &id, &record, &Value::Null)?;
         record["status"] = json!("needs_attention");
         record["error_code"] = json!("event_admission_failed");
         mark_cloud_cancellation(&mut record);

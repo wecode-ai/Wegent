@@ -6,9 +6,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { deviceApis, type DeviceInfo } from '@/apis/devices'
 import { DeviceCard } from '@/features/devices/components/DeviceCard'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('DeviceCard IDE menu', () => {
   afterEach(() => jest.restoreAllMocks())

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { CollaborationTheme } from '../theme'
 import {
@@ -9,20 +9,9 @@ import {
   type RuntimeExecutionDetailsProps,
 } from './RuntimeExecutionDetails'
 
-let container: HTMLDivElement
-let root: Root
 const translate = createCollaborationTranslator('zh-CN')
 
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 function element(id: string) {
   const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
   if (!target) throw new Error(`Missing control ${id}`)
@@ -30,7 +19,7 @@ function element(id: string) {
 }
 function renderDetails(props: Partial<RuntimeExecutionDetailsProps> = {}) {
   act(() =>
-    root.render(
+    view.root.render(
       <CollaborationTheme mode="dark">
         <RuntimeExecutionDetails
           senderName="Agent"
@@ -82,7 +71,7 @@ describe('runtime execution details without a desktop host', () => {
   it('preserves the scoped theme, full metadata and conversation content across the portal', () => {
     renderDetails()
     const overlay = element('runtime-execution-detail-overlay')
-    expect(container.contains(overlay)).toBe(false)
+    expect(view.container.contains(overlay)).toBe(false)
     expect(overlay.dataset.theme).toBe('dark')
     expect(overlay.classList.contains('collaboration-theme')).toBe(true)
     expect(overlay.style.getPropertyValue('--color-background')).not.toBe('')
@@ -156,7 +145,7 @@ describe('runtime execution details without a desktop host', () => {
       )
     )
     expect(close).toHaveBeenCalledOnce()
-    act(() => root.render(null))
+    act(() => view.root.render(null))
     expect(document.activeElement).toBe(trigger)
     trigger.remove()
   })
@@ -234,7 +223,7 @@ describe('runtime execution details without a desktop host', () => {
       renderDetails()
       renderDetails({ runId: 'another-run' })
       expect(document.activeElement).toBe(element('runtime-execution-detail-close'))
-      act(() => root.render(null))
+      act(() => view.root.render(null))
       expect(document.activeElement).toBe(opener)
     } finally {
       opener.remove()

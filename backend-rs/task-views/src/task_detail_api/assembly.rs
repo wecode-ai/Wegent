@@ -81,7 +81,7 @@ pub use wegent_task_store::prompt::extract_display_prompt;
 /// from the resolved model row: `public` only for a row whose `user_id` is 0,
 /// and `user` otherwise — including a model ref that resolved to no row, which
 /// the source's `model and model.user_id == 0` test also maps to `user`.
-fn bind_model_type(model_owner: Option<i64>) -> &'static str {
+pub(super) fn bind_model_type(model_owner: Option<i64>) -> &'static str {
     if model_owner == Some(0) {
         "public"
     } else {

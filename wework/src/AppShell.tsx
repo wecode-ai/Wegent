@@ -183,12 +183,7 @@ function AppShellContent() {
               : preference.windowLabel === currentWindowLabel
             if (!belongsToCurrentWindow) return []
             if (preference.kind === 'smart_app') {
-              if (
-                !appPreferences.preferences.experimentalFeaturesEnabled ||
-                !preference.installationId
-              ) {
-                return []
-              }
+              if (!preference.installationId) return []
               return [
                 createWorkspaceTab('auxiliary', workspaceTabLabels, {
                   id: preference.id,
@@ -416,7 +411,7 @@ function AppShellContent() {
               <div
                 data-testid="app-route-host"
                 className={cn(
-                  'relative min-h-0',
+                  'workspace-route-host relative min-h-0',
                   isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
                   titlebarOverlaysContent ? 'h-full' : 'flex-1'
                 )}

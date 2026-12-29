@@ -9,9 +9,7 @@ import { DeleteKnowledgeBaseDialog } from '@/features/knowledge/document/compone
 import type { KnowledgeBase } from '@/types/knowledge'
 import { ApiError } from '@/apis/client'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const knowledgeBase: KnowledgeBase = {
   id: 202,

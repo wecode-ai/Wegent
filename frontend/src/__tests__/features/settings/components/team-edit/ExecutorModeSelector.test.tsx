@@ -63,19 +63,26 @@ jest.mock('@/components/ui/select', () => ({
   SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
 }))
 
+function renderExecutorModeSelector(
+  props: Partial<React.ComponentProps<typeof ExecutorModeSelector>> &
+    Pick<React.ComponentProps<typeof ExecutorModeSelector>, 'shells'>
+) {
+  return render(
+    <ExecutorModeSelector
+      value="custom"
+      onChange={jest.fn()}
+      customShellName=""
+      onCustomShellChange={jest.fn()}
+      codingRuntime="codex"
+      onCodingRuntimeChange={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('ExecutorModeSelector', () => {
   it('shows two use cases and hides execution engines for everyday questions', () => {
-    render(
-      <ExecutorModeSelector
-        value="simple"
-        onChange={jest.fn()}
-        shells={shells}
-        customShellName=""
-        onCustomShellChange={jest.fn()}
-        codingRuntime="codex"
-        onCodingRuntimeChange={jest.fn()}
-      />
-    )
+    renderExecutorModeSelector({ value: 'simple', shells })
 
     expect(screen.getByRole('radio', { name: /simple/i })).toBeChecked()
     expect(screen.getByRole('radio', { name: /complex/i })).not.toBeChecked()
@@ -88,17 +95,7 @@ describe('ExecutorModeSelector', () => {
   it.each(['complex', 'custom'] as const)(
     'places custom beside Codex and Claude Code when the internal mode is %s',
     value => {
-      render(
-        <ExecutorModeSelector
-          value={value}
-          onChange={jest.fn()}
-          shells={shells}
-          customShellName="team-shell"
-          onCustomShellChange={jest.fn()}
-          codingRuntime="codex"
-          onCodingRuntimeChange={jest.fn()}
-        />
-      )
+      renderExecutorModeSelector({ value, shells, customShellName: 'team-shell' })
 
       const useCases = screen.getByRole('radiogroup', { name: 'Executor' })
       const engines = screen.getByRole('radiogroup', { name: 'Execution engine' })
@@ -116,17 +113,7 @@ describe('ExecutorModeSelector', () => {
   it('shows custom shell select when custom executor is selected', () => {
     const onCustomShellChange = jest.fn()
 
-    render(
-      <ExecutorModeSelector
-        value="custom"
-        onChange={jest.fn()}
-        shells={shells}
-        customShellName=""
-        onCustomShellChange={onCustomShellChange}
-        codingRuntime="codex"
-        onCodingRuntimeChange={jest.fn()}
-      />
-    )
+    renderExecutorModeSelector({ shells, onCustomShellChange })
     fireEvent.click(screen.getByTestId('custom-shell-select'))
 
     expect(screen.getByText('Team Shell')).toBeInTheDocument()
@@ -134,17 +121,7 @@ describe('ExecutorModeSelector', () => {
   })
 
   it('shows an empty-state option when no custom shells exist', () => {
-    render(
-      <ExecutorModeSelector
-        value="custom"
-        onChange={jest.fn()}
-        shells={shells.filter(shell => shell.type === 'public')}
-        customShellName=""
-        onCustomShellChange={jest.fn()}
-        codingRuntime="codex"
-        onCodingRuntimeChange={jest.fn()}
-      />
-    )
+    renderExecutorModeSelector({ shells: shells.filter(shell => shell.type === 'public') })
 
     expect(screen.getAllByText('No custom executors available')).toHaveLength(2)
     expect(
@@ -171,18 +148,7 @@ describe('ExecutorModeSelector', () => {
   it('selects custom executor when the custom card is clicked', () => {
     const onChange = jest.fn()
 
-    render(
-      <ExecutorModeSelector
-        value="complex"
-        onChange={onChange}
-        shells={shells}
-        customShellName=""
-        onCustomShellChange={jest.fn()}
-        codingRuntime="codex"
-        onCodingRuntimeChange={jest.fn()}
-        disabledModes={['simple']}
-      />
-    )
+    renderExecutorModeSelector({ value: 'complex', onChange, shells, disabledModes: ['simple'] })
 
     fireEvent.click(screen.getByTestId('simple-executor-custom-card'))
 
@@ -190,17 +156,7 @@ describe('ExecutorModeSelector', () => {
   })
 
   it('keeps unselected choices visually framed as cards', () => {
-    render(
-      <ExecutorModeSelector
-        value="complex"
-        onChange={jest.fn()}
-        shells={shells}
-        customShellName=""
-        onCustomShellChange={jest.fn()}
-        codingRuntime="codex"
-        onCodingRuntimeChange={jest.fn()}
-      />
-    )
+    renderExecutorModeSelector({ value: 'complex', shells })
 
     expect(screen.getByTestId('simple-executor-custom-card')).toHaveClass(
       'border-border',
@@ -216,17 +172,7 @@ describe('ExecutorModeSelector', () => {
     const onChange = jest.fn()
     const onCodingRuntimeChange = jest.fn()
 
-    render(
-      <ExecutorModeSelector
-        value="complex"
-        onChange={onChange}
-        shells={shells}
-        customShellName=""
-        onCustomShellChange={jest.fn()}
-        codingRuntime="codex"
-        onCodingRuntimeChange={onCodingRuntimeChange}
-      />
-    )
+    renderExecutorModeSelector({ value: 'complex', onChange, shells, onCodingRuntimeChange })
 
     expect(screen.getByText('Execution engine')).toBeInTheDocument()
     expect(screen.getByText('Codex description.')).toBeInTheDocument()
@@ -245,17 +191,14 @@ describe('ExecutorModeSelector', () => {
       const onChange = jest.fn()
       const onCodingRuntimeChange = jest.fn()
       const onCustomShellChange = jest.fn()
-      render(
-        <ExecutorModeSelector
-          value="custom"
-          onChange={onChange}
-          shells={shells}
-          customShellName="team-shell"
-          onCustomShellChange={onCustomShellChange}
-          codingRuntime="claude_code"
-          onCodingRuntimeChange={onCodingRuntimeChange}
-        />
-      )
+      renderExecutorModeSelector({
+        onChange,
+        shells,
+        customShellName: 'team-shell',
+        onCustomShellChange,
+        codingRuntime: 'claude_code',
+        onCodingRuntimeChange,
+      })
 
       const engines = screen.getByRole('radiogroup', { name: 'Execution engine' })
       fireEvent.click(

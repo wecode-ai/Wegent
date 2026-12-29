@@ -9,6 +9,45 @@ mod custom_mcp_projection;
 pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
 
+// Only the desktop send route can turn a handoff address into an executable task.
+// Older executors cannot resolve this address as an ordinary continuation.
+pub(super) fn bind_handoff_task(
+    payload: &mut Value,
+    desktop_send: bool,
+) -> Result<(), AppIpcError> {
+    if payload.get("handoffTaskId").is_none()
+        && payload["handoffTarget"].is_null()
+        && payload["handoff_target"].is_null()
+    {
+        return Ok(());
+    }
+    if !desktop_send {
+        return Err(AppIpcError::new(
+            "handoff_not_allowed",
+            "Switching execution tools requires a local desktop send",
+        ));
+    }
+    let invalid = || AppIpcError::new("bad_request", "Invalid handoff address or target");
+    let task = id_field(payload, "handoffTaskId").ok_or_else(invalid)?;
+    if runtime_task_id(payload).is_some()
+        || !payload["address"].is_object()
+        || !payload["handoffTarget"].is_object()
+        || !payload["handoff_target"].is_null()
+        || !payload["action"].is_null()
+        || !payload["requestUserInputResponse"].is_null()
+        || !payload["request_user_input_response"].is_null()
+    {
+        return Err(invalid());
+    }
+    payload
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("handoffTaskId");
+    payload["taskId"] = json!(task);
+    payload["address"]["taskId"] = Value::String(task);
+    Ok(())
+}
+
 pub(super) fn bind_compiled_continuation(
     payload: &mut Value,
     connection: &ConnectionConfig,
@@ -574,6 +613,20 @@ impl RuntimeWorkRpcHandler {
                 .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if matches!(
+                method.as_str(),
+                "runtime.tasks.send"
+                    | "runtime.tasks.interrupt_and_send"
+                    | "runtime.tasks.rollback"
+            ) {
+                bind_handoff_task(
+                    &mut payload,
+                    method == "runtime.tasks.send" && app_role == Some(LocalEndpointRole::Owner),
+                )?;
+            }
+            if let Some(root) = payload.as_object_mut() {
+                crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(root);
+            }
             // Only a live Backend socket can supply the authorized recipient.
             // General IPC dispatch and scoped task grants cannot initiate a turn.
             if method == "runtime.a2a.turn" {
@@ -586,6 +639,9 @@ impl RuntimeWorkRpcHandler {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);
                     request.remove(RESTORED_TURN_MARKER);
+                    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(
+                        request,
+                    );
                 }
             }
             if app_role.is_none() {

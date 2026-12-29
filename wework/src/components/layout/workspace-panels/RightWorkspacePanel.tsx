@@ -34,8 +34,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 
-import { FileChangesReviewPanel } from '@/components/chat/FileChangesReviewPanel'
-
 import { CentralHarnessTerminal } from '@/components/layout/CentralHarnessTerminal'
 
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
@@ -55,7 +53,7 @@ import { isWorkspaceFileTab } from './workspaceFileTabs'
 
 import { WorkspacePanelCards } from './WorkspacePanelCards'
 
-import { BackgroundTerminalPanel } from './BackgroundTerminalPanel'
+import { BackgroundTerminalPanel, FileChangesReviewPanel } from './WorkspacePanelViews'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 
 import { DshSidebarExtensionPanel } from './DshSidebarExtensionPanel'
@@ -363,7 +361,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         className={cn(
           'electron-titlebar-interactive-region relative z-chrome flex min-w-0 shrink-0 items-center pointer-events-auto',
           renderTabsInTitlebar
-            ? 'h-[38px] w-full gap-1 bg-transparent pl-4'
+            ? 'h-[38px] w-full gap-1 bg-transparent pl-1'
             : cn(
                 'h-10 gap-1.5 px-3',
                 platform === 'win' ? '' : 'border-b border-border',

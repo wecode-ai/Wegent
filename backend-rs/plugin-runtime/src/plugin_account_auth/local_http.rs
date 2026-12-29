@@ -114,7 +114,15 @@ async fn exchange(
             .await
         })
         .await
-        .map_err(|_| safe_error(fail("plugin_write_unavailable")))?
+        .map_err(|failure| {
+            tracing::warn!(
+                http_status = 503,
+                failure_stage = "native_write_task",
+                outcome = ?failure,
+                "Native plugin authorization task failed"
+            );
+            safe_error(fail("plugin_write_unavailable"))
+        })?
     } else {
         execute_exchange(app, body, None, ResultCapability::Legacy, timing, None).await
     }
@@ -223,7 +231,16 @@ async fn exchange_authorization(
             ))
         })
         .await
-        .map_err(safe_error)?;
+        .map_err(|error| {
+            tracing::warn!(
+                http_status = 503,
+                failure_stage = "legacy_write_task",
+                outcome = write_coordination::plugin_write_error_code(&error)
+                    .unwrap_or("write_task_failed"),
+                "Native plugin authorization task failed"
+            );
+            safe_error(error)
+        })?;
     };
     finish_exchange(chat_result(&action, result), capability, &timing)
 }

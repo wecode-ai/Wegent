@@ -15,7 +15,9 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
 import { cn } from '@/lib/utils'
+import type { RuntimeHandoffIndex } from '@/features/workbench/runtimeHandoffIndex'
 import type { DeviceInfo, RuntimeSupervisorState } from '@/types/api'
+import { HandoffSegmentsList } from '@/components/chat/HandoffSegmentDivider'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
@@ -75,6 +77,7 @@ interface EnvironmentInfoPopoverProps {
   footer?: ReactNode
   devices?: DeviceInfo[]
   onRefresh?: () => Promise<void>
+  onRetry?: () => Promise<void>
   onCommitChanges?: (message: string) => Promise<void>
   onCommitAndPushChanges?: (message: string) => Promise<void>
   onPushChanges?: () => Promise<void>
@@ -91,6 +94,9 @@ interface EnvironmentInfoPopoverProps {
   supervisor?: RuntimeSupervisorState | null
   onConfigureSupervisor?: () => void
   onRunSupervisorNow?: () => Promise<RuntimeSupervisorState | null>
+  handoffSegments?: RuntimeHandoffIndex
+  loadHandoffSegments?: (segmentSeqs: readonly number[]) => Promise<boolean>
+  handoffTaskKey?: string
 }
 
 function commandStringArgument(args: unknown, key: string): string {
@@ -117,6 +123,7 @@ function gitRepositoryContextValue(
 
 function EnvironmentInfoContent({
   info,
+  onRetry,
   isGitRepository,
   transcript,
   docked = true,
@@ -140,6 +147,9 @@ function EnvironmentInfoContent({
   supervisor,
   onConfigureSupervisor,
   onRunSupervisorNow,
+  handoffSegments,
+  loadHandoffSegments,
+  handoffTaskKey,
 }: EnvironmentInfoPopoverProps) {
   const { t } = useTranslation('common')
   const readOutputs = useMemo(() => {
@@ -233,14 +243,17 @@ function EnvironmentInfoContent({
 
   return (
     <>
-      <EnvironmentSummaryOverview devices={devices} info={info} />
+      <EnvironmentSummaryOverview devices={devices} info={info} onRetry={onRetry} />
       <EnvironmentContribution
         attachedClassName="contents"
         props={contribution}
         slot={WEWORK_DSH_SLOTS.conversationSummary}
       />
 
-      {(onManageTodo || onDeliver || (supervisor && onConfigureSupervisor)) && (
+      {(onManageTodo ||
+        onDeliver ||
+        (supervisor && onConfigureSupervisor) ||
+        Boolean(handoffSegments && handoffSegments.length > 0)) && (
         <div className="mt-3 space-y-3">
           {(onManageTodo || onDeliver) && (
             <section className="border-t border-border pt-3">
@@ -273,6 +286,18 @@ function EnvironmentInfoContent({
                 supervisor={supervisor}
                 onClick={onConfigureSupervisor}
                 onRunNow={onRunSupervisorNow}
+              />
+            </section>
+          )}
+          {handoffSegments && handoffSegments.length > 0 && (
+            <section
+              data-testid="environment-handoff-segments-section"
+              className="border-t border-border pt-3"
+            >
+              <HandoffSegmentsList
+                key={handoffTaskKey}
+                segments={handoffSegments}
+                load={loadHandoffSegments}
               />
             </section>
           )}

@@ -43,9 +43,27 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
-In the desktop sidebar, switch between **Task**, **Collaboration**, **Assistants** and **Pending**. To start work, choose a view and select **New task**, **New issue** or **Delegate work** above the switcher. Enter the details on the right. Select a list item to return to existing work.
+Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-In **Task**, click the alarm clock beside **New task** for **Scheduled**. Click **…** (More tools) for **Applications** or **Cloud work**. Open **Plugins** from the plug icon next to your account. All these tools also appear in **Workbenches** at the upper left. Tools open as tabs above the right pane.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+
+In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
+
+In **Task**, the button next to **New task** has two parts. Click the icon on the left to run the current action or the arrow on the right to open **Task views**. The three-line filter icon indicates **Filter by priority**. In any main view, use **More tools** to open **Plugins**, **Applications** or **Cloud work**.
+
+In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. One list shows independent tasks and schedules for the personal assistants you can access. When connected, your current personal assistant runs new schedules by default, including those created from templates. To configure a task yourself, select **Custom task** at the bottom of **Run by**. Existing schedules keep their original assignments and stay enabled or paused as before.
+
+Select a personal assistant and click **Schedule** in the right pane header to manage its events. To create one, click **Schedule** beside the composer. Your draft stays in the chat when you return. Team chats do not have these two actions.
+
+If the **WeWork** title is hidden in a narrow window, expand the sidebar. In **Collaboration**, open **Collaboration navigation** to reach the menu. In pending item details, click **Back to list** to see the title and menu.
+
+The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly.
+
+In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
+
+<a id="panel-tabs"></a>
+
+In the right workspace, bottom terminal or Collaboration right pane, click the tab label to switch views. Hover over a closable tab or focus it with the keyboard to reveal **×** in place of its leading icon. Click **×** to close the tab. On touchscreens and in narrow windows, **×** stays visible on the right. Pinned tabs have no close button.
 
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
@@ -61,7 +79,13 @@ In narrow windows, the strip reveals the current tab and fits each tab within th
 
 On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
 
-To open another page, select **Workbenches** at the upper left and choose Task, Collaboration, Wegent or another available tool. If the sidebar is narrow, use the grid icon. With only the main workspace open, the right pane shows the current title. Additional pages appear as tabs in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
+To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
+
+Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). When the sidebar is collapsed, the button moves beside the sidebar toggle.
+
+To open another page, click **+** (Open new tab) in the top bar. Choose **Task**, **Collaboration**, **Wegent**, **Needs your input** or an available tool or extension page. In a detached window, use **+** to open a local workbench as well.
+
+With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
 The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
@@ -69,17 +93,21 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **Workbenches** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
+When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
 
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
 
+New Smart app tabs in the main window start with the sidebar collapsed. Click **Expand sidebar** in the upper left to see tasks on the left and the app on the right. If the task list fails to load, select **Retry**. Each open app tab remembers its sidebar setting independently of the main workspace.
+
+With multiple tabs open and the sidebar collapsed, the [pending preview](#ai-questions) takes priority to the right of **Workbenches** in the upper left. If the queue is empty, select **Search conversations** or **New task** there. In **Pending**, you can drag the window from that space.
+
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
 If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
 
-The Task, Collaboration, Assistants and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+The Task, Assistants, Collaboration and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the upper-left toggle or the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar. In narrow windows, manually opening the task sidebar floats it over the content. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
 
 <a id="board-automations"></a>
 
@@ -95,7 +123,7 @@ Click **Save** after editing. The editor stays in its saving state until the rul
 
 The top-level **Workspace** tab is where users browse boards, issues, and their linked tasks. It remains independent from Task tabs, preserving its selected board, route, and interface state.
 
-The Task-page sidebar names this destination **Board**. After it opens, the system-managed personal board is still titled **My tasks**, distinguishing the top-level product area from the specific board being viewed. **My tasks** exposes only board-oriented task tracking, including search, creation, filters, and task details. It does not show the table, files, automation, management, or project-action menus; those advanced capabilities remain available only in ordinary project spaces.
+In **Task**, click the arrow to the right of **New task** and select **Board** from **Task views**. After it opens, the system-managed personal board is still titled **My tasks**, distinguishing the top-level product area from the specific board being viewed. **My tasks** exposes only board-oriented task tracking, including search, creation, filters, and task details. It does not show the table, files, automation, management, or project-action menus; those advanced capabilities remain available only in ordinary project spaces.
 
 Selecting the fixed top-level **Workspace** tab from another page opens **My tasks**; selecting it again while it is active preserves the current board. Even when both local and cloud storage contain a system-generated `default-work-items` space, the sidebar presents a single logical **My tasks** entry instead of two identically named destinations.
 
@@ -105,7 +133,7 @@ Without any setup, new tasks select **My tasks** by default. Sending the first m
 
 On local boards, when a linked task finishes and moves to **In review**, its card shows an unread dot, a blue border, and a light blue background, with a muted blue surface in dark mode. Opening the item details marks it as read; returning to the board preserves its normal appearance. A subsequent run with a new result makes the card unread again.
 
-Every runtime task has at least one system-managed **My tasks** issue. A user may additionally link the task to one issue in a local or cloud project space. Task context prefers the user-selected issue and falls back to the system issue when no user link exists. The system issue remains linked and receives runtime status, task-title, and archive-state updates even after the extra project-space link is removed, so unlinking another board never removes the task from **My tasks**. Issues may also exist without a runtime task, which is why an ordinary project-space board is not itself a task inventory.
+Every runtime task has at least one system-managed **My tasks** issue. A personal task can link to multiple Issues in local or cloud project spaces. Earlier local Issues retain their links and stop tracking this task’s runtime status. Task context prefers the current Issue and falls back to the system issue when no user link exists. The system issue remains linked and receives runtime status, task-title, and archive-state updates even after the extra project-space link is removed, so unlinking another board never removes the task from **My tasks**. Issues may also exist without a runtime task, which is why an ordinary project-space board is not itself a task inventory.
 
 A newly created **My tasks** Issue contains only the runtime task's title and description projection and is not injected as independent project context into the first model request. After the user edits its title or description, or adds priority, relationships, participants, tags, workflow, dates, attachments, deliveries, or comments, Executor marks the Issue as containing additional context. Later turns carry the necessary Issue identifiers and read guidance through separate application context; AI reads current contents through authorized tools when needed. Runtime lifecycle status synchronization alone does not trigger additional content injection.
 
@@ -185,11 +213,25 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. In the other three views, one such item appears below the switcher when work is waiting. Hover to reply to supported questions, or click to open **Pending** with the original conversation or issue on the right. Selecting **Pending** directly opens the first item. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, select the return button at the upper left. Its label names the previous view, for example **Back to Task** (format `Back to {{name}}`).
+The count next to **Pending** shows how many items still need your attention. The strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+
+Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
+
+Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
+
+Selecting **Pending** directly opens the first item. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the sidebar.
+
+On desktop, open **Pending → Stand-in** from your workspace. Each entry shows the question before the task name. Select an issue question that supports private replies. A popover opens beside the row with your workspace still visible behind it. Reply in the popover or press **Esc** to close it and leave the question pending.
+
+A private reply continues the original conversation with your assistant without automatically posting to the issue. The popover shows the task name above the question and reply options. Choosing an option sends your answer immediately. To write your own reply, select **Add a note** above the options when available, then type and send your reply below. At the bottom of the popover, choose **View conversation** to review the exchange or **View issue** to expand the issue description and discussion.
+
+Only one input field appears at a time. Expand the issue and select **Join discussion** to leave a public comment. Public and private drafts are kept separate. Select **Back to question** to resume editing your unsent private draft. If the question calls for a reply in the issue discussion, use the original thread’s reply field. Select **View discussion** to check the thread before posting. Approvals still require the native approval card.
+
+Select **Move to Handled** to dismiss the reminder on this device without replying or approving anything. When sync confirms that an issue was completed, cancelled or archived, earlier asynchronous business questions from the assistant move to **Handled** with the reason. Later questions, questions with uncertain timing and approvals stay pending. Merging a linked PR alone does not archive a question.
 
 For task questions that support quick replies, choosing an option sends it immediately. When available, select **Add a note** to write and send your own answer. When opening a question from a notification, select **Context** if shown to read the original conversation. Wide windows show the question and conversation side by side. Narrow windows prioritize the conversation. Select **Back to question** to continue editing an unsent reply.
 
-In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
+In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the upper left to restore it. In narrow windows, **Back to list** switches between the list and details.
 
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
 
@@ -199,7 +241,7 @@ When in-app notifications are enabled for the relevant source, new questions sho
 
 To access another computer's personal tasks, enable **Allow remote access to tasks on this computer** under **Settings → Personal → Cloud connection** on that computer and keep it online. Each computer manages this setting independently. See [Access this computer's tasks from a phone or another computer](devices.md#access-this-computers-tasks-from-a-phone-or-another-computer).
 
-To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. Select **Dismiss all** above the left list to dismiss all currently loaded pending items. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
+To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. To dismiss all currently loaded pending items in the main window, open the **Pending** list and select **More tools → Dismiss all** beside the sidebar magnifying glass. In other windows, select **Dismiss all** above the list. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
 
 Select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
 
@@ -215,7 +257,9 @@ Async business-question replies use the destination task's model configuration a
 
 Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. The **Handled** tab groups records by source. Each row shows the question or item first, then **Handled** or **Dismissed** and the source name. Select a record to see the full question, handling time, and original conversation or project. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
 
-If a system-notification reply fails while the original question is handled in the task view, **Unsent replies** appears above the left list. Its text and question metadata must be durably saved for this account before the native reply queue releases its copy; failed writes leave the original reply queued. Recovery remains available across restarts and after the latest 100 handled-history entries evict an older question. Select and copy the text to continue in the original conversation; it is never automatically resent and does not reopen the question. Use **Discard this draft** when it is no longer needed. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
+Wework keeps your unsent reply when a stand-in question is automatically archived because its Issue ended or when you answer the question elsewhere. Open **Needs your input → Handled** and select the original question marked **Draft**. The list shows only the marker. The text appears under **Unsent reply** in the question details. On desktop, handled stand-in entries also open in a popover beside the row. Select **Copy** to paste the text into the original conversation, or **Discard this draft** to delete it. Wework never automatically resends the reply or reopens the question.
+
+Wework stores the draft and question details locally for the current account. You can still find the draft in the same place after restarting the app or when the question falls outside the 100 most recent handled records. If a system notification reply fails while the question is handled in the task view, Wework removes the reply from the native queue only after saving it to disk. A failed write leaves the original reply queued. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
 
 A queued Issue answer does not clear the wait. After confirmed acceptance, local history retains settlement identity scoped to the original project, Issue, Runtime and question. This prevents a stale native snapshot from reappearing after a failed read, device-route alias change or offline restart. The record only reconciles the same question: it grants no reply or device access permission and cannot clear another Issue's question.
 
@@ -281,7 +325,9 @@ When a split pane has limited height, an idle composer automatically collapses t
 
 Open the project menu in the composer to search by project name, path or device. Use the local device label to find projects on this computer. Check the folder and device when names match. Expand a project with multiple device workspaces to see its options.
 
-In **Task**, click the magnifying glass above the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
+<a id="conversation-search"></a>
+
+In **Task**, **Assistants** or **Pending**, click the magnifying glass to the right of **WeWork** in the sidebar to search conversations. With multiple tabs open and the sidebar collapsed, you can also select **Search conversations** in the upper left when the queue is empty and you are outside **Pending**. If a new item arrives during a search, the dialog keeps your query. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
 
 Inside a task or assistant conversation, press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) to open in-conversation find across current and historical messages. While the find bar is open, move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux), and press `Esc` to close. When the right-side built-in browser is open, `⌘F` / `Ctrl+F` follows the active surface: it opens browser find when focus is inside the browser or when the browser is expanded full-width, and switches back to conversation find when focus returns to the conversation without showing both find bars at once.
 

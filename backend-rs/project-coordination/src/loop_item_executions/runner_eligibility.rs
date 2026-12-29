@@ -744,8 +744,7 @@ fn original_session(execution: &QueueExecution) -> bool {
         && execution.runtime_request["newSession"] == Value::Bool(false)
 }
 
-/// An unavailable historical device requires explicit repair. Treating it
-/// as an unbound issue would allow a different device to claim the work.
+/// Malformed explicit bindings must never make an Issue claimable elsewhere.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum IssueBinding {
     Unbound,
@@ -753,102 +752,29 @@ pub(super) enum IssueBinding {
     Unavailable,
 }
 
-/// `issue_binding`: the issue's explicit runner binding, else the unambiguous
-/// historical device.
 pub(super) async fn issue_binding(
     mysql: &impl Mysql,
     loop_item_id: &str,
     issues: Option<&HashMap<String, IssueMeta>>,
 ) -> MysqlResult<IssueBinding> {
-    let metadata = match issues {
-        Some(items) => items.get(loop_item_id).map(|i| i.metadata.clone()),
-        None => super::queue_targets::load_issue(mysql, loop_item_id)
-            .await?
-            .map(|i| i.metadata),
-    }
-    .unwrap_or_default();
-    if truthy(&metadata["runner_binding_conflict"]) {
-        return Ok(IssueBinding::Unavailable);
-    }
-    if !metadata["runner_binding"].is_null() {
-        return Ok(integer(&metadata["runner_binding"]["environment_id"])
-            .filter(|value| *value > 0)
-            .map(|id| IssueBinding::Device(id.to_string()))
-            .unwrap_or(IssueBinding::Unavailable));
-    }
-    historical_issue_binding(mysql, loop_item_id).await
-}
-
-/// `historical_issue_binding`: the distinct prior runner identities, resolved
-/// to one device id.
-async fn historical_issue_binding(
-    mysql: &impl Mysql,
-    loop_item_id: &str,
-) -> MysqlResult<IssueBinding> {
-    #[derive(FromMysqlRow)]
-    struct ExecutionHistory {
-        #[mysql(rename = "loop_item_executions_executor_owner_user_id")]
-        owner_id: Option<i64>,
-        #[mysql(rename = "loop_item_executions_runtime_device_id")]
-        alias: String,
-    }
-    #[derive(FromMysqlRow)]
-    struct ItemHistory {
-        #[mysql(rename = "loop_items_task_user_id")]
-        owner_id: Option<i64>,
-        #[mysql(rename = "loop_items_device_id")]
-        alias: String,
-    }
-    let issue = wegent_backend_persistence::sql_support::quote_sql_literal(loop_item_id);
-    let executions: Vec<ExecutionHistory> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT loop_item_executions.executor_owner_user_id AS \
-                 loop_item_executions_executor_owner_user_id, \
-                 loop_item_executions.runtime_device_id AS \
-                 loop_item_executions_runtime_device_id \nFROM loop_item_executions \n\
-                 WHERE loop_item_executions.loop_item_id = {issue} \
-                 AND loop_item_executions.runtime_device_id != ''"
-            ),
-            (),
-        )
-        .await?;
-    let items: Vec<ItemHistory> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT loop_items.task_user_id AS loop_items_task_user_id, \
-                 loop_items.device_id AS loop_items_device_id \nFROM loop_items \n\
-                 WHERE loop_items.loop_item_id = {issue} \
-                 AND loop_items.device_id IS NOT NULL AND loop_items.device_id != '' \
-                 AND loop_items.resource_type IN ('execution')"
-            ),
-            (),
-        )
-        .await?;
-    let mut resolved = None;
-    let mut conflict = false;
-    for (owner_id, alias) in executions
-        .into_iter()
-        .map(|row| (row.owner_id, row.alias))
-        .chain(items.into_iter().map(|row| (row.owner_id, row.alias)))
-    {
-        let device =
-            resolve_owned_device_alias(mysql, owner_id.unwrap_or_default(), &alias).await?;
-        if let Some(device) = device {
-            conflict |= resolved
-                .replace(device.id)
-                .is_some_and(|prior| prior != device.id);
-        } else {
-            conflict = true;
+    let loaded;
+    let issue = match issues {
+        Some(items) => items.get(loop_item_id),
+        None => {
+            loaded = super::queue_targets::load_issue(mysql, loop_item_id).await?;
+            loaded.as_ref()
         }
-    }
-    Ok(if conflict {
-        IssueBinding::Unavailable
-    } else if let Some(id) = resolved {
-        IssueBinding::Device(id.to_string())
-    } else {
-        IssueBinding::Unbound
-    })
+    };
+    let Some(issue) = issue else {
+        return Ok(IssueBinding::Unavailable);
+    };
+    Ok(
+        match crate::project_runner_recovery::issue_binding(&issue.metadata) {
+            Ok(Some(id)) => IssueBinding::Device(id),
+            Ok(None) => IssueBinding::Unbound,
+            Err(_) => IssueBinding::Unavailable,
+        },
+    )
 }
 
 /// `permits_runner_recovery`: a persisted recovery source may claim when no

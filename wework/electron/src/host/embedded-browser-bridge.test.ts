@@ -12,6 +12,7 @@ import {
 } from './embedded-browser-bridge.js'
 import type { BrowserPageState, EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { BrowserAgentApprovals } from './browser-agent-approvals.js'
+import { BrowserOpenTargets } from './browser-open-targets.js'
 import type { WebContents } from 'electron'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
 import { BrowserExpressionError, BrowserScriptEvaluator } from './browser-script-evaluator.js'
@@ -555,6 +556,7 @@ describe('EmbeddedBrowserBridge', () => {
         isLoading: false,
         navigationError: null,
       })
+      return () => false
     })
     browser.navigate.mockImplementation(async (_label, url) => {
       browser.state.mockReturnValue({
@@ -730,6 +732,56 @@ describe('EmbeddedBrowserBridge', () => {
       error: 'Timed out waiting for embedded browser agent cursor arrival',
     })
     expect(browser.evaluate).toHaveBeenCalledOnce()
+  })
+
+  test('stops waiting when the receiving workbench closes before mounting the tab', async () => {
+    const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
+    const browser = fakeBrowser()
+    const targets = browser.manager.openTargets
+    const pane = { baseLabel: 'workspace-browser-a', active: true, visible: true, surfaceId: 'a' }
+    targets.update('main', 'a', pane)
+    targets.update('workspace-2', 'b', {
+      ...pane,
+      baseLabel: 'workspace-browser-b',
+      surfaceId: 'b',
+    })
+    targets.focusedWindow = 'workspace-2'
+    browser.requestOpen.mockImplementation(({ baseLabel }) => {
+      const target = targets.resolve(baseLabel)!
+      queueMicrotask(() => targets.clearWindow('workspace-2'))
+      return target.surface.isClosed
+    })
+    const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
+    try {
+      await bridge.start()
+      const env = bridge.environment()
+      const response = await fetch(env.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + env.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'open',
+          label: 'workspace-browser',
+          url: 'https://example.test/',
+        }),
+      })
+      await expect(response.json()).resolves.toEqual({
+        ok: false,
+        error: 'The workbench closed before the browser tab opened.',
+      })
+      expect(browser.requestOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseLabel: 'workspace-browser-b',
+          targetLabel: 'workspace-browser-b',
+        })
+      )
+      expect(browser.navigate).not.toHaveBeenCalled()
+    } finally {
+      await bridge.stop()
+      await rm(executorHome, { recursive: true, force: true })
+    }
   })
 
   test('follows an active browser label published after the open request', async () => {
@@ -2433,7 +2485,7 @@ function fakeBrowser() {
   )
   const activeLabel = vi.fn((label: string) => label)
   const has = vi.fn<(label?: string) => boolean>(() => false)
-  const requestOpen = vi.fn()
+  const requestOpen = vi.fn<EmbeddedBrowserManager['requestOpen']>(() => () => false)
   const requestPanel = vi.fn<EmbeddedBrowserManager['requestPanel']>()
   type FixtureState = Pick<
     BrowserPageState,
@@ -2502,6 +2554,7 @@ function fakeBrowser() {
     async () => true
   )
   const manager = {
+    openTargets: new BrowserOpenTargets(),
     profile: { version: 0, rule: () => 'inherit' },
     activeLabel,
     has,
