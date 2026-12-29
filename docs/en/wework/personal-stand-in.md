@@ -124,11 +124,19 @@ For an external inquiry, click **Authorize external delivery** in your primary a
 
 Complete any approvals the app requests. After cancellation, check whether the service has already acted.
 
+## Message a group member’s default assistant
+
+If you own a group, try “Say hello to Lin Qing’s default assistant in the engineering group” in your private assistant chat. Follow up in the same conversation with “Ask it to translate the greeting into English.” You can do this without choosing a knowledge base, repository or date range.
+
+**Show my default assistant to group owners** is on by default. Turn it off under **My assistants → Default assistant → Assistant details → Manage assistant** or on the recovery page when your execution device is unavailable. This immediately stops group owners from contacting your assistant through the group.
+
+The assistant uses the member’s configured model. Its replies do not speak for the member. The model receives only the current message and up to four previous exchanges with the sender. It cannot access the member’s private chats, workspace, other assistants or tools.
+
 ## Collect work from Group members
 
 In your primary assistant's private chat, ask “List last week's PRs in org/repo for the engineering Group I own, with links by member.” You can also specify a shared knowledge base you can read. The assistant finds each direct member's primary assistant and requests references automatically. Members do not need to create tasks or confirm each request.
 
-**Show my default assistant to group owners** is on by default. Turn it off under **My assistants → Default assistant → Assistant details → Manage assistant** or on the recovery page when your execution device is unavailable. Group owners can only request work they already have permission to read. Other assistants and private chats stay private. Work started in a private conversation appears only through independently published results.
+Work reports include only references to published documents or PRs you can read. Work started in a private conversation appears only through independently published results.
 
 Disabled or hidden assistants, missing sources and GitHub indexing delays can leave gaps. An empty result does not imply a member did no work.
 

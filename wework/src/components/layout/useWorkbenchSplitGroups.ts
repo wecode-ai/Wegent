@@ -29,16 +29,15 @@ export function useWorkbenchSplitGroups({
   runtimeKeysReady,
 }: UseWorkbenchSplitGroupsOptions) {
   const [owner] = useState(createWorkbenchSplitGroupsOwner)
-  const runtimeKeys = JSON.stringify(validRuntimeKeys)
   const input = useMemo<SplitGroupsInput>(
     () => ({
       storageKey,
       legacyStorageKey,
       activePaneKey,
       runtimeKeysReady,
-      validRuntimeKeys: JSON.parse(runtimeKeys) as string[],
+      validRuntimeKeys,
     }),
-    [storageKey, legacyStorageKey, activePaneKey, runtimeKeysReady, runtimeKeys]
+    [storageKey, legacyStorageKey, activePaneKey, runtimeKeysReady, validRuntimeKeys]
   )
   const source = useMemo(() => owner.forScope(input), [owner, input])
   const subscribe = useCallback(

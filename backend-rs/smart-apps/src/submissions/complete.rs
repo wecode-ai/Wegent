@@ -384,28 +384,30 @@ async fn promote(
     if inherit {
         init::validate_inherited_access(tx, app.id, &published.visibility).await?;
     } else {
-        replace_grants(tx, app.id, row.owner_user_id, meta).await?;
+        let targets = if meta["scope"] == "restricted" {
+            meta["targets"]
+                .as_array()
+                .ok_or_else(FastApiError::internal)?
+                .as_slice()
+        } else {
+            &[]
+        };
+        replace_grants(tx, app.id, row.owner_user_id, targets).await?;
     }
     Ok((published, release))
 }
 
-async fn replace_grants(
+pub(super) async fn replace_grants(
     tx: &mut impl MysqlTransaction,
     id: i64,
     uid: i64,
-    meta: &Value,
+    targets: &[Value],
 ) -> Result<(), FastApiError> {
     use StatementArg::{DateTime, Int, Str};
     tx.execute(
         "DELETE FROM resource_members WHERE resource_type IN ('SmartApp', 'SMART_APP') AND resource_id = ?",
         (id,),
     ).await.map_err(db)?;
-    if meta["scope"] != "restricted" {
-        return Ok(());
-    }
-    let targets = meta["targets"]
-        .as_array()
-        .ok_or_else(FastApiError::internal)?;
     let reviewed = Local::now().naive_local();
     let requested = Utc::now().naive_utc();
     const INSERT: &str = "INSERT INTO resource_members (resource_type, resource_id, entity_type, \

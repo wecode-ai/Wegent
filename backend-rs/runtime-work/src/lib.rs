@@ -42,6 +42,7 @@ mod runtime_work_transcript_access;
 mod runtime_work_transcript_request;
 mod runtime_work_transcript_response;
 mod runtime_work_transcript_transfer;
+mod workspace_open;
 mod workspace_prepare;
 
 pub use mcp_app_ownership::Ownership;

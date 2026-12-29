@@ -35,10 +35,99 @@ struct Receipt {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Context {
+pub(super) struct Context {
     scope: String,
-    history: Vec<Vec<Value>>,
+    direct: Vec<Exchange>,
+    peers: Vec<Vec<Value>>,
 }
+
+// A direct message is identical for all targets. Keep one copy of its parts,
+// with replies indexed by the immutable, authenticated route.
+#[derive(Serialize, Deserialize)]
+struct Exchange {
+    question: Value,
+    answers: Vec<Option<Value>>,
+}
+
+fn append<T>(history: &mut Vec<T>, entry: T) {
+    if history.len() == 4 {
+        history.remove(0);
+    }
+    history.push(entry);
+}
+
+impl Context {
+    pub fn history(&self, index: usize, targets: usize) -> Value {
+        if let Some(peer) = index.checked_sub(targets) {
+            return json!(self.peers[peer]);
+        }
+        Value::Array(
+            self.direct
+                .iter()
+                .filter_map(|turn| {
+                    let answer = turn.answers[index].as_ref()?;
+                    Some(json!({"question":turn.question, "answer":answer}))
+                })
+                .collect(),
+        )
+    }
+
+    fn record(&mut self, question: Value, targets: &[Target], results: &[Value]) {
+        let answers: Vec<_> = targets
+            .iter()
+            .zip(results)
+            .map(|(target, result)| match target {
+                Target::External { .. } => None,
+                _ => result.get("answer").cloned(),
+            })
+            .collect();
+        if answers.iter().any(Option::is_some) {
+            append(&mut self.direct, Exchange { question, answers });
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn broadcast_storage_shares_questions_and_isolates_each_recipient() {
+    let targets: Vec<_> = (1..=24)
+        .map(|id| Target::Assistant {
+            group_id: "1".into(),
+            user_id: id.to_string(),
+            address: format!("member-{id}"),
+            capability: members::Capability::Message,
+        })
+        .collect();
+    let results: Vec<_> = (1..=24)
+        .map(|id| json!({"answer":format!("reply-{id}")}))
+        .collect();
+    let mut context = Context {
+        scope: "group".into(),
+        direct: vec![],
+        peers: vec![],
+    };
+    for n in 0..5 {
+        context.record(
+            json!([{"data":{"round":n,"body":"x".repeat(16000)}}]),
+            &targets,
+            &results,
+        );
+    }
+    let encoded = encode(&context).unwrap();
+    assert!(
+        encoded.len() < 70_000,
+        "broadcast history used {} bytes",
+        encoded.len()
+    );
+    let restored: Context = serde_json::from_str(&encoded).unwrap();
+    for (i, result) in results.iter().enumerate() {
+        let history = restored.history(i, 24);
+        assert_eq!(history.as_array().unwrap().len(), 4);
+        assert_eq!(history[0]["question"][0]["data"]["round"], 1);
+        assert_eq!(history[3]["answer"], result["answer"]);
+    }
+}
+
 fn encode(data: &impl Serialize) -> Result<String> {
     serde_json::to_string(data).map_err(|_| FastApiError::internal())
 }
@@ -60,20 +149,25 @@ impl Receipt {
     }
 }
 
-async fn load<T: serde::de::DeserializeOwned>(
-    redis: Option<&RedisService>,
-    key: &str,
-) -> Result<Option<T>> {
+async fn load_raw(redis: Option<&RedisService>, key: &str) -> Result<Option<String>> {
     // RESERVE and FINISH run on the primary. Keep receipts and continuation
     // history on that same route so a lagging replica cannot hide a new task
     // or make a canceled task look active.
     let mut get = brz_redis::cmd("GET");
     get.arg(key);
-    let raw: Option<String> = require_redis(redis)?
+    require_redis(redis)?
         .command(get)
         .await
-        .map_err(|_| FastApiError::internal())?;
-    raw.map(|s| serde_json::from_str(&s).map_err(|_| FastApiError::internal()))
+        .map_err(|_| FastApiError::internal())
+}
+
+async fn load<T: serde::de::DeserializeOwned>(
+    redis: Option<&RedisService>,
+    key: &str,
+) -> Result<Option<T>> {
+    load_raw(redis, key)
+        .await?
+        .map(|s| serde_json::from_str(&s).map_err(|_| FastApiError::internal()))
         .transpose()
 }
 
@@ -159,9 +253,9 @@ pub(super) async fn submit(
     actor: RuntimeAccount,
     message: Message,
 ) -> Result<Value> {
-    let (Text { text }, Data { data: route }) = message.parts;
+    let Parts { content, route } = message.parts;
     let id = digest(&(actor.id, &message.message_id))?;
-    let request = digest(&(&route, &text, &message.context_id))?;
+    let request = digest(&(&route, &content, &message.context_id))?;
     let k = key(actor.id, &id);
     let conflict = || FastApiError::detail(StatusCode::CONFLICT, "A2A request or context conflict");
     if let Some(previous) = load::<Receipt>(state.redis.as_ref(), &k).await? {
@@ -198,19 +292,26 @@ pub(super) async fn submit(
     let c = context_key(actor.id, &context);
     let l = format!("{c}:working");
     let (mut ctx, previous) = if resume {
-        let ctx: Context = load(state.redis.as_ref(), &c)
+        let old = load_raw(state.redis.as_ref(), &c)
             .await?
             .ok_or_else(unavailable)?;
-        if ctx.scope != scope {
+        let ctx: Context = serde_json::from_str(&old).map_err(|_| unavailable())?;
+        if ctx.scope != scope
+            || ctx.peers.len() != route.peers.len()
+            || ctx
+                .direct
+                .iter()
+                .any(|turn| turn.answers.len() != route.targets.len())
+        {
             return Err(unavailable());
         }
-        let old = encode(&ctx)?;
         (ctx, old)
     } else {
         (
             Context {
                 scope: scope.clone(),
-                history: vec![vec![]; recipients.len()],
+                direct: vec![],
+                peers: vec![vec![]; route.peers.len()],
             },
             String::new(),
         )
@@ -256,7 +357,7 @@ pub(super) async fn submit(
     let state = state.clone();
     tokio::spawn(async move {
         let _permit = permit;
-        let turns = vec![std::sync::OnceLock::new(); recipients.len()];
+        let turns = vec![std::sync::OnceLock::new(); route.peers.len()];
         let batch = delivery::Batch {
             started: tokio::time::Instant::now(),
             state: &state,
@@ -264,18 +365,16 @@ pub(super) async fn submit(
             id: &id,
             route: &route,
             recipients: &recipients,
-            history: &ctx.history,
+            context: &ctx,
             sender: Default::default(),
-            turns: &turns,
+            peer_turns: &turns,
         };
-        let outcome = tokio::time::timeout(Duration::from_secs(250), batch.run(&text)).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(250), batch.run(&content)).await;
         if let Ok(Ok(results)) = outcome {
-            for (history, turn) in ctx.history.iter_mut().zip(turns) {
+            ctx.record(content, &route.targets, &results);
+            for (history, turn) in ctx.peers.iter_mut().zip(turns) {
                 if let Some(exchange) = turn.into_inner() {
-                    if history.len() == 4 {
-                        history.remove(0);
-                    }
-                    history.push(exchange);
+                    append(history, exchange);
                 }
             }
             receipt.status = COMPLETED.into();

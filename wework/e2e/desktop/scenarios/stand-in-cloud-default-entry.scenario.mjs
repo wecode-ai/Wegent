@@ -1,4 +1,4 @@
-import { verifyRecipientInference, evidenceQuestion } from '../modules/assistant-a2a.mjs'
+import { recipientDecision, verifyRecipientInference } from '../modules/assistant-a2a.mjs'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -70,13 +70,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         return false
       const body = await readRequestBody(req)
       const input = JSON.stringify(body.input ?? [])
+      const decision = recipientDecision(body, input)
       let events
-      if (input.includes(evidenceQuestion)) {
-        assert.equal(body.model, 'desktop-e2e-public-upstream-model')
-        assert.ok(input.includes('Published review'))
-        assert.ok(!input.includes(referenceEvidence) && !input.includes(legacyPrompt))
-        assert.deepEqual(body.tools ?? [], [])
-        events = [assistantMessage(JSON.stringify({ selected: [0] }))]
+      if (decision) {
+        const prompt = JSON.stringify(body)
+        assert.ok(!prompt.includes(referenceEvidence) && !prompt.includes(legacyPrompt))
+        events = [assistantMessage(JSON.stringify(decision))]
       } else if (requestContainsToolOutput(body, referenceReadCall)) {
         const historyRead = body.input.find(item =>
           requestContainsToolOutput({ input: [item] }, referenceReadCall)

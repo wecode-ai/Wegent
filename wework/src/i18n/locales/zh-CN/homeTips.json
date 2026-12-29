@@ -1326,6 +1326,11 @@
       "id": "expandSmartAppSidebar",
       "module": "workbench",
       "text": "智能工作台在新标签页中默认收起侧栏。点左上角的「展开侧边栏」，就能在左侧查看任务，工作台会缩到右侧。"
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "如果你是群组所有者，在助理私聊中说「请向研发组林青的默认助理打个招呼」。对方助理的回复会出现在原对话里，你可以接着追问。"
     }
   ]
 }
