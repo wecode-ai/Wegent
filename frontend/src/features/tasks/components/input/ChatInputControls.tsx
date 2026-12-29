@@ -508,9 +508,6 @@ export function ChatInputControls({
           selectedTeam={selectedTeam}
           disabled={isStreaming}
           isLoading={isVideoModelsLoading}
-          teamId={teamId}
-          taskId={taskId}
-          taskModelId={taskModelId}
           modelCategoryType="video"
           triggerVariant="menu-item"
           popoverSide="right"
@@ -588,9 +585,6 @@ export function ChatInputControls({
                 selectedTeam={selectedTeam}
                 disabled={isStreaming}
                 isLoading={isVideoModelsLoading}
-                teamId={teamId}
-                taskId={taskId}
-                taskModelId={taskModelId}
                 modelCategoryType="video"
               />
             )}

@@ -723,9 +723,6 @@ export function MobileChatInputControls({
                     selectedTeam={selectedTeam}
                     disabled={isStreaming}
                     isLoading={isVideoModelsLoading}
-                    teamId={teamId}
-                    taskId={taskId}
-                    taskModelId={taskModelId}
                     modelCategoryType="video"
                     triggerVariant="settings-row"
                   />

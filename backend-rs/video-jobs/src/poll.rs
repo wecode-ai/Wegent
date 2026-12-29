@@ -256,16 +256,27 @@ async fn request_with_timeout(poll: &Poll, timeout: Duration) -> Result<Value> {
     }
     let response = request.send().await?.into_reqwest();
     let status = response.status();
-    let bytes =
-        wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024).await?;
     if !status.is_success() {
-        let preview: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
+        let preview = match tokio::time::timeout(
+            Duration::from_secs(2),
+            wegent_network_policy::public_download::bounded_body(response, 64 * 1024),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).chars().take(300).collect(),
+            _ => String::new(),
+        };
+        if preview.is_empty() {
+            bail!("Video provider returned HTTP {}", status.as_u16());
+        }
         bail!(
             "Video provider returned HTTP {}: {}",
             status.as_u16(),
             preview
         );
     }
+    let bytes =
+        wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024).await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
