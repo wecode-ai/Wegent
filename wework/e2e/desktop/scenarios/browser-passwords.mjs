@@ -59,16 +59,28 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
     const wait = (target, expression, reason) =>
       waitForValue(() => read(target, expression), Boolean, reason, timeout)
     const click = async (target, selector) => {
-      const point = await wait(
-        target,
-        `(() => {
+      const point = await waitForValue(
+        () =>
+          read(
+            target,
+            `(() => {
         const el = document.querySelector(${JSON.stringify(selector)})
-        if (!el || el.disabled || !el.checkVisibility({checkOpacity:true})) return
+        if (!el) return {
+          missing: true,
+          key: !!document.querySelector('[data-testid="browser-password-key"]'),
+          alert: !!document.querySelector('[data-testid="browser-password-prompt"] [role="alert"]'),
+          handoff: !!document.querySelector('[data-testid="workspace-browser-handoff-cancel"]')
+        }
+        if (el.disabled) return {disabled:true}
+        if (!el.checkVisibility({checkOpacity:true})) return {hidden:true}
         const rect = el.getBoundingClientRect()
         const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
-        if (el.contains(document.elementFromPoint(x,y))) return {x,y}
-      })()`,
-        'Cannot click ' + selector
+        return el.contains(document.elementFromPoint(x,y)) ? {x,y} : {covered:true}
+      })()`
+          ),
+        value => Number.isFinite(value?.x) && Number.isFinite(value?.y),
+        'Cannot click ' + selector,
+        timeout
       )
       for (const type of ['mousePressed', 'mouseReleased'])
         await send(target, 'Input.dispatchMouseEvent', {

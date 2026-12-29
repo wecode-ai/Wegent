@@ -40,6 +40,7 @@ import {
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
+  CLOUD_ONLY,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_COMPLETION_TEXT,
@@ -1982,8 +1983,17 @@ export function createDesktopScenario({
 
   return {
     electronLaunchArguments: ['--use-fake-device-for-media-stream'],
+    // The vault verifies the native account owner. A renderer-only cloud fixture
+    // has no corresponding desktop credential, so use a local profile in Core.
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
     appEnvironment: {
       WEWORK_E2E_DOWNLOADS_DIR: downloadsPath,
+      ...(!CLOUD_ONLY && {
+        WEWORK_E2E_CLOUD_BACKEND_URL: '',
+        VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+        WEWORK_E2E_CLOUD_TOKEN: '',
+        VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+      }),
     },
     setExecutorBinary(path) {
       desktopScenarioExecutorBinary = path
