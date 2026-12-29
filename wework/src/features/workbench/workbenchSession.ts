@@ -283,7 +283,10 @@ export function createWorkbenchSession(
       }
       return
     }
-    const staleInventory = state.setLifecycleEnabled(canSyncLifecycle())
+    const staleInventory = state.setLifecycleEnabled(
+      canSyncLifecycle(),
+      input.dataRefresh.source.cloudReadPending
+    )
     const active = canNavigate()
     input.dataRefresh.source.setViewActive(active, staleInventory)
     if (!running) {

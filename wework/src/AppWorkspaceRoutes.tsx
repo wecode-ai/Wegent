@@ -623,6 +623,16 @@ export function AppRoutes({
     routeSession.getSnapshot,
     routeSession.getSnapshot
   )
+  // The active tab can precede the session notification on its first visit.
+  const openTabs = workspaceTabs?.tabs
+  const firstVisit =
+    workspaceTabs && !mountedTabs.ids.has(workspaceTabs.activeTabId)
+      ? workspaceTabs.activeTabId
+      : undefined
+  const mountedWorkspaceTabs = useMemo(
+    () => openTabs?.filter(tab => tab.id === firstVisit || mountedTabs.ids.has(tab.id)) ?? [],
+    [openTabs, mountedTabs.ids, firstVisit]
+  )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
 
   if (path === '/login') {
@@ -700,9 +710,6 @@ export function AppRoutes({
     nextNativeWorkbenchKinds.has(lastId)
       ? lastId
       : undefined
-  const mountedWorkspaceTabs = workspaceTabs.tabs.filter(
-    tab => tab.id === workspaceTabs.activeTabId || mountedTabs.ids.has(tab.id)
-  )
   const cloudWebUrl = cloudConnection.webUrl
     ? buildCloudAppUrl(cloudConnection.webUrl, cloudConnection.token)
     : cloudConnection.webUrl

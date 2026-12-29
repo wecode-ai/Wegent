@@ -39,6 +39,7 @@ export interface CloudBackgroundRequest {
   coordinatesInventory: boolean
   pendingRecovery?: AbortController
   workRefreshQueued: boolean
+  acceptsWork: boolean
 }
 
 export interface CloudBackgroundRefreshOptions {
