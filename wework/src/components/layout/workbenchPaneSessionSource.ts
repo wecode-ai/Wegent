@@ -78,6 +78,7 @@ export function createWorkbenchPaneSessionSource(
   let goalReaderController = new AbortController()
   let goalReadScope: readonly unknown[] | undefined
   let readScope: readonly unknown[] | undefined
+  let waitingForCreation = false
   let queryRevision = 0
   let started = false
   let externalSignature: readonly unknown[] | undefined
@@ -691,7 +692,11 @@ export function createWorkbenchPaneSessionSource(
           ? lifecycleStore.subscribeTask(address, () => {
               if (!isActive()) return
               const lifecycle = lifecycleStore.getTask(address)
-              reconcileGoal(target(), isCreatingRuntimeTask(lifecycle))
+              // A rename removes the provisional address before the pane receives its successor.
+              if (waitingForCreation && !lifecycle) return
+              const creating = isCreatingRuntimeTask(lifecycle)
+              if (waitingForCreation && !creating) reconcile()
+              else reconcileGoal(target(), creating)
               // A handoff must retarget commands before the next input. Ordinary turn
               // metadata and the transcript share one foreground frame.
               if (!external.presentationActive || presentationActivity() !== 'foreground') publish()
@@ -741,7 +746,15 @@ export function createWorkbenchPaneSessionSource(
           : undefined
       }
       reconcileGoal(current.runtimeTaskLoadTarget, current.paneStatus.isCreatingTask)
-      const nextReadScope = [current.runtimeTaskLoadTarget?.key, state.transcriptReloadVersion]
+      // Keep live messages subscribed while the new task has no persisted history to read.
+      waitingForCreation = Boolean(
+        current.runtimeTaskLoadTarget && current.paneStatus.isCreatingTask
+      )
+      const nextReadScope = [
+        current.runtimeTaskLoadTarget?.key,
+        waitingForCreation,
+        state.transcriptReloadVersion,
+      ]
       const readScopeChanged = differs(readScope, nextReadScope)
       if (readScopeChanged) {
         const previousTarget = readScope?.[0]
@@ -756,7 +769,7 @@ export function createWorkbenchPaneSessionSource(
       search.updateOptions(searchOptions())
       if (readScopeChanged) {
         const targetContext = bind()
-        if (targetContext.frame.runtimeTaskLoadTarget) {
+        if (!waitingForCreation && targetContext.frame.runtimeTaskLoadTarget) {
           hydrateRuntimePaneTranscript(targetContext, readerController.signal, changes => {
             state = { ...state, ...changes }
             publish()

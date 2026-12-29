@@ -7465,6 +7465,8 @@ describe('WorkbenchProvider runtime tasks', () => {
     await userEvent.click(screen.getByText('send'))
     await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
     const optimisticRequest = runtimeWorkApi.createRuntimeTask.mock.calls[0][0]
+    expect(screen.getByTestId('message-roles')).toHaveTextContent('user:修复 CI')
+    expect(runtimeWorkApi.getRuntimeTranscript).not.toHaveBeenCalled()
 
     workspaceTabs = {
       ...workspaceTabs,
@@ -7505,6 +7507,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       'device-1:runtime-started'
     )
     expect(optimisticRequest.taskId).not.toBe('runtime-started')
+    await waitFor(() =>
+      expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ taskId: 'runtime-started' }),
+        expect.anything()
+      )
+    )
     expect(window.location.pathname).toBe('/todo')
   })
 
