@@ -2,6 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
 #[path = "support/codex_state.rs"]
 mod codex_state;
 use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
@@ -10,12 +14,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
-
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 use serde_json::json;
 use tokio::sync::{Mutex, MutexGuard};
@@ -51,17 +51,17 @@ async fn runtime_prepare_fork_transfer_returns_git_workspace_package_metadata() 
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.prepare_fork_transfer",
-            "payload": {
+        .rpc(
+            "runtime.tasks.prepare_fork_transfer",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "transferId": "transfer-1",
                 "uploadUrl": "https://storage.example/upload",
                 "workspaceTransfer": "git_workspace",
                 "directHosts": ["127.0.0.1"]
-            }
-        }))
+            }),
+        )
         .await
         .expect("prepare fork transfer should succeed");
 
@@ -170,10 +170,7 @@ async fn runtime_import_fork_persists_parent_runtime_handle_and_recent_messages(
     assert_eq!(result["workspacePath"], "/target/project");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("list should succeed");
     let task = &listed["workspaces"][0]["tasks"][0];
@@ -193,13 +190,13 @@ async fn runtime_import_fork_persists_parent_runtime_handle_and_recent_messages(
     );
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/target/project",
                 "taskId": result["taskId"]
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should read imported messages");
     assert_eq!(transcript["success"], true);
@@ -241,27 +238,6 @@ done
         log_path.display(),
         threads
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
 }
