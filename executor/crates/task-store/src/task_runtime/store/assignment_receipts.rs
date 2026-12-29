@@ -9,6 +9,11 @@ const OWNER: &str = "json_extract(metadata,'$.userId')";
 const DUE: &str = "COALESCE(julianday(json_extract(metadata,'$.nextAttemptAt')),0)";
 const RECEIPT: &str = "resource_type='assignment_receipt' AND json_valid(metadata)";
 
+// Both legacy and current outboxes keep the owner, device and state in metadata.
+// Match their empty relational fields so SQLite can seek straight to the time range.
+const EXPIRED_RECEIPTS: &str = "resource_type='assignment_receipt'
+    AND user_id IS NULL AND device_id IS NULL AND status IS NULL AND created_at < ?1";
+
 pub(super) fn ensure_assignment_receipt_indexes(
     connection: &Connection,
 ) -> Result<(), rusqlite::Error> {
@@ -173,7 +178,7 @@ impl LocalTaskStore {
     pub fn expire_assignment_receipts(&self, before: &str) -> Result<usize, TaskRuntimeError> {
         let connection = self.connection()?;
         let expired = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM loop_items INDEXED BY ix_assignment_receipts_expiry WHERE resource_type='assignment_receipt' AND created_at < ?1)",
+            &format!("SELECT EXISTS(SELECT 1 FROM loop_items WHERE {EXPIRED_RECEIPTS})"),
             [before],
             |row| row.get::<_, bool>(0),
         )?;
@@ -181,10 +186,12 @@ impl LocalTaskStore {
             return Ok(0);
         }
         Ok(connection.execute(
-            "DELETE FROM loop_items WHERE id IN (
-                SELECT id FROM loop_items INDEXED BY ix_assignment_receipts_expiry WHERE resource_type='assignment_receipt' AND created_at < ?1
-                ORDER BY created_at,id LIMIT ?2
-            )",
+            &format!(
+                "DELETE FROM loop_items WHERE id IN (
+                    SELECT id FROM loop_items WHERE {EXPIRED_RECEIPTS}
+                    ORDER BY created_at,id LIMIT ?2
+                )"
+            ),
             params![before, ASSIGNMENT_RECEIPT_BATCH],
         )?)
     }
@@ -794,6 +801,7 @@ mod tests {
         assert_eq!(independent.len(), 2);
         assert!(independent.iter().any(|(_, row)| *row == other_device));
         assert!(independent.iter().any(|(_, row)| *row == receipt));
+        assert_eq!(store.expire_assignment_receipts(&retry_at).unwrap(), 3);
     }
 
     #[test]
