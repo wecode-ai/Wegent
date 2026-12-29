@@ -18,6 +18,7 @@ import { createPluginPythonChat } from '../modules/plugin-python-chat.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { disconnectDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { withNativePluginDecision } from '../modules/native-plugin-approval.mjs'
+import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
 
 const STATUS = '[data-testid="wework-plugin-development-sidebar-status"]'
 const execFileAsync = promisify(execFile)
@@ -259,7 +260,10 @@ export async function createDesktopScenario({
         'The initial development prompt activated a Skill instead of only activating the plugin'
       )
       assert.equal(
-        await control.command('getValue', '[data-testid="chat-message-input"]'),
+        await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }),
         'Wework 插件开发 开发这个 Wework 插件：',
         'The plugin project conversation did not receive its initial development prompt'
       )
