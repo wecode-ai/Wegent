@@ -25,6 +25,7 @@ import {
   drawerTopPadding,
 } from '@/domain/drawerLayout'
 import {
+  assistantRoleKey,
   canReadAssistantDevice,
   findAssistantDevice,
   projectAssistantHome,
@@ -222,12 +223,9 @@ export function MobileAssistantWorkspace({
         onChat={assistant => {
           const latest =
             page.kind === 'profile' && assistant === page.assistant
-              ? directory.conversations.find(
-                  ({ roleId, item }) =>
-                    roleId === assistant.id && item.address.deviceId === assistant.deviceId
-                )
+              ? directory.latest.get(assistantRoleKey(assistant.deviceId, assistant.id))
               : undefined
-          chat(assistant, latest?.item)
+          chat(assistant, latest)
         }}
       />
     )

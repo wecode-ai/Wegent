@@ -114,6 +114,9 @@ vi.mock('@/theme', () => ({ lightTheme: {}, darkTheme: {} }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-test-id' }))
 vi.mock('expo-secure-store', () => ({}))
 vi.mock('@/services/assistantAvatars', () => ({ readAssistantAvatar: async () => 1 }))
+vi.mock('@/components/assistantReport/AssistantReportScreen', () => ({
+  default: (props: object) => React.createElement('AssistantReportScreen', props),
+}))
 vi.mock('@/components/AssistantConversationScreen', () => ({
   AssistantConversationScreen: 'AssistantConversationScreen',
 }))
@@ -305,6 +308,15 @@ describe('local-first settings navigation', () => {
       expect(chat().props.assistant.name).toBe('小助理')
       expect(find('workbench-assistant')).toBe(list)
       expect(find('workbench-tab-bar')).toBe(bar)
+      await act(async () => chat().props.onReport())
+      const report = renderer.root.findByType('AssistantReportScreen' as never)
+      expect(report.props.assistant).toMatchObject({ id: '@primary', deviceId: 'desktop' })
+      await act(() =>
+        report.props.onSwitch({ ...report.props.assistant, id: 'editor', name: '编辑' })
+      )
+      await act(() => renderer.root.findByType('AssistantReportScreen' as never).props.onBack())
+      expect(chat().props.assistant.id).toBe('editor')
+      expect(find('workbench-assistant')).toBe(list)
       const acceptBeforeRebind = chat().props.onAccepted
       await act(() => chat().props.onSettings())
       expect(navigation.setOptions).toHaveBeenLastCalledWith({ gestureEnabled: false })

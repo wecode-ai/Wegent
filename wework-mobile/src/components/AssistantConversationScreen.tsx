@@ -30,6 +30,7 @@ interface Props {
   runtime: MobileRuntimeState
   onBack(): void
   onProfile(): void
+  onReport(): void
   onSettings(): void
   onModelPicker(): void
   onAccepted(item: ConversationItem): void
@@ -157,16 +158,28 @@ export function AssistantConversationScreen(props: Props) {
           leading={<AssistantAvatar index={props.avatar} size={28} />}
           title={assistant.name}
         />
-        <WorkbenchGlassButton
-          label="助理设置"
-          onPress={() => {
-            Keyboard.dismiss()
-            props.onSettings()
-          }}
-          testID="assistant-chat-settings"
-        >
-          <Ionicons name="settings-outline" size={23} color={colors.onBackground} />
-        </WorkbenchGlassButton>
+        <View style={styles.actions}>
+          <WorkbenchGlassButton
+            label="工作报告"
+            onPress={() => {
+              Keyboard.dismiss()
+              props.onReport()
+            }}
+            testID="assistant-chat-report"
+          >
+            <Ionicons name="stats-chart-outline" size={22} color={colors.onBackground} />
+          </WorkbenchGlassButton>
+          <WorkbenchGlassButton
+            label="助理设置"
+            onPress={() => {
+              Keyboard.dismiss()
+              props.onSettings()
+            }}
+            testID="assistant-chat-settings"
+          >
+            <Ionicons name="settings-outline" size={23} color={colors.onBackground} />
+          </WorkbenchGlassButton>
+        </View>
       </View>
       <KeyboardStickyView
         offset={{ opened: bottom }}
@@ -231,6 +244,7 @@ export function AssistantConversationScreen(props: Props) {
 }
 
 const styles = StyleSheet.create({
+  actions: { flexDirection: 'row', gap: 8 },
   page: { flex: 1 },
   header: {
     position: 'absolute',

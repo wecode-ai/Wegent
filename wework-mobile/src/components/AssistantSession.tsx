@@ -28,7 +28,13 @@ interface Session {
 function emptySession(scope: string): Session {
   return {
     scope,
-    directory: { account: null, assistants: [], conversations: [], failures: [] },
+    directory: {
+      account: null,
+      assistants: [],
+      conversations: [],
+      latest: new Map(),
+      failures: [],
+    },
     avatars: {},
     revision: 0,
   }

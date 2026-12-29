@@ -1,4 +1,7 @@
 import { InterfaceIcon } from '../InterfaceIcon'
+import Ionicons from '@expo/vector-icons/Ionicons'
+import type { ReportIssueTarget } from '@/services/assistantReport'
+import { ErrorNotice } from '../errors/ErrorNotice'
 import { useIsFocused } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useMemo, useState } from 'react'
@@ -35,7 +38,12 @@ const tabs = [
 ] as const
 type TabItem = (typeof tabs)[number]
 type Tab = TabItem['id']
-export default function CollaborationWorkspace(props: CollaborationProps) {
+export default function CollaborationWorkspace(
+  props: CollaborationProps & {
+    initialIssue?: ReportIssueTarget
+    onCloseIssue?: () => void
+  }
+) {
   const {
     runtime: { api },
     phone,
@@ -47,8 +55,12 @@ export default function CollaborationWorkspace(props: CollaborationProps) {
       createCollaboration(userId ? api.collaborationTransport() : null, phone, userId, userLabel),
     [api, phone, userId, userLabel]
   )
-  const cloud = useResource(service.cloudProjects, !!service.personal)
-  const local = useResource(service.localProjects, service.hasPhone)
+  const target = props.initialIssue
+  const cloud = useResource(
+    service.cloudProjects,
+    !!service.personal && (!target || (!!target.projectId && !target.local))
+  )
+  const local = useResource(service.localProjects, service.hasPhone && (!target || !!target.local))
   const projects = useMemo<Project[]>(
     () => [...(local.data ?? []), ...(cloud.data ?? [])],
     [local.data, cloud.data]
@@ -67,9 +79,38 @@ export default function CollaborationWorkspace(props: CollaborationProps) {
     }
   }, [])
   const { colors, accent } = usePalette()
+  const project = useMemo(
+    () => (target?.projectId ? (projects.find(p => p.id === target.projectId) ?? null) : null),
+    [target, projects]
+  )
+  const source = target?.local ? local : cloud
+  if (target?.projectId && !project) {
+    const retry = target.local ? service.localProjects.reload : service.cloudProjects.reload
+    return (
+      <SafeAreaView style={styles.page}>
+        <WorkbenchGlassButton
+          label="返回工作报告"
+          onPress={props.onCloseIssue}
+          testID="report-project-back"
+        >
+          <Ionicons name="chevron-back" size={24} color={colors.onSurface} />
+        </WorkbenchGlassButton>
+        {source.status === 'ready' || source.status === 'idle' ? (
+          <ErrorNotice
+            title="项目不可用"
+            error={new Error('项目已移除或无权访问')}
+            onRetry={retry}
+          />
+        ) : (
+          <ResourceState id="report-project" state={source} retry={retry} />
+        )}
+      </SafeAreaView>
+    )
+  }
   return (
     <Context.Provider value={{ ...props, service, projects, ...events }}>
       <Stack.Navigator
+        initialRouteName={target ? 'issue' : 'overview'}
         screenLayout={({ route, children }) =>
           route.name === 'issue' ? (
             children
@@ -95,7 +136,29 @@ export default function CollaborationWorkspace(props: CollaborationProps) {
           component={ProjectPage}
           options={({ route }) => ({ title: route.params.project.name })}
         />
-        <Stack.Screen name="issue" component={Detail} options={{ title: '事项详情' }} />
+        <Stack.Screen
+          name="issue"
+          component={Detail}
+          initialParams={
+            target ? { project, id: target.id, projectId: target.projectId } : undefined
+          }
+          options={{
+            title: '事项详情',
+            ...(target
+              ? {
+                  headerLeft: () => (
+                    <WorkbenchGlassButton
+                      label="返回工作报告"
+                      onPress={props.onCloseIssue}
+                      testID="report-issue-back"
+                    >
+                      <Ionicons name="chevron-back" size={24} color={colors.onSurface} />
+                    </WorkbenchGlassButton>
+                  ),
+                }
+              : {}),
+          }}
+        />
         <Stack.Screen
           name="compose"
           component={Compose}

@@ -178,7 +178,10 @@ export function runtimeWorkContainsTask(
 }
 
 export function taskAddress(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<
+    RuntimeDeviceWorkspace,
+    'deviceId' | 'workspacePath' | 'workspaceKind' | 'worktreeId'
+  >,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
   return {

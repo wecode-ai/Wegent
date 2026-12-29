@@ -1,6 +1,9 @@
 import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackNavigationOptions } from '@react-navigation/native-stack'
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { ActivityIndicator } from 'react-native-paper'
+import type { ConversationItem } from '@/types/runtime'
+import type { ReportIssueTarget } from '@/services/assistantReport'
 import { BackHandler, Platform } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -9,6 +12,7 @@ import {
   drawerTopPadding,
 } from '@/domain/drawerLayout'
 import {
+  assistantRoleKey,
   canReadAssistantDevice,
   findAssistantDevice,
   type MobileAssistant,
@@ -20,10 +24,14 @@ import { AssistantProfilePage } from './AssistantProfilePage'
 import { assistantKey, useAssistantSession } from './AssistantSession'
 import { InlineBack } from './InlineBack'
 
+const AssistantReportScreen = lazy(() => import('./assistantReport/AssistantReportScreen'))
+
 interface Props {
   entry: string
   userId: number
   runtime: MobileRuntimeState
+  onOpenTask(item: ConversationItem): void
+  onOpenIssue(target: ReportIssueTarget): void
   navigation: {
     setOptions(options: NativeStackNavigationOptions): void
     goBack(): void
@@ -31,10 +39,17 @@ interface Props {
   }
 }
 
-type Panel = 'chat' | 'overview' | 'settings' | 'overview-settings'
+type Panel = 'chat' | 'overview' | 'settings' | 'overview-settings' | 'report'
 
-export function AssistantConversationRoute({ entry, userId, runtime, navigation }: Props) {
-  const { chat, byKey, update, avatarOf } = useAssistantSession()
+export function AssistantConversationRoute({
+  entry,
+  userId,
+  runtime,
+  navigation,
+  onOpenTask,
+  onOpenIssue,
+}: Props) {
+  const { chat, byKey, update, avatarOf, directory } = useAssistantSession()
   const active = useIsFocused()
   const [panel, setPanel] = useState<Panel>('chat')
   const inChat = panel === 'chat'
@@ -58,7 +73,7 @@ export function AssistantConversationRoute({ entry, userId, runtime, navigation 
     return () => navigation.setOptions({ gestureEnabled: true })
   }, [inChat, navigation])
   useEffect(() => {
-    if (!active || panel !== 'overview' || Platform.OS !== 'android') return
+    if (!active || (panel !== 'overview' && panel !== 'report') || Platform.OS !== 'android') return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       setPanel('chat')
       return true
@@ -69,6 +84,32 @@ export function AssistantConversationRoute({ entry, userId, runtime, navigation 
   if (!assistant || !chat) return null
   const top = drawerTopPadding(insets.top) + (DRAWER_HEADER_HEIGHT - DRAWER_HEADER_BUTTON_SIZE) / 2
   const backToChat = () => setPanel('chat')
+  if (panel === 'report') {
+    return (
+      <InlineBack onBack={active ? backToChat : undefined}>
+        <Suspense fallback={<ActivityIndicator style={{ flex: 1 }} />}>
+          <AssistantReportScreen
+            active={active}
+            assistant={assistant}
+            top={top}
+            bottom={insets.bottom + 16}
+            api={runtime.api}
+            devices={runtime.devices}
+            onBack={backToChat}
+            onOpenTask={onOpenTask}
+            onOpenIssue={onOpenIssue}
+            onSwitch={next => {
+              if (assistantKey(next) === assistantKey(assistant)) return
+              const latest = directory.latest.get(assistantRoleKey(next.deviceId, next.id))
+              update(old =>
+                old.chat === chat ? { ...old, chat: { entry, assistant: next, item: latest } } : old
+              )
+            }}
+          />
+        </Suspense>
+      </InlineBack>
+    )
+  }
   if (panel === 'overview') {
     return (
       <InlineBack onBack={active ? backToChat : undefined}>
@@ -118,6 +159,7 @@ export function AssistantConversationRoute({ entry, userId, runtime, navigation 
       runtime={runtime}
       onBack={navigation.goBack}
       onProfile={() => setPanel('overview')}
+      onReport={() => setPanel('report')}
       onModelPicker={() => navigation.navigate('modelPicker')}
       onSettings={() => setPanel('settings')}
       onAccepted={item => {

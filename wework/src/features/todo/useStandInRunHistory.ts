@@ -1,8 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { dequal } from 'dequal'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import type { StandInExecutorApi } from '@/api/standIn'
-import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
+import type { RuntimeTaskReminderItem } from '../workbench/runtimeTaskLifecycle/types'
 import { reportSource } from './standInReportModel'
 
 type Target = { key: string; taskId: string; previous: number }
@@ -10,7 +9,14 @@ type Scope = {
   items: RuntimeTaskReminderItem[]
   userId: number
   roleId: string
-  standInApi?: StandInExecutorApi
+  standInApi?: {
+    reportRuns(
+      userId: number,
+      deviceId: string,
+      roleId: string,
+      reportTaskIds: string[]
+    ): Promise<{ report: Record<string, unknown> }>
+  }
   offline: boolean
 }
 

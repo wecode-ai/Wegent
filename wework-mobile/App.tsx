@@ -5,8 +5,20 @@ import { taskAddress } from '@/domain/work'
 import { StatusBar } from 'expo-status-bar'
 import { NavigationContainer, type NavigatorScreenParams } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
-import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Keyboard, StyleSheet, useColorScheme } from 'react-native'
+import {
+  type ComponentProps,
+  lazy,
+  Suspense,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { ActivityIndicator, Keyboard, StyleSheet, useColorScheme } from 'react-native'
+import type { ConversationItem } from '@/types/runtime'
+import type { ReportIssueTarget } from '@/services/assistantReport'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Dialog, PaperProvider, Portal, Text, useTheme } from 'react-native-paper'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
@@ -73,11 +85,15 @@ type RuntimeStackParamList = {
   archives: undefined
   conversation: undefined
   assistantConversation: { entry: string }
+  assistantIssue: ReportIssueTarget
   modelPicker: undefined
   settings: NavigatorScreenParams<SettingsStackParamList> | undefined
 }
 
 const RuntimeStack = createNativeStackNavigator<RuntimeStackParamList>()
+const CollaborationWorkspace = lazy(
+  () => import('@/components/collaboration/CollaborationWorkspace')
+)
 const SettingsStack = createNativeStackNavigator<SettingsStackParamList>()
 
 function activeRouteName(
@@ -221,6 +237,12 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
       ),
     [runtime.work.projects]
   )
+  const openTask =
+    (navigation: { navigate(name: 'conversation'): void }) => (item: ConversationItem) => {
+      enterConversation()
+      void runtime.openConversation(item)
+      navigation.navigate('conversation')
+    }
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
   const pinTarget = runtime.currentPinTarget
   const selectedProject = useMemo(
@@ -293,11 +315,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     Keyboard.dismiss()
                     navigation.navigate('settings', { screen: 'backendLogin' })
                   }}
-                  openTask={item => {
-                    enterConversation()
-                    void runtime.openConversation(item)
-                    navigation.navigate('conversation')
-                  }}
+                  openTask={openTask(navigation)}
                 >
                   <MobileWorkbenchTabs
                     renderAssistant={bottomDockOffset => (
@@ -307,11 +325,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         userId={userId}
                         runtime={runtime}
                         bottomDockOffset={bottomDockOffset}
-                        onOpenTask={item => {
-                          enterConversation()
-                          void runtime.openConversation(item)
-                          navigation.navigate('conversation')
-                        }}
+                        onOpenTask={openTask(navigation)}
                       />
                     )}
                     renderApps={bottomDockOffset => (
@@ -388,9 +402,29 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     navigation={navigation}
                     runtime={runtime}
                     userId={userId}
+                    onOpenTask={openTask(navigation)}
+                    onOpenIssue={target => navigation.navigate('assistantIssue', target)}
                   />
                 </SafeAreaView>
               )}
+            </RuntimeStack.Screen>
+            <RuntimeStack.Screen name="assistantIssue" navigationKey={assistantScope}>
+              {({ route, navigation }) =>
+                route.params ? (
+                  <Suspense fallback={<ActivityIndicator style={{ flex: 1 }} />}>
+                    <CollaborationWorkspace
+                      initialIssue={route.params}
+                      onCloseIssue={navigation.goBack}
+                      runtime={runtime}
+                      userId={userId}
+                      userLabel={userLabel}
+                      phone={local.runtime}
+                      onLogin={() => navigation.navigate('settings', { screen: 'backendLogin' })}
+                      openTask={openTask(navigation)}
+                    />
+                  </Suspense>
+                ) : null
+              }
             </RuntimeStack.Screen>
             <RuntimeStack.Screen
               name="conversation"
