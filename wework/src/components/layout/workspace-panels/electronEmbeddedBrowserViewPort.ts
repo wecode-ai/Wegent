@@ -7,6 +7,7 @@ import {
   subscribeElectronEmbeddedBrowserView,
   syncElectronEmbeddedBrowserView,
   type HostedElectronWebview,
+  type WebviewInputMode,
 } from './electronEmbeddedBrowserHost'
 import {
   findPanelSlideTransition,
@@ -20,7 +21,7 @@ import {
 interface ViewMetadata {
   active: boolean
   contentHidden?: boolean
-  interactionBlocked: boolean
+  inputMode: WebviewInputMode
   panelOpen?: boolean
   panelSlideOpen?: boolean
   label: string
@@ -191,6 +192,11 @@ export function createElectronEmbeddedBrowserViewPort() {
   return {
     getOwnership: () => (ownsHost() ? ownership : null),
     measure,
+    measureOnScroll({ target }: Event) {
+      if (!active || !placeholder) return
+      // Scrolling a sibling list or a popover cannot move this viewport.
+      if (target === window || (target instanceof Node && target.contains(placeholder))) measure()
+    },
     getSnapshot: () => cursorHost,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -262,7 +268,7 @@ export function createElectronEmbeddedBrowserViewPort() {
           host,
           owner,
           metadata.active,
-          metadata.interactionBlocked || !nextPanelOpen,
+          nextPanelOpen ? metadata.inputMode : 'inert',
           metadata.contentHidden
         )
       }

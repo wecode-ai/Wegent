@@ -73,6 +73,9 @@ const EMPTY_STORE_SNAPSHOT = {
   unreadTaskKeys: new RuntimeTaskKeySet(),
 } satisfies RuntimeTaskLifecycleStoreSnapshot
 
+// The native tray outlives account-scoped stores. Give even an empty replacement a fresh revision.
+let nextRunningRevision = 1
+
 export const RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE = 5
 
 function hasPendingContinuation(snapshot: RuntimeTaskLifecycleSnapshot): boolean {
@@ -135,6 +138,7 @@ export class RuntimeTaskLifecycleStore {
   private pendingInteractions = new RuntimeTaskSnapshotIndex<RuntimeTaskLifecycleSnapshot>()
   private sidebarSnapshot = {
     runningTaskKeys: EMPTY_STORE_SNAPSHOT.runningTaskKeys,
+    runningRevision: nextRunningRevision++,
     waitingTaskKeys: new RuntimeTaskKeySet(),
     busyTaskKeys: new RuntimeTaskKeySet(),
   }
@@ -1126,7 +1130,12 @@ export class RuntimeTaskLifecycleStore {
       sidebar.waitingTaskKeys !== waitingTaskKeys ||
       sidebar.busyTaskKeys !== busyTaskKeys
     ) {
-      this.sidebarSnapshot = { runningTaskKeys, waitingTaskKeys, busyTaskKeys }
+      // Share one membership revision across tabs, including swaps at the same task count.
+      const runningRevision =
+        sidebar.runningTaskKeys === runningTaskKeys
+          ? sidebar.runningRevision
+          : nextRunningRevision++
+      this.sidebarSnapshot = { runningTaskKeys, runningRevision, waitingTaskKeys, busyTaskKeys }
     }
     const projectedAt = measure ? performance.now() : 0
     this.persistUnreadKeys(changedKeys)

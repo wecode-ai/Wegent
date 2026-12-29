@@ -4,13 +4,11 @@ import type { Element } from 'hast'
 import 'katex/dist/katex.min.css'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
 import { MarkdownLinkScope } from './markdownLinkScope'
-import { Fragment, createContext, memo, use, useContext, useMemo, useState } from 'react'
+import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
 import {
-  Block,
   Streamdown,
-  type BlockProps,
   defaultRehypePlugins,
   defaultRemarkPlugins,
   type ExtraProps,
@@ -52,14 +50,17 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import { remarkPlainProse } from './remarkPlainProse'
 import {
-  CompletedListRows,
+  AssistantMarkdownBlock,
+  MarkdownSourceLinesContext,
+  createProseComponents,
   createStreamingBlockParser,
-  type ListItemProps,
-  type ListTail,
-  useListRows,
-} from './streamingMarkdownList'
+  sourceLineData,
+  StreamingBlocks,
+  StreamingListTail,
+  StreamingMarkdownBlock,
+} from './streamingMarkdownBlocks'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -83,92 +84,11 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingpuml', 'puml'],
 ])
 const MarkdownStreamingContext = createContext(false)
-const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
-const StreamingBlocks = createContext<ReturnType<typeof createStreamingBlockParser> | undefined>(
-  undefined
-)
-const StreamingListTail = createContext<ListTail | undefined>(undefined)
-
 const markdownPlugins = { math }
-const plainRemarkPlugins = [remarkPlainProse]
-const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
-
-const PlainListTail = createContext<string | undefined>(undefined)
-
-// Streamdown maps the blocks after parsing. Select the subscriber here so
-// completed lists never subscribe to the stream, even on the first append.
-function StreamingMarkdownBlock(props: BlockProps) {
-  const blocks = useContext(StreamingBlocks)
-  const target = blocks?.targetFor(props.index, props.content)
-  const tail = target ? use(StreamingListTail) : undefined
-  const active = tail?.target === target ? tail : undefined
-  return (
-    <PlainListTail.Provider value={active?.text}>
-      <CompletedListRows.Provider value={active?.completed}>
-        <AssistantMarkdownBlock {...props} />
-      </CompletedListRows.Provider>
-    </PlainListTail.Provider>
-  )
-}
-
-const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
-  // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
-  // walking the entire list for links on every append.
-  // Use the same Block and element components so streaming preserves row identity.
-  const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
-  const plain = useMemo(
-    () => !sourceLineAnchors && isPlainMarkdownProse(props.content),
-    [props.content, sourceLineAnchors]
-  )
-  return plain ? (
-    <Block
-      {...props}
-      remarkPlugins={plainRemarkPlugins}
-      rehypePlugins={plainRehypePlugins}
-      urlTransform={undefined}
-    />
-  ) : (
-    <Block {...props} />
-  )
-})
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
-
-// A loose Markdown list wraps text in a paragraph between two line breaks.
-// Only reuse that exact shape or a tight list's literal text. Inline markup,
-// annotations and nested lists must always reach React.
-function listParagraphText(node: Element | undefined) {
-  if (node?.children.length !== 3) return
-  const [start, paragraph, end] = node.children
-  if (start.type !== 'text' || start.value !== '\n' || end.type !== 'text' || end.value !== '\n')
-    return
-  if (paragraph.type !== 'element' || paragraph.tagName !== 'p' || paragraph.children.length !== 1)
-    return
-  const text = paragraph.children[0]
-  if (text.type === 'text') return text.value
-}
-
-function useListText(node: Element | undefined, children: ReactNode) {
-  return node?.properties.dataPlainListTail && typeof children === 'string'
-    ? (use(PlainListTail) ?? children)
-    : children
-}
-
-function sameListText(previous: ListItemProps, next: ListItemProps) {
-  if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
-    return false
-  if (typeof previous.children === 'string') return previous.children === next.children
-  const text = listParagraphText(previous.node)
-  return text !== undefined && text === listParagraphText(next.node)
-}
-
-function sourceLineData(node: Element | undefined, enabled: boolean) {
-  if (!enabled) return {}
-  const line = node?.position?.start?.line
-  return { 'data-source-line': line }
-}
 
 // A document may span several independent Markdown trees around visualizations.
 // React attaches their heading refs in document order during the same commit.
@@ -372,27 +292,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   const components = useMemo(
     () => ({
       ...headings,
-      p: function MarkdownParagraph({ children, node }: ListItemProps) {
-        return (
-          <p
-            data-scroll-anchor
-            {...sourceLineData(node, sourceLineAnchors)}
-            className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
-          >
-            {useListText(node, children)}
-          </p>
-        )
-      },
-      ul: function MarkdownList({ children, node }: ListItemProps) {
-        return (
-          <ul
-            {...sourceLineData(node, sourceLineAnchors)}
-            className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
-          >
-            {useListRows(children)}
-          </ul>
-        )
-      },
+      ...createProseComponents(variant, sourceLineAnchors),
       ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
@@ -401,20 +301,6 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         >
           {children}
         </ol>
-      ),
-      li: memo(
-        function MarkdownListItem({ children, node }: ListItemProps) {
-          return (
-            <li
-              data-scroll-anchor
-              {...sourceLineData(node, sourceLineAnchors)}
-              className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
-            >
-              {useListText(node, children)}
-            </li>
-          )
-        },
-        sourceLineAnchors ? undefined : sameListText
       ),
       strong: ({ children }: { children?: ReactNode }) => (
         <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>

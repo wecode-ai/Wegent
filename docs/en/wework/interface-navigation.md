@@ -220,7 +220,7 @@ When update preparation or local startup data fails, Wework shows the failed sta
 
 When work is waiting, a strip in the upper left shows a source icon and summary. Long summaries scroll automatically. Hover to pause or click to open that item in **Pending**. With multiple tabs open, the preview stays visible to the right of **Workbenches** when you collapse the sidebar. See [Questions and project work](./workbench.md#ai-questions).
 
-On desktop, open **Pending → Stand-in** and select an issue question that supports private replies. Choose an option to reply immediately or use **Add a note** above the options when available. Press **Esc** to close the popover. To comment publicly, select **View issue → Join discussion** from the bottom of the popover. Select **Back to question** to resume your private draft. See [Handle AI questions](./workbench.md#ai-questions).
+In the main desktop window, open **Left sidebar → Pending** and select an entry under **Tasks**, **Projects** or **Stand-in**, or switch to **Handled** to review a record. In wide windows, details open in a popover beside the list and your workspace stays visible on the right. Press **Esc** to close the popover. In narrow windows, select **Back to list**. See [Handle AI questions and project work](./workbench.md#ai-questions).
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 

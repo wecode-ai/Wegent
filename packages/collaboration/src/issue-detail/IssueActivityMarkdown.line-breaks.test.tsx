@@ -131,6 +131,37 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(container.querySelectorAll('li')[1]?.getAttribute('data-source-line')).toBe('4')
 })
 
+it.each(['\n', '\n\n'])('retains appended rows when a plain list gains markup (%j)', async gap => {
+  const render = (content: string, isStreaming = true) =>
+    act(async () => root.render(<AssistantMarkdown content={content} isStreaming={isStreaming} />))
+  const initial = `- First${gap}- Second`
+  await render(initial)
+  const count = parses.length
+  const extended = `${initial} line${gap}- Third${gap}- Fourth`
+  await render(extended)
+  const rows = () => container.querySelectorAll('li')
+  const third = rows()[2]
+  const fourth = rows()[3]
+  await render(extended + ' extended')
+  expect(Array.from(rows(), item => item.textContent?.trim())).toEqual([
+    'First',
+    'Second line',
+    'Third',
+    'Fourth extended',
+  ])
+  expect(parses).toHaveLength(count)
+  const rich = extended + ' **bold** [link](https://example.com) [unsafe](javascript%3Abad)'
+  await render(rich)
+  expect(rows()[2]).toBe(third)
+  expect(rows()[3]).toBe(fourth)
+  expect(fourth.querySelector('strong')?.textContent).toBe('bold')
+  const links = fourth.querySelectorAll('a')
+  expect(links[0].getAttribute('href')).toBe('https://example.com')
+  expect(links[1].hasAttribute('href')).toBe(false)
+  await render(rich, false)
+  expect(rows()[3]).toBe(fourth)
+})
+
 it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
   const frames: string[] = []
   const render = (content: string) =>

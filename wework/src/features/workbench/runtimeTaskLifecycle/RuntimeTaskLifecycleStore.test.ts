@@ -354,6 +354,10 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('changes the sidebar snapshot only when a displayed state changes', () => {
     const store = new RuntimeTaskLifecycleStore('sidebar-states')
+    const otherAccount = new RuntimeTaskLifecycleStore('another-account')
+    expect(store.getSidebarSnapshot().runningRevision).not.toBe(
+      otherAccount.getSidebarSnapshot().runningRevision
+    )
     store.syncRuntimeTask(address, task({ running: true }))
     const initial = store.getSidebarSnapshot()
     const key = getRuntimeTaskLifecycleKey(address)
@@ -366,6 +370,16 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.userInputRequested(address)
     expect(store.getSidebarSnapshot().waitingTaskKeys.has(key)).toBe(true)
     expect(store.getSidebarSnapshot().busyTaskKeys).toBe(initial.busyTaskKeys)
+    expect(store.getSidebarSnapshot().runningRevision).toBe(initial.runningRevision)
+
+    const other = { ...address, taskId: 'task-2' }
+    store.batch(() => {
+      store.remove(address)
+      store.syncRuntimeTask(other, task({ taskId: other.taskId, running: true }))
+    })
+    const swapped = store.getSidebarSnapshot()
+    expect(swapped.runningTaskKeys.size).toBe(initial.runningTaskKeys.size)
+    expect(swapped.runningRevision).toBeGreaterThan(initial.runningRevision)
   })
 
   test('keeps execution busy while replacing the running spinner with a waiting signal', () => {
