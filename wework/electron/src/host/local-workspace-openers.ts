@@ -467,9 +467,10 @@ export async function listLocalWorkspaceOpeners(
   const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
 
   if (process.platform === 'darwin') {
+    const applications = await findMacApplications(MAC_OPENERS)
     const availability = await Promise.all(
       MAC_OPENERS.map(async opener => {
-        const applicationPath = await resolveMacApplication(opener)
+        const applicationPath = await resolveMacApplication(opener, applications)
         const iconDataUrl = applicationPath
           ? await loadWorkspaceOpenerIcon(applicationPath, loadIcon)
           : undefined
@@ -538,7 +539,9 @@ export async function openLocalWorkspace(
 ): Promise<void> {
   if (process.platform === 'darwin') {
     const opener = MAC_OPENERS.find(candidate => candidate.id === openerId)
-    const applicationPath = opener ? await resolveMacApplication(opener) : null
+    const applicationPath = opener
+      ? await resolveMacApplication(opener, await findMacApplications([opener]))
+      : null
     if (!applicationPath) {
       throw new Error(`Workspace opener ${openerId} is not installed`)
     }
@@ -664,9 +667,12 @@ function withFileManager(
   ]
 }
 
-async function resolveMacApplication(opener: MacWorkspaceOpener): Promise<string | null> {
+async function resolveMacApplication(
+  opener: MacWorkspaceOpener,
+  applications: ReadonlyMap<string, string>
+): Promise<string | null> {
   for (const bundleId of opener.bundleIds) {
-    const applicationPath = await findMacApplicationByBundleId(bundleId)
+    const applicationPath = applications.get(bundleId)
     if (applicationPath) return applicationPath
   }
 
@@ -684,20 +690,29 @@ async function resolveMacApplication(opener: MacWorkspaceOpener): Promise<string
   return null
 }
 
-async function findMacApplicationByBundleId(bundleId: string): Promise<string | null> {
+// A new conversation mounts the workspace toolbar while the first turn is arriving.
+// Query Spotlight once instead of launching one process per supported application.
+async function findMacApplications(openers: MacWorkspaceOpener[]): Promise<Map<string, string>> {
+  const applications = new Map<string, string>()
+  const query = openers
+    .flatMap(opener => opener.bundleIds)
+    .map(id => `kMDItemCFBundleIdentifier == '${id}'`)
+    .join(' || ')
   try {
     const { stdout } = await execFileAsync('/usr/bin/mdfind', [
-      `kMDItemCFBundleIdentifier == '${bundleId}'`,
+      '-0',
+      '-attr',
+      'kMDItemCFBundleIdentifier',
+      query,
     ])
-    return (
-      stdout
-        .split(/\r?\n/)
-        .map(path => path.trim())
-        .find(path => path.endsWith('.app')) ?? null
-    )
+    for (const record of stdout.split('\0')) {
+      const match = /^(.+\.app)\s+kMDItemCFBundleIdentifier = (\S+)$/s.exec(record)
+      if (match && !applications.has(match[2])) applications.set(match[2], match[1])
+    }
   } catch {
-    return null
+    // Standard application directories are still checked when Spotlight is unavailable.
   }
+  return applications
 }
 
 async function resolveWindowsExecutable(
