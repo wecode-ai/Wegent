@@ -2992,7 +2992,7 @@ function StartSkillChatProbe() {
 }
 
 describe('WorkbenchProvider runtime tasks', () => {
-  test('projects the latest native start in reminders while lifecycle updates stay immediate', async () => {
+  test('projects the latest native start in the pane and reminders while lifecycle updates stay immediate', async () => {
     let stream: ChatStreamHandlers
     const services = createWorkbenchServices({
       chatStream: {
@@ -3003,6 +3003,24 @@ describe('WorkbenchProvider runtime tasks', () => {
       } as WorkbenchServices['chatStream'],
     })
     const address = { deviceId: 'device-1', taskId: 'runtime-restored' }
+    function PaneReader() {
+      const { runtimeTaskSummary, paneSession } = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: address,
+          newChatScopeKey: 'runtime:example',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      return (
+        <span data-testid="pane-start">
+          {runtimeTaskSummary?.executionState?.startedAt}|{paneSession.turns.at(-1)?.status}
+        </span>
+      )
+    }
     function ReminderReader() {
       const row = useWorkbenchTaskReminders().items.find(
         item => item.address.taskId === address.taskId
@@ -3014,6 +3032,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const { lifecycleStore, unmount } = renderWorkbenchWithLifecycleCoordinator(
       <>
         <BootstrapProbe />
+        <PaneReader />
         <ReminderReader />
       </>,
       services
@@ -3029,6 +3048,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           workspacePath: '/workspace/project-alpha',
           title: 'Restored runtime',
           runtime: 'codex',
+          snapshotRevision: String(revision),
           running: true,
           executionState: {
             epoch: 'example',
@@ -3050,8 +3070,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
       expect(lifecycleStore.getTask(address)?.task?.executionState?.revision).toBe(String(revision))
       const row = screen.getByTestId('reminder-start')
+      const pane = screen.getByTestId('pane-start')
+      expect(pane).not.toHaveTextContent(String(revision * 1000))
       expect(row).not.toHaveTextContent(String(revision * 1000))
       await waitFor(() => expect(row).toHaveTextContent(String(revision * 1000)))
+      await waitFor(() => expect(pane).toHaveTextContent(`${revision * 1000}|streaming`))
     }
     act(() => start(5))
     unmount()
@@ -14583,7 +14606,8 @@ describe('WorkbenchProvider runtime tasks', () => {
             },
           })
         })
-        await userEvent.click(await screen.findByRole('button', { name: to }))
+        // Send before the next animation frame can publish the transcript.
+        act(() => screen.getByRole('button', { name: to }).click())
         if (to === 'codex') {
           await userEvent.click(await screen.findByRole('button', { name: 'Guide' }))
           expect(runtime.guideRuntimeTask).toHaveBeenCalledTimes(1)

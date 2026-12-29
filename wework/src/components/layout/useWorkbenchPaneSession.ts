@@ -87,6 +87,13 @@ export function useWorkbenchPaneSession({
     [external, retainOwner, source]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
-  return useMemo(() => ({ ...snapshot, transcript: source.transcript }), [snapshot, source])
+  return useMemo(
+    () => ({
+      ...snapshot,
+      transcript: source.transcript,
+      subscribeTaskSummary: source.subscribeTaskSummary,
+    }),
+    [snapshot, source]
+  )
 }
 export type WorkbenchPaneSession = ReturnType<typeof useWorkbenchPaneSession>
