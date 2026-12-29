@@ -719,40 +719,52 @@ test('an open model picker recovers its first offline catalog when the device re
   release?.()
 })
 
-test('reopening a device recovers an offline first catalog load without a notification loop', async () => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const readCatalog = vi
-    .fn<() => Promise<RemoteRunnerCatalogPayload>>()
-    .mockRejectedValueOnce(new Error('executor-offline:remote'))
-    .mockResolvedValue({
-      models: [
-        {
-          runtime: 'codex',
-          provider: 'openai',
-          model_id: 'native',
-          local_model_id: 'native',
-          label: 'Native',
-          account_label: 'OpenAI',
-          is_default: true,
-        },
-      ],
-    })
-  const entry = createRemoteDeviceCatalogRegistry(readCatalog).getOrCreate('remote')
-  const unsubscribe = entry.subscribe(() => void entry.loadIfNeeded())
-  await entry.loadIfNeeded()
-  await entry.loadIfNeeded()
-  expect(entry.getState().error).toMatchObject({ code: 'device_disconnected' })
-  expect(readCatalog).toHaveBeenCalledTimes(1)
-  unsubscribe()
-  await Promise.resolve()
+test.each(['reopen', 'detach during read', 'reconnect during read'])(
+  'a failed first catalog load recovers once on %s',
+  async boundary => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const readCatalog = vi
+      .fn<() => Promise<RemoteRunnerCatalogPayload>>()
+      .mockRejectedValueOnce(new Error('executor-offline:remote'))
+      .mockResolvedValue({
+        models: [
+          {
+            runtime: 'codex',
+            provider: 'openai',
+            model_id: 'native',
+            local_model_id: 'native',
+            label: 'Native',
+            account_label: 'OpenAI',
+            is_default: true,
+          },
+        ],
+      })
+    const entry = createRemoteDeviceCatalogRegistry(readCatalog).getOrCreate('remote')
+    const unsubscribe = entry.subscribe(() => void entry.loadIfNeeded())
+    const pending = entry.loadIfNeeded()
+    if (boundary === 'detach during read') unsubscribe()
+    if (boundary === 'reconnect during read') {
+      entry.reconnect()
+      entry.reconnect()
+    }
+    await pending
+    if (boundary === 'reopen') {
+      await entry.loadIfNeeded()
+      expect(entry.getState().error).toMatchObject({ code: 'device_disconnected' })
+      expect(readCatalog).toHaveBeenCalledTimes(1)
+      unsubscribe()
+      await Promise.resolve()
+    }
 
-  const detach = entry.subscribe(() => void entry.loadIfNeeded())
-  await Promise.all([entry.loadIfNeeded(), entry.loadIfNeeded()])
-  expect(entry.getState().models.map(model => model.name)).toEqual(['native'])
-  expect(entry.getState().error).toBeNull()
-  expect(readCatalog).toHaveBeenCalledTimes(2)
-  detach()
-})
+    const detach = entry.subscribe(() => void entry.loadIfNeeded())
+    await Promise.all([entry.loadIfNeeded(), entry.loadIfNeeded()])
+    expect(entry.getState().models.map(model => model.name)).toEqual(['native'])
+    expect(entry.getState().error).toBeNull()
+    expect(readCatalog).toHaveBeenCalledTimes(2)
+    if (boundary === 'reconnect during read') unsubscribe()
+    detach()
+  }
+)
 
 test('reuses an in-flight remote catalog request when switching away and back before completion', async () => {
   let resolveCatalog: ((payload: RemoteRunnerCatalogPayload) => void) | null = null

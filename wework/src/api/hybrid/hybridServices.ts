@@ -606,17 +606,22 @@ export function createHybridWorkbenchServices(
     if (revision < rememberedCloudDevicesRevision) return
     const automationTargetsChanged =
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
-    const previous = rememberedCloudDevices
+    const previous = runtimeDevices
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
     rememberedCloudDevicesRevision = revision
     refreshRuntimeDevices()
-    if (remoteDeviceCatalogs.size()) {
-      for (const device of devices) {
-        const catalog = remoteDeviceCatalogs.get(device.device_id)
-        if (!catalog || !isUsableDevice(device)) continue
-        const index = getWorkbenchDeviceAliasIndex(previous).get(device.device_id)
-        if (index == null || !isUsableDevice(previous[index])) catalog.reconnect()
+    for (const id of remoteDeviceCatalogs.deviceIds()) {
+      const catalog = remoteDeviceCatalogs.get(id)
+      if (!catalog?.hasListeners()) continue
+      try {
+        const current = runtimeDevices.resolve(id)
+        if (!current || !isRemoteTaskDevice(current) || !isUsableDevice(current)) continue
+        const before = previous.resolve(id)
+        // Discovering an already online device for the initial read is not a reconnect.
+        if (before ? !isUsableDevice(before) : catalog.getState().error) catalog.reconnect()
+      } catch (error) {
+        if (!(error instanceof AmbiguousExecutorIdentityError)) throw error
       }
     }
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()

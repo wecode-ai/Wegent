@@ -158,7 +158,7 @@ const ReplyOptions = memo(function ReplyOptions({
     <div
       className={
         detail
-          ? 'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-2'
+          ? 'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2'
           : 'flex flex-wrap gap-2'
       }
     >

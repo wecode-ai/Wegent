@@ -68,14 +68,17 @@ export function createRemoteDeviceCatalogEntry(
   }
   let requestRevision = 0
   let requestPromise: Promise<void> | null = null
+  let reconnected = false
+  let observing = false
   const listeners = new Set<() => void>()
 
   const notify = () => {
     listeners.forEach(listener => listener())
   }
 
-  function loadCatalog(forceRefresh: boolean) {
+  function loadCatalog(forceRefresh: boolean): Promise<void> {
     if (requestPromise) return requestPromise
+    reconnected = false
     const revision = ++requestRevision
     const nextError = forceRefresh ? null : state.error
     const changed = !state.loading || state.error !== nextError
@@ -128,9 +131,9 @@ export function createRemoteDeviceCatalogEntry(
         notify()
       })
       .finally(() => {
-        if (revision === requestRevision) {
-          requestPromise = null
-        }
+        if (revision !== requestRevision) return
+        requestPromise = null
+        if (reconnected && listeners.size && failedColdRead()) return loadCatalog(true)
       })
     requestPromise = run
     if (forceRefresh && changed) notify()
@@ -144,9 +147,13 @@ export function createRemoteDeviceCatalogEntry(
     getState: () => state,
     hasListeners: () => listeners.size > 0,
     reconnect() {
-      if (!failedColdRead()) return
-      if (listeners.size) void loadCatalog(true)
-      else state = { ...state, settled: false }
+      if (!listeners.size) return
+      if (requestPromise) {
+        // The previous connection's response can arrive after the device returns.
+        reconnected = true
+        return
+      }
+      if (failedColdRead()) void loadCatalog(true)
     },
     refresh(options?: { invalidate?: boolean }) {
       if (options?.invalidate) {
@@ -167,13 +174,15 @@ export function createRemoteDeviceCatalogEntry(
       return state.settled ? Promise.resolve() : loadCatalog(false)
     },
     subscribe(listener: () => void): () => void {
+      if (!observing && failedColdRead()) state = { ...state, settled: false }
+      observing = true
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
-        if (!listeners.size && failedColdRead()) {
+        if (!listeners.size) {
           // A synchronous React resubscription is still the same consumer session.
           queueMicrotask(() => {
-            if (!listeners.size && failedColdRead()) state = { ...state, settled: false }
+            if (!listeners.size) observing = false
           })
         }
       }
@@ -221,6 +230,7 @@ export function createRemoteDeviceCatalogRegistry(
 
   return {
     getOrCreate,
+    deviceIds: () => Array.from(entries.keys()),
     get: (deviceId: string) => entries.get(deviceId),
     size: () => entries.size,
     refresh(deviceId?: string | null, invalidate = false) {
