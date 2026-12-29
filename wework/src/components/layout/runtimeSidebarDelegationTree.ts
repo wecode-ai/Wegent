@@ -385,11 +385,14 @@ function getDelegationVisibilityIndex(
   for (const group of groups) {
     parentItems.push(group.parent)
     groupByParent.set(group.parent, group)
-    if (group.children.length === 0) continue
-
     const parentLifecycleKey = getRuntimeTaskLifecycleKey(
       getRuntimeTaskAddress(group.parent.workspace, group.parent.task)
     )
+    if (isRuntimeTaskWaiting(group.parent.task)) {
+      alwaysPromotedParentLifecycleKeySet.add(parentLifecycleKey)
+    }
+    if (group.children.length === 0) continue
+
     for (const child of group.children) {
       addIndexedValue(parentLifecycleKeysByChildTaskId, child.task.taskId, parentLifecycleKey)
       const childLifecycleKey = getRuntimeTaskLifecycleKey(
@@ -479,11 +482,17 @@ export function getVisibleRuntimeSidebarDelegationGroups(
     for (const parentKey of index.alwaysPromotedParentLifecycleKeys) target.add(parentKey)
   }
 
+  let alwaysVisibleParentKeys = promotedRunningKeys ?? projectRunningTaskKeys
+  if (projectWaitingTaskKeys?.size) {
+    const combinedKeys = new Set(alwaysVisibleParentKeys)
+    for (const key of projectWaitingTaskKeys) combinedKeys.add(key)
+    alwaysVisibleParentKeys = combinedKeys
+  }
   const visibleParents = getVisibleRuntimeSidebarTaskItems(
     index.parentItems,
     visibleLimit,
     alwaysVisibleTaskId,
-    promotedRunningKeys ?? projectRunningTaskKeys
+    alwaysVisibleParentKeys
   )
   return visibleParents
     .map(parent => index.groupByParent.get(parent))
