@@ -176,6 +176,7 @@ mod history_inventory;
 mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
+mod manager_event;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;

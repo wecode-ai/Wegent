@@ -189,7 +189,7 @@ async fn require_answer_turn(
             row,
             &issue,
             (&who.device_id, &who.task_id),
-            who.turn_id.as_deref().ok_or_else(denied)?,
+            (who.turn_id.as_deref().ok_or_else(denied)?, false),
         )
         .await?;
     let root = coordination_key(
