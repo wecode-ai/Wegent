@@ -56,8 +56,7 @@ async fn team_members_enforce_management_and_revoke_access() -> Result<()> {
         ).await?;
         mysql.execute(
             "INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active,created_at,updated_at)
-             VALUES(25,1,'Team','example','default','{}',1,NOW(),NOW()),
-                   (26,1,'KnowledgeBase','library','default',JSON_OBJECT('spec',JSON_OBJECT('directAccessRequirement','read')),1,NOW(),NOW())", (),
+             VALUES(25,1,'Team','example','default','{}',1,NOW(),NOW())", (),
         ).await?;
         mysql.execute(
             "INSERT INTO tasks(id,user_id,kind,name,namespace,json,is_active,created_at,updated_at,project_id,is_group_chat)
@@ -65,6 +64,14 @@ async fn team_members_enforce_management_and_revoke_access() -> Result<()> {
         ).await?;
         let app = crate::app_test_support::app(mysql.clone());
         let routes = crate::startup::routes::build(&app).await?;
+        for (method, suffix) in [("GET", ""), ("POST", ""), ("DELETE", "/2")] {
+            for kind in ["Team", "team", "tEAm", "Task", "task", "TASK"] {
+                assert!(routes.matches(method, &format!("/api/share/{kind}/25/members{suffix}")));
+            }
+            for kind in ["KnowledgeBase", "knowledgebase", "KNOWLEDGE_BASE"] {
+                assert!(!routes.matches(method, &format!("/api/share/{kind}/25/members{suffix}")));
+            }
+        }
         let auth = crate::auth::AppAuthenticator::new(app.authentication_services());
         let server = crate::http_server::Server::bind_with_authenticator(
             "127.0.0.1:0".parse()?, routes, auth,
@@ -75,7 +82,7 @@ async fn team_members_enforce_management_and_revoke_access() -> Result<()> {
         let result: Result<()> = async {
             check_anonymous_requests(&base).await?;
             check_validation(&base, &app).await?;
-            for resource in ["Team/25", "Task/25", "KnowledgeBase/26"] {
+            for resource in ["Team/25", "Task/25"] {
                 check_members(&format!("{base}/share/{resource}/members"), &app)
                     .await.with_context(|| format!("membership for {resource}"))?;
             }

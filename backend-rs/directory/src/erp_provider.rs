@@ -11,8 +11,6 @@ use crate::erp_types::{EmployeeInfo, EmployeeSearchOutcome};
 #[derive(Default)]
 pub struct AccountPresentation {
     pub label: Option<String>,
-    pub display_name: Option<String>,
-    pub employee_id: Option<String>,
 }
 
 /// Provider contract for an optional employee directory.
@@ -34,7 +32,6 @@ pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Syn
     async fn cached_profiles(
         &self,
         _users: &[i64],
-        _resource_type: &str,
     ) -> brz_mysql::MysqlResult<std::collections::HashMap<i64, AccountPresentation>> {
         Ok(Default::default())
     }

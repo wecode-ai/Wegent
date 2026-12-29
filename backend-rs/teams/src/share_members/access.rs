@@ -4,14 +4,10 @@
 
 use super::*;
 use crate::sql_support::quote_sql_literal;
-use request::Create;
 use std::collections::BTreeMap;
 use wegent_access::{
     permissions::{ResolutionPurpose, effective_roles_for_names},
     roles::role_level,
-};
-use wegent_knowledge::knowledge_documents_content::access::{
-    scoped_knowledge_base_permission, shareable_knowledge_base,
 };
 
 pub(super) struct Access {
@@ -30,12 +26,10 @@ impl Resource {
         self,
         state: &TeamsState,
         action: Option<&str>,
-        target: Option<&Create>,
     ) -> Result<Access, Error> {
         let (access, manage) = match self.kind {
             Kind::Team => self.team_access(state, action.is_some()).await?,
             Kind::Task => self.task_access(state).await?,
-            Kind::KnowledgeBase => self.knowledge_access(state, target).await?,
         };
         if let Some(action) = action
             && !manage
@@ -70,52 +64,6 @@ impl Resource {
                 user_id,
                 namespace: String::new(),
                 independent_management: manage,
-            },
-            manage,
-        ))
-    }
-
-    async fn knowledge_access(
-        self,
-        state: &TeamsState,
-        target: Option<&Create>,
-    ) -> Result<(Access, bool), Error> {
-        let kb = shareable_knowledge_base(&state.mysql, self.id)
-            .await
-            .map_err(dependency)?
-            .ok_or_else(missing)?;
-        if let Some(id) = target.and_then(Create::namespace_id) {
-            let own: Option<i64> = state
-                .mysql
-                .fetch_optional(
-                    "SELECT 1 FROM namespace WHERE id=? AND BINARY name=?",
-                    (id, kb.kinds_namespace.as_str()),
-                )
-                .await
-                .map_err(dependency)?;
-            if own.is_some() {
-                return Err(bad("Cannot share a knowledge base to its own group"));
-            }
-        }
-        let permission = scoped_knowledge_base_permission(
-            &state.mysql,
-            state.redis.as_ref(),
-            &state.entity_resolvers,
-            &kb,
-            self.actor,
-        )
-        .await
-        .map_err(dependency)?;
-        if !permission.allowed {
-            return Err(missing());
-        }
-        let manage = kb.kinds_user_id == self.actor
-            || matches!(permission.role.as_deref(), Some("Owner" | "Maintainer"));
-        Ok((
-            Access {
-                user_id: kb.kinds_user_id,
-                namespace: kb.kinds_namespace,
-                independent_management: false,
             },
             manage,
         ))

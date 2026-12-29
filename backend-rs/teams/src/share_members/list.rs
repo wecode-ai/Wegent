@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use access::Access;
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -80,14 +79,6 @@ pub(super) struct Member {
 pub(super) struct Members {
     members: Vec<Member>,
     total: usize,
-    #[serde(flatten)]
-    knowledge: Option<Knowledge>,
-}
-
-#[derive(Serialize)]
-struct Knowledge {
-    creator: Value,
-    inherited_sources: Vec<Value>,
 }
 
 impl Row {
@@ -155,20 +146,16 @@ type Profiles = HashMap<i64, AccountPresentation>;
 
 impl Member {
     fn enrich(&mut self, profiles: &Profiles) {
-        if let Some(profile) = self.user_id.and_then(|id| profiles.get(&id)) {
-            if self.entity_type == "user"
-                && let Some(label) = &profile.label
-            {
-                self.display_name = Some(label.clone());
-            }
-            self.user_display_name = profile.display_name.clone();
-            self.employee_id = profile.employee_id.clone();
+        if self.entity_type == "user"
+            && let Some(profile) = self.user_id.and_then(|id| profiles.get(&id))
+            && let Some(label) = &profile.label
+        {
+            self.display_name = Some(label.clone());
         }
-        if let Some(inviter) = profiles.get(&self.invited_by_user_id) {
-            if let Some(label) = &inviter.label {
-                self.invited_by_user_name = Some(label.clone());
-            }
-            self.invited_by_display_name = inviter.display_name.clone();
+        if let Some(inviter) = profiles.get(&self.invited_by_user_id)
+            && let Some(label) = &inviter.label
+        {
+            self.invited_by_user_name = Some(label.clone());
         }
     }
 }
@@ -193,7 +180,7 @@ fn deduplicate(rows: Vec<Row>) -> Vec<Member> {
 }
 
 impl Resource {
-    pub async fn members(self, state: &TeamsState, access: Access) -> Result<Members, Error> {
+    pub async fn members(self, state: &TeamsState) -> Result<Members, Error> {
         let sql = format!(
             "{SELECT} WHERE {} AND m.status IN ('approved','APPROVED')",
             self.predicate()
@@ -208,77 +195,17 @@ impl Resource {
             ids.insert(member.invited_by_user_id);
         }
         ids.remove(&0);
-        if self.kind == Kind::KnowledgeBase {
-            ids.insert(access.user_id);
-        }
         let profiles = state
             .erp
-            .cached_profiles(&ids.into_iter().collect::<Vec<_>>(), self.name())
+            .cached_profiles(&ids.into_iter().collect::<Vec<_>>())
             .await
             .map_err(dependency)?;
         for member in &mut members {
             member.enrich(&profiles);
         }
-        let knowledge = if self.kind == Kind::KnowledgeBase {
-            Some(access.knowledge(state, &profiles).await?)
-        } else {
-            None
-        };
         Ok(Members {
             total: members.len(),
             members,
-            knowledge,
-        })
-    }
-}
-
-impl Access {
-    async fn knowledge(self, state: &TeamsState, profiles: &Profiles) -> Result<Knowledge, Error> {
-        let name: Option<String> = state
-            .mysql
-            .fetch_optional("SELECT user_name FROM users WHERE id=?", (self.user_id,))
-            .await
-            .map_err(dependency)?;
-        let profile = profiles.get(&self.user_id);
-        let creator = json!({
-            "user_id": self.user_id,
-            "display_name": name.unwrap_or_else(||self.user_id.to_string()),
-            "user_display_name": profile.and_then(|p|p.display_name.as_ref()),
-            "employee_id": profile.and_then(|p|p.employee_id.as_ref())
-        });
-        let mut inherited_sources = vec![];
-        if self.namespace != "default" {
-            #[derive(FromMysqlRow)]
-            struct Namespace {
-                id: i64,
-                display_name: String,
-                level: String,
-            }
-            let sql = "SELECT id, COALESCE(NULLIF(display_name,''),name) AS display_name, level
-                       FROM namespace WHERE name=? AND is_active IS TRUE LIMIT 1";
-            let source: Option<Namespace> = state
-                .mysql
-                .fetch_optional(sql, (self.namespace,))
-                .await
-                .map_err(dependency)?;
-            if let Some(ns) = source {
-                let (source_type, entity_type) = if ns.level == "organization" {
-                    ("organization", "organization")
-                } else {
-                    ("group_membership", "namespace")
-                };
-                inherited_sources.push(json!({
-                    "source_type": source_type,
-                    "entity_type": entity_type,
-                    "entity_id": ns.id.to_string(),
-                    "display_name": ns.display_name,
-                    "role": null
-                }));
-            }
-        }
-        Ok(Knowledge {
-            creator,
-            inherited_sources,
         })
     }
 }
