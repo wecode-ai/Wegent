@@ -19,7 +19,7 @@ export interface TrayMenuState {
   hasRunningTasks: boolean
   showRunningStatus: boolean
   runningCount: number
-  activeTaskIds: string[] | null
+  runningRevision: number
   unreadCount: number
 }
 
@@ -139,7 +139,7 @@ const EMPTY_STATE: TrayMenuState = {
   hasRunningTasks: false,
   showRunningStatus: false,
   runningCount: 0,
-  activeTaskIds: null,
+  runningRevision: 0,
   unreadCount: 0,
 }
 
@@ -214,6 +214,7 @@ export class ElectronTrayManager<
   private tray: TTray | null = null
   private state: TrayMenuState = EMPTY_STATE
   private nativeStatus: TrayNativeStatus | null = null
+  private appliedAppearance: TrayNativeStatus | null = null
   private menuTemplate: TrayMenuTemplateItem[] = []
   private menuActions = new Map<string, TrayAction>()
 
@@ -248,16 +249,6 @@ export class ElectronTrayManager<
   }
 
   setNativeStatus(status: TrayNativeStatus): void {
-    const previous = this.nativeStatus
-    if (
-      previous &&
-      previous.usageTitle === status.usageTitle &&
-      previous.usageTooltip === status.usageTooltip &&
-      previous.runningCount === status.runningCount &&
-      previous.showRunningStatus === status.showRunningStatus
-    ) {
-      return
-    }
     this.nativeStatus = status
     if (this.tray) {
       this.applyAppearance(this.tray)
@@ -298,14 +289,27 @@ export class ElectronTrayManager<
 
   private applyAppearance(tray: TTray): void {
     const state = this.effectiveState()
-    tray.setToolTip(state.usageTooltip?.trim() || this.defaultTooltip)
-    if (this.platform === 'darwin' && tray.setTitle) {
+    const { usageTitle, usageTooltip, runningCount, showRunningStatus } = state
+    const previous = this.appliedAppearance
+    if (!previous || previous.usageTooltip !== usageTooltip) {
+      tray.setToolTip(usageTooltip?.trim() || this.defaultTooltip)
+    }
+    // Menu labels and unread badges do not change the macOS status bitmap.
+    if (
+      this.platform === 'darwin' &&
+      tray.setTitle &&
+      (!previous ||
+        previous.usageTitle !== usageTitle ||
+        previous.runningCount !== runningCount ||
+        previous.showRunningStatus !== showRunningStatus)
+    ) {
       if (this.dependencies.applyIcon) {
         this.dependencies.applyIcon(tray, state)
       } else {
-        tray.setTitle(state.usageTitle?.trim() ?? '')
+        tray.setTitle(usageTitle?.trim() ?? '')
       }
     }
+    this.appliedAppearance = { usageTitle, usageTooltip, runningCount, showRunningStatus }
   }
 
   private effectiveState(): TrayMenuState {

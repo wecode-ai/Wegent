@@ -2,16 +2,49 @@
 
 use super::*;
 use crate::collaboration_agent_access::tests::session;
-use evidence::Targets;
+use members::Targets;
 
 fn request(address: &str) -> Value {
     json!({"jsonrpc":"2.0","id":"request","method":"SendMessage","params":{"message":{
         "role":"ROLE_USER","messageId":"message","parts":[{"text":"Select documents for this period"},{"data":{"deviceId":"sender",
             "targets":[{"kind":"assistant","userId":"8","address":address,"groupId":"81001",
-            "start":"2026-12-14T00:00:00Z","end":"2026-12-21T00:00:00Z",
-            "source":{"knowledgeBaseId":91001}}]
+            "capability":{"kind":"publishedReferences","start":"2026-12-14T00:00:00Z","end":"2026-12-21T00:00:00Z",
+            "source":{"knowledgeBaseId":91001}}}]
         }}]
     }}})
+}
+
+fn conversation(address: &str) -> Value {
+    let mut body = request(address);
+    let parts = body["params"]["message"]["parts"].as_array_mut().unwrap();
+    parts[1]["data"]["targets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("capability");
+    parts[0] = json!({"text":"Hello"});
+    body
+}
+
+#[test]
+fn routing_and_disclosure_are_independent_of_message_data() {
+    let mut body = conversation("address");
+    let data = json!({"data":{"targets":[],"capability":{"kind":"publishedReferences"}}});
+    let parts = body["params"]["message"]["parts"].as_array_mut().unwrap();
+    parts.insert(1, data.clone());
+    let message = parse(body.clone()).unwrap();
+    assert_eq!(message.parts.content, json!([{"text":"Hello"}, data]));
+    assert_eq!(
+        serde_json::to_value(&message.parts.route).unwrap()["targets"],
+        json!([{"kind":"assistant","groupId":"81001","userId":"8","address":"address"}])
+    );
+
+    body["params"]["message"]["parts"][2]["data"]["targets"] = json!([{
+        "kind":"external","projectId":"1","agentId":"service","approvedText":"Hello"
+    }]);
+    assert!(
+        parse(body).is_err(),
+        "text approval must not cover additional parts"
+    );
 }
 
 #[test]
@@ -20,7 +53,7 @@ fn external_addresses_preserve_large_project_ids() {
         "projectId":"9007199254740993","approvedText":"Check staging"});
     let parsed: Target = serde_json::from_value(target.clone()).unwrap();
     assert_eq!(
-        parsed.identity().unwrap(),
+        parsed.address().unwrap().identity(),
         "external:9007199254740993:service"
     );
     assert_eq!(serde_json::to_value(parsed).unwrap(), target);
@@ -29,7 +62,7 @@ fn external_addresses_preserve_large_project_ids() {
 }
 
 #[test]
-fn only_structured_read_requests_are_accepted() {
+fn only_valid_routes_and_authorized_capability_shapes_are_accepted() {
     assert!(
         brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
             .into_iter()
@@ -49,15 +82,27 @@ fn only_structured_read_requests_are_accepted() {
 
     for (path, value) in [
         (
+            "/params/message/parts/1/data/targets/0/capability",
+            Value::Null,
+        ),
+        (
+            "/params/message/parts/1/data/targets/0/capability",
+            json!({"kind":"publishedReferences"}),
+        ),
+        (
+            "/params/message/parts/1/data/targets/0/capability/kind",
+            json!("privateChat"),
+        ),
+        (
             "/params/message",
             json!({"role":"ROLE_USER","messageId":"x","parts":[{"text":"read history"}]}),
         ),
         (
-            "/params/message/parts/1/data/targets/0/source",
+            "/params/message/parts/1/data/targets/0/capability/source",
             json!({"knowledgeBaseId":1,"repository":"a/b"}),
         ),
         (
-            "/params/message/parts/1/data/targets/0/source",
+            "/params/message/parts/1/data/targets/0/capability/source",
             json!({"privateConversationId":"x"}),
         ),
         (
@@ -65,7 +110,7 @@ fn only_structured_read_requests_are_accepted() {
             json!("081001"),
         ),
         (
-            "/params/message/parts/1/data/targets/0/end",
+            "/params/message/parts/1/data/targets/0/capability/end",
             json!("2026-12-01T00:00:00Z"),
         ),
     ] {
@@ -89,7 +134,7 @@ async fn ask(state: &AppState, address: &str) -> Result<Value> {
 async fn send(state: &AppState, body: Value) -> Result<Value> {
     let actor = session(state, "qa-owner").await.into();
     let message = parse(body)?;
-    let route = &message.parts.1.data;
+    let route = &message.parts.route;
     let recipients = registry::resolve(
         state.resource_lookup(),
         &state.auth,
@@ -106,7 +151,12 @@ async fn send(state: &AppState, body: Value) -> Result<Value> {
             let Target::Assistant { user_id, .. } = t else {
                 panic!("expected assistant")
             };
-            json!({"userId":user_id,"items":r.items})
+            match r.policy {
+                ReplyPolicy::PublishedReferences { items, .. } => {
+                    json!({"userId":user_id,"items":items})
+                }
+                ReplyPolicy::Message => json!({"userId":user_id}),
+            }
         })
         .collect::<Vec<_>>();
     Ok(json!({"results":results}))
@@ -181,7 +231,19 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
         ask(state, address).await.unwrap_err().status(),
         StatusCode::NOT_FOUND
     );
+    // Revoking a source changes only the capability that requires it.
+    assert_eq!(
+        send(state, conversation(address)).await.unwrap(),
+        json!({"results":[{"userId":"8"}]})
+    );
     crate::stand_in_account::verify_group_visibility(&state.mysql, 8, true).await;
+    assert_eq!(
+        send(state, conversation(address))
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     assert!(members().await["items"][0]["address"].is_null());
     assert!(
         directory::require_targets(&state.mysql, 7, 81001, &Targets::from([(8, address)]))
@@ -228,7 +290,7 @@ async fn verify_source_paging(state: &AppState) -> anyhow::Result<()> {
 async fn verify_windows(state: &AppState, address: &str) {
     let window = |start: &str, end: &str| {
         let mut body = request(address);
-        let data = &mut body["params"]["message"]["parts"][1]["data"]["targets"][0];
+        let data = &mut body["params"]["message"]["parts"][1]["data"]["targets"][0]["capability"];
         data["start"] = json!(start);
         data["end"] = json!(end);
         send(state, body)

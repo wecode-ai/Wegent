@@ -18,7 +18,7 @@ import {
   openStandInExamples,
   openStandInSettings,
 } from '../modules/stand-in-profile-navigation.mjs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -31,7 +31,10 @@ import {
   stopBoundStandIn,
   verifyStandInDeviceTurn,
 } from '../modules/stand-in-instance-flows.mjs'
-import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+} from '../modules/runtime-task-evidence.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
@@ -1219,8 +1222,7 @@ export function createDesktopScenario({
           modelResponseTimeoutMs
         )
       const cloudFirstTurn = await verifyCloudTurn(PROMPT, COMPLETE)
-      const indexPath = join(remoteHome, 'runtime-work/index.json')
-      const threadId = JSON.parse(await readFile(indexPath, 'utf8')).tasks[taskId]?.thread_id
+      const threadId = readPersistedRuntimeWorkTask(remoteHome, taskId)?.thread_id
       assert.equal(threadId, cloudFirstTurn.threadId)
       const localTasks = await rpc(control, 'runtime.tasks.list', {})
       assert.equal(localTasks.coverage.authorized_index_complete, true)
@@ -1295,7 +1297,12 @@ export function createDesktopScenario({
       await verifyReopenedHistory(control, remoteChat, COMPLETE, REOPEN_COMPLETE, LOCAL_COMPLETE)
       const send = message => sendChat(control, remoteChat, message)
       try {
-        const native = createNativeChatStory({ uiTimeoutMs, modelResponseTimeoutMs })
+        const native = createNativeChatStory({
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          captureScreenshot,
+          cloud,
+        })
         activeModelStory = native
         await native.verifyConcurrentReply(control, remoteChat, send, verifyCloudTurn)
         const recall = createRecallStory({ workspacePath, modelResponseTimeoutMs })

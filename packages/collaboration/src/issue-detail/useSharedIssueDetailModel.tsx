@@ -1,3 +1,4 @@
+import { isImeComposingEvent } from '@wegent/chat-core/ime'
 import { useIssueHierarchy } from './useIssueHierarchy'
 import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
@@ -786,6 +787,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
+      if (isImeComposingEvent(event)) return
       if (workspacePanel && editingContent && !savingDescription) {
         event.preventDefault()
         setEditingContent(false)

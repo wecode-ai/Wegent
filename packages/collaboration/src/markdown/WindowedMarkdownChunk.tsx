@@ -63,9 +63,10 @@ export function WindowedMarkdownChunk({
   // Keep indivisible long chunks mounted across streaming completion and reopening.
   // Search expands chunks in place so existing Markdown and code DOM stay mounted.
   const effectiveEager = eager || windowingDisabled || isOversizedAtomicMarkdownChunk(content)
+  const placeholderContent = effectiveEager ? undefined : content
   const blocks = useMemo(
-    () => (effectiveEager ? [] : splitMarkdownCodeBlocks(content)),
-    [effectiveEager, content]
+    () => (placeholderContent === undefined ? [] : splitMarkdownCodeBlocks(placeholderContent)),
+    [placeholderContent]
   )
   const fixedDistance = blocks.some(block => block.kind === 'code' && block.diagram)
     ? DIAGRAM_PRE_RENDER_DISTANCE
@@ -386,8 +387,11 @@ export function WindowedMarkdownChunk({
     retainPlaceholderLayout,
   ])
 
+  // A visible eager chunk is measured when it leaves eager mode. An offscreen
+  // search result can return directly to a placeholder and still needs its height.
+  const observeSize = !effectiveEager || !nearViewport
   useLayoutEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return
+    if (!observeSize || typeof ResizeObserver === 'undefined') return
     const chunk = chunkRef.current
     if (!chunk) return
     const root = getChunkRoot(scope, chunkRef.current)
@@ -429,7 +433,7 @@ export function WindowedMarkdownChunk({
       cancelSettle = null
       observer.disconnect()
     }
-  }, [saveRenderedLayout, scope, viewportRender])
+  }, [observeSize, saveRenderedLayout, scope, viewportRender])
 
   return (
     <div

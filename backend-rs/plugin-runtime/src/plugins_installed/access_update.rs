@@ -30,6 +30,8 @@ use std::collections::BTreeMap;
 use tokio::time::{Instant, timeout_at};
 
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
+#[path = "marketplace_delete.rs"]
+mod deletion;
 #[path = "access_revocation.rs"]
 mod revocation;
 type Lease<'a> = PluginWriteLease<'a, brz_redis::RedisService>;
@@ -178,9 +180,16 @@ impl Edit<'_> {
             }
             rows.retain(|r| self.membership.get(&r.0) == Some(&false));
         }
-        let revoked = revocation::stage(tx, state, held, plugin, &rows)
-            .await
-            .map_err(http_error)?;
+        let revoked = revocation::stage(
+            tx,
+            state,
+            held,
+            plugin,
+            &rows,
+            revocation::Cause::AccessChange,
+        )
+        .await
+        .map_err(http_error)?;
         access.save(tx, plugin, owner, &current).await?;
         revocation::verify(held).await.map_err(http_error)?;
         Ok(Completion::Commit(Phase::Done(revoked)))

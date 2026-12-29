@@ -203,3 +203,41 @@ fn mcp_aliases_register_one_get_and_post_per_path() {
         }
     }
 }
+
+#[test]
+fn shell_runtime_and_marketplace_methods_select_one_rust_handler() {
+    let mut routes = wegent_resource_readiness::registered_routes();
+    routes.extend(wegent_runtime_work::registered_routes());
+    routes.extend(wegent_smart_apps::registered_routes());
+    routes.extend(wegent_plugin_catalog::registered_routes());
+    routes.extend(wegent_plugin_runtime::registered_routes());
+    const DELETE: u16 = 1;
+    const GET: u16 = 1 << 1;
+    const POST: u16 = 1 << 5;
+    const PUT: u16 = 1 << 6;
+    let validation = "/api/shells/validation-status/:validation_id";
+    let access = "/api/smart-apps/:smart_app_id/access";
+    let plugin = "/api/plugins/marketplace/:plugin_id";
+    for (mask, path) in [
+        (POST, "/api/shells"),
+        (POST, "/api/shells/validate-image"),
+        (GET, validation),
+        (POST, validation),
+        (GET, access),
+        (PUT, access),
+        (POST, "/api/runtime-work/workspaces/open"),
+        (PUT, "/api/runtime-work/im-notifications/global"),
+        (GET, "/api/plugins/marketplace/:plugin_id/delete-impact"),
+        (DELETE, plugin),
+        (GET, plugin),
+    ] {
+        assert_eq!(
+            routes
+                .iter()
+                .filter(|(p, m)| *p == path && m & mask != 0)
+                .count(),
+            1,
+            "method mask {mask} for {path}"
+        );
+    }
+}
