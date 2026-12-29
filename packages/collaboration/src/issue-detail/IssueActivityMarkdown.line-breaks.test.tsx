@@ -169,9 +169,12 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(`${repeated} extended\n\n- Third`)
   expect(items()).toEqual(['First', 'Second', 'First', 'Second extended', 'Third'])
   const extended = `${repeated} extended\n\n- Third item`
-  await render(extended)
+  await render(`${extended}\n\n- Fourth`)
   frames.length = 0
-  await render(`${extended}\n\n## Next`)
+  const revised = `${extended}\n\n- Revised`
+  await render(revised)
+  expect(items().at(-1)).toBe('Revised')
+  await render(`${revised}\n\n## Next`)
   expect(container.querySelector('h2')?.textContent).toBe('Next')
   for (const text of frames) expect(text).toContain('Third item')
 })

@@ -114,10 +114,11 @@ function createStreamingBlockParser() {
   }
 
   function project(source: string, streaming: boolean) {
-    const appending = base && source.startsWith(projected?.source ?? base.source)
-    if (streaming && base && appending && !/\s$/.test(source)) {
+    // A rewrite can still share the parsed block even if it replaces a projected row.
+    const tail = projected && source.startsWith(projected.source) ? projected : undefined
+    if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
       const { target, start } = base
-      const block = projected?.block ?? target.block
+      const block = tail?.block ?? target.block
       const lastItem = start + block.lastIndexOf('- ')
       const text = source.slice(lastItem + 2)
       if (isPlainLine(text)) {
@@ -131,7 +132,6 @@ function createStreamingBlockParser() {
     }
     // Keep the visible text until Streamdown commits a new block after a
     // structural append. Rewrites and other blocks must never inherit it.
-    const tail = appending ? projected : undefined
     previous = tail?.target
     return { content: source, tail }
   }
