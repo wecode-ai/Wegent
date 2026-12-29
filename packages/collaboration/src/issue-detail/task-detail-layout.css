@@ -3032,7 +3032,8 @@
   );
 }
 
-.task-detail-comment-bar[data-in-flow='true'] {
+.task-detail-comment-bar[data-human-request-visible='true'],
+.task-detail-comment-bar[data-oversized='true'] {
   position: static;
 }
 

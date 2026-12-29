@@ -26,10 +26,9 @@ export function useIssueComposerViewport(enabled: boolean) {
       const bottom = Number.parseFloat(before.bottom) || 0
       const footprint = Math.ceil(composer.getBoundingClientRect().height + bottom)
       const oversized = footprint > bounds.height / 2
-      // Keep the reply available while reading past the question at the top.
-      const overlaps = visible && requests.bottom > bounds.bottom - footprint
+      // A visible question owns the submit action, even above the sticky area.
       composer.dataset.humanRequestVisible = String(visible)
-      composer.dataset.inFlow = String(oversized || overlaps)
+      composer.dataset.oversized = String(oversized)
       const style = window.getComputedStyle(composer)
       const inset = style.position === 'sticky' ? footprint : 0
       viewport.style.scrollPaddingBottom = inset
@@ -97,7 +96,7 @@ export function useIssueComposerViewport(enabled: boolean) {
       viewport.removeEventListener('scroll', update)
       window.removeEventListener('resize', update)
       delete composer.dataset.humanRequestVisible
-      delete composer.dataset.inFlow
+      delete composer.dataset.oversized
       viewport.style.scrollPaddingBottom = previous
       if (previousInset.value)
         viewport.style.setProperty('--task-comment-bar-inset', previousInset.value, previousInset.priority)
