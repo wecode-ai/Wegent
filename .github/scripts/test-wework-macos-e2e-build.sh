@@ -177,7 +177,11 @@ puts build.sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_R
 RUBY
 
 mkdir -p "$repo/bin"
-ln -s /bin/echo "$repo/bin/sccache"
+# Ubuntu's coreutils dispatcher rejects /bin/echo when invoked as sccache.
+cat >"$repo/bin/sccache" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*"
+EOF
 cat >"$repo/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -235,7 +239,7 @@ for binary in "$app/MacOS/WeWork" "$app/Resources/bin/wegent-executor"; do
   chmod +x "$binary"
 done
 EOF
-chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$repo/bin/cargo"
+chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$repo/bin/cargo" "$repo/bin/sccache"
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
