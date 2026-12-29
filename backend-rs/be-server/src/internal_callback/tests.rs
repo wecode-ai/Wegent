@@ -227,7 +227,7 @@ mod session_finalize_tests {
     }
 
     impl brz_redis::Redis for RecordingRedis {
-        async fn eval<S, K, A, R>(&self, _script: S, keys: K, _args: A) -> brz_redis::RedisResult<R>
+        async fn eval<S, K, A, R>(&self, _script: S, keys: K, args: A) -> brz_redis::RedisResult<R>
         where
             S: EncodeRedisArg + Send,
             K: EncodeRedisArgs + Send,
@@ -236,7 +236,18 @@ mod session_finalize_tests {
         {
             let mut command = brz_redis::cmd("EVAL");
             keys.encode_args(&mut command)?;
-            self.record("EVAL", &command.arg_at(1).unwrap());
+            args.encode_args(&mut command)?;
+            let key = command.arg_at(1).unwrap();
+            if keys.num_args() == 2
+                && args.num_args() == 3
+                && command
+                    .arg_at(2)
+                    .is_some_and(|second| second.starts_with(b"chat:streaming:blocks_index:"))
+            {
+                self.record("HSET", &command.arg_at(2).unwrap());
+                return R::from_redis_value(&brz_redis::Value::Int(1));
+            }
+            self.record("EVAL", &key);
             R::from_redis_value(&brz_redis::Value::Array(Vec::new()))
         }
 

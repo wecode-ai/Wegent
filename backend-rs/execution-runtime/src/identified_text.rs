@@ -21,19 +21,32 @@ local current = tonumber(redis.call('GET', KEYS[3]) or '0')
 local offset = tonumber(ARGV[1]) or current
 if offset + count <= current then return 0 end
 if offset > current then return redis.error_reply('Non-contiguous text block offset') end
-local function finish_block(id)
-    local index, raw = find_block(KEYS[4], KEYS[7], id, ARGV[5])
+local chunk_size = 256
+local max_bytes = 1048576
+local previous_index, previous_raw
+local previous = redis.call('GET', KEYS[5])
+if previous and previous ~= ARGV[6] then
+    local idx, raw, has_more = find_block_chunk(KEYS[4], KEYS[7], previous, ARGV[5], chunk_size, max_bytes)
+    if has_more then return -1 end
+    previous_index, previous_raw = idx, raw
+end
+local thinking_index, thinking_raw
+local thinking = redis.call('GET', KEYS[6])
+if thinking then
+    local idx, raw, has_more = find_block_chunk(KEYS[4], KEYS[7], thinking, ARGV[5], chunk_size, max_bytes)
+    if has_more then return -1 end
+    thinking_index, thinking_raw = idx, raw
+end
+local function mark_done(index, raw)
     if index then
         local block = cjson.decode(raw)
         block.status = 'done'
         redis.call('LSET', KEYS[4], index, cjson.encode(block))
     end
 end
-local previous = redis.call('GET', KEYS[5])
-if previous and previous ~= ARGV[6] then finish_block(previous) end
-local thinking = redis.call('GET', KEYS[6])
+if previous_index then mark_done(previous_index, previous_raw) end
 if thinking then
-    finish_block(thinking)
+    mark_done(thinking_index, thinking_raw)
     redis.call('DEL', KEYS[6])
 end
 local skip = current - offset
@@ -48,7 +61,7 @@ for index = 1, skip do
 end
 if redis.call('EXISTS', KEYS[3]) == 0 then
     local index = redis.call('RPUSH', KEYS[4], ARGV[4]) - 1
-    redis.call('HSET', KEYS[7], 'block:' .. ARGV[6], index)
+    record_block_position(KEYS[4], KEYS[7], ARGV[6], index, ARGV[5])
 end
 local delta = string.sub(ARGV[3], cursor)
 redis.call('APPEND', KEYS[1], delta)
@@ -62,6 +75,8 @@ redis.call('EXPIRE', KEYS[7], ARGV[5])
 return count - skip
 "#
 );
+
+const MAX_APPEND_SCAN_RETRIES: usize = 4096;
 
 /// Atomically append the unseen UTF-8 suffix to the stream and identified block.
 /// Offsets count Unicode code points: replays are ignored, overlaps are trimmed,
@@ -100,6 +115,149 @@ pub(super) async fn append<R: Redis>(
         STREAMING_TTL.to_string(),
         block_id.to_string(),
     ];
-    let _: i64 = redis.eval(APPEND_IDENTIFIED_TEXT, keys, arguments).await?;
-    Ok(())
+    for _ in 0..MAX_APPEND_SCAN_RETRIES {
+        let written: i64 = redis
+            .eval(APPEND_IDENTIFIED_TEXT, &keys, &arguments)
+            .await?;
+        if written >= 0 {
+            return Ok(());
+        }
+        tokio::task::yield_now().await;
+    }
+    Err(brz_redis::RedisError::new(
+        brz_redis::ErrorKind::ClientError,
+        format!("identified_text::append exceeded chunk scan budget ({MAX_APPEND_SCAN_RETRIES})"),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use brz_redis::{
+        EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, RedisResult, RedisValues,
+        Value as RedisValue,
+    };
+
+    use super::*;
+
+    struct ScriptedAppendRedis {
+        replies: Mutex<VecDeque<RedisValue>>,
+        eval_count: Mutex<usize>,
+    }
+
+    impl ScriptedAppendRedis {
+        fn new(replies: Vec<RedisValue>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                eval_count: Mutex::new(0),
+            }
+        }
+    }
+
+    impl Redis for ScriptedAppendRedis {
+        async fn eval<S, K, A, R>(&self, _script: S, _keys: K, _arguments: A) -> RedisResult<R>
+        where
+            S: EncodeRedisArg + Send,
+            K: EncodeRedisArgs + Send,
+            A: EncodeRedisArgs + Send,
+            R: FromRedisValue + Send,
+        {
+            *self.eval_count.lock().unwrap() += 1;
+            let next = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(RedisValue::Int(0));
+            R::from_redis_value(&next)
+        }
+
+        async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
+        where
+            K: EncodeRedisArg + Send,
+            R: FromRedisBulk + Send,
+        {
+            Ok(None)
+        }
+
+        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
+        where
+            K: EncodeRedisArg + Send,
+            V: EncodeRedisArg + Send,
+        {
+            Ok(())
+        }
+
+        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
+        where
+            K: EncodeRedisArgs + Send,
+        {
+            Ok(0)
+        }
+
+        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
+        where
+            K: EncodeRedisArgs + Send,
+            R: FromRedisBulk + Send,
+        {
+            Ok(Vec::new())
+        }
+
+        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
+        where
+            K: EncodeRedisArgs + Send,
+        {
+            Ok(0)
+        }
+
+        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
+        where
+            K: EncodeRedisArg + Send,
+            F: EncodeRedisArg + Send,
+            R: FromRedisBulk + Send,
+        {
+            Ok(None)
+        }
+
+        async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
+        where
+            K: EncodeRedisArg + Send,
+            F: EncodeRedisArgs + Send,
+            R: FromRedisBulk + Send,
+        {
+            Err(brz_redis::RedisError::new(
+                brz_redis::ErrorKind::ClientError,
+                "stub does not serve HMGET",
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn append_retries_when_lua_needs_more_index_chunks() {
+        let redis = ScriptedAppendRedis::new(vec![
+            RedisValue::Int(-1),
+            RedisValue::Int(-1),
+            RedisValue::Int(5),
+        ]);
+
+        append(&redis, 9, "hello", "text-2", Some(0))
+            .await
+            .expect("append succeeds after chunked index warm");
+
+        assert_eq!(*redis.eval_count.lock().unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn append_errors_when_chunk_retry_budget_is_exhausted() {
+        let redis = ScriptedAppendRedis::new(vec![RedisValue::Int(-1); MAX_APPEND_SCAN_RETRIES]);
+
+        let err = append(&redis, 9, "hello", "text-2", Some(0))
+            .await
+            .expect_err("exhausted retry budget must error");
+
+        assert!(err.to_string().contains("exceeded chunk scan budget"));
+        assert_eq!(*redis.eval_count.lock().unwrap(), MAX_APPEND_SCAN_RETRIES);
+    }
 }

@@ -164,6 +164,18 @@ impl brz_redis::Redis for RecordingRedis {
             // preserving that existing boundary without accepting unknown Lua.
             return R::from_redis_value(&brz_redis::Value::Int(0));
         }
+        if keys.num_args() == 2 && arguments.num_args() == 3 {
+            let mut command = brz_redis::cmd("EVAL");
+            keys.encode_args(&mut command)?;
+            if command
+                .arg_at(2)
+                .is_some_and(|second| second.starts_with(b"chat:streaming:blocks_index:"))
+            {
+                let index_key = String::from_utf8_lossy(command.arg_at(2).unwrap()).into_owned();
+                self.record(format!("HSET {index_key}"));
+                return R::from_redis_value(&brz_redis::Value::Int(1));
+            }
+        }
         assert_eq!(
             script.as_encoded_bytes(),
             Some(wegent_execution_runtime::stream_state::REGISTER_SCRIPT.as_bytes())
