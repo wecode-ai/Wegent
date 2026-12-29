@@ -121,10 +121,10 @@ export async function verifyNarrowLayout(
     // The question owns the visible submit action. Its presence moves the
     // separate discussion composer into document flow until the reader scrolls.
     const answer = `${page} [data-testid="issue-human-requests"] [data-testid="request-user-input-submit-button"]`
-    await control.command('waitFor', answer, { timeoutMs: 3000 })
+    await control.command('waitFor', answer)
     await control.command('scrollIntoViewAsUser', answer)
     const discussion = `${page} .task-detail-comment-bar[data-human-request-visible="true"]`
-    await control.command('waitFor', discussion, { timeoutMs: 3000 })
+    await control.command('waitFor', discussion)
     assert.equal(
       await control.command('getComputedStyleValue', discussion, { value: 'position' }),
       'static'
@@ -141,7 +141,7 @@ export async function verifyNarrowLayout(
     narrowElements.questionSubmit = buttons
     await captureScreenshot(control, '05b-issue-question-narrow.png')
     await control.command('scrollIntoViewAsUser', submit)
-    await control.command('waitFor', submit, { visible: true, timeoutMs: 3000 })
+    await control.command('waitFor', submit, { visible: true })
   }
   for (const [name, selector] of Object.entries({ questionRegion, input, submit })) {
     narrowElements[name] = JSON.parse(await control.command('getElementMetrics', selector))

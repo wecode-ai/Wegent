@@ -306,12 +306,9 @@ async function verifyPendingOverSmartApp(control, { panel, appTabId, app, guest,
     'click',
     `${panel} [data-testid="workspace-tab-select-pending-interactions"]`
   )
-  await control.command('waitFor', `${panel} [data-testid="interactions-empty"]`, {
-    timeoutMs: 5000,
-  })
+  await control.command('waitFor', `${panel} [data-testid="interactions-empty"]`)
   await control.command('waitFor', `${panel} [data-testid="interaction-return-to-workspace"]`, {
     visible: true,
-    timeoutMs: 3000,
   })
   assert.equal(await control.command('getAttribute', backdrop, { value: 'aria-hidden' }), 'true')
   const behind = await bounds(`${host}[inert][aria-hidden="true"]`)
@@ -322,12 +319,9 @@ async function verifyPendingOverSmartApp(control, { panel, appTabId, app, guest,
   })
   await control.command(
     'waitFor',
-    `${panel}[data-workspace-tab-content=${JSON.stringify(appTabId)}]`,
-    {
-      timeoutMs: 3000,
-    }
+    `${panel}[data-workspace-tab-content=${JSON.stringify(appTabId)}]`
   )
-  await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { timeoutMs: 3000 })
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
   assert.equal(await partition(), originalGuest, 'Returning must reuse the same guest')
   assert.equal((await bounds(guest)).hitTestVisible, true, 'The app must receive input again')
 }
