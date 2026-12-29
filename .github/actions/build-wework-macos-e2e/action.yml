@@ -209,9 +209,9 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: executor/target
-        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh') }}-${{ hashFiles('executor/Cargo.lock') }}
         restore-keys: |
-          ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-
+          ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh') }}-
 
     - name: Restore macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true'
@@ -251,29 +251,18 @@ runs:
           children+=("$!")
         fi
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
+        destinations=("$runtime_root/wegent-executor")
+        if [[ "$INCLUDE_BACKEND" == true ]]; then
+          destinations+=("$runtime_root/wegent-backend-rs")
+        elif [[ "$EXECUTOR_OPT_LEVEL" == 1 && "$WARM_EXECUTOR_TARGET" == true ]]; then
+          # Match the trusted main build so rustc can reuse its codegen units.
+          EXECUTOR_OPT_LEVEL=3
+        fi
         if [[ ! -x "$runtime_root/wegent-executor" ]]; then
           echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         fi
-        if [[ "$INCLUDE_BACKEND" == "true" ]]; then
-          WEWORK_DESKTOP_E2E=true .github/scripts/build-macos-e2e-runtimes.sh \
-            "$runtime_root/wegent-executor" "$runtime_root/wegent-backend-rs" &
-          children+=("$!")
-        elif [[ ! -x "$runtime_root/wegent-executor" ]]; then
-          # Compile alongside pnpm. Reuse the O3 dependency cache when warm,
-          # and keep the entry crate optimized for performance gates even
-          # when a new base commit has not yet been warmed.
-          (
-            if [[ "$EXECUTOR_OPT_LEVEL" == 0 && "$WARM_EXECUTOR_TARGET" != true ]]; then
-              export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
-            fi
-            CARGO_TARGET_DIR="$WEWORK_EXECUTOR_TARGET_DIR" cargo build --release --locked \
-              --target aarch64-apple-darwin --manifest-path executor/Cargo.toml \
-              --bin wegent-executor --features antigravity-desktop-e2e --config "profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" || exit $?
-            mkdir -p "$runtime_root"
-            cp "$WEWORK_EXECUTOR_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor" "$runtime_root/"
-          ) &
-          children+=("$!")
-        fi
+        WEWORK_DESKTOP_E2E=true .github/scripts/build-macos-e2e-runtimes.sh "${destinations[@]}" &
+        children+=("$!")
         pnpm install --frozen-lockfile --filter wework... &
         children+=("$!")
         pnpm --dir wework/electron install --frozen-lockfile &

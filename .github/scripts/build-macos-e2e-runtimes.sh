@@ -2,13 +2,13 @@
 
 set -euo pipefail
 
-if (($# != 2)); then
-  echo "usage: $0 <executor-destination> <backend-rs-destination>" >&2
+if (($# < 1 || $# > 2)); then
+  echo "usage: $0 <executor-destination> [backend-rs-destination]" >&2
   exit 2
 fi
 
 executor_destination="$1"
-backend_destination="$2"
+backend_destination="${2:-}"
 executor_target_dir="${WEWORK_EXECUTOR_TARGET_DIR:-$PWD/executor/target}"
 backend_target_dir="${WEWORK_BACKEND_RS_TARGET_DIR:-$PWD/backend-rs/target}"
 
@@ -26,16 +26,33 @@ install_runtime() {
 executor_pid=""
 if [[ ! -x "$executor_destination" ]]; then
   (
-    features=""
+    args=(
+      --release --locked --target aarch64-apple-darwin
+      --manifest-path executor/Cargo.toml --bin wegent-executor
+    )
     if [[ "${WEWORK_DESKTOP_E2E:-false}" == true ]]; then
-      features=antigravity-desktop-e2e
+      level=3
+      if [[ -z "$backend_destination" ]]; then
+        level="${EXECUTOR_OPT_LEVEL:?}"
+      fi
+      # Local ThinLTO reoptimizes unrelated units after small source edits.
+      args+=(
+        --features antigravity-desktop-e2e
+        --config 'profile.release.lto="off"'
+        --config "profile.release.package.wegent-executor.opt-level=$level"
+      )
+      if [[ "$level" == 3 ]]; then
+        # Override the shared sccache default only for this package and process.
+        unset CARGO_INCREMENTAL
+        args+=(
+          --config profile.release.package.wegent-executor.incremental=true
+          --config profile.release.package.wegent-executor.codegen-units=1024
+        )
+      elif [[ "$level" == 0 && "${WARM_EXECUTOR_TARGET:-}" != true ]]; then
+        export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
+      fi
     fi
-    CARGO_TARGET_DIR="$executor_target_dir" cargo build \
-      --release \
-      --locked \
-      --target aarch64-apple-darwin \
-      --manifest-path executor/Cargo.toml \
-      --bin wegent-executor --features "$features"
+    CARGO_TARGET_DIR="$executor_target_dir" cargo build "${args[@]}"
     install_runtime \
       "$executor_target_dir/aarch64-apple-darwin/release/wegent-executor" \
       "$executor_destination"
@@ -44,7 +61,7 @@ if [[ ! -x "$executor_destination" ]]; then
 fi
 
 backend_pid=""
-if [[ ! -x "$backend_destination" ]]; then
+if [[ -n "$backend_destination" && ! -x "$backend_destination" ]]; then
   (
     CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$backend_target_dir" cargo build \
       --locked \
@@ -69,4 +86,6 @@ if ((status != 0)); then
 fi
 
 test -x "$executor_destination"
-test -x "$backend_destination"
+if [[ -n "$backend_destination" ]]; then
+  test -x "$backend_destination"
+fi

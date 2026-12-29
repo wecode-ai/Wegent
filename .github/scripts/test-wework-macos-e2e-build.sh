@@ -175,29 +175,32 @@ puts build.sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_R
 RUBY
 
 mkdir -p "$repo/bin"
-cat >"$repo/.github/scripts/build-macos-e2e-runtimes.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-echo runtimes >> "$BUILD_EVENTS"
-if ((FAIL_RUNTIME_BUILD)); then exit "$FAIL_RUNTIME_BUILD"; fi
-mkdir -p "$(dirname "$1")"
-for destination in "$@"; do
-  printf '#!/bin/sh\nexit 0\n' > "$destination"
-  chmod +x "$destination"
-done
-EOF
 cat >"$repo/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-echo executor >> "$BUILD_EVENTS"
-[[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" ]]
-if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXECUTOR_OPT_LEVEL" != 0 ]]; then
-  test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
+if [[ "$*" == *"--bin wegent-backend-rs"* ]]; then
+  test "$INCLUDE_BACKEND" = true
+  test "$CARGO_INCREMENTAL" = 0
+  output="$CARGO_TARGET_DIR/debug/wegent-backend-rs"
 else
-  test "$CARGO_PROFILE_RELEASE_OPT_LEVEL" = "$EXECUTOR_OPT_LEVEL"
+  echo executor >> "$BUILD_EVENTS"
+  [[ "$*" == *"--features antigravity-desktop-e2e"* ]]
+  [[ "$*" == *'--config profile.release.lto="off"'* ]]
+  [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
+  if [[ "$EXPECTED_LEVEL" == 3 ]]; then
+    test -z "${CARGO_INCREMENTAL+x}"
+    [[ "$*" == *"--config profile.release.package.wegent-executor.incremental=true"* ]]
+  else
+    test "$CARGO_INCREMENTAL" = 0
+  fi
+  if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXPECTED_LEVEL" != 0 ]]; then
+    test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
+  else
+    test "$CARGO_PROFILE_RELEASE_OPT_LEVEL" = 0
+  fi
+  output="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor"
 fi
 if ((FAIL_RUNTIME_BUILD)); then exit "$FAIL_RUNTIME_BUILD"; fi
-output="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor"
 mkdir -p "$(dirname "$output")"
 printf '#!/bin/sh\nexit 0\n' > "$output"
 chmod +x "$output"
@@ -224,7 +227,7 @@ chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
-  local warm="${6:-false}" restored="${7:-false}"
+  local warm="${6:-false}" restored="${7:-false}" expected_level="${8:-$opt_level}"
   local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored"
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events" "$temp_dir/output-$case_id"
@@ -237,6 +240,8 @@ verify_build() {
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
       EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" \
+      CARGO_INCREMENTAL=0 EXPECTED_LEVEL="$expected_level" \
+      WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
@@ -246,17 +251,20 @@ verify_build() {
   if [[ "$restored" == true ]]; then
     test ! -s "$temp_dir/output-$case_id"
   elif [[ "$status" == 0 ]]; then
-    grep -Fxq "executor-opt-level=$opt_level" "$temp_dir/output-$case_id"
+    grep -Fxq "executor-opt-level=$expected_level" "$temp_dir/output-$case_id"
   fi
 }
 
-verify_build true 0 0 $'runtimes\npackage'
-verify_build true 1 0 runtimes
+verify_build true 0 0 $'executor\npackage'
+verify_build true 1 0 executor
+verify_build true 0 0 package 3 false true
 verify_build false 0 0 $'executor\npackage' 0
+verify_build false 0 0 $'executor\npackage' 0 true
 verify_build false 0 0 $'executor\npackage' 1
-verify_build false 0 0 $'executor\npackage' 1 true
+verify_build false 0 0 $'executor\npackage' 1 true false 3
 verify_build false 0 0 package 0 false true
 verify_build false 1 0 executor 1
+verify_build false 1 0 executor 1 true false 3
 verify_build false 0 1 executor 0
 
 echo "Wework macOS E2E build tests passed"
