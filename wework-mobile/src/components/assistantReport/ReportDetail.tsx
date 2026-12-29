@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { Platform, ScrollView, TextInput, View } from 'react-native'
 import { Text, ActivityIndicator } from 'react-native-paper'
 import {
@@ -54,9 +54,8 @@ function Handoff({
   onSent(): void
 }) {
   const { item, latest } = row
-  const { draft, later, delivery, update, submit } = useHandoffEdit(item.key, latest.end)
+  const { draft, later, delivery, error, update, submit } = useHandoffEdit(item.key, latest.end)
   const { tokens, colors, muted } = useReportTheme()
-  const [error, setError] = useState<unknown>()
   const { choices } = useMemo(
     () => handoffSuggestions(content?.text ?? '', content?.truncated),
     [content]
@@ -66,11 +65,9 @@ function Handoff({
     const text = submit()
     if (!text) return
     try {
-      setError(undefined)
       await api.continueAssistantWork(item.address, text, latest.end, randomUUID())
     } catch (cause) {
-      update({ draft: text, delivery: 'failed' })
-      setError(cause)
+      update({ draft, delivery: 'failed', error: cause })
       return
     }
     update({ delivery: 'submitted' })

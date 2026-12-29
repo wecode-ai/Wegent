@@ -14,7 +14,8 @@ type Scope = {
       userId: number,
       deviceId: string,
       roleId: string,
-      reportTaskIds: string[]
+      reportTaskIds: string[],
+      signal?: AbortSignal
     ): Promise<{ report: Record<string, unknown> }>
   }
   offline: boolean
@@ -66,7 +67,8 @@ function createHistoryLoader(standInApi: Scope['standInApi'], userId: number, ro
           userId,
           device,
           roleId,
-          batch.map(t => t.taskId)
+          batch.map(t => t.taskId),
+          signal
         )
         for (const { key, taskId, previous } of batch) {
           const runs = report?.[taskId]
@@ -108,8 +110,12 @@ export function useStandInRunHistory(
   )
   return {
     data: query.data,
-    loading: enabled && targets.size > 0 && !query.settled,
+    loading: enabled && targets.size > 0 && (!query.settled || query.status === 'loading'),
     failed: enabled && query.status === 'error',
-    retry: resource.reload,
+    error: query.error,
+    retry: () => {
+      if (resource.hasSubscribers() && resource.getSnapshot().status !== 'loading')
+        return resource.reload()
+    },
   }
 }

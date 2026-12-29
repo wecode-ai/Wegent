@@ -35,7 +35,12 @@ import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { readAssistantAvatar } from '@/services/assistantAvatars'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { loadAssistants } from '@/services/mobileAssistant'
-import { assistantKey, avatarScope, useAssistantSession } from './AssistantSession'
+import {
+  assistantKey,
+  avatarScope,
+  createAssistantChat,
+  useAssistantSession,
+} from './AssistantSession'
 import { AssistantProfilePage } from './AssistantProfilePage'
 import type { ConversationItem } from '@/types/runtime'
 import { AssistantConnectionsScreen } from './AssistantConnectionsScreen'
@@ -170,7 +175,8 @@ export function MobileAssistantWorkspace({
   const chat = useCallback(
     (assistant: MobileAssistant, item?: ConversationItem) => {
       const entry = randomUUID()
-      update(old => ({ ...old, chat: { entry, assistant, item } }))
+      const next = createAssistantChat(entry, assistant, item)
+      update(old => ({ ...old, chat: next }))
       if (inDetail) setPage({ kind: 'home' })
       navigation.navigate('assistantConversation', { entry })
     },

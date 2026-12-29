@@ -2,12 +2,17 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import type { MobileAssistant } from '@/domain/mobileAssistant'
 import type { AssistantDirectory } from '@/services/mobileAssistant'
 import type { ConversationItem } from '@/types/runtime'
+import { createAssistantDraft } from '@/hooks/useComposerDraft'
 
-type AssistantChat = {
-  assistant: MobileAssistant
+export function createAssistantChat(
+  entry: string,
+  assistant: MobileAssistant,
   item?: ConversationItem
-  entry: string
+) {
+  return { entry, assistant, item, draft: createAssistantDraft(assistantKey(assistant)) }
 }
+
+export type AssistantChat = ReturnType<typeof createAssistantChat>
 
 export function assistantKey(assistant: Pick<MobileAssistant, 'id' | 'ownerId' | 'deviceId'>) {
   return JSON.stringify([assistant.ownerId, assistant.deviceId, assistant.id])

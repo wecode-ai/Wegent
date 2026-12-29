@@ -2,7 +2,7 @@ import type { LegendListRef } from '@legendapp/list/react-native'
 import { useKeyboardChatComposerInset } from '@legendapp/list/keyboard'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { randomUUID } from 'expo-crypto'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { Keyboard, StyleSheet, View } from 'react-native'
 import { KeyboardStickyView } from 'react-native-keyboard-controller'
 import { Text, useTheme } from 'react-native-paper'
@@ -20,11 +20,13 @@ import { ConversationEdgeMask } from './ConversationEdgeMask'
 import { MessageList } from './MessageList'
 import { WorkbenchGlassButton, WorkbenchGlassTitle } from './WorkbenchGlassControls'
 import { AssistantAvatar } from './AssistantProfileForm'
+import type { AssistantChat } from './AssistantSession'
 
 interface Props {
   assistant: MobileAssistant
   avatar: number
   item?: ConversationItem
+  draft: AssistantChat['draft']
   active: boolean
   deviceAvailable: boolean
   runtime: MobileRuntimeState
@@ -46,8 +48,8 @@ export function AssistantConversationScreen(props: Props) {
     listRef,
     composerRef
   )
-  const [sending, setSending] = useState(false)
-  const sendingRef = useRef(false)
+  const { starting } = props.draft
+  const { value: sending } = useSyncExternalStore(starting.subscribe, starting.read)
   const activeRef = useRef(active)
   activeRef.current = active
   useEffect(
@@ -65,7 +67,7 @@ export function AssistantConversationScreen(props: Props) {
   }, [active, activeTask, deviceAvailable, item, runtime.openConversation])
 
   const send = async (message: string, options: ComposerSendOptions) => {
-    if (!active || !deviceAvailable || sendingRef.current || !assistant.deviceId) return false
+    if (!active || !deviceAvailable || starting.read().value || !assistant.deviceId) return false
     if (item) return activeTask ? runtime.send(message, options) : false
     if (options.pursueGoal) {
       showErrorAlert(new Error('请先发送首条消息，再在会话中设置目标。'))
@@ -76,8 +78,7 @@ export function AssistantConversationScreen(props: Props) {
       trimmedMessage ||
       (options.attachments.length ? attachmentFallbackMessage(options.attachments) : '')
     if (!outgoingMessage) return false
-    sendingRef.current = true
-    setSending(true)
+    starting.update(true)
     try {
       const address = await runtime.api.startAssistantConversation(
         assistant.ownerId,
@@ -109,8 +110,7 @@ export function AssistantConversationScreen(props: Props) {
       if (activeRef.current) showErrorAlert(error, { title: '无法发送助理消息' })
       return false
     } finally {
-      sendingRef.current = false
-      setSending(false)
+      starting.update(false)
     }
   }
 
@@ -189,6 +189,7 @@ export function AssistantConversationScreen(props: Props) {
         onLayout={onComposerLayout}
       >
         <ChatComposer
+          composerDraft={props.draft}
           replyPrediction={activeTask ? runtime.replyPrediction : null}
           active={active}
           onFocusRequestHandled={() => {}}
@@ -221,7 +222,7 @@ export function AssistantConversationScreen(props: Props) {
             assistant.id,
             item?.address.taskId,
           ])}
-          attachmentScopeKey={JSON.stringify([assistant.ownerId, assistant.deviceId, assistant.id])}
+          attachmentScopeKey={props.draft.scope}
           followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
           onStop={() => (activeTask ? runtime.stop() : Promise.resolve(false))}
           onSetPlanMode={() =>

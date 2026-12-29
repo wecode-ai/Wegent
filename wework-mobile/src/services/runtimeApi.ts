@@ -1104,11 +1104,18 @@ export class RuntimeApi {
     }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId, signal)
   }
 
-  reportRuns(userId: number, deviceId: string, roleId: string, reportTaskIds: string[]) {
+  reportRuns(
+    userId: number,
+    deviceId: string,
+    roleId: string,
+    reportTaskIds: string[],
+    signal?: AbortSignal
+  ) {
     return this.requestRuntime<{ report: Record<string, unknown> }>(
       'runtime.stand_in.work.list',
       { userId, roleId, reportTaskIds },
-      deviceId
+      deviceId,
+      signal
     )
   }
 

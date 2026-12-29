@@ -19,8 +19,8 @@ import {
 } from '../../../../wework/src/features/todo/standInReportModel'
 import { standInState } from '../../../../wework/src/features/notifications/standInTaskState'
 import {
-  createHandoffSession,
   HandoffContext,
+  type createHandoffSession,
 } from '../../../../wework/src/features/todo/standInHandoffSession'
 import { WorkbenchGlassButton } from '../WorkbenchGlassControls'
 import { ChoiceSheet } from '../ChoiceSheet'
@@ -52,13 +52,15 @@ const sheetTitles = {
 type Sheet = keyof typeof sheetTitles
 const keyOf = (row: ReportRow) => row.item.key
 
-export default function AssistantReportScreen(props: ReportProps) {
+export default function AssistantReportScreen(
+  props: ReportProps & { handoffs: ReturnType<typeof createHandoffSession> }
+) {
   const cache = useMemo(() => new Map<string, ReportSnapshot>(), [props.api])
   const scope = assistantKey(props.assistant)
-  const shared = useMemo(() => createHandoffSession(), [props.api])
+  const { handoffs } = props
   const session = useMemo(
-    () => (key: string, end: number) => shared(scope + '\0' + key, end),
-    [shared, scope]
+    () => (key: string, end: number) => handoffs(scope + '\0' + key, end),
+    [handoffs, scope]
   )
   return (
     <HandoffContext.Provider value={session}>
@@ -163,7 +165,16 @@ function Report(props: ReportProps & { cache: Map<string, ReportSnapshot> }) {
         )}
         {hasSnapshot && (
           <>
-            {incomplete && !failure && !loading && (
+            {history.failed && !loading && (
+              <ErrorNotice
+                testID="report-history-error"
+                retryTestID="report-history-retry"
+                title="无法读取历史执行记录，统计可能不完整"
+                error={history.error}
+                onRetry={history.retry}
+              />
+            )}
+            {report.missingHistory && !history.failed && !failure && !loading && (
               <View style={s.pair}>
                 <Text style={[s.grow, muted]}>{copy.source}</Text>
                 {!offline && (

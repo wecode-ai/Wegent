@@ -21,8 +21,14 @@ import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { AssistantConversationScreen } from './AssistantConversationScreen'
 import { AssistantOverviewScreen } from './AssistantOverviewScreen'
 import { AssistantProfilePage } from './AssistantProfilePage'
-import { assistantKey, useAssistantSession } from './AssistantSession'
+import {
+  assistantKey,
+  createAssistantChat,
+  useAssistantSession,
+  type AssistantChat,
+} from './AssistantSession'
 import { InlineBack } from './InlineBack'
+import { createHandoffSession } from '../../../wework/src/features/todo/standInHandoffSession'
 
 const AssistantReportScreen = lazy(() => import('./assistantReport/AssistantReportScreen'))
 
@@ -52,6 +58,10 @@ export function AssistantConversationRoute({
   const { chat, byKey, update, avatarOf, directory } = useAssistantSession()
   const active = useIsFocused()
   const [panel, setPanel] = useState<Panel>('chat')
+  // The native route is keyed by entry. A report switch must return to the
+  // selected conversation even when another conversation is newer.
+  const [visited] = useState(() => new Map<string, AssistantChat>())
+  const [handoffs] = useState(createHandoffSession)
   const inChat = panel === 'chat'
   const insets = useSafeAreaInsets()
   const assistant = useMemo(() => {
@@ -89,6 +99,7 @@ export function AssistantConversationRoute({
       <InlineBack onBack={active ? backToChat : undefined}>
         <Suspense fallback={<ActivityIndicator style={{ flex: 1 }} />}>
           <AssistantReportScreen
+            handoffs={handoffs}
             active={active}
             assistant={assistant}
             top={top}
@@ -99,11 +110,17 @@ export function AssistantConversationRoute({
             onOpenTask={onOpenTask}
             onOpenIssue={onOpenIssue}
             onSwitch={next => {
-              if (assistantKey(next) === assistantKey(assistant)) return
-              const latest = directory.latest.get(assistantRoleKey(next.deviceId, next.id))
-              update(old =>
-                old.chat === chat ? { ...old, chat: { entry, assistant: next, item: latest } } : old
-              )
+              const key = assistantKey(next)
+              if (key === assistantKey(assistant)) return
+              visited.set(assistantKey(assistant), chat)
+              const target =
+                visited.get(key) ??
+                createAssistantChat(
+                  entry,
+                  next,
+                  directory.latest.get(assistantRoleKey(next.deviceId, next.id))
+                )
+              update(old => (old.chat === chat ? { ...old, chat: target } : old))
             }}
           />
         </Suspense>
@@ -128,9 +145,8 @@ export function AssistantConversationRoute({
   if (panel === 'settings' || panel === 'overview-settings') {
     const openChat = (target: MobileAssistant) => {
       if (target.deviceId !== assistant.deviceId) {
-        update(old =>
-          old.chat?.entry === entry ? { ...old, chat: { entry, assistant: target } } : old
-        )
+        const next = createAssistantChat(entry, target)
+        update(old => (old.chat?.entry === entry ? { ...old, chat: next } : old))
       }
       backToChat()
     }
@@ -154,6 +170,7 @@ export function AssistantConversationRoute({
       assistant={assistant}
       avatar={avatarOf(assistant)}
       item={chat.item}
+      draft={chat.draft}
       active={active}
       deviceAvailable={deviceAvailable}
       runtime={runtime}
@@ -163,10 +180,13 @@ export function AssistantConversationRoute({
       onModelPicker={() => navigation.navigate('modelPicker')}
       onSettings={() => setPanel('settings')}
       onAccepted={item => {
-        // A rebind replaces the chat even if its native route stays mounted.
+        if (item.address.deviceId !== chat.assistant.deviceId) return
+        const accepted = { ...chat, item }
+        const key = assistantKey(chat.assistant)
+        if (visited.get(key) === chat) visited.set(key, accepted)
         update(old => {
-          if (old.chat !== chat || item.address.deviceId !== chat.assistant.deviceId) return old
-          return { ...old, chat: { ...chat, item }, revision: old.revision + 1 }
+          if (old.chat !== chat) return old
+          return { ...old, chat: accepted, revision: old.revision + 1 }
         })
       }}
     />

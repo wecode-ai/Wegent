@@ -14,6 +14,7 @@ import { WorkbenchAppsScreen } from './WorkbenchTabPages'
 import { AssistantSessionProvider } from './AssistantSession'
 import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
 import { AssistantProfileForm } from './AssistantProfileForm'
+import { useComposerDraft, type ComposerDraft } from '@/hooks/useComposerDraft'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -118,7 +119,12 @@ vi.mock('@/components/assistantReport/AssistantReportScreen', () => ({
   default: (props: object) => React.createElement('AssistantReportScreen', props),
 }))
 vi.mock('@/components/AssistantConversationScreen', () => ({
-  AssistantConversationScreen: 'AssistantConversationScreen',
+  AssistantConversationScreen: function MockChat(props: { draft: ComposerDraft }) {
+    return React.createElement('AssistantConversationScreen', {
+      ...props,
+      composer: useComposerDraft(props.draft),
+    })
+  },
 }))
 vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }))
 vi.mock('react-native', () => ({
@@ -308,14 +314,31 @@ describe('local-first settings navigation', () => {
       expect(chat().props.assistant.name).toBe('小助理')
       expect(find('workbench-assistant')).toBe(list)
       expect(find('workbench-tab-bar')).toBe(bar)
+      const primary = chat().props.assistant
+      const files = [{ id: 42, filename: 'notes.txt' }]
+      await act(() => {
+        chat().props.composer.setMessage('未发送的消息')
+        chat().props.composer.setAttachments(files)
+      })
       await act(async () => chat().props.onReport())
       const report = renderer.root.findByType('AssistantReportScreen' as never)
+      const handoffs = report.props.handoffs
       expect(report.props.assistant).toMatchObject({ id: '@primary', deviceId: 'desktop' })
       await act(() =>
         report.props.onSwitch({ ...report.props.assistant, id: 'editor', name: '编辑' })
       )
       await act(() => renderer.root.findByType('AssistantReportScreen' as never).props.onBack())
       expect(chat().props.assistant.id).toBe('editor')
+      expect(chat().props.composer).toMatchObject({ message: '', attachments: [] })
+      await act(() => chat().props.onReport())
+      expect(renderer.root.findByType('AssistantReportScreen' as never).props.handoffs).toBe(
+        handoffs
+      )
+      await act(() =>
+        renderer.root.findByType('AssistantReportScreen' as never).props.onSwitch(primary)
+      )
+      await act(() => renderer.root.findByType('AssistantReportScreen' as never).props.onBack())
+      expect(chat().props.composer).toMatchObject({ message: '未发送的消息', attachments: files })
       expect(find('workbench-assistant')).toBe(list)
       const acceptBeforeRebind = chat().props.onAccepted
       await act(() => chat().props.onSettings())
@@ -328,6 +351,7 @@ describe('local-first settings navigation', () => {
       await act(() => renderer.root.findByType(AssistantProfileForm).props.onBack(rebound))
       await act(() => acceptBeforeRebind({ address: { deviceId: 'desktop', taskId: 'old' } }))
       expect(chat().props.assistant.deviceId).toBe('another-device')
+      expect(chat().props.composer).toMatchObject({ message: '', attachments: [] })
       expect(chat().props.item).toBeUndefined()
       await act(() => chat().props.onBack())
       expect(navigation.goBack).toHaveBeenCalledOnce()

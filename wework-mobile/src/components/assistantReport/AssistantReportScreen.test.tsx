@@ -1,9 +1,10 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi } from 'vitest'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { AssistantSessionProvider } from '../AssistantSession'
 import AssistantReportScreen from './AssistantReportScreen'
+import { createHandoffSession } from '../../../../wework/src/features/todo/standInHandoffSession'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -98,30 +99,38 @@ function work(id: string) {
   }
 }
 
-function report(api: unknown, id: string, offline = false) {
+function report(api: unknown, id: string | null, offline = false) {
+  return <ReportRoute api={api} id={id} offline={offline} />
+}
+
+function ReportRoute({ api, id, offline }: { api: unknown; id: string | null; offline: boolean }) {
+  const [handoffs] = useState(createHandoffSession)
   return (
     <AssistantSessionProvider scope="owner" directoryVisible>
-      <AssistantReportScreen
-        top={0}
-        bottom={0}
-        active
-        api={api as RuntimeApi}
-        assistant={{ id, deviceId: 'pc', ownerId: 7, name: id }}
-        devices={[
-          {
-            id: 1,
-            device_id: 'pc',
-            device_type: 'cloud',
-            name: 'PC',
-            status: offline ? 'offline' : 'online',
-            bind_shell: 'claudecode',
-          },
-        ]}
-        onOpenTask={vi.fn()}
-        onOpenIssue={vi.fn()}
-        onBack={vi.fn()}
-        onSwitch={vi.fn()}
-      />
+      {id && (
+        <AssistantReportScreen
+          handoffs={handoffs}
+          top={0}
+          bottom={0}
+          active
+          api={api as RuntimeApi}
+          assistant={{ id, deviceId: 'pc', ownerId: 7, name: id }}
+          devices={[
+            {
+              id: 1,
+              device_id: 'pc',
+              device_type: 'cloud',
+              name: 'PC',
+              status: offline ? 'offline' : 'online',
+              bind_shell: 'claudecode',
+            },
+          ]}
+          onOpenTask={vi.fn()}
+          onOpenIssue={vi.fn()}
+          onBack={vi.fn()}
+          onSwitch={vi.fn()}
+        />
+      )}
     </AssistantSessionProvider>
   )
 }
@@ -151,10 +160,14 @@ it('ignores detached assistant reads and keeps only the selected report on recon
 })
 
 it('loads history only for the chosen period and submits a reviewed instruction once for the latest run', async () => {
+  const failure = new Error('History unavailable')
   const api = {
     assistantRuntimeWork: vi.fn().mockResolvedValue(work('a')),
     assistantInbox: vi.fn().mockResolvedValue({ items: [], sourceErrors: [] }),
-    reportRuns: vi.fn().mockResolvedValue({ report: { a: [previous, latest] } }),
+    reportRuns: vi
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue({ report: { a: [previous, latest] } }),
     getTranscript: vi.fn().mockResolvedValue({
       taskId: 'a',
       messages: [
@@ -179,7 +192,16 @@ it('loads history only for the chosen period and submits a reviewed instruction 
     })
   expect(api.reportRuns).not.toHaveBeenCalled()
   await press('assistant-report-yesterday')
-  expect(api.reportRuns).toHaveBeenCalledWith(7, 'pc', 'a', ['a'])
+  expect(api.reportRuns).toHaveBeenCalledWith(7, 'pc', 'a', ['a'], expect.any(AbortSignal))
+  expect(node('report-history-error').props.error).toBe(failure)
+  const retry = node('report-history-error').props.onRetry
+  await act(async () => {
+    const loading = retry()
+    retry()
+    await loading
+  })
+  expect(api.reportRuns).toHaveBeenCalledTimes(2)
+  expect(renderer.root.findAllByProps({ testID: 'report-history-error' })).toHaveLength(0)
   expect(node('assistant-report-task-pc-a')).toBeTruthy()
   expect(renderer.root.findAllByProps({ testID: 'assistant-report-waiting' })).toHaveLength(0)
   await press('assistant-report-today')
@@ -209,13 +231,17 @@ it('loads history only for the chosen period and submits a reviewed instruction 
   await act(async () => renderer.unmount())
 })
 
-it('preserves a failed handoff draft and never repeats the send on re-render', async () => {
+it('keeps the pending handoff and its eventual failure across report navigation', async () => {
   const failure = new Error('Delivery unknown')
+  let reject!: (cause: Error) => void
+  const pending = new Promise<void>((_, rejectSend) => {
+    reject = rejectSend
+  })
   const api = {
     assistantRuntimeWork: vi.fn().mockResolvedValue(work('a')),
     assistantInbox: vi.fn().mockResolvedValue({ items: [], sourceErrors: [] }),
     getTranscript: vi.fn().mockResolvedValue({ taskId: 'a', messages: [] }),
-    continueAssistantWork: vi.fn().mockRejectedValue(failure),
+    continueAssistantWork: vi.fn().mockReturnValue(pending),
   }
   let renderer!: ReactTestRenderer
   await act(async () => {
@@ -226,8 +252,16 @@ it('preserves a failed handoff draft and never repeats the send on re-render', a
   await act(async () => node('report-edit').props.onPress())
   await act(async () => node('report-draft').props.onChangeText('先核对范围'))
   await act(async () => node('report-confirm').props.onPress())
-  expect(node('report-send-error').props.error).toBe(failure)
+  await act(async () => renderer.update(report(api, null)))
   await act(async () => renderer.update(report(api, 'a')))
+  await act(async () => node('assistant-report-task-pc-a').props.onPress())
+  expect(renderer.root.findByProps({ children: '正在提交' })).toBeTruthy()
+  expect(renderer.root.findAllByProps({ testID: 'report-confirm' })).toHaveLength(0)
+  await act(async () => renderer.update(report(api, null)))
+  await act(async () => reject(failure))
+  await act(async () => renderer.update(report(api, 'a')))
+  await act(async () => node('assistant-report-task-pc-a').props.onPress())
+  expect(node('report-send-error').props.error).toBe(failure)
   expect(node('report-draft').props.value).toBe('先核对范围')
   expect(api.continueAssistantWork).toHaveBeenCalledOnce()
   await act(async () => renderer.unmount())
