@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { projectApis } from '@/apis/projects'
@@ -80,16 +81,6 @@ function taskPage(
   nextCursor: string | null = null
 ): ProjectTaskListResponse {
   return { total, items, has_more: nextCursor !== null, next_cursor: nextCursor }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason: Error) => void
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise
-    reject = rejectPromise
-  })
-  return { promise, resolve, reject }
 }
 
 function Probe() {

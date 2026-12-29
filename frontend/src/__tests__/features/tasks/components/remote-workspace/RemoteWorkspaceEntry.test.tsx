@@ -4,7 +4,8 @@
 
 import '@testing-library/jest-dom'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import { remoteWorkspaceApis } from '@/apis/remoteWorkspace'
+import { deferred } from '@/test/deferred'
+import { remoteWorkspaceApis, type RemoteWorkspaceStatusResponse } from '@/apis/remoteWorkspace'
 import { RemoteWorkspaceEntry } from '@/features/tasks/components/remote-workspace/RemoteWorkspaceEntry'
 
 jest.mock('@/apis/remoteWorkspace', () => ({
@@ -376,31 +377,8 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('fetches new task status when task switches during in-flight request', async () => {
-    type Deferred<T> = {
-      promise: Promise<T>
-      resolve: (value: T) => void
-    }
-
-    const createDeferred = <T,>(): Deferred<T> => {
-      let resolve!: (value: T) => void
-      const promise = new Promise<T>(res => {
-        resolve = res
-      })
-      return { promise, resolve }
-    }
-
-    const task1Deferred = createDeferred<{
-      connected: boolean
-      available: boolean
-      root_path: string
-      reason: string | null
-    }>()
-    const task2Deferred = createDeferred<{
-      connected: boolean
-      available: boolean
-      root_path: string
-      reason: string | null
-    }>()
+    const task1Deferred = deferred<RemoteWorkspaceStatusResponse>()
+    const task2Deferred = deferred<RemoteWorkspaceStatusResponse>()
 
     ;(remoteWorkspaceApis.getStatus as jest.Mock).mockImplementation((taskId: number) => {
       if (taskId === 1) {
@@ -451,25 +429,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('clears stale status immediately when switching to another task', async () => {
-    type Deferred<T> = {
-      promise: Promise<T>
-      resolve: (value: T) => void
-    }
-
-    const createDeferred = <T,>(): Deferred<T> => {
-      let resolve!: (value: T) => void
-      const promise = new Promise<T>(res => {
-        resolve = res
-      })
-      return { promise, resolve }
-    }
-
-    const task2Deferred = createDeferred<{
-      connected: boolean
-      available: boolean
-      root_path: string
-      reason: string | null
-    }>()
+    const task2Deferred = deferred<RemoteWorkspaceStatusResponse>()
 
     ;(remoteWorkspaceApis.getStatus as jest.Mock)
       .mockResolvedValueOnce({
