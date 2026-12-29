@@ -106,7 +106,9 @@ export function createWorkbenchSessionState(
     )
   }
   // Only a new inventory can supersede live facts in the shared lifecycle store.
-  let pendingInventoryVersion: number | undefined
+  const taskIndex = () => sharedLifecycleStore.getSnapshot().tasks
+  let inactiveTasks = initialLifecycleEnabled ? undefined : new WeakRef(taskIndex())
+  let pendingInventory = false
   const syncLifecycle = (
     previous: typeof snapshot.state | null,
     receivedRuntimeWork = false,
@@ -121,9 +123,9 @@ export function createWorkbenchSessionState(
       receivedRuntimeWork ||
       (!inventoryOnly && previous && previous.runtimeWork !== state.runtimeWork)
     )
-      pendingInventoryVersion ??= sharedLifecycleStore.getSnapshot().version
-    if (pendingInventoryVersion !== undefined && alive && lifecycleEnabled) {
-      pendingInventoryVersion = undefined
+      pendingInventory = true
+    if (pendingInventory && alive && lifecycleEnabled) {
+      pendingInventory = false
       lifecycleStore.syncRuntimeWork(state.runtimeWork)
     }
     if (!previous || previous.currentRuntimeTask !== state.currentRuntimeTask)
@@ -145,9 +147,11 @@ export function createWorkbenchSessionState(
       ? undefined
       : getProjectWorkPreferenceKey(preferenceScope())
     const state = workbenchReducer(previous, action)
+    const projectionOnly = 'projectionOnly' in action && action.projectionOnly
     const receivedRuntimeWork =
-      action.type === 'runtime_work_refreshed' ||
-      (action.type === 'lists_refreshed' && action.runtimeWork !== undefined)
+      !projectionOnly &&
+      (action.type === 'runtime_work_refreshed' ||
+        (action.type === 'lists_refreshed' && action.runtimeWork !== undefined))
     if (state === previous) {
       // A fresh executor snapshot can settle an optimistic lifecycle transition.
       if (receivedRuntimeWork) syncLifecycle(previous, true)
@@ -171,7 +175,7 @@ export function createWorkbenchSessionState(
         projectWorktreeBranch: preference.worktreeBranch,
       }
     }
-    syncLifecycle(previous, receivedRuntimeWork, inventoryOnly)
+    syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
     publish()
   }
   const applyRuntimeTaskSnapshot = (
@@ -270,15 +274,21 @@ export function createWorkbenchSessionState(
     },
     isAlive: () => alive,
     canSyncLifecycle: () => alive && lifecycleEnabled,
-    setLifecycleEnabled(enabled: boolean) {
+    setLifecycleEnabled(enabled: boolean, cloudReadPending = false) {
       if (lifecycleEnabled === enabled) return false
       lifecycleEnabled = enabled
-      if (!enabled) return false
+      if (!enabled) {
+        // A read may already be in flight when another tab takes ownership.
+        inactiveTasks = new WeakRef(taskIndex())
+        return false
+      }
       // An inactive owner cannot replay a list over newer facts from another tab.
+      const phase = snapshot.state.runtimeWorkLoad.phase
       const stale =
-        pendingInventoryVersion !== undefined &&
-        pendingInventoryVersion !== sharedLifecycleStore.getSnapshot().version
-      if (stale) pendingInventoryVersion = undefined
+        (pendingInventory || cloudReadPending || phase === 'loading' || phase === 'refreshing') &&
+        inactiveTasks?.deref() !== taskIndex()
+      inactiveTasks = undefined
+      if (stale) pendingInventory = false
       syncLifecycle(null)
       return stale
     },

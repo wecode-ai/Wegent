@@ -300,13 +300,8 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   }
   let workspaceListener: ReturnType<typeof installLocalWorkspaceOpenListener> = null
   const releaseWorkspaceListener = () => {
-    const previous = workspaceListener
+    workspaceListener?.()
     workspaceListener = null
-    void previous
-      ?.then(unlisten => disposeDesktopListener(unlisten, 'local workspace open'))
-      .catch(error =>
-        console.debug('[Wework] Local workspace listener was unavailable during cleanup', error)
-      )
   }
   const workListener = installMainRuntimeWorkChangedListener(refreshChangedWork, tabId)
   function update() {

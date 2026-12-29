@@ -110,6 +110,7 @@ export type WorkbenchAction =
     }
   | {
       type: 'lists_refreshed'
+      projectionOnly?: boolean
       projects: ProjectWithTasks[]
       devices: DeviceInfo[]
       runtimeWork?: RuntimeWorkListResponse | null
@@ -127,6 +128,7 @@ export type WorkbenchAction =
     }
   | {
       type: 'runtime_work_refreshed'
+      projectionOnly?: boolean
       runtimeWork: RuntimeWorkListResponse
     }
   | {

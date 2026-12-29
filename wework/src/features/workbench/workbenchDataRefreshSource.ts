@@ -679,6 +679,7 @@ export function createWorkbenchDataRefreshSource(
       controller,
       coordinatesInventory: options.refreshDevices !== false || !!options.recoveredInventory,
       workRefreshQueued: false,
+      acceptsWork: activeChecks.includes('runtimeWork'),
     }
     cloudBackgroundRequest = request
     const isCurrentRefresh = () =>
@@ -793,6 +794,7 @@ export function createWorkbenchDataRefreshSource(
             if (localWork) {
               dispatch({
                 type: 'runtime_work_refreshed',
+                projectionOnly: true,
                 runtimeWork: selectVisibleRuntimeWork(localWork, nextCloudState, devices),
               })
             }
@@ -800,7 +802,8 @@ export function createWorkbenchDataRefreshSource(
         }
       }
 
-      const [teamsResult, runtimeWorkResult] = await Promise.all([teamsRequest, runtimeWorkRequest])
+      const [teamsResult, workResult] = await Promise.all([teamsRequest, runtimeWorkRequest])
+      const runtimeWorkResult = request.acceptsWork ? workResult : undefined
 
       if (
         !isCurrentRefresh() ||
@@ -892,6 +895,7 @@ export function createWorkbenchDataRefreshSource(
 
       dispatch({
         type: 'lists_refreshed',
+        projectionOnly: runtimeWorkResult?.status !== 'fulfilled',
         projects: options?.projects ?? [],
         devices,
         runtimeWork,
@@ -1051,6 +1055,7 @@ export function createWorkbenchDataRefreshSource(
       if (localWork) {
         dispatch({
           type: 'runtime_work_refreshed',
+          projectionOnly: true,
           runtimeWork: selectVisibleRuntimeWork(localWork, cloudRuntimeState, devices),
         })
       }
@@ -1270,6 +1275,7 @@ export function createWorkbenchDataRefreshSource(
       if (localWork) {
         dispatch({
           type: 'runtime_work_refreshed',
+          projectionOnly: true,
           runtimeWork: selectVisibleRuntimeWork(localWork, nextCloudState, devices),
         })
       }
@@ -1607,8 +1613,17 @@ export function createWorkbenchDataRefreshSource(
     commands,
     invalidateWork,
     getSnapshot: () => cloudWorkStatus,
+    get cloudReadPending() {
+      return cloudBackgroundRequest?.acceptsWork === true
+    },
     setViewActive(active: boolean, staleInventory: boolean) {
       if (active === viewActive && !staleInventory) return
+      // A request issued by the previous owner may settle after this activation.
+      if (staleInventory) {
+        invalidatedThrough = runtimeLoadGeneration
+        // Keep device discovery and recovery alive while replacing only the stale work.
+        if (cloudBackgroundRequest) cloudBackgroundRequest.acceptsWork = false
+      }
       viewActive = active
       if (
         active &&
