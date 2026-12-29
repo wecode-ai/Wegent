@@ -55,9 +55,10 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
 - Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
-- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。
-- Leave native window controls clear. Show one pending preview beside the
-  sidebar toggle. Use only a small source icon and a gray summary on a lightly
+- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。
+- 多标签时，标签按标题定宽，切换标签或收起侧栏时标签栏起点保持不变。收起侧栏后，「工作台」右侧优先显示待办，没有待办时显示「搜索对话」和「新建任务」。新待办不能中断正在进行的搜索。进入「待处理」后，提示区域留给拖动窗口。单标签收起侧栏时隐藏提示和快捷操作，保留「工作台」。
+- Leave native window controls clear. Show one pending preview in the upper
+  left of the window bar. Use only a small source icon and a gray summary on a lightly
   tinted background. Omit arrows and extra labels. Keep the icon fixed.
   When the summary overflows, pause briefly at the start, scroll horizontally
   to the end, pause again and return to the start. Keep short summaries still.
@@ -67,8 +68,13 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   arrow keys when focused. Scrolling preserves the item and its unread
   status. Hover to see the source and reply to supported questions. Click
   to open the same item in Pending.
-  When the queue is empty or Pending is open, leave the space clear for dragging.
-  Hide the preview when the sidebar is collapsed.
+  With multiple tabs, size tabs to fit their labels and keep the start of the
+  tab strip fixed across selection and sidebar changes. When the sidebar is
+  collapsed, show the pending preview to the right of Workbenches. Show Search
+  conversations and New task there only when the queue is empty. Keep any
+  open search intact when a new item arrives. Leave the preview area clear for
+  dragging in Pending. With one tab and a collapsed sidebar, keep Workbenches
+  visible and hide the preview and shortcuts.
 - 在标题或标签页旁保留「+」（打开新标签页），用于打开其他视图、工具和扩展页面。独立窗口也保留「+」菜单。
 - Place + (Open new tab) beside the title or tabs for other views, tools and
   extensions. Keep the + menu in detached windows. Opening another page shows
@@ -86,6 +92,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
 - 切换视图时下划线移到新标签，原页面在 150ms 内淡出。启用减少动态效果时直接切换。
 - 在「个人助理」标题行右侧、「+」前放小号文字按钮「已安排」。点击后在同一列表管理独立安排和可见的个人助理日程，不新增侧栏行或第二排标签。切回对话后保留草稿。
+- 助理更换设备后，已安排列表仍显示当前账号可访问、来源可核实的原设备日程，并在助理名旁标明设备。查看历史、暂停、修改和删除都使用日程所在设备。新建日程仍使用助理当前绑定的设备。
 - 当前个人助理已连接时，从「已安排」新建或选用模板默认由该助理执行。「执行人」列表末尾的「自定义任务」保留新建或续接任务、目标、项目、设备和模型设置。已有安排保留原有绑定和启停状态，不自动迁移。
 - 个人助理对话右侧标题栏的「日程」打开该助理的列表，输入框旁的「设日程」打开新建表单。只带入草稿文字，附件留在原对话。确认前不保存或执行。团队对话不显示这两个入口。「运行记录」中的「进入工作处理」打开原任务。
 - 主窗口的待处理列表有条目时，「更多工具」显示「全部忽略」。其他窗口保留列表顶部的按钮。窄窗口中，展开「协作导航」或从待办详情点「返回列表」，即可看到对应视图的菜单。

@@ -54,7 +54,7 @@ fn a_vanished_installation_maps_to_the_source_not_found() {
 }
 
 #[tokio::test]
-async fn an_empty_installation_scope_acquires_no_lease_key() {
+async fn an_empty_installation_scope_skips_sql_and_acquires_no_lease_key() {
     let redis = LeaseRedis::default();
     let mut transaction = RevisionTransaction::default();
     let lease =
@@ -63,14 +63,22 @@ async fn an_empty_installation_scope_acquires_no_lease_key() {
             .unwrap();
     assert_eq!(lease.installation_ids().map(<[i64]>::len), Some(0));
     assert!(redis.owners.lock().unwrap().is_empty());
-    assert!(
-        transaction
-            .statements
-            .iter()
-            .any(|sql| sql.contains("kinds.id IN (NULL) AND (1 != 1)")),
-        "the source renders an empty IN expansion"
-    );
+    assert!(transaction.statements.is_empty());
     lease.verify_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn installation_scope_distinguishes_all_from_batched_ids() {
+    let mut tx = RevisionTransaction::default();
+    installation_scope(&mut tx, 23, None).await.unwrap();
+    assert_eq!(tx.statements.len(), 1);
+    assert!(!tx.statements[0].contains("kinds.id IN"));
+
+    tx.statements.clear();
+    let ids: Vec<_> = (1..=1025).rev().chain([1]).collect();
+    installation_scope(&mut tx, 23, Some(&ids)).await.unwrap();
+    assert_eq!(tx.statements.len(), 2);
+    assert!(tx.statements[1].ends_with("kinds.id IN (1025)"));
 }
 
 #[test]

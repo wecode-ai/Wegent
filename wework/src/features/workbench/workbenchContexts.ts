@@ -1,4 +1,4 @@
-import { createContext } from 'react'
+import { createContext, type RefObject } from 'react'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { RuntimeTaskReminderState } from './runtimeTaskReminders'
 
@@ -29,3 +29,17 @@ export const WorkbenchSidebarRemindersContext = createContext<
 >(null)
 
 export const WorkbenchOwnerLeaseContext = createContext<(() => () => void) | null>(null)
+
+// Switching to the task view commits its actions before the originating sidebar continues.
+export type TaskNavigation = Pick<
+  WorkbenchPaneContextValue,
+  | 'startNewChat'
+  | 'startStandaloneChat'
+  | 'startNewProjectChat'
+  | 'selectStandaloneDevice'
+  | 'openStandaloneWorkspace'
+  | 'openRuntimeTask'
+>
+export const ActiveTaskNavigationContext = createContext<RefObject<TaskNavigation | null> | null>(
+  null
+)

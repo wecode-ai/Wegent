@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({
         descriptionKey: 'workbench.app_wegent_description',
         description: '构建并交付可嵌入业务的云端智能体',
         mode: 'iframe',
+        embeddedWorkbench: true,
         requiresAuth: true,
         requiresCloud: true,
         urlSource: 'cloud-web',

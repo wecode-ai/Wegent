@@ -41,7 +41,7 @@ import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-cor
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCallback, useImperativeHandle, useMemo, useState, useSyncExternalStore } from 'react'
-import { createAutomationPageSource } from './automationPageSource'
+import { createAutomationPageSource, getScheduleCatalog } from './automationPageSource'
 
 import { AutomationEmptyState, AutomationListPane, type StatusFilter } from './AutomationListPane'
 import { useAutomationRunNavigation } from './useAutomationRunNavigation'
@@ -184,28 +184,12 @@ export function AutomationsPage({
     source.catalog.getSnapshot,
     source.catalog.getSnapshot
   )
-  const scheduleTarget = useCallback(
-    (automation: Automation) => {
-      const request = automation.taskRequest
-      const identity = request?.standInOwner
-      if (
-        !request ||
-        !scheduleDirectory ||
-        !identity ||
-        identity.userId !== scheduleDirectory.userId ||
-        !request.deviceId
-      )
-        return
-      return scheduleDirectory.members.get(JSON.stringify([identity.roleId, request.deviceId]))
-    },
-    [scheduleDirectory]
-  )
-  const automations = useMemo(() => {
-    const items = catalog.data ?? EMPTY_AUTOMATIONS
-    return scheduleDirectory
-      ? items.filter(item => !item.taskRequest?.standInCalendar || scheduleTarget(item))
-      : items
-  }, [catalog.data, scheduleDirectory, scheduleTarget])
+  const items = catalog.data ?? EMPTY_AUTOMATIONS
+  const schedules = scheduleDirectory && getScheduleCatalog(scheduleDirectory, items, state.devices)
+  const automations = schedules?.visible ?? items
+  const currentDeviceLabel = t('standIn.current_device')
+  const scheduleTarget = (item: Automation) =>
+    schedules?.target(item, state.devices, currentDeviceLabel)
   const executorKey = draft?.scheduleExecutor
   const creatingInDirectory = !!executorKey && !editing
   const executor =
@@ -403,7 +387,11 @@ export function AutomationsPage({
           schemaVersion: 2,
           standInOwner: editing?.taskRequest?.standInOwner ?? calendarOwner,
           standInCalendar: draft.calendarTemplate ? { template: draft.calendarTemplate } : {},
-          deviceId: executor?.deviceId ?? standInDeviceId ?? draft.deviceId,
+          deviceId:
+            editing?.taskRequest?.deviceId ??
+            executor?.deviceId ??
+            standInDeviceId ??
+            draft.deviceId,
           runtime: getDefaultRuntimeProvider().id,
           message: draft.prompt.trim(),
           title: draft.name.trim(),
@@ -506,7 +494,7 @@ export function AutomationsPage({
     try {
       const mutation = buildMutation()
       const response = editing
-        ? await automationApi.updateAutomation(editing.id, mutation)
+        ? await automationApi.updateAutomation(editing.id, mutation, editing.sourceDeviceId)
         : await automationApi.createAutomation(mutation)
       if (!isCurrent()) return
       setSelectedAutomationId(response.automation.id)
@@ -542,7 +530,11 @@ export function AutomationsPage({
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
     try {
-      const response = await automationApi.toggleAutomation(automation.id, !automation.enabled)
+      const response = await automationApi.toggleAutomation(
+        automation.id,
+        !automation.enabled,
+        automation.sourceDeviceId
+      )
       if (!isCurrent()) return
       setEditing(response.automation)
       await loadAutomations()
@@ -562,7 +554,7 @@ export function AutomationsPage({
     if (!isCurrent()) return
     setRunningId(automation.id)
     try {
-      await automationApi.runAutomationNow(automation.id)
+      await automationApi.runAutomationNow(automation.id, automation.sourceDeviceId)
       if (!isCurrent()) return
       await Promise.all([loadAutomations(), loadRuns(automation.id, refreshWorkLists)])
       if (!isCurrent()) return
@@ -586,7 +578,7 @@ export function AutomationsPage({
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
     try {
-      await automationApi.deleteAutomation(automation.id)
+      await automationApi.deleteAutomation(automation.id, automation.sourceDeviceId)
       if (!isCurrent()) return
       setSelectedAutomationId(null)
       setEditing(null)

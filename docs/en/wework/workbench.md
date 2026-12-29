@@ -61,6 +61,10 @@ The cloud at the bottom left shows how many devices are online. Click it to chec
 
 In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
 
+<a id="panel-tabs"></a>
+
+In the right workspace, bottom terminal or Collaboration right pane, click the tab label to switch views. Hover over a closable tab or focus it with the keyboard to reveal **×** in place of its leading icon. Click **×** to close the tab. On touchscreens and in narrow windows, **×** stays visible on the right. Pinned tabs have no close button.
+
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
 With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. This can interrupt a running command. Other terminals keep running. Closing the last terminal hides the bottom panel.
@@ -81,7 +85,7 @@ Select **Workbenches** at the upper left to [open or manage custom workbenches o
 
 To open another page, click **+** (Open new tab) in the top bar. Choose **Task**, **Collaboration**, **Wegent**, **Needs your input** or an available tool or extension page. In a detached window, use **+** to open a local workbench as well.
 
-With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
+With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
 The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
@@ -94,6 +98,10 @@ When many tabs are open, the tab list scrolls horizontally while **+** and the f
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
+
+New Smart app tabs in the main window start with the sidebar collapsed. Click **Expand sidebar** in the upper left to see tasks on the left and the app on the right. If the task list fails to load, select **Retry**. Each open app tab remembers its sidebar setting independently of the main workspace.
+
+With multiple tabs open and the sidebar collapsed, the [pending preview](#ai-questions) takes priority to the right of **Workbenches** in the upper left. If the queue is empty, select **Search conversations** or **New task** there. In **Pending**, you can drag the window from that space.
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
@@ -205,13 +213,15 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. The strip beside the upper-left sidebar toggle shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+The count next to **Pending** shows how many items still need your attention. The strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
-Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When the queue is empty or **Pending** is open, you can drag the window from the empty space beside the toggle. Collapsing the sidebar hides the preview.
+Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
 
-Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace stays visible on the right. The same applies to **Handled** records. Expanding a conversation or issue keeps it in the popover. To go to the source, select **Open in original view**.
+Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace stays visible on the right. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
+
+To go to the source, select **View conversation** on a question card to return to a task or private chat with your assistant, or **View discussion** to open the issue thread. On other cards, select **Open in original view** (↗). If you only see **Context**, expand it first, then select ↗ beside the heading.
 
 Press **Esc** to close the popover and leave the item pending. Select the same row to reopen it. After a successful response, the next item opens automatically. Finish the queue to return to your previous work. To leave earlier, choose **Task**, **Assistants** or **Collaboration** in the sidebar.
 
@@ -319,7 +329,7 @@ Open the project menu in the composer to search by project name, path or device.
 
 <a id="conversation-search"></a>
 
-In **Task**, **Assistants** or **Pending**, click the magnifying glass to the right of **WeWork** in the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
+In **Task**, **Assistants** or **Pending**, click the magnifying glass to the right of **WeWork** in the sidebar to search conversations. With multiple tabs open and the sidebar collapsed, you can also select **Search conversations** in the upper left when the queue is empty and you are outside **Pending**. If a new item arrives during a search, the dialog keeps your query. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
 
 Inside a task or assistant conversation, press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) to open in-conversation find across current and historical messages. While the find bar is open, move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux), and press `Esc` to close. When the right-side built-in browser is open, `⌘F` / `Ctrl+F` follows the active surface: it opens browser find when focus is inside the browser or when the browser is expanded full-width, and switches back to conversation find when focus returns to the conversation without showing both find bars at once.
 

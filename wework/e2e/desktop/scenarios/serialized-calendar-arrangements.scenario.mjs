@@ -25,6 +25,7 @@ const WORKSPACE_PROJECT = 'arrangement-recovery-workspace'
 
 const REJECTED = 'calendar-rejected-options'
 const UNCERTAIN = 'calendar-journal-unavailable'
+const SUPERSEDED = 'calendar-cancelled-latest'
 const JOURNAL_FAILURE = 'Calendar command journal write interrupted'
 
 function seedDeadlines(state, automationId, runs) {
@@ -131,6 +132,7 @@ export function createDesktopScenario(options) {
       const runs = []
       const rejected = []
       const uncertain = []
+      const superseded = []
       let faultInstalled = false
       const interruptedRunId = randomUUID()
       try {
@@ -163,6 +165,7 @@ export function createDesktopScenario(options) {
           [AUTOMATION, {}],
           [REJECTED, { modelOptions: { summary: 'unsupported-summary' } }],
           [UNCERTAIN, {}],
+          [SUPERSEDED, {}],
         ]) {
           await rpc('runtime.automations.create', {
             automation: {
@@ -207,6 +210,12 @@ export function createDesktopScenario(options) {
             seedDeadlines(state, AUTOMATION, runs)
             seedDeadlines(state, REJECTED, rejected)
             seedDeadlines(state, UNCERTAIN, uncertain)
+            seedDeadlines(state, SUPERSEDED, superseded)
+            const [older, latest] = superseded
+            const earlier = new Date(Date.parse(latest.createdAt) - 3_600_000).toISOString()
+            Object.assign(older, { scheduledFor: earlier, createdAt: earlier, updatedAt: earlier })
+            latest.status = 'cancelled'
+            state.automations[SUPERSEDED].lastRunAt = latest.createdAt
             installJournalFault(options.executorHome, uncertain[0].coordination.taskId)
             faultInstalled = true
             const interruptedAt = new Date(Date.now() - 60_000).toISOString()
@@ -242,6 +251,11 @@ export function createDesktopScenario(options) {
           'Both rejected deadlines must settle while the interrupted command retains its claim',
           options.uiTimeoutMs
         )
+        const skipped = failures.items.find(row => row.id === superseded[0].id)
+        assert.equal(skipped.status, 'skipped')
+        assert.equal(skipped.taskId, null)
+        assert.equal(failures.items.find(row => row.id === superseded[1].id).status, 'cancelled')
+        await assert.rejects(receipt(rpc, superseded[0]), { rpcCode: 'not_found' })
         for (const expected of rejected) {
           const item = failures.items.find(row => row.id === expected.id)
           assert.equal(item.taskId, null)
@@ -364,6 +378,7 @@ export function createDesktopScenario(options) {
         if (faultInstalled) withQueue(options.executorHome, 'DROP TRIGGER calendar_admission_fault')
         await rpc('runtime.automations.delete', { automationId: REJECTED })
         await rpc('runtime.automations.delete', { automationId: UNCERTAIN })
+        await rpc('runtime.automations.delete', { automationId: SUPERSEDED })
         await rpc('runtime.automations.delete', { automationId: AUTOMATION })
         await rpc('runtime.automations.delete', { automationId: PERSONAL_AUTOMATION })
         const latest = await rpc('runtime.stand_in.personal.get', { userId: USER })

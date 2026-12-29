@@ -428,6 +428,10 @@ With auto-correct enabled (outside manual-only mode), a background task sends it
 
 While a reply is retrying, the processing area distinguishes server overload, rate limiting, and reconnection, and shows attempt counts when supplied by the runtime. The status disappears when progress resumes. A terminal failure shows the relevant timeout, connection, or overload message below the reply, with **Retry** and **Switch model and retry** when available. Select **Error details** to expand the original diagnostics, or select it again to collapse them. Internal recovery information such as an app-server restart appears only in these details. A response timeout means no progress arrived within the stated interval; it does not establish that the model provider was slow.
 
+<a id="retry-git-summary"></a>
+
+Select **Toggle summary** in the top-right corner of the task and look under **Environment**. If the workspace is available but Git information fails to load, select **Retry** beside the message to read the branch and change counts again. This leaves the repository unchanged. The counts beside **Changes** stay blank while unavailable. A confirmed count of zero additions and deletions appears as `+0 -0`.
+
 <a id="processing-activity"></a>
 
 ## Review the processing timeline

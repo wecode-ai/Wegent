@@ -43,6 +43,12 @@ export interface ChangeRequestLookup {
   changeRequest?: ChangeRequest
 }
 
+export interface EnvironmentReadError {
+  operation: 'workspace' | 'git' | 'changes'
+  reason?: string
+  offlineDeviceId: string | null
+}
+
 export interface EnvironmentInfo {
   additions: string
   deletions: string
@@ -57,7 +63,7 @@ export interface EnvironmentInfo {
   createPullRequestUrl?: string
   changeRequest?: ChangeRequestLookup
   changeRequestObservation?: ResourceObservation
-  error?: string
+  error?: EnvironmentReadError
   loading?: boolean
   branchLoading?: boolean
 }
