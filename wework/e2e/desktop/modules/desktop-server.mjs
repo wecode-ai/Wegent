@@ -335,9 +335,11 @@ const EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID = 'wework-embedded-browser-bridg
 const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'activeElement',
   'decodeImage',
+  'getActiveElementTestId',
   'getAttribute',
   'getBundledPluginUpdates',
   'getComposerPluginInventoryDiagnostics',
+  'getComputedStyleValue',
   'getConversationDiagnosticsSnapshot',
   'getElementCount',
   'getLocalExecutorStatus',
@@ -347,6 +349,7 @@ const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'getPluginSyncDiagnostics',
   'getTerminalText',
   'getText',
+  'getValue',
   'getValueWhenReady',
   'getWorkbenchDebugSnapshot',
   'metrics',
@@ -1429,12 +1432,15 @@ class DesktopE2EServer {
       assert.ok(processIsAlive(exitProcessId), 'The host must be running before the quit command')
     }
     const cooldown = this.controlCooldowns.get(clientId)
+    // Structured metrics can click a trigger before measuring. Only plain reads bypass pacing.
+    const observation =
+      ELECTRON_OBSERVATION_ACTIONS.has(action) ||
+      (action === 'getElementMetrics' &&
+        (commandOptions.value === undefined || commandOptions.value === 'includeText'))
     // A burst uses normal admission for its first RPC and normal input pacing after its last.
     const continuesBurst = runtimeBurst && runtimeBurst === cooldown?.runtimeBurst
     const delayMs =
-      cooldown && !continuesBurst && !ELECTRON_OBSERVATION_ACTIONS.has(action)
-        ? cooldown.availableAt - Date.now()
-        : 0
+      cooldown && !continuesBurst && !observation ? cooldown.availableAt - Date.now() : 0
     if (delayMs > 0) {
       await new Promise(resolvePromise => setTimeout(resolvePromise, delayMs))
     }
@@ -1457,11 +1463,11 @@ class DesktopE2EServer {
     }
     const id = randomUUID()
     const command = {
+      ...commandOptions,
       id,
       action,
       selector,
-      ...commandOptions,
-      timeoutMs: options.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+      timeoutMs: commandOptions.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
     }
     let resolveDelivery
     let rejectDelivery
@@ -1474,6 +1480,7 @@ class DesktopE2EServer {
         clientId,
         queuedAt: new Date().toISOString(),
         action,
+        observation,
         value: command.value,
         usesLegacyRuntimeAcknowledgement,
         runtimeBurst,
@@ -2558,7 +2565,7 @@ class DesktopE2EServer {
       this.commandResults.delete(result.id)
       // Observations may check readiness during an input cooldown, but must
       // neither extend nor shorten the interval between state-changing actions.
-      if (!ELECTRON_OBSERVATION_ACTIONS.has(pending.action)) {
+      if (!pending.observation) {
         const cooldownClientId =
           this.controlClientsByWindow.get(pending.windowLabel) ?? result.clientId
         this.controlCooldowns.set(cooldownClientId, {

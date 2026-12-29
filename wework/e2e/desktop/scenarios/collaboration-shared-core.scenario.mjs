@@ -1375,13 +1375,14 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="work-item-new-task-chat-panel"]'), {
           timeoutMs: uiTimeoutMs,
         })
-        await control.command(
+        const issueReference = await control.command(
           'waitFor',
           scoped(
             '[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"]'
           ),
           {
             text: ISSUE_TITLE,
+            visible: true,
             timeoutMs: uiTimeoutMs,
           }
         )
@@ -1396,10 +1397,14 @@ export function createDesktopScenario({
         )
         const bridgeSnapshot = await snapshot(control)
         assert.ok(
-          bridgeSnapshot.text.includes(project.name) &&
-            bridgeSnapshot.text.includes(issue.id) &&
-            bridgeSnapshot.text.includes(ISSUE_TITLE),
-          'The Wework local Task bridge did not retain the Project and Issue context'
+          bridgeSnapshot.text.includes(project.name),
+          'The Wework local Task bridge did not retain the Project context'
+        )
+        // The chip can split the Issue ID across flex children in the page's innerText.
+        assert.equal(
+          issueReference,
+          `${issue.id} · ${ISSUE_TITLE}`,
+          'The local Task composer must show the linked Issue ID and title'
         )
         await capture(control, 'collaboration-shared-core-07-local-task-bridge.png')
 
