@@ -576,8 +576,8 @@ function startElectronBrowserEventListening(): void {
     if (!route) return
     const payload = browserEvent.payload
     route.all.forEach(handler => handler(payload))
-    const label = typeof payload.label === 'string' ? payload.label : undefined
-    if (label !== undefined) route.byLabel.get(label)?.forEach(handler => handler(payload))
+    const key = browserEvent.type === 'open-request' ? payload.surfaceId : payload.label
+    if (typeof key === 'string') route.byLabel.get(key)?.forEach(handler => handler(payload))
   })
   electronBrowserEventUnlisten = () => {
     stopEvents()
@@ -984,14 +984,13 @@ export function createUserBrowserOpenRequest(
 }
 
 export function listenEmbeddedBrowserOpenRequests(
-  handler: (request: EmbeddedBrowserOpenRequest) => void
+  handler: (request: EmbeddedBrowserOpenRequest) => void,
+  surfaceId?: string
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   embeddedBrowserOpenRequestHandlers.add(handler)
-  return listenElectronBrowserEvents<EmbeddedBrowserOpenRequest>('open-request', handler).then(
-    unlisten => () => {
-      embeddedBrowserOpenRequestHandlers.delete(handler)
-      unlisten()
-    }
-  )
+  return listenElectronBrowserEvents('open-request', handler, surfaceId).then(unlisten => () => {
+    embeddedBrowserOpenRequestHandlers.delete(handler)
+    unlisten()
+  })
 }
