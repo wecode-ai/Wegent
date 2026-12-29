@@ -20,14 +20,14 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn write_file(path: &Path, content: &str) {
+pub(super) fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(path, content).unwrap();
 }
 
-fn append_file(path: &Path, content: &str) {
+pub(super) fn append_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
@@ -39,7 +39,7 @@ fn append_file(path: &Path, content: &str) {
     file.write_all(content.as_bytes()).unwrap();
 }
 
-fn builder() -> ResponsesEventBuilder {
+pub(super) fn builder() -> ResponsesEventBuilder {
     ResponsesEventBuilder::new("task-1", "turn-1", "gemini")
 }
 

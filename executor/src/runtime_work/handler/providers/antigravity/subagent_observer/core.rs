@@ -102,6 +102,7 @@ pub(in crate::runtime_work::handler) struct ObserverCore {
     builder: ResponsesEventBuilder,
     parent_initialized: bool,
     parent_transcript: FileCursor,
+    board_bootstrapped: bool,
     board_cursor: FileCursor,
     members_stamp: Option<FileStamp>,
     cached_swarm_members: Vec<SwarmMemberSnapshot>,
@@ -115,6 +116,7 @@ pub(in crate::runtime_work::handler) struct ObserverCore {
     board_briefs: BTreeMap<String, String>,
     board_latest_posts: BTreeMap<String, String>,
     active_recipients: BTreeSet<String>,
+    reactivated_children: Vec<String>,
     turn_start_step: Option<u64>,
     children: BTreeMap<String, TrackedChild>,
 }
@@ -131,6 +133,7 @@ impl ObserverCore {
             builder,
             parent_initialized: false,
             parent_transcript: FileCursor::default(),
+            board_bootstrapped: false,
             board_cursor: FileCursor::default(),
             members_stamp: None,
             cached_swarm_members: Vec::new(),
@@ -144,6 +147,7 @@ impl ObserverCore {
             board_briefs: BTreeMap::new(),
             board_latest_posts: BTreeMap::new(),
             active_recipients: BTreeSet::new(),
+            reactivated_children: Vec::new(),
             turn_start_step: None,
             children: BTreeMap::new(),
         }
@@ -192,9 +196,13 @@ impl ObserverCore {
                 }
             }
             CoordinationHint::SendMessage { recipient } => {
-                if self.active_recipients.insert(recipient.clone())
-                    && !self.children.contains_key(&recipient)
-                {
+                self.active_recipients.insert(recipient.clone());
+                if let Some(child) = self.children.get_mut(&recipient) {
+                    if !child.is_swarm && child.state != ChildState::Streaming {
+                        child.state = ChildState::Streaming;
+                        self.reactivated_children.push(recipient);
+                    }
+                } else {
                     self.subagents_dir_stamp = None;
                     let file_key = format!("{recipient}.json");
                     self.subagent_stamps.remove(&file_key);
@@ -221,6 +229,7 @@ impl ObserverCore {
         flush_partial: bool,
     ) -> Vec<EventEnvelope> {
         let mut events = Vec::new();
+        self.emit_reactivated_children(&mut events);
         let parent_completions = self.poll_parent_transcript(flush_partial);
         let board_changed_agents = self.poll_swarm_board(flush_partial);
         let (swarm_updates, created_swarm) =
@@ -328,9 +337,29 @@ impl ObserverCore {
         completions
     }
 
+    fn emit_reactivated_children(&mut self, events: &mut Vec<EventEnvelope>) {
+        let reactivated = std::mem::take(&mut self.reactivated_children);
+        for child_id in reactivated {
+            if let Some(child) = self.children.get(&child_id) {
+                if child.state == ChildState::Streaming {
+                    events.push(self.builder.response_subagent_block_updated(
+                        &child.block_id,
+                        Some("streaming"),
+                        None,
+                        None,
+                        None,
+                        Some("running"),
+                    ));
+                }
+            }
+        }
+    }
+
     fn poll_swarm_board(&mut self, flush_partial: bool) -> BTreeSet<String> {
         let path = self.session_system_dir().join("swarm/board.jsonl");
         let mut updated_agents = BTreeSet::new();
+        let is_initial_replay = !self.board_bootstrapped;
+        self.board_bootstrapped = true;
         let board_briefs = &mut self.board_briefs;
         let board_latest_posts = &mut self.board_latest_posts;
         self.board_cursor
@@ -357,7 +386,11 @@ impl ObserverCore {
                 };
                 board_latest_posts
                     .insert(agent.to_owned(), truncate_utf8(text, MAX_CHILD_TEXT_BYTES));
-                updated_agents.insert(agent.to_owned());
+                // Do not treat historical board posts replayed from offset 0 on turn
+                // bootstrap as current-turn activity for stopped prior-turn workers.
+                if !is_initial_replay {
+                    updated_agents.insert(agent.to_owned());
+                }
             });
         updated_agents
     }
@@ -400,6 +433,8 @@ impl ObserverCore {
             }
             if !member.running
                 && !board_changed_agents.contains(&member.name)
+                && !self.active_recipients.contains(&member.conversation_id)
+                && !self.acp_swarm_briefs.contains_key(&member.name)
                 && self.is_historical_subagent(&member.conversation_id)
             {
                 continue;

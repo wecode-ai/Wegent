@@ -20,6 +20,7 @@ use super::core::{PendingChildTool, TrackedChild};
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_READ_BYTES_PER_POLL: usize = 64 * 1024 * 1024;
+const MAX_FINAL_FLUSH_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PARTIAL_LINE_BYTES: usize = 2 * 1024 * 1024;
 const PARTIAL_LINE_SHRINK_THRESHOLD: usize = 8 * 1024;
 pub(super) const MAX_CHILD_TEXT_BYTES: usize = 32 * 1024;
@@ -170,8 +171,13 @@ impl FileCursor {
         if next_stamp.len > self.offset {
             if let Ok(mut file) = File::open(path) {
                 if file.seek(SeekFrom::Start(self.offset)).is_ok() {
+                    let max_read = if flush_partial {
+                        MAX_FINAL_FLUSH_BYTES
+                    } else {
+                        MAX_READ_BYTES_PER_POLL
+                    };
                     let mut remaining =
-                        (next_stamp.len - self.offset).min(MAX_READ_BYTES_PER_POLL as u64) as usize;
+                        (next_stamp.len - self.offset).min(max_read as u64) as usize;
                     let mut buf = [0u8; READ_CHUNK_BYTES];
                     while remaining > 0 {
                         let to_read = remaining.min(buf.len());
@@ -410,10 +416,11 @@ pub(super) fn decode_transcript_tool_args(args: &Value) -> Value {
     let mut decoded = Map::with_capacity(map.len().min(MAX_TOOL_ARG_ENTRIES));
     let mut budget = MAX_TOOL_ARGS_TOTAL_BYTES;
     for (key, value) in map.iter().take(MAX_TOOL_ARG_ENTRIES) {
-        if budget <= key.len() + 8 {
+        let key_cost = json_string_encoded_len(key) + 2;
+        if budget <= key_cost + 6 {
             break;
         }
-        budget -= key.len() + 4;
+        budget -= key_cost;
         let next = match value.as_str() {
             Some(raw) if raw.len() <= MAX_TOOL_ARG_VALUE_BYTES * 2 => {
                 serde_json::from_str::<Value>(raw).unwrap_or_else(|_| value.clone())
@@ -449,10 +456,11 @@ fn bound_arg_value(value: Value, max_bytes: usize, depth: usize) -> Value {
             let mut out = Map::with_capacity(map.len().min(16));
             let mut remaining = max_bytes;
             for (k, v) in map.into_iter().take(16) {
-                if remaining <= k.len() + 8 {
+                let key_cost = json_string_encoded_len(&k) + 2;
+                if remaining <= key_cost + 6 {
                     break;
                 }
-                remaining -= k.len() + 4;
+                remaining -= key_cost;
                 let bounded = bound_arg_value(v, remaining, depth + 1);
                 remaining = remaining.saturating_sub(estimate_value_bytes(&bounded));
                 out.insert(k, bounded);
@@ -466,16 +474,28 @@ fn bound_arg_value(value: Value, max_bytes: usize, depth: usize) -> Value {
     }
 }
 
+fn json_byte_encoded_len(byte: u8) -> usize {
+    match byte {
+        b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+        0x00..=0x1f => 6,
+        _ => 1,
+    }
+}
+
+fn json_string_encoded_len(text: &str) -> usize {
+    2 + text.bytes().map(json_byte_encoded_len).sum::<usize>()
+}
+
 fn estimate_value_bytes(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) => 6,
         Value::Number(_) => 16,
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => json_string_encoded_len(text),
         Value::Array(items) => 2 + items.iter().map(estimate_value_bytes).sum::<usize>(),
         Value::Object(map) => {
             2 + map
                 .iter()
-                .map(|(k, v)| k.len() + 4 + estimate_value_bytes(v))
+                .map(|(k, v)| json_string_encoded_len(k) + 2 + estimate_value_bytes(v))
                 .sum::<usize>()
         }
     }
@@ -613,13 +633,24 @@ pub(super) fn is_safe_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+/// Truncate `text` on a UTF-8 char boundary so its JSON-escaped payload fits within `max_bytes`.
 pub(super) fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
+    if text.len().saturating_mul(6) <= max_bytes {
         return text.to_owned();
     }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let mut encoded = 0usize;
+    let mut end = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let ch_len = if ch.is_ascii() {
+            json_byte_encoded_len(ch as u8)
+        } else {
+            ch.len_utf8()
+        };
+        if encoded + ch_len > max_bytes {
+            return text[..end].to_owned();
+        }
+        encoded += ch_len;
+        end = idx + ch.len_utf8();
     }
-    text[..end].to_owned()
+    text.to_owned()
 }

@@ -13,6 +13,9 @@ mod parsing;
 #[cfg(test)]
 #[path = "subagent_observer/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "subagent_observer/tests_regressions.rs"]
+mod tests_regressions;
 
 use std::{
     collections::BTreeSet,
@@ -134,14 +137,17 @@ fn match_coordination_name(raw: &str) -> Option<&'static str> {
         .next()
         .unwrap_or_default()
         .trim();
-    let trimmed = if prefix.len() > 4 && prefix[..4].eq_ignore_ascii_case("run ") {
+    if !prefix.is_ascii() {
+        return None;
+    }
+    let trimmed = if prefix.len() > 4 && prefix.as_bytes()[..4].eq_ignore_ascii_case(b"run ") {
         prefix[4..].trim_start()
-    } else if prefix.len() > 8 && prefix[..8].eq_ignore_ascii_case("running ") {
+    } else if prefix.len() > 8 && prefix.as_bytes()[..8].eq_ignore_ascii_case(b"running ") {
         prefix[8..].trim_start()
     } else {
         prefix
     };
-    if trimmed.is_empty() || trimmed.len() > 16 || !trimmed.is_ascii() {
+    if trimmed.is_empty() || trimmed.len() > 16 {
         return None;
     }
     let mut buf = [0u8; 16];
@@ -406,6 +412,7 @@ impl SubagentObserver {
             .is_err()
         {
             active.task.abort();
+            let _ = tokio::time::timeout(Duration::from_millis(250), &mut active.task).await;
         }
         // Converge any blocks whose normal updates were dropped by `stop_requested`
         // or whose background observer timed out before completing settlement.
@@ -458,6 +465,14 @@ async fn finish_observer_core(
     emit_events_yielded(settled, sink, true).await;
 }
 
+fn drain_hints(hints: &mut mpsc::Receiver<CoordinationHint>, core: &mut Option<ObserverCore>) {
+    while let Ok(hint) = hints.try_recv() {
+        if let Some(core) = core.as_mut() {
+            core.record_hint(hint);
+        }
+    }
+}
+
 async fn run_observer_loop(
     brain_root: PathBuf,
     session_id: String,
@@ -475,11 +490,7 @@ async fn run_observer_loop(
     let mut last_poll = Instant::now() - MIN_NUDGE_INTERVAL;
 
     loop {
-        while let Ok(hint) = hints.try_recv() {
-            if let Some(core) = core.as_mut() {
-                core.record_hint(hint);
-            }
-        }
+        drain_hints(&mut hints, &mut core);
         match shutdown.try_recv() {
             Ok(terminal) => {
                 if let Some(owned) = core.take() {
@@ -509,6 +520,7 @@ async fn run_observer_loop(
             biased;
             result = &mut shutdown => {
                 if let Ok(terminal) = result {
+                    drain_hints(&mut hints, &mut core);
                     if let Some(owned) = core.take() {
                         finish_observer_core(owned, terminal, &sink).await;
                     }
@@ -532,6 +544,7 @@ async fn run_observer_loop(
                         biased;
                         result = &mut shutdown => {
                             if let Ok(terminal) = result {
+                                drain_hints(&mut hints, &mut core);
                                 if let Some(owned) = core.take() {
                                     finish_observer_core(owned, terminal, &sink).await;
                                 }
