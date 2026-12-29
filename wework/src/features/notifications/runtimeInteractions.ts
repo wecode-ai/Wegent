@@ -183,10 +183,12 @@ export function interactionReplyTarget(
       ? 'shared'
       : null
   if (item.task.workspace.available === false) return null
-  if (item.project?.rootCommentId)
-    return isAsyncRequestUserInputPayload(item.payload) ? 'thread' : null
-  if (item.project)
+  if (item.project) {
+    // Synchronous answers resume the existing turn without changing its audience.
+    if (!isAsyncRequestUserInputPayload(item.payload)) return null
+    if (item.project.rootCommentId) return 'thread'
     return item.standInOwner && !isImplementationPlanRequestUserInput(item.payload) ? 'owner' : null
+  }
   return item.task.address.issueExecution || item.task.address.projectSession ? null : 'task'
 }
 

@@ -626,6 +626,13 @@ describe('unified human response', () => {
       ['new', '2026-10-30T12:01:00Z', {}],
       ['same', at, {}],
       ['unknown', undefined, {}],
+      [
+        'multi',
+        undefined,
+        {
+          questions: [...interactionQuestion.questions!, { id: 'second', question: 'When?' }],
+        },
+      ],
       ['sync', before, { delivery: undefined }],
       ['approval', before, { interactionKind: 'approval', approvalKind: 'command' }],
     ] as const) {
@@ -637,7 +644,14 @@ describe('unified human response', () => {
       })
     }
     const issue = { project_id: '22', issue_id: 'issue', status: 'archived', status_changed_at: at }
-    list.mockClear().mockResolvedValue({ items: [], issue })
+    const shared = ['multi', 'same'].map(item_id => ({
+      id: item_id,
+      item_id,
+      runtime_task_id: item.task.address.taskId,
+      recipient_user_id: 7,
+      status: 'pending',
+    }))
+    list.mockClear().mockResolvedValue({ items: shared, issue })
     act(() => context!.setDraft(item.id, 'keep'))
     harness.commitStorage.mockClear()
     await act(() => context!.refresh())
@@ -653,8 +667,13 @@ describe('unified human response', () => {
       })
     )
     expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
-    const remaining = ['approval', 'new', 'same', 'sync', 'unknown']
+    const remaining = ['approval', 'multi', 'new', 'same', 'sync', 'unknown']
     expect(context!.pending.map(row => row.payload.itemId).sort()).toEqual(remaining)
+    for (const row of context!.pending) {
+      expect(interactionReplyTarget(row)).toBe(
+        ['new', 'unknown'].includes(row.payload.itemId!) ? 'owner' : null
+      )
+    }
     list.mockResolvedValue({ items: [], issue: { ...issue, status: 'in_progress' } })
     await act(() => context!.refresh())
     expect(context!.pending.map(row => row.payload.itemId).sort()).toEqual(remaining)

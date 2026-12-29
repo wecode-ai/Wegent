@@ -73,7 +73,8 @@ export function createIssueQuestionEnricher(
     const project = question.project
     if (!project || question.answered || question.cached) return question
     const assistantQuestion = canRetire(question)
-    if (!assistantQuestion && !canQuickReply(question.payload)) return question
+    const quick = canQuickReply(question.payload)
+    if (!assistantQuestion && !quick) return question
     const lookup = read(question)
     if (!lookup) return question
     const listed = await lookup
@@ -101,6 +102,10 @@ export function createIssueQuestionEnricher(
       assistantQuestion && shared?.status !== 'answering' && issueClosure(question, listed.issue)
     if (closure) return { ...question, answered: true, issueClosure: closure }
     if (!shared) return question
+    // Terminal Issues leave the shared inbox even when an addressed question is
+    // still pending. Preserve the native reminder without granting a private reply.
+    if (!quick || (assistantQuestion && isTerminalIssueStatus(listed.issue?.status)))
+      return { ...question, replyUnavailable: true }
     return {
       ...question,
       id: issueHumanInteraction(shared, project.store).id,
