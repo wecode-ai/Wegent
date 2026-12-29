@@ -51,7 +51,9 @@ pub(super) fn prepare(
                 .unwrap_or(Value::Null),
         );
     }
-    if has_package {
+    // Socket ACKs always include the optional checksum, even for package-free
+    // installs. Send that same shape so strict equality still detects drift.
+    if has_package || !local_http {
         payload.insert(
             "checksum".into(),
             package_ref.get("checksum").cloned().unwrap_or(Value::Null),
@@ -104,8 +106,9 @@ fn base_payload(
         .unwrap_or(Value::Null);
     payload.insert("marketplace".to_string(), marketplace);
     let version = spec.get("version").cloned().unwrap_or(Value::Null);
-    // Legacy uploaded/builtin manifests use the installer's default version.
-    let version = if local_http && version.as_str().is_none_or(str::is_empty) {
+    // Both local and socket installers default a missing version before acknowledging it.
+    let version = if version.is_null() || (local_http && version.as_str().is_none_or(str::is_empty))
+    {
         Value::String("latest".into())
     } else {
         version
