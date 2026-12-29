@@ -16,6 +16,7 @@ const POPUP_MENU_WINDOW_TYPES = new Set([
 let diagnosticSequence = 0
 
 async function windowsDownloadDialog(control, action, { timeoutMs, signal, args = [], env = {} }) {
+  const processTimeout = timeoutMs + 4_000
   const { stdout } = await execute(
     'powershell.exe',
     [
@@ -33,7 +34,7 @@ async function windowsDownloadDialog(control, action, { timeoutMs, signal, args 
     ],
     {
       encoding: 'utf8',
-      timeout: timeoutMs + 4_000,
+      timeout: processTimeout,
       signal,
       env: {
         ...process.env,
@@ -41,7 +42,16 @@ async function windowsDownloadDialog(control, action, { timeoutMs, signal, args 
         ...env,
       },
     }
-  )
+  ).catch(error => {
+    if (!error.killed || signal?.aborted) throw error
+    const stage = error.stderr?.match(/dialog-stage:[a-z]+/g)?.at(-1) ?? 'no stage reported'
+    throw new Error(
+      `Windows native download dialog ${action} timed out after ${processTimeout}ms (${stage})`,
+      {
+        cause: error,
+      }
+    )
+  })
   return stdout.trim() ? JSON.parse(stdout) : undefined
 }
 

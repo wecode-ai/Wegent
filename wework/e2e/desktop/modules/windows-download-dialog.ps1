@@ -7,13 +7,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-
+if ($Action -eq 'list') { [Console]::Error.WriteLine('dialog-stage:compile') }
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class DownloadDialogInput {
+  delegate bool Visit(IntPtr window, IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
   [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
@@ -25,6 +28,19 @@ public static class DownloadDialogInput {
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  public static List<IntPtr> VisibleDialogs(int pid) {
+    var dialogs = new List<IntPtr>();
+    var name = new StringBuilder(256);
+    if (!EnumWindows((window, data) => {
+      int owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (owner != pid || !IsWindowVisible(window)) return true;
+      if (GetClassName(window, name, name.Capacity) == 0) return !IsWindowVisible(window);
+      if (name.ToString() == "#32770") dialogs.Add(window);
+      return true;
+    }, IntPtr.Zero)) throw new InvalidOperationException("Could not enumerate native windows");
+    return dialogs;
+  }
   public static void MovePointer(int pid, int x, int y) {
     var window = GetForegroundWindow();
     int owner;
@@ -80,15 +96,26 @@ function Find-OwnedWindows {
 }
 
 function Find-SaveDialogs {
-    Find-OwnedWindows | Where-Object {
-        $window = $_.Current
+    # Save As is an owned top-level dialog. Avoid walking Electron's accessibility
+    # tree, especially when verifying that a direct download opened no dialog.
+    if ($Action -eq 'list') { [Console]::Error.WriteLine('dialog-stage:enumerate') }
+    $handles = [DownloadDialogInput]::VisibleDialogs($AppProcessId)
+    if ($handles.Count -eq 0) { return }
+    if ($Action -eq 'list') { [Console]::Error.WriteLine('dialog-stage:automation') }
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    foreach ($handle in $handles) {
+        $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+        $window = $dialog.Current
         $url = $null
         # Electron's download delegate uses the final download URL as the
         # dialog title when setSaveDialogOptions supplies only defaultPath.
-        $window.ClassName -eq '#32770' -and
-            [DownloadDialogInput]::IsWindowVisible([IntPtr]$window.NativeWindowHandle) -and
+        if ($window.ProcessId -eq $AppProcessId -and $window.ClassName -eq '#32770' -and
+            [DownloadDialogInput]::IsWindowVisible($handle) -and
             [Uri]::TryCreate($window.Name, [UriKind]::Absolute, [ref]$url) -and
-            $url.GetLeftPart([UriPartial]::Authority) -eq $env:WEWORK_E2E_DOWNLOAD_FIXTURE_ORIGIN
+            $url.GetLeftPart([UriPartial]::Authority) -eq $env:WEWORK_E2E_DOWNLOAD_FIXTURE_ORIGIN) {
+            $dialog
+        }
     }
 }
 
@@ -142,6 +169,8 @@ if ($Action -eq 'list') {
 }
 
 if ($Action -eq 'context-menu') {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
     [DownloadDialogInput]::RightClick($AppProcessId, $X, $Y)
     $kind = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
