@@ -147,7 +147,7 @@ export async function selectCollaborationIssueAgent(
   agentId,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  await control.command('click', triggerSelector)
+  await control.command('clickWhenEnabled', triggerSelector, { visible: true, timeoutMs })
   const option = `[data-testid="cloud-todo-detail-assignee-option-agent:${agentId}"]`
   await control.command('waitFor', option, { visible: true, timeoutMs })
   await control.command('click', option)
