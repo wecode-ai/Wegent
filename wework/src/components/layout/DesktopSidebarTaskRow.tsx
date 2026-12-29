@@ -26,13 +26,14 @@ import {
   FolderOpen,
   Hourglass,
   Laptop,
+  type LucideIcon,
   MessageCircleQuestionMark,
   Pin,
   RotateCw,
   Sparkles,
   X,
 } from 'lucide-react'
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import {
   memo,
   useCallback,
@@ -61,6 +62,7 @@ import {
   type RuntimeTaskLifecycleSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
 import { useRuntimeTaskRateLimitWait } from '@/features/workbench/useRuntimeTaskRateLimitWait'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { WorkbenchQueueActionsContext } from '@/features/workbench/workbenchContexts'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 
@@ -109,6 +111,62 @@ import {
 import type { ProjectCreateMenuPosition, RuntimeTaskPriorityReason } from './desktopSidebarTypes'
 import { ArchiveConversationsConfirmDialog, SidebarQueuedTaskStatus } from './DesktopSidebarWidgets'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
+
+interface TaskActionButtonProps {
+  testId: string
+  label: string
+  icon: LucideIcon
+  disabled: boolean
+  onSelect: () => void | Promise<void>
+  busy?: boolean
+  className?: string
+  iconClassName?: string
+  iconTestId?: string
+  blurOnClick?: boolean
+}
+
+function TaskActionButton({ onSelect, ...props }: TaskActionButtonProps) {
+  // Keep the current command without rebuilding the tooltip and icon on every list refresh.
+  const select = useStableEvent(onSelect)
+  return <TaskActionControl {...props} onSelect={select} />
+}
+
+const TaskActionControl = memo(function TaskActionControl({
+  testId,
+  label,
+  icon: Icon,
+  disabled,
+  onSelect,
+  busy,
+  className = 'disabled:cursor-not-allowed disabled:opacity-45',
+  iconClassName,
+  iconTestId,
+  blurOnClick,
+}: TaskActionButtonProps) {
+  return (
+    <Tooltip label={label} testId={`${testId}-tooltip`}>
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid={testId}
+        disabled={disabled}
+        aria-label={label}
+        className={cn('sidebar-task-action', className)}
+        onClick={event => {
+          event.stopPropagation()
+          if (blurOnClick) event.currentTarget.blur()
+          void onSelect()
+        }}
+      >
+        {busy ? (
+          <RotateCw className="size-4 animate-spin" />
+        ) : (
+          <Icon data-testid={iconTestId} className={cn('size-4', iconClassName)} />
+        )}
+      </ControlButton>
+    </Tooltip>
+  )
+})
 
 function sameRowStatus(
   previous: ReturnType<typeof rowStatus>,
@@ -317,19 +375,9 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       setOptimisticMarked(null)
     }
   }
-  const handleToggleMark = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    event.currentTarget.blur()
-    void toggleTaskPinned()
-  }
   const scheduleArchive = () => {
     if (archiveDisabled) return
     schedulePendingRuntimeTaskArchive(archiveKey, () => runArchive())
-  }
-  const handleArchive = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    event.currentTarget.blur()
-    scheduleArchive()
   }
   const handleUndoArchive = () => {
     undoPendingRuntimeTaskArchive(archiveKey)
@@ -373,8 +421,48 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       setQueueReordering(false)
     }
   }
-  const renameLabel = t('workbench.rename_chat')
-  const renameDisabled = !workspace.available || !requestRename
+  const renameAction = {
+    label: t('workbench.rename_chat'),
+    icon: Edit3,
+    disabled: !workspace.available || !requestRename,
+    onSelect: () => requestRename?.({ address: taskAddress, title: task.title }),
+  }
+  const pinAction = {
+    label: marked ? t('workbench.unmark_runtime_task') : t('workbench.mark_runtime_task'),
+    icon: Pin,
+    disabled: !workspace.available || !threadId || !onSetRuntimeTaskPinned,
+    onSelect: toggleTaskPinned,
+  }
+  const archiveAction = {
+    label: t('workbench.archive_runtime_task', '归档'),
+    icon: Archive,
+    disabled: archiveDisabled,
+    onSelect: scheduleArchive,
+  }
+  const reorderDisabled =
+    !workspace.available || !workbench || queueReordering || queuePosition === null
+  const queueActions = queued
+    ? {
+        up: {
+          label: t('workbench.runtime_task_queue_move_up'),
+          icon: ArrowUp,
+          disabled: reorderDisabled || queuePosition <= 1,
+          onSelect: () => reorderQueuedTask((queuePosition ?? 1) - 1),
+        },
+        down: {
+          label: t('workbench.runtime_task_queue_move_down'),
+          icon: ArrowDown,
+          disabled: reorderDisabled,
+          onSelect: () => reorderQueuedTask((queuePosition ?? 1) + 1),
+        },
+        start: {
+          label: t('workbench.runtime_task_force_start'),
+          icon: Sparkles,
+          disabled: !workspace.available || !workbench || forceStarting,
+          onSelect: forceStartTask,
+        },
+      }
+    : null
 
   return (
     <>
@@ -651,151 +739,43 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               data-sidebar-title-actions
               className="pointer-events-none absolute right-0 top-1/2 z-[70] flex w-max -translate-y-1/2 items-center opacity-0 transition-opacity"
             >
-              <Tooltip
-                label={renameLabel}
-                testId={`runtime-local-task-rename-${task.taskId}-tooltip`}
-              >
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`runtime-local-task-rename-${task.taskId}`}
-                  disabled={renameDisabled}
-                  aria-label={renameLabel}
-                  onClick={event => {
-                    event.stopPropagation()
-                    requestRename?.({ address: taskAddress, title: task.title })
-                  }}
-                  className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Edit3 className="h-4 w-4" aria-hidden="true" />
-                </ControlButton>
-              </Tooltip>
-              {queued ? (
+              <TaskActionButton
+                {...renameAction}
+                testId={`runtime-local-task-rename-${task.taskId}`}
+              />
+              {queueActions ? (
                 <>
-                  <Tooltip
-                    label={t('workbench.runtime_task_queue_move_up')}
-                    testId={`runtime-local-task-queue-up-${task.taskId}-tooltip`}
-                  >
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid={`runtime-local-task-queue-up-${task.taskId}`}
-                      onClick={event => {
-                        event.stopPropagation()
-                        void reorderQueuedTask((queuePosition ?? 1) - 1)
-                      }}
-                      disabled={
-                        !workspace.available ||
-                        !workbench ||
-                        queueReordering ||
-                        queuePosition === null ||
-                        queuePosition <= 1
-                      }
-                      className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
-                      aria-label={t('workbench.runtime_task_queue_move_up')}
-                    >
-                      <ArrowUp className="size-4" />
-                    </ControlButton>
-                  </Tooltip>
-                  <Tooltip
-                    label={t('workbench.runtime_task_queue_move_down')}
-                    testId={`runtime-local-task-queue-down-${task.taskId}-tooltip`}
-                  >
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid={`runtime-local-task-queue-down-${task.taskId}`}
-                      onClick={event => {
-                        event.stopPropagation()
-                        void reorderQueuedTask((queuePosition ?? 1) + 1)
-                      }}
-                      disabled={
-                        !workspace.available ||
-                        !workbench ||
-                        queueReordering ||
-                        queuePosition === null
-                      }
-                      className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
-                      aria-label={t('workbench.runtime_task_queue_move_down')}
-                    >
-                      <ArrowDown className="size-4" />
-                    </ControlButton>
-                  </Tooltip>
-                  <Tooltip
-                    label={t('workbench.runtime_task_force_start')}
-                    testId={`runtime-local-task-force-start-${task.taskId}-tooltip`}
-                  >
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid={`runtime-local-task-force-start-${task.taskId}`}
-                      onClick={event => {
-                        event.stopPropagation()
-                        void forceStartTask()
-                      }}
-                      disabled={!workspace.available || !workbench || forceStarting}
-                      className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
-                      aria-label={t('workbench.runtime_task_force_start')}
-                    >
-                      {forceStarting ? (
-                        <RotateCw className="size-4 animate-spin" />
-                      ) : (
-                        <Sparkles className="size-4" />
-                      )}
-                    </ControlButton>
-                  </Tooltip>
+                  <TaskActionButton
+                    {...queueActions.up}
+                    testId={`runtime-local-task-queue-up-${task.taskId}`}
+                  />
+                  <TaskActionButton
+                    {...queueActions.down}
+                    testId={`runtime-local-task-queue-down-${task.taskId}`}
+                  />
+                  <TaskActionButton
+                    {...queueActions.start}
+                    busy={forceStarting}
+                    testId={`runtime-local-task-force-start-${task.taskId}`}
+                  />
                 </>
               ) : (
-                <Tooltip
-                  label={
-                    marked ? t('workbench.unmark_runtime_task') : t('workbench.mark_runtime_task')
-                  }
-                  testId={`runtime-local-task-mark-${task.taskId}-tooltip`}
-                >
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid={`runtime-local-task-mark-${task.taskId}`}
-                    onClick={handleToggleMark}
-                    disabled={!workspace.available || !threadId || !onSetRuntimeTaskPinned}
-                    className={cn(
-                      'sidebar-task-action',
-                      marked && 'text-[rgb(var(--color-sidebar-marked-accent))]'
-                    )}
-                    aria-label={
-                      marked ? t('workbench.unmark_runtime_task') : t('workbench.mark_runtime_task')
-                    }
-                  >
-                    <Pin
-                      data-testid={`runtime-local-task-pin-icon-${task.taskId}`}
-                      className={cn('size-4', marked && 'fill-current')}
-                    />
-                  </ControlButton>
-                </Tooltip>
+                <TaskActionButton
+                  {...pinAction}
+                  testId={`runtime-local-task-mark-${task.taskId}`}
+                  iconTestId={`runtime-local-task-pin-icon-${task.taskId}`}
+                  className={marked ? 'text-[rgb(var(--color-sidebar-marked-accent))]' : ''}
+                  iconClassName={marked ? 'fill-current' : undefined}
+                  blurOnClick
+                />
               )}
-              <Tooltip
-                label={t('workbench.archive_runtime_task', '归档')}
-                testId={`runtime-local-task-archive-${task.taskId}-tooltip`}
-              >
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`runtime-local-task-archive-${task.taskId}`}
-                  disabled={archiveDisabled}
-                  onClick={handleArchive}
-                  className="sidebar-task-action disabled:cursor-not-allowed disabled:opacity-45"
-                  aria-label={t('workbench.archive_runtime_task', '归档')}
-                >
-                  {archiving ? (
-                    <RotateCw className="size-4 animate-spin" />
-                  ) : (
-                    <Archive
-                      data-testid={`runtime-local-task-archive-icon-${task.taskId}`}
-                      className="size-4"
-                    />
-                  )}
-                </ControlButton>
-              </Tooltip>
+              <TaskActionButton
+                {...archiveAction}
+                testId={`runtime-local-task-archive-${task.taskId}`}
+                iconTestId={`runtime-local-task-archive-icon-${task.taskId}`}
+                busy={archiving}
+                blurOnClick
+              />
             </span>
           </span>
         </div>
@@ -820,75 +800,31 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               disabled,
               onSelect: handleOpenInNewWindow,
             },
-            ...(queued
+            ...(queueActions
               ? [
                   {
-                    label: t('workbench.runtime_task_force_start'),
-                    icon: Sparkles,
+                    ...queueActions.start,
                     testId: `runtime-local-task-menu-force-start-${task.taskId}`,
-                    disabled: !workspace.available || !workbench || forceStarting,
-                    onSelect: forceStartTask,
                   },
                   {
                     label: t('workbench.runtime_task_queue_move_first'),
                     icon: ArrowUp,
                     testId: `runtime-local-task-menu-queue-first-${task.taskId}`,
-                    disabled:
-                      !workspace.available ||
-                      !workbench ||
-                      queueReordering ||
-                      queuePosition === null ||
-                      queuePosition <= 1,
+                    disabled: queueActions.up.disabled,
                     onSelect: () => reorderQueuedTask(1),
                   },
+                  { ...queueActions.up, testId: `runtime-local-task-menu-queue-up-${task.taskId}` },
                   {
-                    label: t('workbench.runtime_task_queue_move_up'),
-                    icon: ArrowUp,
-                    testId: `runtime-local-task-menu-queue-up-${task.taskId}`,
-                    disabled:
-                      !workspace.available ||
-                      !workbench ||
-                      queueReordering ||
-                      queuePosition === null ||
-                      queuePosition <= 1,
-                    onSelect: () => reorderQueuedTask((queuePosition ?? 1) - 1),
-                  },
-                  {
-                    label: t('workbench.runtime_task_queue_move_down'),
-                    icon: ArrowDown,
+                    ...queueActions.down,
                     testId: `runtime-local-task-menu-queue-down-${task.taskId}`,
-                    disabled:
-                      !workspace.available ||
-                      !workbench ||
-                      queueReordering ||
-                      queuePosition === null,
-                    onSelect: () => reorderQueuedTask((queuePosition ?? 1) + 1),
                   },
                 ]
               : []),
-            {
-              label: marked ? t('workbench.unmark_runtime_task') : t('workbench.mark_runtime_task'),
-              icon: Pin,
-              testId: `runtime-local-task-menu-pin-${task.taskId}`,
-              disabled: !workspace.available || !threadId || !onSetRuntimeTaskPinned,
-              onSelect: toggleTaskPinned,
-            },
-            {
-              label: renameLabel,
-              icon: Edit3,
-              testId: `runtime-local-task-menu-rename-${task.taskId}`,
-              disabled: renameDisabled,
-              onSelect: () => requestRename?.({ address: taskAddress, title: task.title }),
-            },
+            { ...pinAction, testId: `runtime-local-task-menu-pin-${task.taskId}` },
+            { ...renameAction, testId: `runtime-local-task-menu-rename-${task.taskId}` },
           ]}
           afterExtensions={[
-            {
-              label: t('workbench.archive_runtime_task', '归档'),
-              icon: Archive,
-              testId: `runtime-local-task-menu-archive-${task.taskId}`,
-              disabled: archiveDisabled,
-              onSelect: scheduleArchive,
-            },
+            { ...archiveAction, testId: `runtime-local-task-menu-archive-${task.taskId}` },
           ]}
         />
       )}
