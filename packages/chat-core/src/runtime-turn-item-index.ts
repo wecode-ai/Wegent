@@ -14,6 +14,26 @@ type Index = {
 }
 const indexes = new WeakMap<Item[], Index>()
 
+// Each uninterrupted chain of appends shares one marker. No revision keeps
+// its predecessors alive. A fork from an older revision starts a new chain.
+type TextItem = Extract<Item, { type: 'assistant_text' }>
+const textAppends = new WeakMap<Item, { end: number }>()
+
+export function recordTextAppend(before: TextItem, after: Item) {
+  if (after.type !== 'assistant_text') return
+  const chain = textAppends.get(before) ?? { end: before.content.length }
+  if (chain.end !== before.content.length) return
+  chain.end = after.content.length
+  textAppends.set(before, chain)
+  textAppends.set(after, chain)
+}
+
+export function isKnownTextAppend(before: Item, after: Item): boolean {
+  if (before.type !== 'assistant_text' || after.type !== 'assistant_text') return false
+  const chain = textAppends.get(before)
+  return !!chain && chain === textAppends.get(after) && before.content.length < after.content.length
+}
+
 // Only the changed suffix needs indexing. A duplicate ID requires native order lookup.
 function indexSuffix(items: Item[], start: number, previous?: Index) {
   const ids = previous ? previous.ids.clone() : (EmptyBTree.clone() as BTree<string, number>)

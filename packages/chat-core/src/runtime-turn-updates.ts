@@ -3,6 +3,7 @@ import {
   findTurnItem,
   mayHaveGuidance,
   mayHaveReconnect,
+  recordTextAppend,
   replaceTurnSuffix,
   replaceTurnItem,
 } from './runtime-turn-item-index'
@@ -534,10 +535,13 @@ export function upsertAssistantText(
     streamTextOffset,
   });
   if (existing.type === 'block') edits.record(existing, next[index])
+  const appending = offset === undefined || offset >= current.content.length
+  if (appending && contentMode !== 'snapshot' && existing.type === 'assistant_text')
+    recordTextAppend(existing, next[index])
   const visible = assistantTextVisibility.get(existing)
   if (visible !== undefined && contentMode !== 'snapshot') {
     // An overwrite can erase the only visible character. Recheck on demand.
-    if (!visible || offset === undefined || offset >= current.content.length)
+    if (!visible || appending)
       assistantTextVisibility.set(next[index], visible || /\S/.test(content))
   }
   assistantTextItemIndexes.set(next, cached?.id === itemId ? cached : { id: itemId, index });

@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
   hasVisibleAssistantText,
+  isKnownTextAppend,
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
@@ -24,16 +25,25 @@ test('tracks visible text across batched appends, offset corrections and replace
     return turns[0].items[0]
   }
   const blank = emit(' '.repeat(4096))
+  const original = turns
   expect(hasVisibleAssistantText(blank)).toBe(false)
-  emit('\n\u3000')
+  const appended = emit('\n\u3000')
+  expect(isKnownTextAppend(blank, appended)).toBe(true)
   emit('文', 8)
   const visible = emit(' ')
   expect(hasVisibleAssistantText(visible)).toBe(true)
+  expect(isKnownTextAppend(blank, visible)).toBe(false)
   expect(hasVisibleAssistantText(emit('\t', 8))).toBe(false)
   expect(hasVisibleAssistantText(emit('答', undefined, 'snapshot'))).toBe(true)
   expect(hasVisibleAssistantText(emit(' ', undefined, 'snapshot'))).toBe(false)
   expect(hasVisibleAssistantText(blank)).toBe(false)
   expect(hasVisibleAssistantText(visible)).toBe(true)
+  turns = original
+  const fork = emit('another answer')
+  expect(isKnownTextAppend(appended, fork)).toBe(false)
+  const tail = emit(' next')
+  expect(isKnownTextAppend(fork, emit(' last', 4096 + 'another answer next'.length))).toBe(true)
+  expect(isKnownTextAppend(tail, emit('replacement'.repeat(400), undefined, 'snapshot'))).toBe(false)
 })
 
 test('streaming text keeps the canonical prompt and preceding text turn projected once', () => {

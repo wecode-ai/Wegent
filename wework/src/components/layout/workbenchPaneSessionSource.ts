@@ -515,7 +515,7 @@ export function createWorkbenchPaneSessionSource(
         presentationActivity() === 'foreground'
       ) {
         const next = liveTranscriptCandidate()
-        if (next && isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next))
+        if (next && isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, true))
           displaySnapshot = next
       }
       return displaySnapshot
