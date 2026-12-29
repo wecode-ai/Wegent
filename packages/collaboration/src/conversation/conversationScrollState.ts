@@ -794,10 +794,11 @@ export function createConversationScrollState(
         return
       }
       if (state.mode === 'read') handleContentLayoutChange()
+      // User input samples its own starting offset. Reading during native motion can flush styles.
       else if (followMotion === null) {
         // A queued stream layout already owns the next bottom measurement.
         if (!streaming || layoutFrame === null) follow()
-      } else readerState.lastScrollPosition = viewport.scrollTop
+      }
     }
   }
   const endInput = () => {
