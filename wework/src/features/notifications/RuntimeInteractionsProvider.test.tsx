@@ -273,7 +273,7 @@ describe('unified human response', () => {
   )
 
   it('rejects a stale response without discarding its unsent text after its acceptance marker has been cleaned', async () => {
-    view()
+    const first = view()
     await waitFor(() => expect(context!.pending).toHaveLength(1))
     const item = context!.pending[0]
     await act(async () => {
@@ -290,7 +290,36 @@ describe('unified human response', () => {
     expect(context!.errors).toEqual({})
     expect(context!.drafts[item.id]).toBe('stale second answer')
     expect(context!.replyDrafts).toEqual([expect.objectContaining({ text: 'stale second answer' })])
+    expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
     expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
+
+    // The draft must still be reachable when its question falls outside the last 100 entries.
+    const [entry] = context!.history
+    first.unmount()
+    localStorage.setItem(
+      'wework.interactions:test:1:history',
+      JSON.stringify(
+        Array.from({ length: 100 }, (_, i) => ({
+          ...entry,
+          id: `newer-${i}`,
+          answeredAt: entry.answeredAt + i + 1,
+        }))
+      )
+    )
+    view(undefined, undefined, true, undefined, false)
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
+    expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
+    fireEvent.click(screen.getByTestId('interaction-history-pages-next'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
+    fireEvent.click(screen.getByTestId('interaction-draft-label'))
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
+    fireEvent.click(screen.getByTestId('interaction-discard-unsent'))
+    await waitFor(() => expect(screen.queryByTestId('interaction-draft-label')).toBeNull())
+    expect(context!.history).toHaveLength(100)
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
   })
 
   it('does not replay a failed native answer or overwrite its draft after renderer reload', async () => {

@@ -233,6 +233,8 @@ async function verifyOwnerQuestions(
   await rpc('todos.update', { ...ref, todo: { version: current.version, status: 'completed' } })
   await click(`${PAGE} [data-testid="interactions-refresh"]`)
   await waitForRemoval(automatic)
+  const draft = `${PAGE} [data-testid="interaction-unsent-text"]`
+  assert.equal(Number(await control.command('getElementCount', draft)), 0)
   await click(`${PAGE} [data-testid="interactions-history"]`)
   await control.command('waitFor', `${ROW}${manual}:has([data-status="dismissed"])`, {
     text: DISMISS,
@@ -246,7 +248,13 @@ async function verifyOwnerQuestions(
   await control.command('waitFor', `${history} [data-testid="interaction-history-status"]`, {
     text: '事项已完成',
   })
-  const draft = `${PAGE} [data-testid="interaction-unsent-text"]`
+  await control.command(
+    'waitFor',
+    `${ROW}${automatic} [data-testid="interaction-draft-label"]`,
+    ready
+  )
+  await control.command('waitFor', `${history} [data-testid="interaction-unsent-text"]`, ready)
+  assert.equal(Number(await control.command('getElementCount', draft)), 1)
   assert.equal(
     await control.command('getValueWhenReady', draft, { visible: true, timeoutMs: uiTimeoutMs }),
     DRAFT
@@ -258,5 +266,24 @@ async function verifyOwnerQuestions(
     'Neither a private reply nor an unsent draft may become an Issue comment'
   )
   await captureScreenshot(control, 'stand-in-issue-handled.png', PAGE)
+  await click(`${history} [data-testid="interaction-copy-unsent"]`)
+  await control.command('waitFor', `${history} [data-testid="interaction-copy-unsent"]`, {
+    ...ready,
+    text: '已复制',
+  })
+  assert.equal(await control.command('getClipboardText', ''), DRAFT)
+  await click(`${ROW}${manual}`)
+  await control.command('waitFor', history, { ...ready, text: DISMISS })
+  assert.equal(Number(await control.command('getElementCount', draft)), 0)
+  await click(`${ROW}${automatic}`)
+  assert.equal(await control.command('getValueWhenReady', draft, ready), DRAFT)
+  await click(`${history} [data-testid="interaction-discard-unsent"]`)
+  await control.command(
+    'waitFor',
+    `${ROW}${automatic}:not(:has([data-testid="interaction-draft-label"]))`,
+    ready
+  )
+  assert.equal(Number(await control.command('getElementCount', draft)), 0)
+  assert.deepEqual(await userMessages(), answered, 'Recovering a draft must not send it')
   await click('[data-testid="workspace-tab-select-fixed-board"]')
 }

@@ -13,13 +13,19 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { usePendingReturn } from './usePendingQueue'
-import { groupWorkRows, usePendingWorkRows, type PendingWorkRow } from './pendingWorkRows'
+import {
+  groupWorkRows,
+  useHandledWork,
+  usePendingWorkRows,
+  type PendingWorkRow,
+} from './pendingWorkRows'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
   CollapsibleTrigger,
 } from '@wegent/collaboration/controls/Collapsible'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -46,6 +52,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
+import { INTERACTION_HISTORY_LIMIT } from './interactionStorage'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
 import { InteractionActionSummary } from './InteractionActionSummary'
@@ -115,6 +122,7 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
   projectItem,
   dismissed,
   historyLabel,
+  draftLabel,
   selected,
   dismissLabel,
   dismissDisabled,
@@ -132,6 +140,7 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
   | 'dismissed'
 > & {
   historyLabel: string | null
+  draftLabel?: string
   selected: boolean
   dismissLabel: string
   dismissDisabled: boolean
@@ -181,6 +190,17 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
           {(history || showSummary) && (
             <span className="mt-0.5 flex items-center gap-1.5 text-xs font-normal text-text-secondary">
               {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
+              {draftLabel && (
+                <span
+                  data-testid="interaction-draft-label"
+                  className="shrink-0 font-medium text-text-primary"
+                >
+                  <span aria-hidden="true" className="mr-1.5 text-text-secondary">
+                    ·
+                  </span>
+                  {draftLabel}
+                </span>
+              )}
               {history && showSummary && <span aria-hidden="true">·</span>}
               {showSummary && (
                 <Tooltip label={summary} onlyWhenTruncated="not-full">
@@ -273,7 +293,11 @@ export function RuntimeInteractionsPage({
     selector:
       'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) [data-testid="interactions-current"]',
   })
-  const historyEntries = interactions?.history
+  const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
+  const [requestedPage, setRequestedPage] = useState(0)
+  const pages = Math.ceil(handled.length / INTERACTION_HISTORY_LIMIT)
+  const historyPage = Math.max(0, Math.min(requestedPage, pages - 1))
+  const start = historyPage * INTERACTION_HISTORY_LIMIT
   const loading = interactions?.loading || projectIssues?.loading
   const {
     rows,
@@ -283,14 +307,14 @@ export function RuntimeInteractionsPage({
     () =>
       history
         ? groupWorkRows(
-            (historyEntries ?? []).map(item => ({
+            handled.slice(start, start + INTERACTION_HISTORY_LIMIT).map(item => ({
               ...item,
               source: interactionSource(item),
               timestamp: item.answeredAt,
             }))
           )
         : pendingQueue,
-    [history, historyEntries, pendingQueue]
+    [history, handled, start, pendingQueue]
   )
   const dismissRows = async (entries: PendingWorkRow[]) => {
     if (!interactions || !page.beginDismiss()) return
@@ -332,7 +356,8 @@ export function RuntimeInteractionsPage({
     if (entry) void dismissRows([entry])
   })
   const dismissLabel = t('interactions.skip')
-  const row = selected ? byId.get(selected) : rows[0]
+  const row = selected ? (byId.get(selected) ?? (history ? rows[0] : undefined)) : rows[0]
+  const draft = history && row ? unsent.get(row.id) : undefined
   const pendingQuestion = row?.request
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
   const replyTarget = pendingQuestion ? interactionReplyTarget(pendingQuestion) : null
@@ -417,7 +442,7 @@ export function RuntimeInteractionsPage({
     entry.dismissed
       ? dismissedLabel
       : entry.issueClosure
-        ? t(`interactions.issue_${entry.issueClosure.status}`)
+        ? t('interactions.auto_cleared')
         : handledLabel
   const emptyLabel = t(history ? 'interactions.history_empty' : 'interactions.empty')
   const listLoading = !history && loading
@@ -570,7 +595,7 @@ export function RuntimeInteractionsPage({
                         className="ml-1.5 text-xs tabular-nums text-text-secondary"
                         data-testid={history ? 'interactions-history-count' : undefined}
                       >
-                        {interactions.history.length}
+                        {handled.length}
                       </span>
                     </>
                   ),
@@ -578,6 +603,7 @@ export function RuntimeInteractionsPage({
                 },
               ]}
               onChange={value => {
+                setRequestedPage(0)
                 setHistory(value === 'history')
                 setContextRowId(null)
               }}
@@ -597,8 +623,10 @@ export function RuntimeInteractionsPage({
               {t('interactions.dismiss_all')}
             </ControlButton>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
-            <InteractionDraftRecovery />
+          <div
+            key={history ? historyPage : 'pending'}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
+          >
             {rowGroups.map(({ source, entries }) => {
               if (!entries.length) return null
               return (
@@ -625,6 +653,9 @@ export function RuntimeInteractionsPage({
                       projectItem={entry.projectItem}
                       dismissed={entry.dismissed}
                       historyLabel={history ? historyStatus(entry) : null}
+                      draftLabel={
+                        history && unsent.has(entry.id) ? t('interactions.draft') : undefined
+                      }
                       selected={row?.id === entry.id}
                       dismissLabel={dismissLabel}
                       dismissDisabled={dismissing || interactions.busy.has(entry.id)}
@@ -645,10 +676,7 @@ export function RuntimeInteractionsPage({
             )}
             {Object.entries(errors)
               .filter(
-                ([key]) =>
-                  !pendingQueue.byId.has(key) &&
-                  !interactions.history.some(item => item.id === key) &&
-                  !interactions.replyDrafts.some(draft => draft.interaction.id === key)
+                ([key]) => !pendingQueue.byId.has(key) && !archived.has(key) && !unsent.has(key)
               )
               .map(([key, error]) => (
                 <p key={key} role="alert" className="px-3 py-2 text-sm text-status-error">
@@ -676,6 +704,23 @@ export function RuntimeInteractionsPage({
                   </CollapsibleRoot>
                 ))}
           </div>
+          {history && pages > 1 && (
+            <div className="shrink-0 px-3 pb-3">
+              <ListPagination
+                page={historyPage}
+                pages={pages}
+                testId="interaction-history-pages"
+                navigation={{
+                  previous: t('workbench.portable_history_previous_page'),
+                  next: t('workbench.portable_history_next_page'),
+                }}
+                openPage={index => {
+                  setHistory(true)
+                  setRequestedPage(index)
+                }}
+              />
+            </div>
+          )}
         </section>
         <section
           aria-label={t('interactions.context')}
@@ -732,7 +777,14 @@ export function RuntimeInteractionsPage({
                       {row.question || row.title}
                     </h2>
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-secondary">
-                      <HistoryStatus dismissed={row.dismissed} label={historyStatus(row)} />
+                      <HistoryStatus
+                        dismissed={row.dismissed}
+                        label={
+                          row.issueClosure && !row.dismissed
+                            ? t(`interactions.issue_${row.issueClosure.status}`)
+                            : historyStatus(row)
+                        }
+                      />
                       <span className="shrink-0 tabular-nums">{detailTime}</span>
                       <span className="flex min-w-0 flex-1 basis-24 items-center gap-1.5 border-l border-border pl-3">
                         <span className="shrink-0">{sourceIcons[row.source]}</span>
@@ -746,6 +798,7 @@ export function RuntimeInteractionsPage({
                       </span>
                       {openOriginal}
                     </div>
+                    {draft && <InteractionDraftRecovery id={row.id} text={draft} />}
                   </div>
                 </header>
               )}

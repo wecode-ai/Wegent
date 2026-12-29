@@ -6,6 +6,7 @@ import type { InteractionHistory } from './RuntimeInteractionsContext'
 import { createRequestId } from '@/lib/request-id'
 import {
   archiveInteraction,
+  INTERACTION_HISTORY_LIMIT,
   parseInteractionHistory,
   saveInteractionState,
 } from './interactionStorage'
@@ -72,8 +73,8 @@ export async function archiveClosedQuestions(
     .map(item => interactionHistoryEntry(item, item.issueClosure!.at))
     .sort((a, b) => (a.id < b.id ? -1 : a.id === b.id ? 0 : 1))
   // Bound simultaneous locks to the maximum history page.
-  for (let start = 0; start < entries.length; start += 100) {
-    const batch = entries.slice(start, start + 100)
+  for (let start = 0; start < entries.length; start += INTERACTION_HISTORY_LIMIT) {
+    const batch = entries.slice(start, start + INTERACTION_HISTORY_LIMIT)
     const lock = async (index: number): Promise<void> => {
       if (index < batch.length)
         return navigator.locks.request(owner.historyKey + ':' + batch[index].id, () =>

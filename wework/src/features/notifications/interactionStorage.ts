@@ -9,6 +9,8 @@ import {
 } from './runtimeInteractions'
 import { parseWeworkScheme } from './scheme'
 
+export const INTERACTION_HISTORY_LIMIT = 100
+
 function read(key: string): unknown {
   try {
     return JSON.parse(localStorage.getItem(key) || 'null')
@@ -181,11 +183,14 @@ function interactionHistoryRows(value: unknown): InteractionHistory[] {
 }
 
 export function readInteractionHistory(key: string): InteractionHistory[] {
-  return interactionHistoryRows(read(key)).slice(0, 100)
+  return interactionHistoryRows(read(key)).slice(0, INTERACTION_HISTORY_LIMIT)
 }
 
 export function parseInteractionHistory(value: string | null): InteractionHistory[] {
-  return interactionHistoryRows(value === null ? null : JSON.parse(value)).slice(0, 100)
+  return interactionHistoryRows(value === null ? null : JSON.parse(value)).slice(
+    0,
+    INTERACTION_HISTORY_LIMIT
+  )
 }
 
 export type InteractionDraftState = Record<string, string | InteractionReplyDraft>
@@ -262,6 +267,8 @@ export function archiveInteraction(
         : row
     )
   }
-  const next = [...current, entry].sort((a, b) => b.answeredAt - a.answeredAt).slice(0, 100)
+  const next = [...current, entry]
+    .sort((a, b) => b.answeredAt - a.answeredAt)
+    .slice(0, INTERACTION_HISTORY_LIMIT)
   return next.some((row, index) => row !== current[index]) ? next : current
 }

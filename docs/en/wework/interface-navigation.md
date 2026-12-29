@@ -218,7 +218,7 @@ At the bottom of a business question card, **Skip** hides asynchronous questions
 
 Dismiss pending work: **Needs your input → cross beside an entry (Dismiss item)**, or **Needs your input → above the left list → Dismiss all**. These actions archive locally without answering questions or changing Issue state. See [Questions and project work](./workbench.md#ai-questions).
 
-When a question is already handled but a notification reply was not sent, **Needs your input → above the left list → Unsent replies** retains selectable text and offers **Discard this draft**. See [Handle AI questions](./workbench.md#ai-questions).
+To recover an unsent reply, open **Needs your input → Handled** and select the original question marked **Draft**. Under **Unsent reply** in the question details, choose **Copy** or **Discard this draft**. See [Handle AI questions](./workbench.md#ai-questions).
 
 From **Projects → New project → Cloud project** in the sidebar, you can add a device while choosing the remote host. See [Projects and workspaces](./projects.md#add-device-from-project).
 

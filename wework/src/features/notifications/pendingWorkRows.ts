@@ -56,6 +56,28 @@ export function groupWorkRows(rows: PendingWorkRow[], issues: PendingWorkRow[] =
 
 export type PendingWorkQueue = ReturnType<typeof groupWorkRows>
 
+/** A draft outlives the bounded history. Use its saved question only if the original aged out. */
+export function useHandledWork(
+  interactions: RuntimeInteractionsValue | null,
+  pending: PendingWorkQueue['byId']
+) {
+  const history = interactions?.history
+  const drafts = interactions?.replyDrafts
+  const busy = interactions?.busy
+  const archived = useMemo(() => new Set(history?.map(item => item.id)), [history])
+  return useMemo(() => {
+    const unsent = new Map<string, string>()
+    const entries = [...(history ?? [])]
+    for (const { interaction, text } of drafts ?? []) {
+      const { id } = interaction
+      if (!text || busy?.has(id) || pending.has(id)) continue
+      unsent.set(id, text)
+      if (!archived.has(id)) entries.push(interaction)
+    }
+    return { archived, unsent, entries }
+  }, [archived, history, drafts, busy, pending])
+}
+
 /** Merge requests and ordinary Issues before deriving the display and advance order. */
 export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null) {
   const pending = interactions?.pending
