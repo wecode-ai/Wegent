@@ -439,7 +439,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                       parseMarkdownIntoBlocksFn={
                         complete
                           ? completeMarkdownSource
-                          : isLastPart && partStreaming
+                          : isLastPart
                             ? blocks?.parse
                             : undefined
                       }

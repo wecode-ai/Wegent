@@ -291,20 +291,22 @@ export function hasExpandedRuntimeSidebarTaskItems(
   )
 }
 
-export function getRuntimeTaskWorkspaceTitle(workspace: RuntimeDeviceWorkspace) {
+export function getRuntimeTaskWorkspaceTitle(
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceName' | 'workspacePath'>
+) {
   const deviceName = workspace.deviceName?.trim()
   return deviceName ? `${deviceName} ${workspace.workspacePath}` : workspace.workspacePath
 }
 
 export function getRuntimeTaskWorkspacePath(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<RuntimeDeviceWorkspace, 'workspacePath'>,
   task: RuntimeTaskSummary
 ) {
   return task.workspacePath || workspace.workspacePath
 }
 
 export function getRuntimeTaskAddress(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceId' | 'workspacePath'>,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
   return {

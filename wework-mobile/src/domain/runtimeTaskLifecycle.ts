@@ -53,14 +53,32 @@ interface ActiveTurn {
   persistent?: boolean
 }
 
+type RunningListener = (key: string, running: boolean | undefined) => void
+
 export class RuntimeTaskLifecycleProjection {
   private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly runningByTask = new Map<string, boolean>()
+  private readonly runningListeners = new Set<RunningListener>()
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
 
   snapshot(): ReadonlyMap<string, boolean> {
     return new Map(this.runningByTask)
+  }
+
+  readonly subscribeRunning = (listener: RunningListener) => {
+    this.runningListeners.add(listener)
+    return () => {
+      this.runningListeners.delete(listener)
+    }
+  }
+
+  private setRunning(key: string, running: boolean | undefined) {
+    if (this.runningByTask.get(key) === running) return false
+    if (running === undefined) this.runningByTask.delete(key)
+    else this.runningByTask.set(key, running)
+    for (const listener of this.runningListeners) listener(key, running)
+    return true
   }
 
   isRunning(key: string, task?: RuntimeTaskSummary) {
@@ -111,19 +129,15 @@ export class RuntimeTaskLifecycleProjection {
       if (!previous || previous.id !== id || previous.persistent !== persistent)
         this.activeTurns.set(key, { id, persistent })
     }
-    const changed = this.runningByTask.get(key) !== true
     this.advanceRevision(key)
-    this.runningByTask.set(key, true)
-    return changed
+    return this.setRunning(key, true)
   }
 
   executorStopped(address: RuntimeTaskAddress): boolean {
     const key = runtimeTaskKey(address)
     this.activeTurns.delete(key)
-    const changed = this.runningByTask.get(key) !== false
     this.advanceRevision(key)
-    this.runningByTask.set(key, false)
-    return changed
+    return this.setRunning(key, false)
   }
 
   sendRequested(address: RuntimeTaskAddress): RuntimeSendTransition {
@@ -135,18 +149,14 @@ export class RuntimeTaskLifecycleProjection {
       hadPreviousRunning: this.runningByTask.has(key),
       previousRunning: this.runningByTask.get(key),
     }
-    this.runningByTask.set(key, true)
+    this.setRunning(key, true)
     return transition
   }
 
   sendRejected(transition: RuntimeSendTransition): boolean {
     if (this.revisionByTask.get(transition.key) !== transition.revision) return false
     this.advanceRevision(transition.key)
-    if (transition.hadPreviousRunning) {
-      this.runningByTask.set(transition.key, transition.previousRunning ?? false)
-    } else {
-      this.runningByTask.delete(transition.key)
-    }
+    this.setRunning(transition.key, transition.previousRunning)
     return true
   }
 
@@ -160,8 +170,7 @@ export class RuntimeTaskLifecycleProjection {
     const currentRevision = this.revisionByTask.get(transition.key) ?? 0
     const canRollback = currentRevision === transition.revision
     const currentRunning = this.runningByTask.get(transition.key)
-    const hasCurrentRunning = this.runningByTask.has(transition.key)
-    this.runningByTask.delete(transition.key)
+    this.setRunning(transition.key, undefined)
     const turn = this.activeTurns.get(transition.key)
     if (turn) {
       this.activeTurns.delete(transition.key)
@@ -171,7 +180,7 @@ export class RuntimeTaskLifecycleProjection {
     this.transcriptRequestByTask.delete(transition.key)
 
     const nextRevision = this.advanceRevision(nextKey)
-    if (hasCurrentRunning) this.runningByTask.set(nextKey, currentRunning ?? false)
+    if (currentRunning !== undefined) this.setRunning(nextKey, currentRunning)
     return {
       ...transition,
       key: nextKey,
@@ -197,11 +206,9 @@ export class RuntimeTaskLifecycleProjection {
     }
     if (this.transcriptRequestByTask.get(observation.key) !== observation.requestId) return false
 
-    const changed = this.runningByTask.get(observation.key) !== running
     if (!running) this.activeTurns.delete(observation.key)
-    this.runningByTask.set(observation.key, running)
     this.advanceRevision(observation.key)
-    return changed
+    return this.setRunning(observation.key, running)
   }
 
   syncWork(work: RuntimeWorkListResponse): boolean {
@@ -223,7 +230,7 @@ export class RuntimeTaskLifecycleProjection {
       if (task.running === false && this.runningByTask.get(key) !== true)
         this.activeTurns.delete(key)
       if (this.runningByTask.get(key) !== task.running) continue
-      changed = this.runningByTask.delete(key) || changed
+      changed = this.setRunning(key, undefined) || changed
     }
     return changed
   }

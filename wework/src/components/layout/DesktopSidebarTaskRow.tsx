@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import {
+  createContext,
   memo,
   useCallback,
   useContext,
@@ -193,32 +194,7 @@ function rowStatus(snapshot: RuntimeTaskLifecycleSnapshot | null, task: RuntimeT
   }
 }
 
-export const RuntimeTaskRow = memo(function RuntimeTaskRow({
-  nowMs,
-  workspace,
-  devices,
-  task,
-  projectName,
-  selected,
-  unread,
-  marked: controlledMarked,
-  indentClassName = 'pl-12',
-  showDeviceMarker,
-  stateDeviceId,
-  onOpenRuntimeTask,
-  onMarkRuntimeTaskRead,
-  onSetRuntimeTaskPinned,
-  onArchiveRuntimeTask,
-  priorityReason,
-  priorityLayout = false,
-  statusInIndent = false,
-  splitGroup,
-  leadingAccessory,
-  trailingAccessory,
-  onAfterOpen,
-  delegatedChild = false,
-  delegatedParentTaskId,
-}: {
+interface RuntimeTaskRowProps {
   nowMs?: number
   workspace: RuntimeDeviceWorkspace
   devices: DeviceInfo[]
@@ -246,6 +222,70 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   onAfterOpen?: () => void
   delegatedChild?: boolean
   delegatedParentTaskId?: string
+}
+
+// Extensions receive the full, current inventory even when the row itself is unchanged.
+const TaskStatusWorkspace = createContext<RuntimeDeviceWorkspace | null>(null)
+
+function TaskStatusSlot(
+  props: Pick<RuntimeTaskRowProps, 'task' | 'priorityLayout' | 'statusInIndent'>
+) {
+  const workspace = useContext(TaskStatusWorkspace)
+  return (
+    <DshContributionSlotSurface
+      attachedClassName="contents"
+      props={{ ...props, workspace }}
+      slot={WEWORK_DSH_SLOTS.taskStatus}
+    />
+  )
+}
+
+export const RuntimeTaskRow = memo(function RuntimeTaskRow({
+  workspace,
+  ...props
+}: RuntimeTaskRowProps) {
+  const { deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl } = workspace
+  const rowWorkspace = useMemo(
+    () => ({ deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl }),
+    [deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl]
+  )
+  return (
+    <TaskStatusWorkspace.Provider value={workspace}>
+      <RuntimeTaskRowContent {...props} workspace={rowWorkspace} />
+    </TaskStatusWorkspace.Provider>
+  )
+})
+
+const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
+  nowMs,
+  workspace,
+  devices,
+  task,
+  projectName,
+  selected,
+  unread,
+  marked: controlledMarked,
+  indentClassName = 'pl-12',
+  showDeviceMarker,
+  stateDeviceId,
+  onOpenRuntimeTask,
+  onMarkRuntimeTaskRead,
+  onSetRuntimeTaskPinned,
+  onArchiveRuntimeTask,
+  priorityReason,
+  priorityLayout = false,
+  statusInIndent = false,
+  splitGroup,
+  leadingAccessory,
+  trailingAccessory,
+  onAfterOpen,
+  delegatedChild = false,
+  delegatedParentTaskId,
+}: Omit<RuntimeTaskRowProps, 'workspace'> & {
+  workspace: Pick<
+    RuntimeDeviceWorkspace,
+    'deviceId' | 'deviceName' | 'workspacePath' | 'available' | 'remoteHostId' | 'repoUrl'
+  >
 }) {
   const { t } = useTranslation('common')
   const [optimisticMarked, setOptimisticMarked] = useState<{
@@ -539,15 +579,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           )}
         >
           {leadingAccessory}
-          <DshContributionSlotSurface
-            attachedClassName="contents"
-            props={{
-              priorityLayout,
-              statusInIndent: leadingAccessory || delegatedChild ? false : statusInIndent,
-              task,
-              workspace,
-            }}
-            slot={WEWORK_DSH_SLOTS.taskStatus}
+          <TaskStatusSlot
+            priorityLayout={priorityLayout}
+            statusInIndent={leadingAccessory || delegatedChild ? false : statusInIndent}
+            task={task}
           />
           <ControlButton
             variant="unstyled"

@@ -60,6 +60,8 @@ export function createStreamingBlockParser() {
   let previous: ListTarget | undefined
   const parse = (source: string) => {
     const blocks = parseMarkdownIntoBlocks(source)
+    // An unchanged block followed by a new paragraph must lose its projected rows.
+    if (previous && blocks[previous.index] === previous.block) previous = undefined
     const block = blocks.at(-1)
     base = undefined
     projected = undefined
@@ -105,11 +107,10 @@ export function createStreamingBlockParser() {
         return { content: base.source, tail: projected }
       }
     }
-    // Streamdown commits structural changes in a transition. Keep the rows
-    // mounted while it replaces the last item's text with formatted content.
+    // Keep the old rows mounted while Streamdown transitions to a rewritten block.
     const visible =
       tail ??
-      (projected?.extension && source.startsWith(projected.source.slice(0, projected.lastItem + 2))
+      (projected?.extension && base && source !== base.source && source.startsWith(base.source)
         ? projected
         : undefined)
     previous = visible?.target

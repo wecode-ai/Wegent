@@ -778,10 +778,13 @@ export function processingDurationLabel(
   const end = messageCompletedAt ?? last?.completedAt ?? last?.createdAt ?? first
   const durationMs = duration ?? Math.max(0, end - first)
   if (durationMs < 1000) return '处理完成'
-  const elapsed = getDurationParts(durationMs)
+  return `用时 ${formatMobileDuration(durationMs)}`
+}
+
+export function formatMobileDuration(durationMs: number) {
+  return getDurationParts(durationMs)
     .map(([value, unit]) => value + durationUnits[unit])
     .join('')
-  return `用时 ${elapsed}`
 }
 
 export function shouldCollapseCompletedProcessing(

@@ -160,6 +160,14 @@ it.each(['\n', '\n\n'])('retains appended rows when a plain list gains markup (%
   expect(links[1].hasAttribute('href')).toBe(false)
   await render(rich, false)
   expect(rows()[3]).toBe(fourth)
+
+  await render(initial)
+  await render(extended)
+  const retained = rows()[2]
+  await render(initial + gap + '- Third **revised**', false)
+  expect(rows()[2]).toBe(retained)
+  expect(retained.querySelector('strong')?.textContent).toBe('revised')
+  expect(rows()).toHaveLength(3)
 })
 
 it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
@@ -184,13 +192,53 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(reply)
   const first = container.querySelector('li')
   expect(first?.textContent).toContain('First')
+  const parsed = parses.length
   await render(`${reply}\n\n- Third`)
   expect(container.querySelector('strong')?.textContent).toBe('Summary')
   expect(container.querySelectorAll('ul')).toHaveLength(1)
   expect(container.querySelectorAll('li')).toHaveLength(3)
+  const third = container.querySelectorAll('li')[2]
+  await render(`${reply}\n\n- Third extended\n- Fourth\n- Fifth`)
+  expect(parses).toHaveLength(parsed)
+  expect(third.querySelector('p')?.textContent).toBe('Third extended')
+  expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
+  await render(`${reply}\n\n- Third extended\n- Fourth\n- Fifth **done**`)
+  expect(container.querySelectorAll('li')[2]).toBe(third)
+  expect(container.querySelector('li strong')?.textContent).toBe('done')
+
+  await render(reply)
+  const beforeAppend = parses.length
+  await render(`${reply}\n\n- Third`)
+  const rewritten = container.querySelectorAll('li')[2]
+  await render(`${reply}\n\n- Third item`)
+  const textNode = rewritten.querySelector('p')?.firstChild
+  expect(textNode?.textContent).toBe('Third item')
+  await render(`${reply}\n\n- Third item\n- Fourth\n- Fifth`)
+  expect(rewritten.querySelector('p')?.firstChild).toBe(textNode)
+  expect(rewritten.querySelector('p')?.textContent).toBe('Third item')
+  expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
+  expect(parses).toHaveLength(beforeAppend)
+  await render(`${reply}\n\n- Third item **continued**`)
+  expect(container.querySelectorAll('li')[2]).toBe(rewritten)
+  expect(rewritten.querySelector('strong')?.textContent).toBe('continued')
+  expect(container.querySelectorAll('li')).toHaveLength(3)
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+
+  await render(reply)
+  const longList = reply + Array.from({ length: 70 }, (_, i) => '\n- Row ' + i).join('')
+  await render(longList)
+  const middle = container.querySelectorAll('li')[40]
+  await render(longList + ' extended\n- Last')
+  expect(container.querySelectorAll('li')[71].textContent?.trim()).toBe('Row 69 extended')
+  await render(longList + ' extended\n- Last **item**')
+  expect(container.querySelectorAll('li')[40]).toBe(middle)
+  expect(container.querySelector('li:last-child strong')?.textContent).toBe('item')
+  await render(reply)
+  await render(longList)
+  await render(reply + '\n\nDone.')
+  expect(container.querySelectorAll('li')).toHaveLength(2)
 
   const repeated = `${list}\n\nFollow-up.\n\n${list}`
   await render(repeated)

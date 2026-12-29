@@ -18,6 +18,7 @@ export {
   findRuntimeTaskWorkspace,
 } from '@wegent/chat-core/runtime-task-lookup'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import { normalizeRuntimeWorkspacePath, runtimeProjectToProject } from '@/lib/runtime-project'
 import {
   getRuntimeWorkProjectPositionIndex,
@@ -143,6 +144,19 @@ export function getRuntimeTaskWorkspacePath(
   task: { workspacePath?: string | null }
 ): string {
   return task.workspacePath || workspace.workspacePath
+}
+
+/** Workspace bindings and host aliases belong only to their original runtime. */
+export function workspaceOnDevice(
+  workspace: RuntimeDeviceWorkspace | null | undefined,
+  deviceId: string,
+  devices: DeviceInfo[]
+) {
+  if (!workspace || workspace.deviceId === deviceId || workspace.remoteHostId === deviceId)
+    return workspace
+  const aliases = getWorkbenchDeviceAliasIndex(devices)
+  const owner = aliases.get(workspace.deviceId)
+  return owner != null && aliases.get(deviceId) === owner ? workspace : null
 }
 
 function runtimeTaskAddressFromWorkspace(
