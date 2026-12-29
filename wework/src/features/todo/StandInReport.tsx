@@ -46,7 +46,7 @@ import {
 } from './standInReportModel'
 
 import { StandInHandoff } from './StandInHandoff'
-import { handoffPreview, handoffState, handoffTextLimit } from './standInHandoffModel'
+import { handoffPreview, handoffState, progressPreview, reportReply } from './standInHandoffModel'
 import { useStandInRunHistory } from './useStandInRunHistory'
 
 type Props = {
@@ -251,18 +251,6 @@ function ReportBrief({
   )
 }
 
-// Status and actions come from the run record. Only remove duplicated display tags.
-function progressPreview(content: string) {
-  return content
-    .trim()
-    .slice(0, 480)
-    .replace(
-      /^【(?:AI处理中|等待对方|等待结果|等待(?:回复|事件)：[^】\r\n]{1,64})】|^\[(?:AI in progress|Waiting for reply|Awaiting result|Awaiting (?:reply|event): [^\]\r\n]{1,64})\]/u,
-      ''
-    )
-    .trimStart()
-}
-
 function ResultPreview({
   row,
   api,
@@ -279,27 +267,7 @@ function ResultPreview({
     () =>
       createAsyncResource(JSON.stringify([deviceId, taskId, start, end]), async signal => {
         const response = await api.getRuntimeTranscript({ deviceId, taskId, limit: 12 }, { signal })
-        const reply = response.messages
-          .slice()
-          .reverse()
-          .find(message => {
-            if (
-              message.role !== 'assistant' ||
-              !message.content?.trim() ||
-              !message.createdAt ||
-              start == null
-            )
-              return false
-            const at = new Date(message.createdAt).getTime()
-            return at >= start && at <= end
-          })
-        const content = reply?.content ?? ''
-        return {
-          text: content.slice(0, handoffTextLimit),
-          truncated: Boolean(
-            reply?.contentTruncated || reply?.content_truncated || content.length > handoffTextLimit
-          ),
-        }
+        return reportReply(response.messages, start, end)
       }),
     [api, deviceId, taskId, start, end]
   )

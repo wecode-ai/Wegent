@@ -518,12 +518,12 @@ export function createWorkbenchPaneSessionSource(
   const differs = (previous: readonly unknown[] | undefined, next: readonly unknown[]) =>
     !previous || next.some((value, index) => !Object.is(value, previous[index]))
   function liveTranscriptCandidate() {
-    const current = target()
+    const current = lastFrame.runtimeTaskLoadTarget
     if (
       !current ||
-      current.key !== lastFrame.runtimeTaskLoadTarget?.key ||
       lastExternal !== external ||
       lastState !== state ||
+      isRuntimeConversationArchived(current.address) ||
       // Goal projection and its seed reconciliation depend on the current transcript.
       lastFrame.goal ||
       lastFrame.threadGoal ||

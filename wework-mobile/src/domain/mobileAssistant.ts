@@ -33,6 +33,7 @@ export interface AssistantExecutionSettings {
 }
 
 export interface AssistantRoleSettings extends AssistantExecutionSettings {
+  previousExecutionDevices?: string[]
   id: string
   name: string
   executionDeviceId: string
@@ -128,6 +129,15 @@ export function assistantDefinitions(
   }))
 }
 
+export function indexAssistantDevices(devices: DeviceInfo[]) {
+  const index = new Map<string, DeviceInfo>()
+  for (const device of devices) {
+    for (const id of [device.device_id, device.execution_target_id])
+      if (id && !index.has(id)) index.set(id, device)
+  }
+  return index
+}
+
 export function findAssistantDevice(devices: DeviceInfo[], deviceId: string) {
   return devices.find(
     device => device.device_id === deviceId || device.execution_target_id === deviceId
@@ -208,6 +218,9 @@ export function assistantConversationItem(
   }
 }
 
+export const assistantRoleKey = (deviceId: string, roleId: string) =>
+  JSON.stringify([deviceId, roleId])
+
 export function projectAssistantHome(
   assistants: readonly MobileAssistant[],
   conversations: ReadonlyArray<{ roleId: string; item: ConversationItem }>,
@@ -215,9 +228,8 @@ export function projectAssistantHome(
 ) {
   const defaults = assistants.filter(assistant => assistant.id === '@primary')
   const primary = defaults.find(assistant => assistant.ownerId === ownerId) ?? defaults[0]
-  const roleKey = (deviceId: string, roleId: string) => JSON.stringify([deviceId, roleId])
   const roles = new Map(
-    assistants.map(assistant => [roleKey(assistant.deviceId, assistant.id), assistant])
+    assistants.map(assistant => [assistantRoleKey(assistant.deviceId, assistant.id), assistant])
   )
   let primaryConversation: ConversationItem | undefined
   const otherConversations: Array<{ assistant: MobileAssistant; item?: ConversationItem }> = []
@@ -225,7 +237,7 @@ export function projectAssistantHome(
 
   // Directory snapshots already order conversations by most recent activity.
   for (const { roleId, item } of conversations) {
-    const assistant = roles.get(roleKey(item.address.deviceId, roleId))
+    const assistant = roles.get(assistantRoleKey(item.address.deviceId, roleId))
     if (!assistant) continue
     if (assistant === primary) primaryConversation ??= item
     else {

@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled in the Personal assistants heading to see independent tasks and assistant schedules. After a device change, open the schedule labeled with the previous device to pause it."
+      "text": "Click Scheduled beside Personal assistants to filter schedules by assistant or status, with independent schedules in their own group. After a device change, open the schedule labeled with the original device to pause it."
     },
     {
       "id": "full",

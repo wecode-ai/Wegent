@@ -93,11 +93,14 @@ export function isTranscriptOnlyCommandUpdate(previous: Conversation, current: C
   )
 }
 
-function isReasoningItemUpdate(item: RuntimeConversationItem, next: RuntimeConversationItem) {
+function isReasoningUpdate(
+  item: RuntimeConversationItem | undefined,
+  next: RuntimeConversationItem | undefined
+) {
   return (
     item === next ||
-    (item.type === 'block' &&
-      next.type === 'block' &&
+    (item?.type === 'block' &&
+      next?.type === 'block' &&
       item.block.type === 'thinking' &&
       next.block.type === 'thinking' &&
       item.block.status === 'streaming' &&
@@ -115,28 +118,24 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
     !after ||
     before.status !== 'streaming' ||
     !sameTurnsBeforeLast(previous.turns, current.turns) ||
-    before.items.length !== after.items.length
+    before.items.length !== after.items.length ||
+    !equalExcept(before, after, 'items', 'streamingThinkingContent')
   ) {
     return false
   }
-  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
-
   const first = before.items.at(-1)
   const next = after.items.at(-1)
-  // The reducer shares a revision key only while the item prefix stays unchanged.
-  // Independent snapshots can include earlier reasoning edits in the same notification.
-  const tailOnly =
-    before.items.length <= 1 ||
-    runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
-  if (!first || !next || isReasoningItemUpdate(first, next)) {
+  // The turn reducer shares this key only when all items before the tail are unchanged.
+  const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
+  if (isReasoningUpdate(first, next)) {
     return (
-      tailOnly ||
-      before.items.every((item, index) => isReasoningItemUpdate(item, after.items[index]))
+      sharedPrefix ||
+      before.items.every((item, index) => isReasoningUpdate(item, after.items[index]))
     )
   }
   if (
-    !Object.is(before.streamingThinkingContent, after.streamingThinkingContent) ||
-    (!tailOnly &&
+    before.streamingThinkingContent !== after.streamingThinkingContent ||
+    (!sharedPrefix &&
       before.items.some(
         (item, index) => index < before.items.length - 1 && item !== after.items[index]
       ))

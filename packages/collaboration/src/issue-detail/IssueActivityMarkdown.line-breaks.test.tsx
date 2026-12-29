@@ -192,22 +192,35 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(reply)
   const first = container.querySelector('li')
   expect(first?.textContent).toContain('First')
+  const parsed = parses.length
+  await render(`${reply}\n\n- Third`)
+  expect(container.querySelector('strong')?.textContent).toBe('Summary')
+  expect(container.querySelectorAll('ul')).toHaveLength(1)
+  expect(container.querySelectorAll('li')).toHaveLength(3)
+  const third = container.querySelectorAll('li')[2]
+  await render(`${reply}\n\n- Third extended\n- Fourth\n- Fifth`)
+  expect(parses).toHaveLength(parsed)
+  expect(third.querySelector('p')?.textContent).toBe('Third extended')
+  expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
+  await render(`${reply}\n\n- Third extended\n- Fourth\n- Fifth **done**`)
+  expect(container.querySelectorAll('li')[2]).toBe(third)
+  expect(container.querySelector('li strong')?.textContent).toBe('done')
+
+  await render(reply)
   const beforeAppend = parses.length
   await render(`${reply}\n\n- Third`)
-  const third = container.querySelectorAll('li')[2]
+  const rewritten = container.querySelectorAll('li')[2]
   await render(`${reply}\n\n- Third item`)
-  const textNode = third.querySelector('p')?.firstChild
+  const textNode = rewritten.querySelector('p')?.firstChild
   expect(textNode?.textContent).toBe('Third item')
   await render(`${reply}\n\n- Third item\n- Fourth\n- Fifth`)
-  expect(third.querySelector('p')?.firstChild).toBe(textNode)
-  expect(third.querySelector('p')?.textContent).toBe('Third item')
+  expect(rewritten.querySelector('p')?.firstChild).toBe(textNode)
+  expect(rewritten.querySelector('p')?.textContent).toBe('Third item')
   expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
   expect(parses).toHaveLength(beforeAppend)
   await render(`${reply}\n\n- Third item **continued**`)
-  expect(container.querySelectorAll('li')[2]).toBe(third)
-  expect(third.querySelector('strong')?.textContent).toBe('continued')
-  expect(container.querySelector('strong')?.textContent).toBe('Summary')
-  expect(container.querySelectorAll('ul')).toHaveLength(1)
+  expect(container.querySelectorAll('li')[2]).toBe(rewritten)
+  expect(rewritten.querySelector('strong')?.textContent).toBe('continued')
   expect(container.querySelectorAll('li')).toHaveLength(3)
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)

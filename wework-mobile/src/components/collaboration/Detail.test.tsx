@@ -3,6 +3,13 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi } from 'vitest'
 import { createCollaboration } from '@/services/collaboration'
+import { showErrorAlert } from '@/services/errorAlerts'
+import { installReactNativeAbortGlobals } from '../../../test/reactNativeAbortController'
+import {
+  runnerModelKey,
+  type RunnerModel,
+} from '../../../../packages/collaboration/src/agent-form/runnerRouting'
+import type { ProjectChatClient } from '../../../../packages/chat-core/src/project-chat'
 import { FilePreviewContext, type MobileFilePreviewActions } from '../files/FilePreviewContext'
 import { Context, type Screen } from './context'
 import { Detail } from './Detail'
@@ -18,7 +25,12 @@ vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('@react-navigation/native', () => ({ useIsFocused: () => true, usePreventRemove: vi.fn() }))
 vi.mock('@react-navigation/elements', () => ({ useHeaderHeight: () => 103 }))
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'Gradient' }))
-vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }))
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ bottom: 34 }),
+  SafeAreaProvider: 'SafeAreaProvider',
+  SafeAreaView: 'SafeAreaView',
+}))
+vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: vi.fn() }))
 vi.mock('react-native-paper', () => ({
   Text: 'Text',
   useTheme: () => ({ colors: { elevation: {}, onSurfaceVariant: '#888888' } }),
@@ -43,6 +55,23 @@ vi.mock('react-native', () => ({
   RefreshControl: 'RefreshControl',
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
+  Modal: 'Modal',
+  FlatList: ({
+    ListHeaderComponent,
+    data,
+    renderItem,
+  }: {
+    ListHeaderComponent: React.ReactNode
+    data: RunnerModel[]
+    renderItem: (props: { item: RunnerModel }) => React.ReactNode
+  }) => (
+    <>
+      {ListHeaderComponent}
+      {data.map(item => (
+        <React.Fragment key={runnerModelKey(item)}>{renderItem({ item })}</React.Fragment>
+      ))}
+    </>
+  ),
   SectionList: ({
     ListHeaderComponent,
     sections,
@@ -80,7 +109,7 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 0.5 },
 }))
 
-it('renders provider attachments without exposing metadata, groups Issue discussions and gates task reads and titles', async () => {
+async function mountDetail() {
   const project = {
     id: 'p',
     name: 'Mobile',
@@ -187,6 +216,9 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
       },
     }
   })
+  const executeTaskComment = vi
+    .fn<NonNullable<ProjectChatClient['executeTaskComment']>>()
+    .mockResolvedValue([])
   const send = vi.fn(async () => ({
     ...root,
     messageId: 'sent',
@@ -217,7 +249,10 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
     openTask,
     changed: vi.fn(),
     runtime: {
-      api: { projectChat: () => ({ subscribe, send }), collaborationTask: async () => ({}) },
+      api: {
+        projectChat: () => ({ subscribe, send, executeTaskComment }),
+        collaborationTask: async () => ({}),
+      },
       devices: [{ device_id: 'pc', name: 'My Mac' }],
     },
   } as unknown as React.ContextType<typeof Context>
@@ -235,12 +270,50 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
       </FilePreviewContext.Provider>
     )
   })
+  const control = (testID: string) => renderer.root.findByProps({ testID }).props
+  const press = (testID: string) =>
+    act(async () => {
+      control(testID).onPress()
+    })
+  return {
+    renderer,
+    issue,
+    control,
+    press,
+    finishComments,
+    finishFiles,
+    finishBindings,
+    get,
+    post,
+    openFile,
+    openTask,
+    service,
+    subscribe,
+    send,
+    executeTaskComment,
+    task,
+    unsubscribe,
+  }
+}
+
+it('renders provider attachments without exposing metadata, groups Issue discussions and gates task reads and titles', async () => {
+  const {
+    renderer,
+    control,
+    press,
+    finishComments,
+    finishFiles,
+    finishBindings,
+    get,
+    post,
+    openFile,
+    openTask,
+    send,
+    executeTaskComment,
+    task,
+    unsubscribe,
+  } = await mountDetail()
   try {
-    const control = (testID: string) => renderer.root.findByProps({ testID }).props
-    const press = (testID: string) =>
-      act(async () => {
-        control(testID).onPress()
-      })
     const dock = () => control('collab-comment-dock')
     const scrollProps = () => {
       const list = control('collab-detail')
@@ -334,6 +407,12 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
         replyToMessageId: 'root',
       })
     )
+    expect(executeTaskComment.mock.calls[0][0]).toEqual({
+      projectId: 'p',
+      taskId: 'i',
+      triggerMessageId: 'sent',
+      attachmentIds: [],
+    })
     await press('collab-updates')
     expect(JSON.stringify(renderer.toJSON())).toContain('创建事项')
     await press('collab-execution-root')
@@ -357,6 +436,277 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
   } finally {
     await act(() => renderer.unmount())
     expect(unsubscribe).toHaveBeenCalledOnce()
+  }
+})
+
+it('clears only saved drafts and distinguishes execution failure from send failure', async () => {
+  const { renderer, control, press, finishComments, send, executeTaskComment } = await mountDetail()
+  try {
+    await act(async () => finishComments())
+    const failure = new Error('Device offline')
+    executeTaskComment.mockRejectedValueOnce(failure)
+    await act(() => control('collab-comment').onChangeText('continue'))
+    await press('collab-comment-send')
+    expect(control('collab-comment').value).toBe('')
+    expect(showErrorAlert).toHaveBeenCalledWith(failure, {
+      title: expect.stringContaining('评论已发送'),
+    })
+    expect(send).toHaveBeenCalledOnce()
+    send.mockRejectedValueOnce(failure)
+    await act(() => control('collab-comment').onChangeText('unsaved'))
+    await press('collab-comment-send')
+    expect(control('collab-comment').value).toBe('unsaved')
+    expect(executeTaskComment).toHaveBeenCalledOnce()
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it.each([true, false])(
+  'reports the save outcome after discussion access is lost (saved=%s)',
+  async saved => {
+    const { renderer, control, press, finishComments, send, subscribe, executeTaskComment } =
+      await mountDetail()
+    try {
+      vi.mocked(showErrorAlert).mockClear()
+      await act(async () => finishComments())
+      const pending = Promise.withResolvers<void>()
+      const save = send.getMockImplementation()!
+      send.mockImplementationOnce(() => pending.promise.then(save))
+      await act(() => control('collab-comment').onChangeText('in flight'))
+      await press('collab-comment-send')
+      subscribe.mockRejectedValueOnce(new Error('Access revoked'))
+      await act(async () => control('collab-detail').refreshControl.props.onRefresh())
+      expect(control('collab-error-comments').error).toBe('Access revoked')
+      const failure = new Error('Save failed')
+      await act(async () => (saved ? pending.resolve() : pending.reject(failure)))
+      expect(control('collab-comment').value).toBe(saved ? '' : 'in flight')
+      if (saved) expect(showErrorAlert).not.toHaveBeenCalled()
+      else expect(showErrorAlert).toHaveBeenCalledWith(failure, { title: '评论未发送' })
+      expect(executeTaskComment).not.toHaveBeenCalled()
+    } finally {
+      await act(() => renderer.unmount())
+    }
+  }
+)
+
+it('reports mention lookup failures only while the Issue is open', async () => {
+  const { renderer, control, press, finishComments, service, send } = await mountDetail()
+  const lookup = Promise.withResolvers<[]>()
+  try {
+    vi.mocked(showErrorAlert).mockClear()
+    await act(async () => finishComments())
+    const failure = new Error('Lookup failed')
+    vi.spyOn(service, 'projectAgentMentions')
+      .mockRejectedValueOnce(failure)
+      .mockReturnValueOnce(lookup.promise)
+    await act(() => control('collab-comment').onChangeText('@QA review'))
+    await press('collab-comment-send')
+    expect(showErrorAlert).toHaveBeenCalledWith(failure, { title: '评论未发送' })
+    expect(control('collab-comment').value).toBe('@QA review')
+    await press('collab-comment-send')
+  } finally {
+    await act(() => renderer.unmount())
+  }
+  await act(async () => lookup.resolve([]))
+  expect(showErrorAlert).toHaveBeenCalledOnce()
+  expect(send).not.toHaveBeenCalled()
+})
+
+it.each(['before', 'after'])(
+  'keeps the saved comment refresh when it completes %s the next save fails',
+  async timing => {
+    const { renderer, control, press, finishComments, issue, get, service, send } =
+      await mountDetail()
+    try {
+      await act(async () => finishComments())
+      const detail = vi.spyOn(service, 'detail')
+      const first = Promise.withResolvers<typeof issue>()
+      get.mockReturnValueOnce(first.promise)
+      await act(() => control('collab-comment').onChangeText('first'))
+      await press('collab-comment-send')
+      const second = Promise.withResolvers<never>()
+      send.mockReturnValueOnce(second.promise)
+      await act(() => control('collab-comment').onChangeText('second'))
+      await press('collab-comment-send')
+      const refresh = () =>
+        act(async () => first.resolve({ ...issue, version: 4, title: 'Saved Issue' }))
+      if (timing === 'before') await refresh()
+      expect(JSON.stringify(renderer.toJSON())).not.toContain('Saved Issue')
+      await act(async () => second.reject(new Error('Save failed')))
+      if (timing === 'after') await refresh()
+      expect(JSON.stringify(renderer.toJSON())).toContain('Saved Issue')
+      expect(control('collab-comment').value).toBe('second')
+      expect(detail).toHaveBeenCalledOnce()
+    } finally {
+      await act(() => renderer.unmount())
+    }
+  }
+)
+
+it.each(['save', 'execution'])(
+  'keeps the newest Issue when an earlier refresh returns during the next %s',
+  async phase => {
+    const { renderer, control, press, finishComments, issue, get, send, executeTaskComment } =
+      await mountDetail()
+    try {
+      await act(async () => finishComments())
+      const first = Promise.withResolvers<typeof issue>()
+      const second = Promise.withResolvers<void>()
+      get
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce({ ...issue, version: 5, title: 'Latest Issue' })
+      await act(() => control('collab-comment').onChangeText('first'))
+      await press('collab-comment-send')
+      expect(control('collab-comment').editable).toBe(true)
+      if (phase === 'save') {
+        const save = send.getMockImplementation()!
+        send.mockImplementationOnce(() => second.promise.then(save))
+      } else executeTaskComment.mockReturnValueOnce(second.promise.then(() => []))
+      await act(() => control('collab-comment').onChangeText('second'))
+      await press('collab-comment-send')
+      await act(async () => first.resolve({ ...issue, version: 4, title: 'Previous Issue' }))
+      expect(JSON.stringify(renderer.toJSON())).not.toContain('Previous Issue')
+      await act(async () => second.resolve())
+      expect(JSON.stringify(renderer.toJSON())).toContain('Latest Issue')
+    } finally {
+      await act(() => renderer.unmount())
+    }
+  }
+)
+
+it('confirms only requested routing fields and cancels without replaying the comment', async () => {
+  const { renderer, control, press, finishComments, send, executeTaskComment } = await mountDetail()
+  try {
+    vi.mocked(showErrorAlert).mockClear()
+    await act(async () => finishComments())
+    installReactNativeAbortGlobals()
+    const model = { runtime: 'codex' as const, provider: 'local', model_id: 'test' }
+    const request = {
+      runtime: 'codex',
+      execution_policy: { mode: 'user_select' },
+      model_policy: { mode: 'user_select' },
+      cloud_models: [],
+      cloud_only: false,
+      environments: [
+        {
+          id: 'device',
+          name: 'Mac',
+          owner_type: 'user',
+          status: 'online',
+          models: [{ ...model, label: 'Test model' }],
+        },
+      ],
+    }
+    const accepted = vi.fn()
+    executeTaskComment.mockImplementation(async (_, choose) => {
+      accepted(await choose!(request))
+      return []
+    })
+    await act(() => control('collab-comment').onChangeText('start'))
+    await press('collab-comment-send')
+    expect(control('collab-comment').value).toBe('')
+    expect(control('collab-runner-confirm').disabled).toBe(true)
+    await press('collab-runner-device-device')
+    await press('collab-runner-model-' + runnerModelKey(model))
+    await press('collab-runner-confirm')
+    expect(accepted).toHaveBeenCalledWith({
+      execution_policy: { mode: 'fixed', environment_id: 'device' },
+      model: { ...model, source: 'native' },
+    })
+    await act(() => control('collab-comment').onChangeText('stop here'))
+    await press('collab-comment-send')
+    await press('collab-runner-cancel')
+    expect(accepted).toHaveBeenCalledOnce()
+    expect(control('collab-comment').value).toBe('')
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(showErrorAlert).not.toHaveBeenCalled()
+    executeTaskComment.mockImplementationOnce(async (_, choose) => {
+      accepted(await choose!({ ...request, model_policy: { mode: 'fixed', model } }))
+      return []
+    })
+    await act(() => control('collab-comment').onChangeText('fixed model'))
+    await press('collab-comment-send')
+    await press('collab-runner-device-device')
+    await press('collab-runner-confirm')
+    expect(accepted).toHaveBeenLastCalledWith({
+      execution_policy: { mode: 'fixed', environment_id: 'device' },
+    })
+  } finally {
+    await act(() => renderer.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('reveals the requested discussion once when its replies and variable-height rows arrive', async () => {
+  const message = {
+    taskId: 'i',
+    projectId: 'p',
+    sender: { type: 'user', id: '7', name: 'Me' },
+    metadata: {},
+    content: '讨论',
+    createdAt: '2026-12-27T04:01:00Z',
+  }
+  const value = {
+    userId: 7,
+    runtime: { devices: [] },
+    service: {
+      detail: async () => ({ id: 'i', title: '事项', cloud_project_id: 'p', status: 'pending' }),
+      attachments: () => ({ invalidate: vi.fn(), dispose: vi.fn() }),
+      comments: async () => [
+        { ...message, taskId: 'another', messageId: 'wrong', sequenceNumber: 1 },
+        { ...message, messageId: 'first', sequenceNumber: 2 },
+        { ...message, messageId: 'root', sequenceNumber: 3 },
+        { ...message, messageId: 'r1', rootMessageId: 'root', sequenceNumber: 4 },
+        { ...message, messageId: 'r2', rootMessageId: 'root', sequenceNumber: 5 },
+      ],
+    },
+  } as unknown as React.ContextType<typeof Context>
+  const project = { id: 'p', project_store: 'local', access_role: 'Viewer' }
+  const props = {
+    navigation: {},
+    route: { params: { id: 'i', project, rootCommentId: 'root' } },
+  } as unknown as Screen<'issue'>
+  let renderer!: ReactTestRenderer
+  let frame!: () => void
+  const schedule = vi.fn((callback: () => void) => {
+    frame = callback
+    return 1
+  })
+  vi.stubGlobal('requestAnimationFrame', schedule)
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  try {
+    await act(async () => {
+      renderer = create(
+        <Context.Provider value={value}>
+          <Detail {...props} />
+        </Context.Provider>
+      )
+    })
+    const control = (testID: string) => renderer.root.findByProps({ testID }).props
+    const list = () => control('collab-detail')
+    expect(control('collab-replies-root').accessibilityState.expanded).toBe(true)
+    expect(control('collab-body-comment-r2').markdown).toBe('讨论')
+    const scrollToEnd = vi.fn()
+    const scrollToLocation = vi.fn().mockImplementationOnce(() => {
+      list().onScrollToIndexFailed({ highestMeasuredFrameIndex: 1 })
+    })
+    list().ref.current = { scrollToLocation, getScrollResponder: () => ({ scrollToEnd }) }
+    await act(() => frame())
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+    list().onContentSizeChange()
+    await act(() => frame())
+    expect(scrollToLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sectionIndex: 0, itemIndex: 2, viewOffset: 111 })
+    )
+    await act(() => control('collab-replies-root').onPress())
+    expect(control('collab-replies-root').accessibilityState.expanded).toBe(false)
+    schedule.mockClear()
+    list().onContentSizeChange()
+    expect(schedule).not.toHaveBeenCalled()
+  } finally {
+    await act(() => renderer?.unmount())
+    vi.unstubAllGlobals()
   }
 })
 

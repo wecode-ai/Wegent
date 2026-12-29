@@ -5,7 +5,8 @@ import { GITHUB_CLI_TARGET, isGithubCliTarget } from '@/api/local/githubCli'
 import { isGitlabCliTarget } from '@wegent/chat-core/git-access'
 import type { LocalConnectorAuthTarget } from '@/api/local/localConnectorAuth'
 
-export const GIT_CONNECTION_PREFIX = '@wegent/dsh-connection-git/'
+import { GIT_CONNECTION_PREFIX } from '@/api/standInProviders'
+export { GIT_CONNECTION_PREFIX }
 type Resource = Pick<
   StandInSourceConnection,
   'id' | 'name' | 'profile' | 'kind' | 'providerId' | 'configurationSummary'
