@@ -961,8 +961,20 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
+      const boardTab = selector('workspace-tab-select-fixed-board')
       const badge = selector('workspace-tab-issue-assignment-count')
-      await wait(control, badge, { text: '0' })
+      await wait(control, boardTab, { visible: true })
+      assert.equal(
+        (await request('/v1/me/issue-assignment-count', { token: colleagueToken })).count,
+        0
+      )
+      // Unified navigation hides zero assignments, while fixed tabs display an explicit zero.
+      const navigationTab = `${selector('desktop-view-navigation')} ${boardTab}`
+      if (Number(await control.command('getElementCount', navigationTab)) > 0) {
+        await wait(control, badge, { visible: false })
+      } else {
+        await wait(control, badge, { text: '0', visible: true })
+      }
       const userId = colleague.id
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
@@ -1004,7 +1016,7 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
-      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, boardTab)
       await click(control, selector('collaboration-primary-home'))
       await wait(control, selector('personal-home-empty'), { visible: true })
 
@@ -1037,13 +1049,13 @@ export function createDesktopScenario({
           version: revoked.version,
         },
       })
-      await wait(control, badge, { text: '1' })
+      await wait(control, badge, { text: '1', visible: true })
       await wait(control, selector('personal-home-items-region'), {
         text: revoked.title,
         visible: true,
       })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
-      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, boardTab)
       await click(control, selector('collaboration-primary-issues-assigned'))
       await wait(control, 'body', { text: revoked.title })
       const deadline = Date.now() + Math.min(modelResponseTimeoutMs, 45000)
