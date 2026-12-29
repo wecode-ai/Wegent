@@ -182,6 +182,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     }
     // A rolled-back task takes its composer and queue with it. Keep what was added there meanwhile.
     let restoreNewerInput = () => {}
+    let restoreRolledBackContext = () => {}
     const takeNewerInput = (address: RuntimeTaskAddress) => {
       const taskScope = getRuntimeTaskChatScopeKey(address)
       const queued = getRuntimeConversationQueuedMessages(address)
@@ -195,6 +196,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       ])
       if (queued.length) cacheRuntimeConversationQueuedMessages(address, [])
       draftStore.replace(taskScope, '')
+      restoreRolledBackContext = () => options.onRuntimeTaskSubmissionRestored?.()
       restoreNewerInput = () => {
         texts.forEach(text => draftStore.append(inputScopeKey, text))
         attachments.forEach(attachment => addExistingAttachmentForScope(inputScopeKey, attachment))
@@ -499,6 +501,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         restoreSubmittedInput(submissionScopeKey, submittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
         restoreNewerInput()
+        restoreRolledBackContext()
         setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
         if (!reportedError) {
@@ -538,6 +541,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         restoreSubmittedInput(submissionScopeKey, submittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
         restoreNewerInput()
+        restoreRolledBackContext()
         setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
       }
@@ -782,6 +786,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
           restoreAttachments(submissionScopeKey, currentAttachments)
           restoreNewerInput()
+          restoreRolledBackContext()
           if (!reportedError) reportScopeError(errorScopeKey, error)
           throw error
         }
@@ -854,6 +859,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
         restoreNewerInput()
+        restoreRolledBackContext()
       }
       return Boolean(sent)
     }

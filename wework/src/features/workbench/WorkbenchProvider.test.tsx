@@ -1255,9 +1255,11 @@ function PluginTrialInputProbe({ testId }: { testId: string }) {
 function ProjectSendProbe({
   prepareRuntimeTask,
   onPreparedEnvironmentOptimisticOpen,
+  onSubmissionRestored,
 }: {
   prepareRuntimeTask?: SendCurrentInputOptions['prepareRuntimeTask']
   onPreparedEnvironmentOptimisticOpen?: (address: RuntimeTaskAddress) => void
+  onSubmissionRestored?: () => void
 } = {}) {
   const { workbench, paneSession, currentRuntimeTask } = useWorkbenchProbeSession()
   const taskLifecycle = useRuntimeTaskLifecycle(currentRuntimeTask)
@@ -1587,7 +1589,14 @@ function ProjectSendProbe({
       >
         add second local image attachment
       </button>
-      <button type="button" onClick={() => void paneSession.send()}>
+      <button
+        type="button"
+        onClick={() =>
+          void paneSession.send(undefined, {
+            onRuntimeTaskSubmissionRestored: onSubmissionRestored,
+          })
+        }
+      >
         send
       </button>
       <button
@@ -9634,51 +9643,57 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
-  test('creates a new task when retrying after a project attachment upload fails', async () => {
-    const runtimeWorkApi = createRuntimeWorkApiMock({
-      createRuntimeTask: vi.fn(async request => ({
-        accepted: true,
-        deviceId: request.deviceId,
-        taskId: request.taskId,
-        workspacePath: request.workspacePath,
-        runtime: 'claude_code',
-      })),
-    })
-    const uploadLocalAttachmentToCloud = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Upload failed'))
-      .mockResolvedValue(createImageAttachment({ id: 46 }))
-    const services = createWorkbenchServices({
-      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
-      attachmentApi: {
-        uploadAttachment: vi.fn(),
-        uploadLocalAttachmentToCloud,
-      },
-    })
+  test.each(['message', 'goal'])(
+    'creates a new task when retrying a project %s after its attachment upload fails',
+    async kind => {
+      const onSubmissionRestored = vi.fn()
+      const runtimeWorkApi = createRuntimeWorkApiMock({
+        createRuntimeTask: vi.fn(async request => ({
+          accepted: true,
+          deviceId: request.deviceId,
+          taskId: request.taskId,
+          workspacePath: request.workspacePath,
+          runtime: 'claude_code',
+        })),
+      })
+      const uploadLocalAttachmentToCloud = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Upload failed'))
+        .mockResolvedValue(createImageAttachment({ id: 46 }))
+      const services = createWorkbenchServices({
+        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+        attachmentApi: {
+          uploadAttachment: vi.fn(),
+          uploadLocalAttachmentToCloud,
+        },
+      })
 
-    renderWorkbench(<ProjectSendProbe />, services)
+      renderWorkbench(<ProjectSendProbe onSubmissionRestored={onSubmissionRestored} />, services)
 
-    await userEvent.click(await screen.findByText('select project'))
-    await userEvent.click(screen.getByText('set input'))
-    await userEvent.click(screen.getByText('add local image attachment'))
-    await userEvent.click(screen.getByText('send'))
+      await userEvent.click(await screen.findByText('select project'))
+      if (kind === 'goal') await userEvent.click(screen.getByText('set goal'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('add local image attachment'))
+      await userEvent.click(screen.getByText('send'))
 
-    await waitFor(() =>
-      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
-        i18n.t('workbench.project_chat_send_failed')
+      await waitFor(() =>
+        expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+          i18n.t('workbench.project_chat_send_failed')
+        )
       )
-    )
-    expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
-    expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
-    expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
-    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+      expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
+      expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+      expect(onSubmissionRestored).toHaveBeenCalledOnce()
 
-    await userEvent.click(screen.getByText('send'))
+      await userEvent.click(screen.getByText('send'))
 
-    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
-    expect(runtimeWorkApi.createRuntimeTask.mock.calls[0][0].attachmentIds).toEqual([46])
-    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
-  })
+      await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+      expect(runtimeWorkApi.createRuntimeTask.mock.calls[0][0].attachmentIds).toEqual([46])
+      expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+    }
+  )
 
   test('creates one task with every attachment after one of several uploads loses connection', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
@@ -9775,12 +9790,13 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('keeps the failed project task when the create request itself fails', async () => {
+    const onSubmissionRestored = vi.fn()
     const runtimeWorkApi = createRuntimeWorkApiMock({
       createRuntimeTask: vi.fn().mockRejectedValue(new Error('request timed out')),
     })
     const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(<ProjectSendProbe />, services)
+    renderWorkbench(<ProjectSendProbe onSubmissionRestored={onSubmissionRestored} />, services)
 
     await userEvent.click(await screen.findByText('select project'))
     await userEvent.click(screen.getByText('set input'))
@@ -9794,6 +9810,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
 
+    expect(onSubmissionRestored).not.toHaveBeenCalled()
     // The device may have received the first request, so a retry must not create a second task.
     await userEvent.click(screen.getByText('set input'))
     await userEvent.click(screen.getByText('send'))

@@ -721,6 +721,12 @@ export function createWorkbenchCloudProjectContextSource(
         if (lateDefault && registry.getDeferredAutoJoin(address) === lateDefault)
           registry.discardDeferredAutoJoin(address)
       },
+      onRuntimeTaskSubmissionRestored() {
+        if (!createdBinding) return
+        const { project, item } = createdBinding
+        if (!task() && input.paneKey === frame.paneKey) setPending(project, item)
+        else registry.store({ ...createdBinding, target: null, description: '' })
+      },
       onRuntimeTaskCreated(address) {
         const selected = preparedBinding ?? lateDefault?.binding
         if (

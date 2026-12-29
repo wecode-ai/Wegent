@@ -42,6 +42,8 @@ export interface CloudSubmissionContext {
   origin: RuntimeTaskCreateRequest['origin']
   onRuntimeTaskCreated: (address: RuntimeTaskAddress) => void
   onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
+  // The submission is back in the blank composer it came from, ready to be sent again.
+  onRuntimeTaskSubmissionRestored?: () => void
   onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
 }
 export interface UseWorkbenchCloudProjectContextOptions {
