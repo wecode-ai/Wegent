@@ -927,6 +927,15 @@ impl RuntimeWorkRpcHandler {
                 );
                 AppIpcError::new("bad_request", "workspacePath is required")
             })?;
+        if schema_version == 2
+            && is_codex_runtime(&runtime)
+            && !deferred_environment
+            && workspace_source_task.is_none()
+            && side_source.is_none()
+        {
+            super::creation::validate_project_reference(&payload, &request, &source_workspace_path)
+                .await?;
+        }
         if request.project_workspace_path.as_deref() != Some(source_workspace_path.as_str()) {
             request.project_workspace_path = Some(source_workspace_path.clone());
         }

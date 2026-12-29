@@ -1,5 +1,6 @@
 //! Compile versioned composer intent on its owning device, independently of the UI.
 use super::*;
+use crate::runtime_work::util::is_stand_in_origin;
 
 pub(super) mod cloud_options;
 mod models;
@@ -413,6 +414,45 @@ pub(super) fn apply_creation_options(
                 payload["message"].as_str().unwrap_or_default()
             ));
         }
+    }
+    Ok(())
+}
+
+// An unnamed project binding references a saved project. Treat the selected roots
+// as a precondition, never as a project update or permission to add sibling roots.
+pub(super) async fn validate_project_reference(
+    payload: &Value,
+    request: &ExecutionRequest,
+    workspace_path: &str,
+) -> Result<(), AppIpcError> {
+    let Some(key) = request.runtime_project_key.as_deref() else {
+        return Ok(());
+    };
+    if request.runtime_project_name.is_some()
+        || request.runtime_workspace_roots.is_empty()
+        || request.extra.get("origin").is_some_and(is_stand_in_origin)
+    {
+        return Ok(());
+    }
+    // A cache miss can read the project registry and rebuild its thread index.
+    let index = tokio::task::spawn_blocking(CodexGlobalProjectIndex::load_shared)
+        .await
+        .map_err(|_| creation_error("Cannot validate the selected code project"))?;
+    // project_for_key also resolves by path, which could select a different project.
+    let project = index
+        .project_position(key)
+        .and_then(|position| index.projects().get(position))
+        .filter(|project| project.source == "local_project")
+        .ok_or_else(|| creation_error("Code project is unavailable on the selected device"))?;
+    if string_field(payload, "runtimeProjectKey")
+        .or_else(|| string_field(payload, "runtime_project_key"))
+        .is_some_and(|selected| selected != key)
+        || request.runtime_workspace_roots != project.roots
+        || workspace_path != project.workspace_path
+    {
+        return Err(creation_error(
+            "Code project changed. Select the project again",
+        ));
     }
     Ok(())
 }
