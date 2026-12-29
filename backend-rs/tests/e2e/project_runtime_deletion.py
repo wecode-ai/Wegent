@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import json
 import os
+from collections.abc import Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -199,6 +200,114 @@ async def assert_deleted(client, project_id, task_id, result):
     response = await client.delete(path, params={"require_empty": "true"})
     assert response.status_code == 204, response.text
     assert (await client.get(path)).status_code == 404
+
+
+def seed_personal_history(
+    user_id: int, other_id: int
+) -> tuple[set[int], dict[int, int], int]:
+    with SessionLocal() as db:
+
+        def task(**columns: object) -> TaskResource:
+            fields = {"user_id": user_id, "kind": "Task", "json": {"spec": {}}}
+            return TaskResource(name=uuid4().hex, **(fields | columns))
+
+        protected = [
+            task(user_id=other_id),
+            task(project_id=1, is_active=TaskResource.STATE_ACTIVE),
+            task(client_origin="wework"),
+            task(is_group_chat=True),
+            task(json={"spec": {"is_group_chat": True}}),
+            task(namespace="system"),
+            task(kind="Workspace"),
+            task(is_active=TaskResource.STATE_ARCHIVED),
+        ]
+        personal = [task() for _ in range(51)]
+        db.add_all(protected + personal)
+        db.flush()
+        ids = {row.id for row in personal}
+        preserved = {row.id: row.is_active for row in protected}
+        turn = add_turn(db, user_id, max(ids), 1, None, None, SubtaskStatus.COMPLETED)
+        db.commit()
+        return ids, preserved, turn
+
+
+@contextmanager
+def reject_personal_delete(user_id: int) -> Iterator[None]:
+    # Exercise the real rollback when the only remaining delete fails.
+    name = f"e2e_personal_delete_{user_id}"
+    with SessionLocal() as db:
+        db.execute(
+            text(
+                f"""
+                CREATE TRIGGER {name} BEFORE UPDATE ON tasks FOR EACH ROW
+                BEGIN
+                    IF OLD.user_id = {user_id} AND NEW.is_active = 0 THEN
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'blocked delete';
+                    END IF;
+                END
+                """
+            )
+        )
+        db.commit()
+    try:
+        yield
+    finally:
+        with SessionLocal() as db:
+            db.execute(text(f"DROP TRIGGER IF EXISTS {name}"))
+            db.commit()
+
+
+def deleted_personal_ids(ids: set[int], preserved: dict[int, int]) -> set[int]:
+    with SessionLocal() as db:
+        rows = (
+            db.query(TaskResource)
+            .filter(TaskResource.id.in_(ids | preserved.keys()))
+            .all()
+        )
+        assert len(rows) == len(ids) + len(preserved)
+        deleted = set()
+        for row in rows:
+            if row.id in preserved:
+                assert row.is_active == preserved[row.id], row.id
+            elif row.is_active == TaskResource.STATE_DELETED:
+                assert row.json["status"]["status"] == "DELETE", row.id
+                deleted.add(row.id)
+            else:
+                assert row.is_active == TaskResource.STATE_ACTIVE, row.id
+        return deleted
+
+
+async def run_personal_deletion(api_url: str) -> None:
+    with owner() as (user_id, _, headers), owner() as (other_id, _, _):
+        ids, preserved, turn = seed_personal_history(user_id, other_id)
+        path = "/api/tasks/all"
+        async with httpx.AsyncClient(
+            base_url=api_url, headers=headers, timeout=35
+        ) as api:
+            first = json_response(await api.delete(path))
+            assert first["count"] == 50, first
+            deleted = deleted_personal_ids(ids, preserved)
+            assert len(deleted) == 50, deleted
+            assert first["next_after_id"] == str(max(deleted)), first
+            params = {"after_id": first["next_after_id"]}
+
+            with reject_personal_delete(user_id):
+                failed = await api.delete(path, params=params)
+                assert failed.status_code == 500, failed.text
+            assert deleted_personal_ids(ids, preserved) == deleted
+            with SessionLocal() as db:
+                assert db.get(Subtask, turn).status == SubtaskStatus.COMPLETED
+
+            last = json_response(await api.delete(path, params=params))
+            assert last["count"] == 1 and last["next_after_id"] == str(max(ids)), last
+            assert deleted_personal_ids(ids, preserved) == ids
+            with SessionLocal() as db:
+                assert db.get(Subtask, turn).status == SubtaskStatus.DELETE
+
+            for query in ({"after_id": last["next_after_id"]}, {}):
+                empty = json_response(await api.delete(path, params=query))
+                assert empty["count"] == 0 and "next_after_id" not in empty, empty
+            assert deleted_personal_ids(ids, preserved) == ids
 
 
 async def run_manager_cases(api_url):
@@ -498,6 +607,7 @@ def main():
     url = os.environ["E2E_API_URL"]
     if args.mode == "manager":
         asyncio.run(run_manager_cases(url))
+        asyncio.run(run_personal_deletion(url))
     else:
         asyncio.run(run_package_cases(url))
 
