@@ -5454,6 +5454,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "wegent-python-compat",
 ]
 
 [[package]]
@@ -6211,6 +6212,7 @@ dependencies = [
  "brz-mysql",
  "brz-redis",
  "chrono",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
@@ -6223,6 +6225,7 @@ dependencies = [
  "wegent-devices",
  "wegent-directory",
  "wegent-execution-preparation",
+ "wegent-executor-manager",
  "wegent-http-compat",
  "wegent-identity",
  "wegent-project-coordination",

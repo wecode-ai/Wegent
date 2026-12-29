@@ -1275,7 +1275,7 @@
     {
       "id": "focusedTaskWindow",
       "module": "sidebar",
-      "text": "双击侧栏里的会话，在精简窗口中继续对话。需要侧栏和标签页时，点标题栏的「完整版」。"
+      "text": "右键点击侧栏里的任务会话，选择「在新窗口中打开」，就能并排查看两条会话。需要侧栏和标签页时，点新窗口标题栏的「完整版」。"
     },
     {
       "id": "appConnectionCredentials",
@@ -1315,12 +1315,22 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "点侧栏「待处理」查看等你回答的问题和项目事项。点左上角侧栏开关旁的待办摘要，能直接打开对应的会话或事项。"
+      "text": "点侧栏「待处理」查看等你回答的问题和项目事项。点左上角的待办摘要，能直接打开对应的会话或事项。"
     },
     {
       "id": "openCustomWorkbench",
       "module": "workbench",
       "text": "点主窗口左上角 WeWork 旁的「工作台」，选择名称即可打开本机工作台。点菜单底部的「管理工作台」可进入市场。"
+    },
+    {
+      "id": "expandSmartAppSidebar",
+      "module": "workbench",
+      "text": "智能工作台在新标签页中默认收起侧栏。点左上角的「展开侧边栏」，就能在左侧查看任务，工作台会缩到右侧。"
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "如果你是群组所有者，在助理私聊中说「请向研发组林青的默认助理打个招呼」。对方助理的回复会出现在原对话里，你可以接着追问。"
     }
   ]
 }

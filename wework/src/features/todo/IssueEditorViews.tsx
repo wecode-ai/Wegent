@@ -1,7 +1,7 @@
 import { DialogLaunch } from '@wegent/collaboration/controls/DialogSurface'
 import type { ComponentType } from 'react'
 import { lazyWorkspaceView } from '@/features/workspace-tabs/lazyWorkspaceView'
-import { EditorStatusDialog } from './EditorStatusDialog'
+import { WorkspaceStatusDialog } from '@/features/workspace-tabs/WorkspaceStatusDialog'
 
 // Load the whole editor with its controls. Only modal launches own the opener across the swap.
 function lazyEditor<P extends object>(
@@ -11,7 +11,17 @@ function lazyEditor<P extends object>(
 ) {
   const View = lazyWorkspaceView(key, load, (props, feedback) => {
     const close = dialogClose(props)
-    return close ? <EditorStatusDialog onClose={close}>{feedback}</EditorStatusDialog> : feedback
+    return close ? (
+      <WorkspaceStatusDialog
+        labelKey="todo.quick_start_issue"
+        closeTestId="issue-editor-load-close"
+        onClose={close}
+      >
+        {feedback}
+      </WorkspaceStatusDialog>
+    ) : (
+      feedback
+    )
   })
   return function Editor(props: P) {
     return (

@@ -201,7 +201,6 @@ pub struct SocketRuntime {
     runtime_read_rate_limiter: ConnectionRateLimiter,
     registrations: RegistrationDebounce,
     callback_ids: Arc<CallbackIds>,
-    event_order: super::runtime_event_order::RuntimeEventOrder,
     response_event_order: super::runtime_event_order::RuntimeEventOrder<i64>,
     /// The callback registry shared with the sequencer, installed before the
     /// adapter sink accepts its first inbound `runtime:rpc` call.
@@ -209,18 +208,6 @@ pub struct SocketRuntime {
 }
 
 impl SocketRuntime {
-    /// `/local-executor` `runtime:event` arrival-order positions.
-    ///
-    /// Source `_get_runtime_event_lock(sid)`: one session's Runtime events stay
-    /// ordered even though the namespace dispatches them concurrently. The
-    /// position is taken synchronously in the handler closure, before the
-    /// transport spawns the frame's future, because only that receive point
-    /// still sees arrival order.
-    #[must_use]
-    pub fn runtime_event_order(&self) -> &super::runtime_event_order::RuntimeEventOrder {
-        &self.event_order
-    }
-
     pub(super) fn response_event_order(
         &self,
     ) -> &super::runtime_event_order::RuntimeEventOrder<i64> {
@@ -301,7 +288,6 @@ impl SocketRuntime {
                 runtime_read_rate_limiter: ConnectionRateLimiter::default(),
                 registrations: RegistrationDebounce::default(),
                 callback_ids: Arc::new(CallbackIds::default()),
-                event_order: super::runtime_event_order::RuntimeEventOrder::default(),
                 response_event_order: super::runtime_event_order::RuntimeEventOrder::default(),
                 in_flight: std::sync::OnceLock::new(),
             }),

@@ -1,3 +1,4 @@
+import { WorkspaceStatusDialog } from './WorkspaceStatusDialog'
 import { lazyWorkspaceView, workspaceView } from './lazyWorkspaceView'
 import { workspaceViewModules } from './workspaceViewModules'
 
@@ -8,4 +9,18 @@ export const RuntimeInteractionsPage = workspaceView(workspaceViewModules.pendin
 export const AITableView = lazyWorkspaceView(
   'ai-table',
   async () => (await import('@/features/todo/AITableView')).AITableView
+)
+
+export const WorkspaceAppSidebarContent = workspaceView(workspaceViewModules.appSidebar)
+export const WorkspaceSearchDialog = workspaceView(
+  workspaceViewModules.search,
+  ({ onClose }, feedback) => (
+    <WorkspaceStatusDialog
+      labelKey="workbench.search_conversations"
+      closeTestId="workspace-search-load-close"
+      onClose={onClose}
+    >
+      {feedback}
+    </WorkspaceStatusDialog>
+  )
 )

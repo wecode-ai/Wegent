@@ -17,6 +17,7 @@ import { getPlatform } from '@/lib/platform'
 import {
   WORKBENCH_LAUNCHER_PORTAL_ID,
   WORKBENCH_MAIN_HEADER_PORTAL_ID,
+  WORKSPACE_RAIL_ACTIONS_PORTAL_ID,
   WORKBENCH_SIDE_HEADER_PORTAL_ID,
   TITLEBAR_ACTIONS_PORTAL_ID,
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
@@ -253,6 +254,8 @@ function WorkspaceTitlebar({
 
 function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const width = useSidebarWidth()
+  const multiple = useWorkspaceDisplayTabs().length > 1
+  const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
   const { activeTabId } = useWorkspaceTabs()
   const launcherTarget = usePortalTarget(
     getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
@@ -265,14 +268,18 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       false
     )
   )
+  // Keep the tab strip anchored to the split even when the selected view hides its sidebar.
+  const reserveRail = multiple || !sidebarCollapsed
   return (
     <div
       className={cn(
         'flex h-full shrink-0 items-center gap-1 pr-1',
+        // Below md, reserve room for the window controls and four 44px targets in either state.
+        multiple && 'max-md:min-w-[18.75rem]',
         !sidebarCollapsed && 'workspace-rail-expanded bg-[rgb(var(--color-sidebar))]'
       )}
       data-testid="workspace-rail-header"
-      style={{ width: sidebarCollapsed ? 'auto' : width }}
+      style={{ width: reserveRail ? width : 'auto' }}
     >
       {children}
       <DesktopWindowControls
@@ -282,9 +289,18 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
           if (!requestDesktopSidebarToggle()) setSidebarCollapsed(!sidebarCollapsed)
         }}
       />
-      <WorkbenchLauncher triggerTarget={sidebarCollapsed ? null : launcherTarget} />
+      <WorkbenchLauncher
+        triggerTarget={sidebarCollapsed ? null : launcherTarget}
+        compact={multiple && (sidebarCollapsed || !launcherTarget)}
+      />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
-      {!sidebarCollapsed && activeTabId !== INTERACTIONS_TAB_ID && <PendingPreview />}
+      {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
+        <PendingPreview>
+          {sidebarCollapsed && (
+            <div ref={actions} className="mr-1 flex min-w-0 items-center gap-1" />
+          )}
+        </PendingPreview>
+      )}
     </div>
   )
 }

@@ -74,6 +74,10 @@ async fn single_agent_reads_owner_cache_and_checks_public_model_as_caller() {
         .await
         .unwrap();
     let state = ResourceReadinessState {
+        executor_manager: wegent_executor_manager::executor_manager::ExecutorManager::new(
+            "http://127.0.0.1:1",
+        )
+        .unwrap(),
         activity: Default::default(),
         mysql: db.mysql.clone(),
         redis: Some(redis.clone()),

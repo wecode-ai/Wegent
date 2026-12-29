@@ -77,6 +77,7 @@ interface EnvironmentInfoPopoverProps {
   footer?: ReactNode
   devices?: DeviceInfo[]
   onRefresh?: () => Promise<void>
+  onRetry?: () => Promise<void>
   onCommitChanges?: (message: string) => Promise<void>
   onCommitAndPushChanges?: (message: string) => Promise<void>
   onPushChanges?: () => Promise<void>
@@ -122,6 +123,7 @@ function gitRepositoryContextValue(
 
 function EnvironmentInfoContent({
   info,
+  onRetry,
   isGitRepository,
   transcript,
   docked = true,
@@ -241,7 +243,7 @@ function EnvironmentInfoContent({
 
   return (
     <>
-      <EnvironmentSummaryOverview devices={devices} info={info} />
+      <EnvironmentSummaryOverview devices={devices} info={info} onRetry={onRetry} />
       <EnvironmentContribution
         attachedClassName="contents"
         props={contribution}

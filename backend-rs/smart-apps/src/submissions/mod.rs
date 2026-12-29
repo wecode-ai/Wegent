@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::marketplace_upload::{self, Marketplace};
 use wegent_storage::{minio_client, plugin_package::plugin_storage_config};
+mod access;
 mod assets;
 mod complete;
 mod init;
