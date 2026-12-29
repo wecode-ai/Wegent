@@ -1,3 +1,4 @@
+import { captureStream } from './chatStream.fixtures'
 import {
   projectWorkspace,
   singleWorkspaceProject,
@@ -929,19 +930,6 @@ function renderWorkbenchWithDefaultServices(children: React.ReactNode) {
       </WorkbenchProvider>
     </CloudConnectionContext.Provider>
   )
-}
-
-function captureStream(accept: (handlers: ChatStreamHandlers) => boolean = () => true) {
-  let handlers: ChatStreamHandlers = {}
-  return {
-    get handlers() {
-      return handlers
-    },
-    subscribe: vi.fn((next: ChatStreamHandlers) => {
-      if (accept(next)) handlers = next
-      return vi.fn()
-    }),
-  }
 }
 
 function hasRuntimeStreamHandler(handlers: ChatStreamHandlers): boolean {
