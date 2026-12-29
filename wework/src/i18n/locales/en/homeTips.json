@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled beside + in the Personal assistants heading to see independent tasks and your assistants’ events together. Your chat draft stays in place."
+      "text": "Click Scheduled beside Personal assistants to see schedules grouped by assistant alongside independent tasks. Search by assistant name or filter by assistant and status."
     },
     {
       "id": "full",

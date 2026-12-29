@@ -71,6 +71,11 @@ import { useStandInSchedules } from './standInScheduleContext'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { useStandInEntry } from './useStandInEntry'
 import { useStandInInstance } from './useStandInInstance'
+import {
+  useStandInRoleCatalog,
+  type StandInRoleCatalog,
+  type StandInRoleSource,
+} from './useStandInRoleCatalog'
 import { useStandInRoleDirectory } from './useStandInRoleDirectory'
 import type { PersonalHomeCollaborationWork } from './WeworkPersonalHome'
 import { createWeworkPlatformApi } from './weworkPlatformApi'
@@ -90,26 +95,48 @@ type PersonalStandInWorkspaceProps = {
   rightWorkspaceAction?: ReactNode
 }
 
-const FallbackTarget = createContext<Ref<boolean>>(null)
+const FallbackTarget = createContext<{
+  directoryRef: Ref<StandInRoleCatalog>
+  mode: 'list' | 'editor' | null
+}>({ directoryRef: null, mode: null })
 
-function AssistantFallback({ children }: { children: ReactNode }) {
-  const target = useContext(FallbackTarget)
-  useImperativeHandle(target, () => true, [])
-  return children
+function AssistantFallback({ children, ...source }: StandInRoleSource & { children: ReactNode }) {
+  const { directoryRef } = useContext(FallbackTarget)
+  const directory = useStandInRoleCatalog(directoryRef ? source : {})
+  useImperativeHandle(directoryRef, () => directory, [directory])
+  // Hide only setup UI. Account and device discovery must stay subscribed.
+  return <Activity mode={directoryRef ? 'hidden' : 'visible'}>{children}</Activity>
 }
 
-// Keep the editor above device and account setup. A completed lookup must not
-// replace an open draft with a fresh editor in the newly available overview.
-function AssistantScheduleHost({ active, children }: { active: boolean; children: ReactNode }) {
+function AssistantScheduleHost({
+  active,
+  userId,
+  children,
+}: {
+  active: boolean
+  userId: number
+  children: ReactNode
+}) {
   const personal = useStandInSchedules()?.mode === 'personal'
-  const [unavailable, setUnavailable] = useState<boolean | null>(null)
-  const [standalone, setStandalone] = useState(false)
-  const showEditor = personal && (standalone || !!unavailable)
-  if (standalone !== showEditor) setStandalone(showEditor)
+  const [directory, setDirectory] = useState<StandInRoleCatalog | null>(null)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const mode = !personal || !directory ? null : editorOpen ? 'editor' : 'list'
+  const target = useMemo(
+    () => ({ directoryRef: personal ? setDirectory : null, mode }) as const,
+    [personal, mode]
+  )
   return (
-    <FallbackTarget.Provider value={setUnavailable}>
-      <Activity mode={showEditor ? 'hidden' : 'visible'}>{children}</Activity>
-      {showEditor && <StandInSchedulePane active={active} />}
+    <FallbackTarget.Provider value={target}>
+      {children}
+      {personal && directory && (
+        <StandInSchedulePane
+          active={active}
+          userId={userId}
+          directory={directory}
+          showBack
+          onEditorChange={setEditorOpen}
+        />
+      )}
     </FallbackTarget.Provider>
   )
 }
@@ -126,7 +153,7 @@ export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
     props.embedded ? (
       content
     ) : (
-      <AssistantScheduleHost key={key} active={props.active}>
+      <AssistantScheduleHost key={key} active={props.active} userId={Number(props.user.id)}>
         {content}
       </AssistantScheduleHost>
     )
@@ -188,6 +215,7 @@ function AccountStandInWorkspace({
 }) {
   const { t, i18n } = useTranslation('common')
   const cloud = useContext(CloudConnectionContext)
+  const { mode: fallbackMode } = useContext(FallbackTarget)
   const [reentry, setReentry] = useState(0)
   const refreshKey = (entryRequestKey ?? 0) + reentry
   useDOMEvent<CustomEvent<WorkspaceNavigationDetail>>(
@@ -623,6 +651,10 @@ function AccountStandInWorkspace({
             : 'standIn.device_unavailable'
         )
   const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
+  const roleSource =
+    !entryError && !entryLoading && target
+      ? { account, primaryDeviceId: deviceId, roleLocations: directory?.roles }
+      : undefined
   const workspace = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
       {active && !embedded && blocked && !entryError && (
@@ -751,7 +783,7 @@ function AccountStandInWorkspace({
           groupVisibility={groupVisibility}
           roleLifecycleActions={roleLifecycleActions}
           isKnownAssistantDevice={isKnownAssistantDevice}
-          account={account}
+          {...roleSource}
           onBindDevice={
             account && publishAccount && services.personalAssistantAccountApi
               ? async (roleId, device) => {
@@ -797,8 +829,6 @@ function AccountStandInWorkspace({
           pendingStarter={pendingStarter}
           onStarterRequestChange={setPendingStarter}
           initialDeviceId={selectedDevice}
-          primaryDeviceId={deviceId}
-          roleLocations={directory?.roles}
           localDeviceId={localDeviceId}
           entryRequestKey={entryRequestKey}
           entryRoute={contentRoute}
@@ -838,6 +868,10 @@ function AccountStandInWorkspace({
       )}
     </div>
   )
-  const overviewAvailable = !entryError && !entryLoading && target && !needsDevice && api
-  return !embedded && !overviewAvailable ? renderAssistantFallback(workspace) : workspace
+  if (embedded) return workspace
+  const overviewAvailable = roleSource && !needsDevice && api
+  // A recovered device can update the open editor's directory without replacing its draft.
+  if (!overviewAvailable || fallbackMode === 'editor')
+    return <AssistantFallback {...roleSource}>{!overviewAvailable && workspace}</AssistantFallback>
+  return fallbackMode ? null : workspace
 }

@@ -5,6 +5,7 @@ import * as runtimeMode from '@/lib/runtime-mode'
 import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
+import { WORKBENCH_AUTOMATIONS_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import { formatOperationError } from '@/lib/operation-error'
 import { createHybridWorkbenchServices } from './hybridServices'
 import {
@@ -84,6 +85,9 @@ test('keeps open projects through rotation and invalidates their services on re-
     { initialProps: account }
   )
   const active = result.current.sharedWorkspaceApi!
+  const schedules = result.current.automationApi!
+  request.mockResolvedValueOnce({ items: [] })
+  await schedules.listAutomations()
   token = 'second'
   rerender(account)
   expect(result.current.sharedWorkspaceApi).toBe(active)
@@ -97,6 +101,9 @@ test('keeps open projects through rotation and invalidates their services on re-
   rerender({ ...account, signal: new AbortController().signal })
   expect(result.current.sharedWorkspaceApi).not.toBe(active)
   await expect(active.projects.get('project-1')).rejects.toMatchObject({ status: 401 })
+  await expect(schedules.listAutomations({ cached: true })).rejects.toMatchObject({
+    name: 'AbortError',
+  })
 })
 
 function createServices() {
@@ -126,6 +133,84 @@ test('shares a single local identity lookup across concurrent cold stand-in read
   expect(results.map(result => result.task?.taskId)).toEqual(ids)
   expect(status).toHaveBeenCalledTimes(1)
   expect(remoteRequest).not.toHaveBeenCalled()
+})
+
+test('keeps same-ID calendars on their own devices and drops revoked peer snapshots', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: task.deviceId })
+  const peer = {
+    id: 2,
+    device_type: 'app',
+    device_id: 'peer',
+    app_device_id: 'peer-alias',
+    execution_target_id: 'peer-target',
+    name: 'Studio',
+    status: 'online',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [peer] }))
+  const calendar = {
+    id: 'stand-in-weekly-review-1',
+    version: 1,
+    schedule: { type: 'cron', expression: '0 9 * * 1' },
+    taskRequest: { standInCalendar: {}, standInOwner: { userId: 1, roleId: '@primary' } },
+  }
+  request.mockResolvedValue({ items: [calendar] })
+  remoteRequest.mockResolvedValue({ items: [calendar] })
+  const { cloudBackgroundApi, automationApi } = createServices()
+  const api = automationApi!
+  const cold = await api.listAutomations({ deviceId: task.deviceId })
+  expect(cold.items[0].sourceDeviceId).toBe('desktop')
+  expect(remoteRequest).not.toHaveBeenCalled()
+  await cloudBackgroundApi!.listDevices!()
+  const assistantDeviceIds = ['peer-alias', 'peer-target']
+  const read = () => api.listAutomations({ assistantDeviceIds, cached: true })
+  const changed = new Promise(resolve =>
+    window.addEventListener(WORKBENCH_AUTOMATIONS_CHANGED_EVENT, resolve, { once: true })
+  )
+  const initial = await api.listAutomations({ assistantDeviceIds })
+  expect(initial.pending).toBe(true)
+  await changed
+  const { items } = await read()
+  expect(items.map(item => item.sourceDeviceId)).toEqual(['desktop', 'peer-target'])
+  expect(items[0]).toBe(cold.items[0])
+  expect(remoteRequest).toHaveBeenCalledTimes(1)
+  expect((await api.listAutomations()).items).toHaveLength(1)
+  await api.listAutomationRuns(items[0])
+  expect(remoteRequest).toHaveBeenCalledTimes(1)
+  await api.listAutomationRuns(items[1])
+  expect(remoteRequest).toHaveBeenLastCalledWith(
+    'runtime.automation_runs.list',
+    { automationId: calendar.id },
+    'peer-target'
+  )
+
+  remoteRequest.mockResolvedValueOnce({ automation: { ...calendar, version: 2, enabled: false } })
+  await api.toggleAutomation(items[1], false)
+  expect((await read()).items.map(item => [item.sourceDeviceId, item.version])).toEqual([
+    ['desktop', 1],
+    ['peer-target', 2],
+  ])
+  expect(remoteRequest).toHaveBeenLastCalledWith(
+    'runtime.automations.toggle',
+    { automationId: calendar.id, enabled: false },
+    'peer-target'
+  )
+
+  peer.runtime_features.remoteTaskAccess.enabled = false
+  await cloudBackgroundApi!.listDevices!()
+  expect((await read()).items.map(item => item.sourceDeviceId)).toEqual(['desktop'])
+  await expect(api.listAutomationRuns(items[1])).rejects.toMatchObject({
+    code: 'remote_control_disabled',
+  })
+  expect(remoteRequest).toHaveBeenCalledTimes(3)
+
+  request.mockRejectedValueOnce(new Error('Executor disconnected'))
+  expect(await api.listAutomations()).toMatchObject({
+    failed: true,
+    items: [{ sourceDeviceId: 'desktop', id: calendar.id }],
+  })
+  request.mockRejectedValueOnce({ code: 'permission_denied' })
+  expect(await api.listAutomations()).toEqual({ failed: true, items: [] })
 })
 
 test('routes restored project turns locally even before the device catalog loads', async () => {

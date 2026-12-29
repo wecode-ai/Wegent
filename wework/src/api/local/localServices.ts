@@ -574,6 +574,7 @@ interface RuntimeWorkIpcOptions extends RuntimeTaskRouting {
 interface AutomationIpcOptions extends RuntimeWorkIpcOptions {
   prepareRuntimeModel: (data: RuntimeModelPrepareRequest) => Promise<boolean>
   resolveRunDeviceId?: () => Promise<string>
+  currentDeviceId?: () => string
 }
 
 function runtimeExecutionUser(
@@ -3626,16 +3627,6 @@ function serializeLocalAutomationSchedule(
   return { type: 'one_time', execute_at: schedule.executeAt }
 }
 
-function withAutomationSource(automation: Automation, source: AutomationSource): Automation {
-  return {
-    ...automation,
-    source,
-    schedule: normalizeLocalAutomationSchedule(
-      automation.schedule as Automation['schedule'] | { type: 'one_time'; execute_at: string }
-    ),
-  }
-}
-
 function withAutomationRunSource(
   run: AutomationRun,
   source: AutomationSource,
@@ -3652,6 +3643,12 @@ export function createAutomationApiFromIpc(
   source: AutomationSource = 'local'
 ): NonNullable<WorkbenchServices['automationApi']> {
   const user = options.user ?? LOCAL_USER
+  const withSource = (automation: Automation): Automation => ({
+    ...automation,
+    source,
+    sourceDeviceId: options.currentDeviceId?.() ?? automationDeviceId,
+    schedule: normalizeLocalAutomationSchedule(automation.schedule),
+  })
   const requireLocalCodexCatalog = options.syncConfiguredModelCatalog !== true
   const resolveDeviceId =
     options.resolveDeviceId ??
@@ -3768,15 +3765,15 @@ export function createAutomationApiFromIpc(
         {},
         automationDeviceId
       )
-      return { items: (response.items ?? []).map(item => withAutomationSource(item, source)) }
+      return { items: (response.items ?? []).map(withSource) }
     },
-    async getAutomation(automationId: string) {
+    async getAutomation({ id: automationId }) {
       const response = await request<{ automation: Automation }>(
         'runtime.automations.get',
         { automationId },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withSource(response.automation) }
     },
     async createAutomation(data: AutomationMutation) {
       const automation = await prepareAutomation(data)
@@ -3785,33 +3782,33 @@ export function createAutomationApiFromIpc(
         { automation },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withSource(response.automation) }
     },
-    async updateAutomation(_automationId: string, data: AutomationMutation) {
-      const automation = await prepareAutomation(data)
+    async updateAutomation({ id }, data) {
+      const automation = await prepareAutomation({ ...data, id })
       const response = await request<{ automation: Automation }>(
         'runtime.automations.update',
         { automation },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withSource(response.automation) }
     },
-    deleteAutomation(automationId: string) {
+    deleteAutomation({ id: automationId }) {
       return request<{ deleted: boolean }>(
         'runtime.automations.delete',
         { automationId },
         automationDeviceId
       )
     },
-    async toggleAutomation(automationId: string, enabled: boolean) {
+    async toggleAutomation({ id: automationId }, enabled) {
       const response = await request<{ automation: Automation }>(
         'runtime.automations.toggle',
         { automationId, enabled },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withSource(response.automation) }
     },
-    async runAutomationNow(automationId: string) {
+    async runAutomationNow({ id: automationId }) {
       const response = await request<{ run: AutomationRun | null }>(
         'runtime.automations.run_now',
         { automationId },
@@ -3827,10 +3824,10 @@ export function createAutomationApiFromIpc(
           : null,
       }
     },
-    async listAutomationRuns(automationId?: string): Promise<AutomationRunListResponse> {
+    async listAutomationRuns(address): Promise<AutomationRunListResponse> {
       const response = await request<{ items?: AutomationRun[] }>(
         'runtime.automation_runs.list',
-        automationId ? { automationId } : {},
+        address ? { automationId: address.id } : {},
         automationDeviceId
       )
       const deviceId = await (options.resolveRunDeviceId?.() ?? Promise.resolve(automationDeviceId))
@@ -4155,6 +4152,7 @@ export function createLocalAppServices(
       resolveProxy,
       user: deps.user,
       prepareRuntimeModel: data => runtimeWorkApi.prepareRuntimeModel(data),
+      currentDeviceId: () => localDeviceIdFromStatus(lastStatus),
       // Persisted intent can use the local alias; live navigation/event scopes cannot.
       resolveRunDeviceId: getLocalDeviceId,
     }

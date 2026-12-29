@@ -7,6 +7,7 @@ import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Bell,
+  Bot,
   CalendarDays,
   ChevronDown,
   CircleAlert,
@@ -18,173 +19,306 @@ import {
   Plus,
   Search,
 } from 'lucide-react'
-import { useRef } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
+import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
+import {
+  sameSchedule,
+  scheduleItemKey,
+  type ScheduleIndex,
+  type ScheduleGroup,
+} from './scheduleDirectory'
 import type { AutomationDraft } from './automationDraft'
-import { formatScheduleSummary } from './formatScheduleSummary'
+import { createScheduleFormatter } from './formatScheduleSummary'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 export type StatusFilter = 'all' | 'active' | 'paused'
 
-export function AutomationListPane({
+type Template = Pick<AutomationDraft, 'name' | 'prompt' | 'cronExpression' | 'cronTime'>
+
+const searchFields = new WeakMap<Automation, string[]>()
+
+function matchesSchedule(item: Automation, text: string) {
+  let fields = searchFields.get(item)
+  if (!fields) {
+    fields = [item.name, item.description, item.prompt]
+      .filter(Boolean)
+      .map(field => field.toLocaleLowerCase())
+    searchFields.set(item, fields)
+  }
+  return fields.some(field => field.includes(text))
+}
+
+function filterGroups(
+  directory: ScheduleIndex | undefined,
+  automations: Automation[],
+  executor: string,
+  status: StatusFilter,
+  query: string
+) {
+  const groups: ScheduleGroup[] = []
+  const text = query.trim().toLocaleLowerCase()
+  const selected = directory?.groups.get(executor)
+  const source = selected
+    ? [selected]
+    : (directory?.groups.values() ?? [{ key: '', name: '', items: automations }])
+  for (const group of source) {
+    if (!group.items.length) continue
+    const searchItems = text && !group.name.toLocaleLowerCase().includes(text)
+    const items =
+      status === 'all' && !searchItems
+        ? group.items
+        : group.items.filter(item => {
+            if (status !== 'all' && item.enabled !== (status === 'active')) return false
+            return !searchItems || matchesSchedule(item, text)
+          })
+    if (items.length) groups.push({ ...group, items })
+  }
+  return groups
+}
+
+export const AutomationListPane = memo(function AutomationListPane({
   automations,
-  allAutomations,
+  directory,
   query,
-  statusFilter,
-  selectedAutomationId,
+  status,
+  onFilterChange,
+  selected,
   rowFocusRequest,
   locale,
   loading,
-  loadFailed = false,
+  pending,
   error,
   detailOpen,
   mobileDetailOpen,
   onQueryChange,
-  onFilterChange,
-  ownerLabel,
   onSelect,
   onCreate,
   onClearError,
+  onRetry,
   onReviewTemplate,
   calendar = false,
-  suggestSchedules = false,
 }: {
   automations: Automation[]
-  allAutomations: Automation[]
+  directory?: ScheduleIndex
   query: string
-  statusFilter: StatusFilter
-  selectedAutomationId: string | null
-  rowFocusRequest?: { id: string }
+  status: StatusFilter
+  onFilterChange: (value: StatusFilter) => void
+  selected: Automation | null
+  rowFocusRequest?: Automation
   locale: string
   loading: boolean
+  pending?: boolean
   error: string | null
-  loadFailed?: boolean
   detailOpen: boolean
   mobileDetailOpen: boolean
   onQueryChange: (query: string) => void
-  onFilterChange: (filter: StatusFilter) => void
-  ownerLabel?: (item: Automation) => string
   onSelect: (automation: Automation) => void
-  onCreate: (
-    template?: Pick<AutomationDraft, 'name' | 'prompt' | 'cronExpression' | 'cronTime'>
-  ) => void
+  onCreate: (template?: Template, group?: string) => void
   onClearError: () => void
+  onRetry?: () => void
   onReviewTemplate?: () => void
   calendar?: boolean
-  suggestSchedules?: boolean
 }) {
   const { t } = useTranslation('common')
+  const format = useMemo(() => createScheduleFormatter(locale), [locale])
+  const [owner, setOwner] = useState('all')
+  const executor = directory?.groups.has(owner) ? owner : 'all'
+  const filtered = Boolean(query.trim()) || status !== 'all' || executor !== 'all'
+  const groups = useMemo(
+    () => filterGroups(directory, automations, executor, status, query),
+    [directory, automations, executor, status, query]
+  )
+  const options = useMemo(
+    () =>
+      directory && [
+        { value: 'all', label: t('standIn.workspace.schedule_all_executors') },
+        ...Array.from(directory.groups.values(), ({ key, name }, index) => ({
+          value: key,
+          label: name,
+          testId: 'automation-owner-option-' + (key === 'task' ? 'task' : index),
+        })),
+      ],
+    [directory, t]
+  )
+  const create = (template?: Template) =>
+    onCreate(template, executor === 'all' ? undefined : executor)
+  const searchLabel = t(directory ? 'standIn.workspace.schedule_search' : 'todo.automations_search')
   return (
     <aside
       data-testid="automation-list-pane"
       className={cn(
         'w-full overflow-y-auto bg-background',
-        detailOpen ? 'shrink-0 border-r border-border md:w-[430px] xl:w-[500px]' : 'min-w-0 flex-1',
-        mobileDetailOpen && 'hidden md:block'
+        directory
+          ? 'min-w-0 flex-1'
+          : detailOpen
+            ? 'shrink-0 border-r border-border md:w-[430px] xl:w-[500px]'
+            : 'min-w-0 flex-1',
+        directory && detailOpen && 'hidden',
+        mobileDetailOpen && !directory && 'hidden md:block'
       )}
     >
-      <div className="px-4 pb-10 pt-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1">
-            {(['all', 'active', 'paused'] as const).map(filter => (
-              <ControlButton
-                variant="unstyled"
-                key={filter}
-                type="button"
-                data-testid={`automation-filter-${filter}`}
-                aria-pressed={statusFilter === filter}
-                onClick={() => onFilterChange(filter)}
-                className={cn(
-                  'h-8 rounded-lg px-2.5 text-sm transition-colors',
-                  statusFilter === filter
-                    ? 'bg-surface font-medium'
-                    : 'text-text-secondary hover:bg-surface'
-                )}
-              >
-                {filter === 'all'
-                  ? t('todo.all', '全部')
-                  : filter === 'active'
-                    ? t('todo.automation_filter_active', '已开启')
-                    : t('todo.automation_filter_paused', '已暂停')}
-              </ControlButton>
-            ))}
-          </div>
+      <div className={cn('pb-10 pt-3', directory ? 'mx-auto w-full max-w-4xl px-5' : 'px-4')}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl<StatusFilter>
+            label={t('workbench.status')}
+            className="w-52 max-w-full md:w-56"
+            value={status}
+            onChange={onFilterChange}
+            options={[
+              { value: 'all', label: t('todo.all'), testId: 'automation-filter-all' },
+              {
+                value: 'active',
+                label: t('todo.automation_filter_active'),
+                testId: 'automation-filter-active',
+              },
+              {
+                value: 'paused',
+                label: t('todo.automation_filter_paused'),
+                testId: 'automation-filter-paused',
+              },
+            ]}
+          />
           <Button
             size="sm"
             type="button"
             data-testid="create-automation-button"
-            onClick={() => onCreate()}
-            className="h-8"
+            onClick={() => create()}
           >
+            {calendar && <Plus aria-hidden="true" />}
             {t(calendar ? 'standIn.workspace.calendar_create' : 'todo.automation_create')}
-            {calendar ? (
-              <Plus aria-hidden="true" className="h-4 w-4" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )}
+            {!calendar && <ChevronDown aria-hidden="true" />}
           </Button>
         </div>
-        <div className="relative mb-5 mt-5">
-          <Search className="pointer-events-none absolute left-3 top-2 h-4 w-4 text-text-secondary" />
-          <ControlInput
-            density="compact"
-            data-testid="automation-search-input"
-            value={query}
-            onChange={event => onQueryChange(event.target.value)}
-            placeholder={t('todo.automations_search', '搜索已安排任务')}
-            className="w-full pl-9 pr-3 placeholder:text-text-tertiary focus:border-text-tertiary"
-          />
-        </div>
-        {error ? <AutomationError error={error} onClear={onClearError} /> : null}
-        {loading ? (
-          <div className="flex h-40 items-center justify-center" data-testid="automations-loading">
-            <Loader2 className="h-5 w-5 animate-spin text-text-tertiary" />
+        <div className="mb-5 mt-3 flex flex-wrap items-center gap-2">
+          {options && options.length > 2 && (
+            <SearchableSelect
+              testId="automation-owner-filter"
+              density="compact"
+              appearance="outline"
+              className="min-w-0 max-w-full basis-44"
+              value={executor}
+              options={options}
+              accessibleLabel={t('standIn.workspace.schedule_executor')}
+              searchPlaceholder={t('standIn.workspace.schedule_find_executor')}
+              emptyLabel={t('standIn.workspace.schedule_no_executor_matches')}
+              onChange={setOwner}
+            />
+          )}
+          <div className="relative min-w-0 flex-1 basis-52">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary"
+            />
+            <ControlInput
+              density="compact"
+              data-testid="automation-search-input"
+              aria-label={searchLabel}
+              value={query}
+              onChange={event => onQueryChange(event.target.value)}
+              placeholder={searchLabel}
+              className="w-full pl-9 pr-3 placeholder:text-text-secondary"
+            />
           </div>
-        ) : automations.length ? (
-          <section className="flex flex-col gap-1" data-testid="automation-list">
-            {automations.map(automation => (
-              <AutomationRow
-                key={automation.id}
-                ownerLabel={ownerLabel?.(automation)}
-                automation={automation}
-                locale={locale}
-                selected={selectedAutomationId === automation.id}
-                focusRequest={rowFocusRequest?.id === automation.id ? rowFocusRequest : undefined}
-                onOpen={() => onSelect(automation)}
-              />
-            ))}
-          </section>
-        ) : !loadFailed ? (
-          <p className="py-12 text-center text-sm text-text-secondary">
-            {t(
-              calendar
-                ? query || statusFilter !== 'all'
-                  ? 'standIn.workspace.calendar_no_results'
-                  : 'standIn.workspace.calendar_saved_empty'
-                : 'todo.automations_no_results'
-            )}
-          </p>
+        </div>
+        {error && <AutomationError error={error} onClear={onClearError} onRetry={onRetry} />}
+        {loading || pending ? (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 py-4 text-sm text-text-secondary"
+            data-testid="automations-loading"
+          >
+            <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+            {t('standIn.loading')}
+          </div>
         ) : null}
-        {onReviewTemplate ? (
+        {groups.length ? (
+          <div className="space-y-6" data-testid="automation-list">
+            {groups.map(group => {
+              const Icon = group.key === 'task' ? ClipboardList : Bot
+              return (
+                <section key={group.key} aria-label={group.name || undefined}>
+                  {directory && (
+                    <h3
+                      className="mb-1 flex items-center gap-2 text-base font-medium"
+                      data-testid="automation-group-heading"
+                    >
+                      <Icon aria-hidden className="size-4 shrink-0 text-text-secondary" />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{group.name}</span>
+                      <span className="text-sm font-normal tabular-nums text-text-secondary">
+                        {group.items.length}
+                      </span>
+                      <span className="h-px flex-1 bg-border" />
+                    </h3>
+                  )}
+                  {group.items.map(automation => (
+                    <AutomationRow
+                      key={scheduleItemKey(automation)}
+                      automation={automation}
+                      format={format}
+                      selected={!directory && sameSchedule(selected, automation)}
+                      focusRequest={
+                        sameSchedule(rowFocusRequest, automation) ? rowFocusRequest : undefined
+                      }
+                      onSelect={onSelect}
+                    />
+                  ))}
+                </section>
+              )
+            })}
+          </div>
+        ) : !loading && !pending && !error ? (
+          <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-text-secondary">
+            {directory && !filtered && <CalendarDays aria-hidden className="size-6" />}
+            <p role="status">
+              {t(
+                filtered
+                  ? 'standIn.workspace.calendar_no_results'
+                  : directory
+                    ? 'standIn.workspace.schedule_empty'
+                    : calendar
+                      ? 'standIn.workspace.calendar_saved_empty'
+                      : 'todo.automations_no_results'
+              )}
+            </p>
+            {filtered && (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="automation-clear-filters"
+                onClick={() => {
+                  setOwner('all')
+                  onFilterChange('all')
+                  onQueryChange('')
+                }}
+              >
+                {t('standIn.workspace.schedule_clear_filters')}
+              </Button>
+            )}
+          </div>
+        ) : null}
+        {onReviewTemplate && (
           <Button
             variant="ghost"
             data-testid="stand-in-weekly-review-template"
             onClick={onReviewTemplate}
           >
-            <Plus aria-hidden="true" className="h-4 w-4" />
+            <Plus aria-hidden="true" />
             {t('standIn.onboarding.review_add')}
           </Button>
-        ) : null}
-        {statusFilter === 'all' &&
-        !query &&
-        (suggestSchedules ? !loading && !error : !calendar && allAutomations.length > 0) ? (
-          <>
-            <div className="my-4 border-t border-border" />
-            <AutomationSuggestions onSelect={onCreate} compact />
-          </>
-        ) : null}
+        )}
+        {!filtered &&
+          !loading &&
+          !pending &&
+          !error &&
+          (directory || (!calendar && automations.length > 0)) && (
+            <div className="mt-6 border-t border-border pt-4">
+              <AutomationSuggestions onSelect={create} compact />
+            </div>
+          )}
       </div>
     </aside>
   )
-}
+})
 
 export function AutomationEmptyState({
   loading,
@@ -300,18 +434,30 @@ export function AutomationEmptyState({
   )
 }
 
-function AutomationError({ error, onClear }: { error: string; onClear: () => void }) {
+function AutomationError({
+  error,
+  onClear,
+  onRetry,
+}: {
+  error: string
+  onClear: () => void
+  onRetry?: () => void
+}) {
+  const { t } = useTranslation('common')
   return (
     <ControlButton
       variant="destructive"
       size="sm"
       type="button"
       data-testid="automation-error"
-      onClick={onClear}
-      className="mb-4 flex w-full items-start gap-2 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2 text-left text-sm text-destructive wework:border-red-500/20 wework:bg-red-500/5 wework:text-red-600 wework:dark:text-red-400"
+      onClick={onRetry ?? onClear}
+      className="mb-4 flex w-full items-center gap-2 whitespace-normal rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-left text-sm text-destructive"
     >
       <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-      <span className="min-w-0 flex-1">{error}</span>
+      <span role="alert" className="min-w-0 flex-1">
+        {error}
+      </span>
+      <span className="shrink-0">{t(onRetry ? 'standIn.reload' : 'workbench.close')}</span>
     </ControlButton>
   )
 }
@@ -411,86 +557,65 @@ function AutomationSuggestions({
   )
 }
 
-function AutomationRow({
-  ownerLabel,
+const AutomationRow = memo(function AutomationRow({
   automation,
-  locale,
+  format,
   selected,
   focusRequest,
-  onOpen,
+  onSelect,
 }: {
-  ownerLabel?: string
   automation: Automation
-  locale: string
+  format: ReturnType<typeof createScheduleFormatter>
   selected: boolean
   focusRequest?: object
-  onOpen: () => void
+  onSelect: (item: Automation) => void
 }) {
   const { t } = useTranslation('common')
   const trigger = useRef<HTMLButtonElement>(null)
   useFocusRequest(trigger, focusRequest, { enabled: Boolean(focusRequest) })
+  const Icon = automation.enabled ? Clock : PauseCircle
   return (
-    <article data-testid={`automation-row-${automation.id}`}>
+    <article
+      className="[container-type:inline-size]"
+      data-testid={`automation-row-${automation.id}`}
+    >
       <ControlButton
         ref={trigger}
         variant="unstyled"
         type="button"
         data-testid={`automation-open-${automation.id}`}
-        onClick={onOpen}
+        aria-current={selected || undefined}
+        onClick={() => onSelect(automation)}
         className={cn(
-          'flex min-h-[58px] w-full items-start gap-2 rounded-xl px-3 py-2.5 text-left hover:bg-surface',
+          'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg px-3 py-3 text-left hover:bg-surface [@container(min-width:36rem)]:grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto]',
           selected && 'bg-surface'
         )}
       >
-        {automation.enabled ? (
-          <Clock aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-text-secondary" />
-        ) : (
-          <PauseCircle aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-text-tertiary" />
-        )}
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center justify-between gap-3">
-            <span className="truncate text-sm font-medium">{automation.name}</span>
-            <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">
-              {t(
-                automation.enabled
-                  ? 'todo.automation_filter_active'
-                  : 'todo.automation_filter_paused'
-              )}
-            </span>
-          </span>
+        <span className="min-w-0">
+          <span className="block truncate text-base font-medium">{automation.name}</span>
           <Tooltip
-            label={
-              (automation.schedule.type === 'cron' ? automation.schedule.expression : undefined) ??
-              ''
-            }
+            label={automation.schedule.type === 'cron' ? automation.schedule.expression : ''}
             onlyWhenTruncated="not-full"
           >
-            <span className="mt-1 block text-sm text-text-secondary">
-              {ownerLabel && <span className="font-medium">{ownerLabel} · </span>}
-              {formatScheduleSummary(automation.schedule, locale, t)}
+            <span className="block text-sm text-text-secondary [overflow-wrap:anywhere]">
+              {format.summary(automation.schedule, t)}
             </span>
           </Tooltip>
-          {automation.enabled && (
-            <span className="mt-1 block text-xs text-text-tertiary">
-              {t('todo.automation_next_run_at', {
-                time: formatNextRun(automation, locale) ?? t('todo.automation_waiting_schedule'),
-              })}
-            </span>
+        </span>
+        <span className="col-start-2 row-start-1 inline-flex items-center justify-end gap-1.5 text-sm text-text-secondary [@container(min-width:36rem)]:col-start-3">
+          <Icon aria-hidden="true" className="size-4 shrink-0" />
+          {t(
+            automation.enabled ? 'todo.automation_filter_active' : 'todo.automation_filter_paused'
           )}
         </span>
+        {automation.enabled && (
+          <span className="col-span-2 text-xs tabular-nums text-text-secondary [@container(min-width:36rem)]:col-span-1 [@container(min-width:36rem)]:col-start-2 [@container(min-width:36rem)]:row-start-1 [@container(min-width:36rem)]:pr-3">
+            {t('todo.automation_next_run_at', {
+              time: format.nextRun(automation) ?? t('todo.automation_waiting_schedule'),
+            })}
+          </span>
+        )}
       </ControlButton>
     </article>
   )
-}
-
-function formatNextRun(automation: Automation, locale: string): string | null {
-  if (!automation.nextRunAt) return null
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    ...(automation.schedule.type === 'one_time' ? {} : { timeZone: automation.timezone }),
-    timeZoneName: 'short',
-  }).format(new Date(automation.nextRunAt))
-}
+})

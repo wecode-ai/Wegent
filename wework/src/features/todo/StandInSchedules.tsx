@@ -7,7 +7,9 @@ import {
 } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ArrowLeft } from 'lucide-react'
-import type { StandInRole } from '@/api/personalStandIn'
+import { scheduleOwnerKey } from '../../../dsh/ui-automations/src/contract'
+import { standInRoleChoices } from './standInRoleChoices'
+import type { StandInRoleCatalog } from './useStandInRoleCatalog'
 
 import {
   ScheduleContext,
@@ -17,10 +19,6 @@ import {
   type InitialSchedule,
   type Scope,
 } from './standInScheduleContext'
-
-function ownerKey(owner: ScheduleOwner) {
-  return JSON.stringify([owner.roleId, owner.deviceId])
-}
 
 export function StandInScheduleProvider({ children }: { children: ReactNode }) {
   const [page, setPage] = useState<{ mode: Scope; initialSchedule?: InitialSchedule } | null>(null)
@@ -39,6 +37,7 @@ export function StandInScheduleProvider({ children }: { children: ReactNode }) {
       initialSchedule: page?.initialSchedule,
       show(next, draft) {
         if (page?.mode !== next) change(next, undefined, draft)
+        else if (next === 'personal') editorRef.current?.returnToList?.()
       },
       requestLeave(action) {
         change(null, action)
@@ -52,77 +51,71 @@ export function StandInScheduleProvider({ children }: { children: ReactNode }) {
   )
 }
 
-interface Directory {
-  userId: number
-  primaryDeviceId?: string
-  roles: readonly StandInRole[]
-  retired: ReadonlySet<string>
-}
-
 export function StandInSchedulePane({
   owner,
   directory,
-  onBack,
+  userId,
+  onEditorChange,
+  showBack,
   active = true,
 }: {
   owner?: ScheduleOwner
   active?: boolean
-  directory?: Directory
-  onBack?: () => void
+  directory: StandInRoleCatalog
+  userId: number
+  onEditorChange?(open: boolean, dirty: boolean): void
+  showBack?: boolean
 }) {
   const { t } = useTranslation('common')
   const schedules = useStandInSchedules()
   const editorRef = useContext(ScheduleEditorContext)
   const personal = schedules?.mode === 'personal'
-  const [detail, setDetail] = useState<{ id: string; owner: ScheduleOwner }>()
-  const { userId, roles, primaryDeviceId, retired } = directory ?? {}
+  const { roles, primaryDeviceId, retired } = directory
   const catalog = useMemo(() => {
-    if (!personal || !roles || userId == null) return
+    if (!personal) return
     const members = new Map<string, ScheduleOwner>()
     function add(member: ScheduleOwner) {
-      members.set(ownerKey(member), member)
+      members.set(scheduleOwnerKey(member), member)
     }
-    if (primaryDeviceId && !retired?.has('@primary'))
+    if (primaryDeviceId && !retired.has('@primary'))
       add({
         userId,
         roleId: '@primary',
         deviceId: primaryDeviceId,
         name: t('standIn.personal.default_role'),
       })
-    for (const role of roles) {
-      if (!role.executionDeviceId || retired?.has(role.id)) continue
+    const { directory: byKey, choices } = standInRoleChoices(
+      roles,
+      t('standIn.personal.unnamed_assistant')
+    )
+    for (const { value, label } of choices) {
+      const role = byKey.get(value)!
+      if (!role.executionDeviceId || retired.has(role.id)) continue
       add({
         userId,
         roleId: role.id,
         deviceId: role.executionDeviceId,
-        name: role.name?.trim() || t('standIn.personal.unnamed_assistant'),
+        name: label,
       })
     }
     return {
       userId,
       members,
       preferred:
-        owner && owner.userId === userId && members.has(ownerKey(owner))
-          ? ownerKey(owner)
+        owner && owner.userId === userId && members.has(scheduleOwnerKey(owner))
+          ? scheduleOwnerKey(owner)
           : undefined,
-      open: (id: string, target: ScheduleOwner) => setDetail({ id, owner: target }),
     }
   }, [personal, roles, userId, primaryDeviceId, retired, t, owner])
   if (!schedules?.mode) return null
-  const selected = personal ? detail?.owner : owner
-  const valid =
-    !detail ||
-    (catalog &&
-      selected &&
-      catalog.userId === selected.userId &&
-      catalog.members.has(ownerKey(selected)))
+  const selected = personal ? undefined : owner
   const initial = schedules.initialSchedule
   const matchingDraft =
     !personal &&
     initial &&
     selected &&
     selected.userId === initial.owner.userId &&
-    ownerKey(selected) === ownerKey(initial.owner)
+    scheduleOwnerKey(selected) === scheduleOwnerKey(initial.owner)
       ? initial
       : undefined
   return (
@@ -132,14 +125,14 @@ export function StandInSchedulePane({
       aria-label={t(personal ? 'workbench.automation' : 'standIn.workspace.time_connection')}
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      {!directory && (
+      {showBack && (
         <Button
           type="button"
           variant="ghost"
           size="sm"
           data-testid="stand-in-schedule-back"
           className="shrink-0 self-start gap-1 py-2 font-normal text-text-secondary hover:bg-sidebar-hover"
-          onClick={() => schedules.requestLeave(() => onBack?.())}
+          onClick={() => schedules.requestLeave(() => undefined)}
         >
           <ArrowLeft aria-hidden="true" />
           {t('standIn.workspace.schedule_back')}
@@ -152,7 +145,7 @@ export function StandInSchedulePane({
             : 'flex min-h-0 flex-1 flex-col overflow-y-auto'
         }
       >
-        {!valid || (!personal && !selected) ? (
+        {!personal && !selected ? (
           <p role="status" className="p-5 text-sm text-text-secondary">
             {t('standIn.workspace.schedule_no_owner')}
           </p>
@@ -160,15 +153,13 @@ export function StandInSchedulePane({
           <EmbeddedAutomations
             key={
               selected
-                ? JSON.stringify([selected.userId, selected.roleId, selected.deviceId, detail?.id])
-                : 'personal'
+                ? JSON.stringify([selected.userId, selected.roleId, selected.deviceId])
+                : `personal-${userId}`
             }
             ref={editorRef}
             active={active}
-            scheduleDirectory={selected ? undefined : catalog}
-            detailOnly={!!detail}
-            initialAutomationId={detail?.id}
-            onClose={detail ? () => setDetail(undefined) : undefined}
+            scheduleDirectory={catalog}
+            onEditorChange={onEditorChange}
             scheduleOwnerName={selected?.name}
             initialSchedule={matchingDraft}
             standInOwner={selected && { userId: selected.userId, roleId: selected.roleId }}

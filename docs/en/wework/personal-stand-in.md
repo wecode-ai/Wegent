@@ -541,9 +541,11 @@ Describe the goal and acceptance criteria in the project description. Open **Tal
 
 Publication shares only the content you enter, not private chat or memories. If no commentable Issue is available, create/select an accessible Issue in the project. Pending permission checks/submission may disable controls; changing devices cannot bypass permissions.
 
-In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. One list shows independent tasks and schedules for the personal assistants you can access. Your unsent draft is still there when you return to chat.
+In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. The right pane groups all visible schedules by assistant. Tasks without an assistant appear under **Independent schedules**. Your unsent draft is still there when you return to chat.
 
-- When your current personal assistant is connected, it runs new schedules by default, including those you create from templates. Choose a different assistant under **Run by**.
+- When assistants are available, open **All schedules** to choose an assistant or **Independent schedules**. Filter by **Active** or **Paused**, or search by assistant name, schedule name or instructions.
+- Open a schedule to view run history or edit it. Closing the details keeps your filters. If some schedules fail to load, click **Reload**.
+- **New schedule** uses the selected assistant or independent task option. When viewing all schedules, new schedules and templates default to the current connected personal assistant. You can change **Run by** before saving.
 - To configure a task yourself, select **Custom task** at the bottom of **Run by**. You can start a new task or continue an existing one and enable **Keep pursuing a goal**. For new tasks, you can also select the project, device and model.
 
 Select a personal assistant to manage its events directly from the chat. These actions are unavailable in team chats.

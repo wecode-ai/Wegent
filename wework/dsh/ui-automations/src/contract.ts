@@ -12,23 +12,25 @@ export interface ScheduleOwner {
   deviceId: string
 }
 
+export function scheduleOwnerKey(owner: Pick<ScheduleOwner, 'roleId' | 'deviceId'>) {
+  return JSON.stringify([owner.roleId, owner.deviceId])
+}
+
+export interface ScheduleDirectory {
+  userId: number
+  members: ReadonlyMap<string, ScheduleOwner>
+  preferred?: string
+}
+
 export interface AutomationPageProps {
   embedded?: boolean
   active?: boolean
-  scheduleDirectory?: {
-    userId: number
-    members: ReadonlyMap<string, ScheduleOwner>
-    preferred?: string
-    open(id: string, owner: ScheduleOwner): void
-  }
+  scheduleDirectory?: ScheduleDirectory
   ref?: Ref<AutomationNavigationHandle>
   onEditorChange?(open: boolean, dirty: boolean): void
   onNavigate?(action: () => void): void
   standInDeviceId?: string
-  initialAutomationId?: string
   initialSchedule?: { prompt: string }
   scheduleOwnerName?: string
-  detailOnly?: boolean
-  onClose?(): void
   standInOwner?: { userId: number; roleId: string }
 }

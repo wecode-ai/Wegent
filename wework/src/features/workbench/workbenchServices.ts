@@ -51,6 +51,7 @@ import type {
 import type { DeviceSessionResponse } from '@/types/devices'
 import type {
   Automation,
+  AutomationAddress,
   AutomationListResponse,
   AutomationMutation,
   AutomationRun,
@@ -157,17 +158,24 @@ export interface ProjectSpaceDetailServiceMap {
 }
 
 export interface AutomationApi {
-  listAutomations: (deviceId?: string) => Promise<AutomationListResponse>
-  getAutomation: (automationId: string) => Promise<{ automation: Automation }>
+  listAutomations: (options?: {
+    deviceId?: string
+    assistantDeviceIds?: readonly string[]
+    cached?: boolean
+  }) => Promise<AutomationListResponse>
+  getAutomation: (address: AutomationAddress) => Promise<{ automation: Automation }>
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
-    automationId: string,
+    address: AutomationAddress,
     data: AutomationMutation
   ) => Promise<{ automation: Automation }>
-  deleteAutomation: (automationId: string) => Promise<{ deleted: boolean }>
-  toggleAutomation: (automationId: string, enabled: boolean) => Promise<{ automation: Automation }>
-  runAutomationNow: (automationId: string) => Promise<{ run: AutomationRun | null }>
-  listAutomationRuns: (automationId?: string) => Promise<AutomationRunListResponse>
+  deleteAutomation: (address: AutomationAddress) => Promise<{ deleted: boolean }>
+  toggleAutomation: (
+    address: AutomationAddress,
+    enabled: boolean
+  ) => Promise<{ automation: Automation }>
+  runAutomationNow: (address: AutomationAddress) => Promise<{ run: AutomationRun | null }>
+  listAutomationRuns: (address?: AutomationAddress) => Promise<AutomationRunListResponse>
 }
 
 /**
