@@ -5,6 +5,7 @@ import { rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
+import { runtimeLogFlushIntervalMs } from './rotating-log.js'
 import { HostCapabilityError } from '../host/capability-router.js'
 import { isTaskInputMethod } from '../host/model-interface-runtime.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
@@ -71,7 +72,10 @@ export class ManagedExecutorRuntime {
       },
       extraPipeCount: process.platform === 'win32' ? 0 : 1,
       name: 'wegent-executor',
-      log: { path: managedExecutorLogPath(options) },
+      log: {
+        path: managedExecutorLogPath(options),
+        flushIntervalMs: runtimeLogFlushIntervalMs(options.environment),
+      },
       probe: async (child, signal) => {
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-start' }, true)
         await waitForEndpointAuthentication(this.endpoint, this.token, signal)

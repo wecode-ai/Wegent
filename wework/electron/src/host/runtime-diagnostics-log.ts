@@ -1,4 +1,4 @@
-import { RotatingLog } from '../runtime/rotating-log.js'
+import { RotatingLog, type RotatingLogOptions } from '../runtime/rotating-log.js'
 
 const PREFIX = '[Wework] Runtime task create diagnostic '
 
@@ -7,9 +7,10 @@ export class RuntimeDiagnosticsLog {
 
   constructor(
     path: string,
-    private readonly prefix = PREFIX
+    private readonly prefix = PREFIX,
+    options: Partial<Pick<RotatingLogOptions, 'flushIntervalMs' | 'maxBatchBytes'>> = {}
   ) {
-    this.log = new RotatingLog({ path, maxEntryBytes: 8192 })
+    this.log = new RotatingLog({ path, maxEntryBytes: 8192, ...options })
   }
 
   async record(contentsId: number, message: string): Promise<void> {

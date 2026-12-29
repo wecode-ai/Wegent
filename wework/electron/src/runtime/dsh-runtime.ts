@@ -4,6 +4,7 @@ import type { Readable } from 'node:stream'
 import { createInterface } from 'node:readline'
 import type { HostPipeServer } from '../host/host-pipe.js'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
+import { runtimeLogFlushIntervalMs } from './rotating-log.js'
 import { DshBrowserAuthentication } from './dsh-browser-auth.js'
 
 type HttpRequest = (url: string, init?: RequestInit) => Promise<Response>
@@ -53,6 +54,7 @@ export class DshRuntime {
             ? {
                 log: {
                   path: join(options.logDirectory, options.logFileName ?? 'dsh-runtime.log'),
+                  flushIntervalMs: runtimeLogFlushIntervalMs(options.env),
                 },
               }
             : {}),

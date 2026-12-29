@@ -9,6 +9,9 @@ import {
   queuedStandInDevices,
 } from './standInDelivery'
 
+const TELEMETRY_POLL_INTERVAL_MS = 5_000
+const TELEMETRY_BACKGROUND_POLL_INTERVAL_MS = 60_000
+
 export interface StandInTelemetryInput {
   mainWindow: boolean
   source: TaskSource | null
@@ -51,8 +54,25 @@ export function createStandInTelemetrySession() {
       if (!input.mainWindow || !api || !identity || userId == null || policy == null) return
       if (!policy) clearStandInDeliveries(accountKey)
       let active = true
-      let timer: ReturnType<typeof setTimeout>
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let polling = false
+      let pollAgain = false
+      const documentHidden = () =>
+        typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const schedulePoll = (delay: number) => {
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = undefined
+          void poll()
+        }, delay)
+      }
       const poll = async () => {
+        if (!active) return
+        if (polling) {
+          pollAgain = true
+          return
+        }
+        polling = true
         let retryConfiguration = false
         try {
           const local = await identity()
@@ -137,9 +157,31 @@ export function createStandInTelemetrySession() {
           } catch {
             console.warn('[Stand-in telemetry] Durable delivery pending')
           }
-          if (active && (policy || retryConfiguration)) timer = setTimeout(() => void poll(), 5000)
+          polling = false
+          if (active) {
+            if (pollAgain) {
+              pollAgain = false
+              void poll()
+            } else if (policy || retryConfiguration) {
+              schedulePoll(
+                retryConfiguration
+                  ? TELEMETRY_POLL_INTERVAL_MS
+                  : documentHidden()
+                    ? TELEMETRY_BACKGROUND_POLL_INTERVAL_MS
+                    : TELEMETRY_POLL_INTERVAL_MS
+              )
+            }
+          }
         }
       }
+      const handleVisibilityChange = () => {
+        if (!active || documentHidden()) return
+        clearTimeout(timer)
+        timer = undefined
+        void poll()
+      }
+      if (typeof document !== 'undefined')
+        document.addEventListener('visibilitychange', handleVisibilityChange)
       const stopRecovery = source?.services?.chatStream?.subscribe({
         onRuntimeTransportReplaced: () => {
           signature = undefined
@@ -150,6 +192,8 @@ export function createStandInTelemetrySession() {
       return () => {
         active = false
         clearTimeout(timer)
+        if (typeof document !== 'undefined')
+          document.removeEventListener('visibilitychange', handleVisibilityChange)
         stopRecovery?.()
       }
     })()

@@ -248,7 +248,7 @@ import {
   applyWorkbenchBackgroundPolicy,
   workbenchBackgroundThrottling,
 } from './host/window-background-policy.js'
-import { redactLog } from './runtime/rotating-log.js'
+import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
   isTrustedIsolatedSurfaceAttachment,
@@ -639,7 +639,8 @@ const runtimeDiagnosticsLog = new RuntimeDiagnosticsLog(
 )
 const executorTransportDiagnosticsLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'executor-transport.log'),
-  '[Wework] Executor transport diagnostic '
+  '[Wework] Executor transport diagnostic ',
+  { flushIntervalMs: runtimeLogFlushIntervalMs() }
 )
 const electronHostDiagnosticsLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'electron-host-transport.log'),
@@ -2865,6 +2866,11 @@ async function shutdown(): Promise<void> {
       console.warn('[Wework] Failed to flush local workspace catalog diagnostics')
     }
   )
+  await traceShutdownStep('executor-transport-log', () =>
+    executorTransportDiagnosticsLog.flush()
+  ).catch(() => {
+    console.warn('[Wework] Failed to flush executor transport diagnostics')
+  })
   const stopFailures = stoppedServices.filter(result => result.status === 'rejected')
   if (stopFailures.length)
     throw new AggregateError(

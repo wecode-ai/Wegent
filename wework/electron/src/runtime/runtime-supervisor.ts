@@ -280,7 +280,10 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
   }
 
   private writeLog(source: 'stdout' | 'stderr' | 'supervisor', value: string): Promise<void> {
-    return this.log?.write(source, value) ?? Promise.resolve()
+    return (
+      this.log?.write(source, value, source === 'supervisor' ? { immediate: true } : undefined) ??
+      Promise.resolve()
+    )
   }
 }
 

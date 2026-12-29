@@ -7,53 +7,125 @@ export interface RotatingLogOptions {
   maxBytes?: number
   maxEntryBytes?: number
   retainedFiles?: number
+  flushIntervalMs?: number
+  maxBatchBytes?: number
+}
+
+export const HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS = 10_000
+
+/**
+ * E2E scenarios read Executor logs directly and must observe individual entries
+ * without waiting for the production batch window.
+ */
+export function runtimeLogFlushIntervalMs(environment: NodeJS.ProcessEnv = process.env): number {
+  return environment.WEWORK_E2E_CONTROL_URL?.trim() ? 0 : HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS
 }
 
 const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024
+const DEFAULT_MAX_BATCH_BYTES = 64 * 1024
 const TRUNCATION_MARKER = '… [truncated]'
+
+interface PendingWrite {
+  resolve: () => void
+  reject: (error: unknown) => void
+}
 
 export class RotatingLog {
   private readonly maxBytes: number
   private readonly maxEntryBytes: number
   private readonly retainedFiles: number
+  private readonly flushIntervalMs: number
+  private readonly maxBatchBytes: number
   private size = 0
   private initialized = false
+  private pendingLines: string[] = []
+  private pendingBytes = 0
+  private pendingWrites: PendingWrite[] = []
+  private flushTimer: NodeJS.Timeout | null = null
   private queue = Promise.resolve()
 
   constructor(private readonly options: RotatingLogOptions) {
     this.maxBytes = options.maxBytes ?? 5 * 1024 * 1024
     this.maxEntryBytes = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES
     this.retainedFiles = options.retainedFiles ?? 3
+    this.flushIntervalMs = options.flushIntervalMs ?? 0
+    this.maxBatchBytes = Math.max(
+      1,
+      Math.min(
+        options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES,
+        Math.max(1, Math.floor(this.maxBytes / 2))
+      )
+    )
     if (this.maxEntryBytes < 64) {
       throw new Error('maxEntryBytes must be at least 64 bytes')
     }
   }
 
-  write(source: 'stdout' | 'stderr' | 'supervisor', value: string): Promise<void> {
+  write(
+    source: 'stdout' | 'stderr' | 'supervisor',
+    value: string,
+    options: { immediate?: boolean } = {}
+  ): Promise<void> {
     const line = formatLogLine(source, value, this.maxEntryBytes)
-    this.queue = this.queue.then(async () => {
-      await this.initialize()
-      const bytes = Buffer.byteLength(line)
-      if (this.size > 0 && this.size + bytes > this.maxBytes) await this.rotate()
-      await appendFile(this.options.path, line, { encoding: 'utf8', mode: 0o600 })
-      this.size += bytes
+    const bytes = Buffer.byteLength(line)
+    return new Promise<void>((resolve, reject) => {
+      this.pendingLines.push(line)
+      this.pendingBytes += bytes
+      this.pendingWrites.push({ resolve, reject })
+      if (
+        options.immediate === true ||
+        this.flushIntervalMs <= 0 ||
+        this.pendingBytes >= this.maxBatchBytes
+      ) {
+        this.flushPending()
+      } else if (!this.flushTimer) {
+        this.flushTimer = setTimeout(() => {
+          this.flushTimer = null
+          this.flushPending()
+        }, this.flushIntervalMs)
+      }
     })
-    return this.queue
   }
 
   flush(): Promise<void> {
+    this.flushPending()
     return this.queue
+  }
+
+  private flushPending(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (this.pendingLines.length === 0) return
+    const data = this.pendingLines.join('')
+    const bytes = this.pendingBytes
+    const writes = this.pendingWrites
+    this.pendingLines = []
+    this.pendingBytes = 0
+    this.pendingWrites = []
+    const operation = this.queue.then(async () => {
+      await this.initialize()
+      if (this.size > 0 && this.size + bytes > this.maxBytes) await this.rotate()
+      await appendFile(this.options.path, data, { encoding: 'utf8', mode: 0o600 })
+      this.size += bytes
+    })
+    this.queue = operation
+    void operation.then(
+      () => writes.forEach(write => write.resolve()),
+      error => writes.forEach(write => write.reject(error))
+    )
   }
 
   private async initialize(): Promise<void> {
     if (this.initialized) return
-    this.initialized = true
     await mkdir(dirname(this.options.path), { recursive: true, mode: 0o700 })
     try {
       this.size = (await stat(this.options.path)).size
     } catch {
       this.size = 0
     }
+    this.initialized = true
   }
 
   private async rotate(): Promise<void> {
