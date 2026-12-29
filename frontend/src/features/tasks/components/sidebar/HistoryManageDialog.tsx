@@ -111,6 +111,8 @@ export default function HistoryManageDialog({
   // Is deleting
   const [isDeleting, setIsDeleting] = useState(false)
 
+  const [failedDelete, setFailedDelete] = useState<'all' | 'selected' | null>(null)
+
   // Clear all confirmation dialog
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false)
   const [showDeleteSelectedConfirm, setShowDeleteSelectedConfirm] = useState(false)
@@ -121,6 +123,7 @@ export default function HistoryManageDialog({
   const [currentPage, setCurrentPage] = useState(1)
   const [hasMore, setHasMore] = useState(true)
   const [isLoading, setIsLoading] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
 
   // Load saved filter types on mount
@@ -138,6 +141,7 @@ export default function HistoryManageDialog({
     async (page: number, append = false, types: HistoryFilterType[] = filterTypes) => {
       if (page === 1) {
         setIsLoading(true)
+        setLoadFailed(false)
       } else {
         setIsLoadingMore(true)
       }
@@ -157,6 +161,7 @@ export default function HistoryManageDialog({
         setHasMore(result.items.length === PAGE_SIZE)
         setCurrentPage(page)
       } catch (error) {
+        if (page === 1) setLoadFailed(true)
         console.error('Failed to load tasks:', error)
       } finally {
         setIsLoading(false)
@@ -169,6 +174,7 @@ export default function HistoryManageDialog({
   // Load initial data when dialog opens
   useEffect(() => {
     if (open) {
+      setFailedDelete(null)
       const savedTypes = getSavedFilterTypes()
       setFilterTypes(savedTypes)
       setCurrentPage(1)
@@ -273,55 +279,30 @@ export default function HistoryManageDialog({
     }
   }
 
-  // Delete selected tasks (or all if isSelectingAll)
-  const handleDeleteSelected = useCallback(async () => {
-    if (selectedTaskIds.size === 0 && !isSelectingAll) return
+  const deleteHistory = async (all: boolean) => {
+    if (!all && selectedTaskIds.size === 0) return
 
+    setFailedDelete(null)
     setIsDeleting(true)
     try {
-      if (isSelectingAll) {
+      if (all) {
         await deleteAllPersonalTasksInBatches()
-        setIsSelectingAll(false)
-        setSelectedTaskIds(new Set())
       } else {
-        const ids = Array.from(selectedTaskIds)
-        await deleteTaskIdsInBatches(ids)
-        setSelectedTaskIds(new Set())
+        await deleteTaskIdsInBatches(Array.from(selectedTaskIds))
       }
-      setAllTasks([])
-      loadTasks(1, false)
-      refreshPersonalTasks()
-    } catch (error) {
-      console.error('Failed to delete tasks:', error)
+    } catch {
+      setFailedDelete(all ? 'all' : 'selected')
     } finally {
-      setIsDeleting(false)
-    }
-  }, [
-    selectedTaskIds,
-    isSelectingAll,
-    deleteAllPersonalTasksInBatches,
-    deleteTaskIdsInBatches,
-    loadTasks,
-    refreshPersonalTasks,
-  ])
-
-  // Handle clear all button
-  const handleClearAll = useCallback(async () => {
-    setShowClearAllConfirm(false)
-    setIsDeleting(true)
-    try {
-      await deleteAllPersonalTasksInBatches()
+      // Earlier batches may have committed even when a later request failed.
       setSelectedTaskIds(new Set())
       setIsSelectingAll(false)
       setAllTasks([])
-      loadTasks(1, false)
+      setTotal(0)
       refreshPersonalTasks()
-    } catch (error) {
-      console.error('Failed to clear all tasks:', error)
-    } finally {
+      await loadTasks(1)
       setIsDeleting(false)
     }
-  }, [deleteAllPersonalTasksInBatches, loadTasks, refreshPersonalTasks])
+  }
 
   // Delete single task
   const handleDeleteSingleTask = useCallback(
@@ -520,11 +501,48 @@ export default function HistoryManageDialog({
             )}
           </div>
 
+          {failedDelete && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 text-sm text-destructive"
+            >
+              {failedDelete === 'all' ? (
+                <>
+                  {t('history:status.clear_failed')}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 min-w-11 sm:min-h-8"
+                    data-testid="history-retry-clear-all"
+                    disabled={isDeleting}
+                    onClick={() => setShowClearAllConfirm(true)}
+                  >
+                    {t('common:actions.retry')}
+                  </Button>
+                </>
+              ) : (
+                t('history:status.delete_selected_failed')
+              )}
+            </div>
+          )}
+
           {/* Task list */}
           <div className="flex-1 overflow-y-auto -mx-6 px-6 py-2">
             {isLoading ? (
               <div className="text-center py-12">
                 <p className="text-sm text-text-muted">{t('history:status.loading')}</p>
+              </div>
+            ) : loadFailed ? (
+              <div role="alert" className="text-center py-12">
+                <p className="text-sm text-destructive">{t('history:status.error')}</p>
+                <Button
+                  variant="outline"
+                  className="mt-2 min-h-11 min-w-11 sm:min-h-8"
+                  data-testid="history-retry-load"
+                  onClick={() => loadTasks(1)}
+                >
+                  {t('common:actions.retry')}
+                </Button>
               </div>
             ) : filteredTasks.length === 0 ? (
               <div className="text-center py-12">
@@ -607,11 +625,13 @@ export default function HistoryManageDialog({
           </div>
 
           {/* Footer info */}
-          <div className="flex-shrink-0 pt-2 border-t border-border">
-            <p className="text-xs text-text-muted text-center">
-              {t('common:tasks.total_count', { count: total || filteredTasks.length })}
-            </p>
-          </div>
+          {!loadFailed && !isLoading && (
+            <div className="flex-shrink-0 pt-2 border-t border-border">
+              <p className="text-xs text-text-muted text-center">
+                {t('common:tasks.total_count', { count: total || filteredTasks.length })}
+              </p>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 
@@ -632,7 +652,7 @@ export default function HistoryManageDialog({
             <AlertDialogAction
               onClick={() => {
                 setShowDeleteSelectedConfirm(false)
-                void handleDeleteSelected()
+                void deleteHistory(isSelectingAll)
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               data-testid="history-confirm-delete-selected-button"
@@ -656,7 +676,10 @@ export default function HistoryManageDialog({
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleClearAll}
+              onClick={() => {
+                setShowClearAllConfirm(false)
+                void deleteHistory(true)
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               data-testid="history-confirm-clear-all-button"
             >

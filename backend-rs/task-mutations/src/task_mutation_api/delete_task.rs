@@ -103,7 +103,7 @@ fn personal_task_ids_query(
     let visible = source.filter.as_deref().unwrap_or("TRUE");
     format!(
         "SELECT id FROM {table} WHERE user_id = {user_id} AND id > {after_id} \
-         AND client_origin = {origin} AND is_active = 1 AND kind = 'Task' \
+         AND client_origin = {origin} AND project_id = 0 AND is_active = 1 AND kind = 'Task' \
          AND namespace != 'system' AND ({visible}) AND is_group_chat IS NOT TRUE \
          AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.is_group_chat')), 'false') \
          IN ('false', '0', 'null') ORDER BY id LIMIT {limit}"

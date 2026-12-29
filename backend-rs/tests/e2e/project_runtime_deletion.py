@@ -213,6 +213,7 @@ def seed_personal_history(
 
         protected = [
             task(user_id=other_id),
+            task(project_id=1, is_active=TaskResource.STATE_ACTIVE),
             task(client_origin="wework"),
             task(is_group_chat=True),
             task(json={"spec": {"is_group_chat": True}}),
