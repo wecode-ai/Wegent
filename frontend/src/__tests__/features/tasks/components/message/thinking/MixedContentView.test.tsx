@@ -6,11 +6,7 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import MixedContentView from '@/features/tasks/components/message/thinking/MixedContentView'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/tasks/components/message/thinking/components/ToolBlock', () => ({
   ToolBlock: () => <div data-testid="tool-block" />,

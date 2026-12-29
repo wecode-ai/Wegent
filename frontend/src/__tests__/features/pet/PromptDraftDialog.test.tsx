@@ -9,11 +9,7 @@ import { taskApis } from '@/apis/tasks'
 import { PromptDraftDialog } from '@/features/pet/components/PromptDraftDialog'
 import { getPromptDraftVersions } from '@/features/prompt-draft/utils/promptDraftStorage'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const mockToast = jest.fn()
 

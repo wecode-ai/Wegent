@@ -33,11 +33,7 @@ function createDevice(overrides: Partial<DeviceInfo>): DeviceInfo {
   }
 }
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({

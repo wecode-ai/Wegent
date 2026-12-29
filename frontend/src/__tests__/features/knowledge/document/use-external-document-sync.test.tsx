@@ -18,11 +18,7 @@ jest.mock('@/hooks/use-toast', () => ({
   toast: jest.fn(),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 function createDocument(overrides?: Partial<KnowledgeDocument>): KnowledgeDocument {
   return {

@@ -5,9 +5,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import VideoSettingsPopover from '@/features/tasks/components/selector/VideoSettingsPopover'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('VideoSettingsPopover', () => {
   it('keeps unowned controls while hiding configured video parameters', () => {

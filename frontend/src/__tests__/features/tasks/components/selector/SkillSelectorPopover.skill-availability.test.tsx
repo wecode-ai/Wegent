@@ -7,11 +7,7 @@ import userEvent from '@testing-library/user-event'
 import SkillSelectorPopover from '@/features/tasks/components/selector/SkillSelectorPopover'
 import type { UnifiedSkill } from '@/apis/skills'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 function buildSkill(overrides: Partial<UnifiedSkill>): UnifiedSkill {
   return {

@@ -13,9 +13,7 @@ import {
 import { uploadAttachment } from '@/apis/attachments'
 
 // Identity translator — returns the key so we can assert which error branch fired.
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 // Mock the attachments module, but keep the pure helpers real so the test
 // exercises actual video/size classification (the logic under test).

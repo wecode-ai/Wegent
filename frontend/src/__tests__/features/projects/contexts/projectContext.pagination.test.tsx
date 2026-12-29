@@ -33,9 +33,7 @@ jest.mock('@/apis/projects', () => ({
 }))
 jest.mock('@/apis/tasks', () => ({ taskApis: { getTaskDetail: jest.fn() } }))
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/lib/runtime-config', () => ({
   getRuntimeConfigSync: () => ({ enableProjectWorkspace: true }),
 }))

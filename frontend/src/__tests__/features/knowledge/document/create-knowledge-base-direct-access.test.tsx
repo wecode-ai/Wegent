@@ -13,9 +13,7 @@ import type {
   RetrievalConfigDraft,
 } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBaseRetrievalProfile: jest.fn().mockResolvedValue({

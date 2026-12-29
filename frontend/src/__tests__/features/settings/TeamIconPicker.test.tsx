@@ -7,11 +7,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { TeamIconPicker } from '@/features/settings/components/teams/TeamIconPicker'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('TeamIconPicker', () => {
   it('uploads and selects a custom image', async () => {

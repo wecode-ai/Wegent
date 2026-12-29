@@ -31,11 +31,7 @@ jest.mock('@/apis/knowledge', () => ({
   synchronizeExternalDocument: (...args: unknown[]) => mockSynchronizeExternalDocument(...args),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
