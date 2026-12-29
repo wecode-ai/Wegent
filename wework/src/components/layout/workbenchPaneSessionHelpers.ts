@@ -92,7 +92,10 @@ export function runtimeTaskLoadTargetFromAddress(
 
 export const runtimeTranscriptPaneKey = runtimeConversationKey
 
-export function runtimeTaskLoadAddressKey(address: RuntimeTaskAddress): string {
+export function runtimeTaskLoadAddressKey(
+  address: RuntimeTaskAddress,
+  confirmedThreadId?: string | null
+): string {
   const runtimeHandleThreadId =
     typeof address.runtimeHandle?.threadId === 'string'
       ? address.runtimeHandle.threadId.trim()
@@ -105,7 +108,8 @@ export function runtimeTaskLoadAddressKey(address: RuntimeTaskAddress): string {
     identity: runtimeTranscriptPaneIdentityKey(address),
     projectSession: address.projectSession ?? null,
     runtime: address.runtime ?? null,
-    threadId: address.threadId?.trim() || runtimeHandleThreadId || null,
+    threadId:
+      address.threadId?.trim() || runtimeHandleThreadId || confirmedThreadId?.trim() || null,
     workspaceKind: address.workspaceKind ?? null,
     worktreeId: address.worktreeId ?? null,
   })

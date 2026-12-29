@@ -7516,62 +7516,85 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(window.location.pathname).toBe('/todo')
   })
 
-  test('keeps a newly created task running across a stale accepted-task refresh', async () => {
-    let createdTaskId = ''
-    const initialRuntimeWork = createRuntimeWork({
-      projects: [singleWorkspaceProject({ totalTasks: 0 })],
-      totalTasks: 0,
-    })
-    const listRuntimeWork = vi.fn().mockImplementation(() => {
-      if (!createdTaskId) return Promise.resolve(initialRuntimeWork)
-      return Promise.resolve(
-        createRuntimeWork({
-          projects: [
-            singleWorkspaceProject({
-              totalTasks: 1,
-              workspace: {
-                tasks: [
-                  {
-                    taskId: createdTaskId,
-                    workspacePath: '/workspace/project-alpha',
-                    title: '修复 CI',
-                    runtime: 'codex',
-                    status: 'active',
-                    running: false,
-                  },
-                ],
-              },
-            }),
-          ],
-          totalTasks: 1,
-        })
-      )
-    })
-    const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork,
-      createRuntimeTask: vi.fn(async request => {
-        createdTaskId = request.taskId
-        return {
-          accepted: true,
-          deviceId: 'device-1',
-          taskId: request.taskId,
-          workspacePath: '/workspace/project-alpha',
+  test.each([
+    [undefined, 1],
+    ['first-thread', 1],
+    ['replacement-thread', 2],
+  ] as const)(
+    'keeps a newly created task running across a stale accepted-task refresh with %s',
+    async (threadId, reads) => {
+      const inventory = deferred<void>()
+      let createdTaskId = ''
+      const initialRuntimeWork = createRuntimeWork({
+        projects: [singleWorkspaceProject({ totalTasks: 0 })],
+        totalTasks: 0,
+      })
+      const listRuntimeWork = vi.fn().mockImplementation(async () => {
+        if (!createdTaskId) return Promise.resolve(initialRuntimeWork)
+        if (threadId) await inventory.promise
+        return Promise.resolve(
+          createRuntimeWork({
+            projects: [
+              singleWorkspaceProject({
+                totalTasks: 1,
+                workspace: {
+                  tasks: [
+                    {
+                      taskId: createdTaskId,
+                      threadId,
+                      workspacePath: '/workspace/project-alpha',
+                      title: '修复 CI',
+                      runtime: 'codex',
+                      status: 'active',
+                      running: false,
+                    },
+                  ],
+                },
+              }),
+            ],
+            totalTasks: 1,
+          })
+        )
+      })
+      const runtimeWorkApi = createRuntimeWorkApiMock({
+        listRuntimeWork,
+        getRuntimeTranscript: vi.fn(async (address: RuntimeTaskAddress) => ({
+          taskId: address.taskId,
+          threadId: threadId && 'first-thread',
           runtime: 'codex',
-        }
-      }),
-    })
-    const services = runtimeServices(runtimeWorkApi)
+          workspacePath: '/workspace/project-alpha',
+          turns: [],
+          messages: [],
+        })),
+        createRuntimeTask: vi.fn(async request => {
+          createdTaskId = request.taskId
+          return {
+            accepted: true,
+            deviceId: 'device-1',
+            taskId: request.taskId,
+            workspacePath: '/workspace/project-alpha',
+            runtime: 'codex',
+          }
+        }),
+      })
+      const services = runtimeServices(runtimeWorkApi)
 
-    renderWorkbench(<ProjectSendProbe />, services)
+      renderWorkbench(<ProjectSendProbe />, services)
 
-    await userEvent.click(await screen.findByText('select project'))
-    await userEvent.click(screen.getByText('set input'))
-    await userEvent.click(screen.getByText('send'))
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('send'))
 
-    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
-    expect(screen.getByTestId('current-created-runtime-task-running')).toHaveTextContent('running')
-  })
+      await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
+      await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(1))
+      await act(async () => inventory.resolve())
+      expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(reads)
+      expect(screen.getByTestId('current-created-runtime-task-running')).toHaveTextContent(
+        'running'
+      )
+    }
+  )
 
   test('keeps a failed runtime task record when project task creation is rejected', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
