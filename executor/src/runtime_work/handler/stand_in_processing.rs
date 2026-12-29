@@ -330,7 +330,7 @@ impl RuntimeWorkRpcHandler {
         let mut settled = Vec::new();
         // Settlement persists the automation store. Limit legacy repair to one
         // write per snapshot, while releasing all previously settled events.
-        let mut repaired = false;
+        let mut repair_available = true;
         for event in intake.iter().filter(|event| event["kind"] == "calendar") {
             let claimed = event["id"]
                 .as_str()
@@ -342,9 +342,14 @@ impl RuntimeWorkRpcHandler {
                     .as_str()
                     .and_then(|id| self.automation_store.get_run(id))
                 {
-                    let released = if run.status == AutomationRunStatus::Pending && !repaired {
-                        repaired = self.recover_pending_calendar_claim(&run, user)?;
-                        repaired
+                    let released = if run.status == AutomationRunStatus::Pending && repair_available
+                    {
+                        let result = self.recover_pending_calendar_claim(&run, user);
+                        repair_available = matches!(result, Ok(false));
+                        result.unwrap_or_else(|error| {
+                            log_intake_failure(event, &error);
+                            false
+                        })
                     } else {
                         self.calendar_claim_released(&run, user)
                     };

@@ -469,6 +469,19 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     restored.upsert_local_task(link);
     assert!(!restored.recover_pending_calendar_claim(&last, 8).unwrap());
     fail_dispatch(&last, "archived-batch");
+    // Failed recovery must preserve the claim without failing the entire snapshot.
+    let temp = root.path().join("automations.json.tmp");
+    std::fs::create_dir(&temp).unwrap();
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
+    assert_eq!(
+        restored.automation_store.get_run(&last.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert!(store
+        .claimed_stand_in_event_ids(7)
+        .unwrap()
+        .contains(event_id(&last).as_str().unwrap()));
+    std::fs::remove_dir(temp).unwrap();
     assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
     let recovered = restored.automation_store.get_run(&last.id).unwrap();
     assert_eq!(recovered.status, AutomationRunStatus::NeedsAttention);
