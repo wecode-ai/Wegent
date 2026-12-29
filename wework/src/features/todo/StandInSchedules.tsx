@@ -1,4 +1,5 @@
 import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
 import {
   EmbeddedAutomations,
   type AutomationNavigationHandle,
@@ -132,15 +133,17 @@ export function StandInSchedulePane({
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       {!directory && (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           data-testid="stand-in-schedule-back"
-          className="inline-flex shrink-0 items-center gap-1 self-start rounded-lg px-3 py-2 text-sm text-text-secondary hover:bg-sidebar-hover"
+          className="shrink-0 self-start gap-1 py-2 font-normal text-text-secondary hover:bg-sidebar-hover"
           onClick={() => schedules.requestLeave(() => onBack?.())}
         >
-          <ArrowLeft size={15} aria-hidden />
+          <ArrowLeft aria-hidden="true" />
           {t('standIn.workspace.schedule_back')}
-        </button>
+        </Button>
       )}
       <div
         className={
