@@ -308,10 +308,13 @@ export function useDesktopWorkbenchLayoutModel({
     activateBlankComposer()
     onNewChat()
   }, [activateBlankComposer, onNewChat])
-  const startStandaloneChatOutsideHarness = useCallback(() => {
-    activateBlankComposer()
-    onStartStandaloneChat()
-  }, [activateBlankComposer, onStartStandaloneChat])
+  const startStandaloneChatOutsideHarness = useCallback(
+    (deviceId?: string) => {
+      activateBlankComposer()
+      onStartStandaloneChat(deviceId)
+    },
+    [activateBlankComposer, onStartStandaloneChat]
+  )
   const selectProjectOutsideHarness = useCallback(
     (projectId: number) => {
       activateBlankComposer()

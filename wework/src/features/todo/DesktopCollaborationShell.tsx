@@ -1,4 +1,8 @@
-import { useMemo, type ReactNode } from 'react'
+import { useIndependentIssues } from './independentIssuesContext'
+import { Activity, useMemo, type ReactNode } from 'react'
+import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
+import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
+import { Plus } from 'lucide-react'
 import { CollaborationSidebarControlContext } from '@wegent/collaboration'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
 import {
@@ -10,15 +14,47 @@ import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 
+export function DesktopCollaborationHeader({
+  actions,
+  createIssue,
+  createIssueLabel,
+}: {
+  actions?: ReactNode
+  createIssue?: () => void
+  createIssueLabel: string
+}) {
+  return (
+    <div className="collaboration-workbench-header">
+      <DesktopViewNavigation
+        view="board"
+        headerActions={actions}
+        action={
+          createIssue && (
+            <DesktopSidebarNavItem
+              icon={Plus}
+              label={createIssueLabel}
+              testId="collaboration-primary-create-issue"
+              onClick={createIssue}
+            />
+          )
+        }
+      />
+    </div>
+  )
+}
+
 export function DesktopCollaborationShell({
   sidebar,
   main,
   active,
+  unified,
 }: {
   sidebar: ReactNode
   main: ReactNode
   active: boolean
+  unified: boolean
 }) {
+  const { editor, creatingInPane } = useIndependentIssues() ?? {}
   const wide = useIsDesktop(768)
   const { t } = useTranslation('common')
   const { sidebarCollapsed } = useDesktopSidebarCollapsed()
@@ -34,7 +70,7 @@ export function DesktopCollaborationShell({
     [collapsed, t]
   )
   return (
-    <CollaborationSidebarControlContext.Provider value={sidebarControl}>
+    <CollaborationSidebarControlContext.Provider value={unified ? null : sidebarControl}>
       <DesktopWorkbenchSplitLayout
         wide={wide}
         active={active}
@@ -45,7 +81,17 @@ export function DesktopCollaborationShell({
         showCollapsedControls={false}
       >
         {sidebar}
-        {main}
+        <>
+          <Activity mode={creatingInPane ? 'hidden' : 'visible'}>{main}</Activity>
+          {editor && (
+            <div
+              className={creatingInPane ? 'collaboration-platform-main' : 'contents'}
+              role={creatingInPane ? 'main' : undefined}
+            >
+              {editor}
+            </div>
+          )}
+        </>
       </DesktopWorkbenchSplitLayout>
     </CollaborationSidebarControlContext.Provider>
   )

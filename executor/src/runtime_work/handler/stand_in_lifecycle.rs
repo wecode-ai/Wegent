@@ -455,7 +455,8 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .is_ok_and(|reply| reply["cleanupPending"] != true)
             {
-                self.wait_for_native_settlement(&task, deadline).await;
+                let gate = self.task_send_gate_for_canonical_id(&task);
+                self.wait_for_native_settlement(&gate, deadline).await;
             }
             (task, result)
         }))
@@ -472,20 +473,6 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
-    }
-
-    async fn wait_for_native_settlement(&self, task: &str, deadline: tokio::time::Instant) {
-        // Keep the canonical gate alive without locking it: the provider may need it.
-        let gate = self.task_send_gate_for_canonical_id(task);
-        loop {
-            // Register before reading state so a concurrent notify_waiters cannot be lost.
-            let settled = gate.native_settled.notified();
-            if !self.native_task_holds_capacity(task)
-                || tokio::time::timeout_at(deadline, settled).await.is_err()
-            {
-                return;
-            }
-        }
     }
 }
 

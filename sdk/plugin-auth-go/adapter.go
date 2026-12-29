@@ -12,6 +12,10 @@ import (
 var ErrProvider = errors.New("plugin_auth_provider_failed")
 var ErrUnsupported = errors.New("plugin_auth_operation_unsupported")
 
+// ErrLoginRequired lets Run report that the provider rejected this credential.
+// The host derives the target from the admitted command, never the error text.
+var ErrLoginRequired = errors.New("connector_auth_required")
+
 // ErrSourceChanged is valid only after Detach durably prevents this transfer ID
 // from deleting source credentials. It authorizes clearing the obsolete escrow.
 var ErrSourceChanged = errors.New("plugin_auth_source_changed")
@@ -101,7 +105,12 @@ func Serve(ctx context.Context, connector, kind string, provider Provider, argum
 	}
 	if operation == "run" {
 		channel.Close()
-		if provider.Run(ctx, credential, arguments[1:]) != nil {
+		if runErr := provider.Run(ctx, credential, arguments[1:]); runErr != nil {
+			if errors.Is(runErr, ErrLoginRequired) {
+				// Terminate any partial business output before the fixed record.
+				_, _ = os.Stdout.WriteString("\n" + `{"status":"error","code":"connector_auth_required","stage":"run","credentialEffect":"none"}` + "\n")
+				return ErrLoginRequired
+			}
 			return ErrProvider
 		}
 		return nil

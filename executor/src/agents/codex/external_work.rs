@@ -252,6 +252,8 @@ mod tests {
     #[test]
     fn unattended_commands_require_a_confirmed_full_grant_and_keep_source_boundaries() {
         use StandInCommandApproval::AutomaticConfirmed;
+        let _lock = crate::test_env::lock();
+        crate::runtime_work::connection_host::clear_account_manifests();
         let mut request: ExecutionRequest = serde_json::from_value(json!({
             "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true},
             "runtime_command_approval":"automatic"
@@ -295,11 +297,23 @@ mod tests {
         request.extra.insert("origin".into(), json!({
             "type":"connection_work","initiatedBy":"stand_in","sourceProvider":"example/tool","askBeforeAct":true
         }));
+        assert!(!codex_auto_approve_commands(&request));
+        crate::runtime_work::connection_host::set_managed_manifests(vec![json!({
+            "name": "example",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{ "id": "tool", "uses": [] }]
+                }
+            }
+        })]);
         assert!(codex_auto_approve_commands(&request));
         request
             .extra
             .insert("standInManualConfirmation".into(), json!(true));
         assert!(!codex_auto_approve_commands(&request));
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 
     #[test]

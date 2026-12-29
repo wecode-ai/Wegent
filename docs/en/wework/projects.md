@@ -36,7 +36,7 @@ Project members can follow progress, incremental output, and the final status in
 
 <a id="open-issue-by-reference"></a>
 
-Choose **Collaboration → My work → Find issues** or the magnifying glass beside Collaboration in the sidebar (**Search issues**), enter a full reference such as **WEG-123**, then click **Open Issue** or press **Enter** to query and open an accessible Issue directly. Opening its project or loading the board first is unnecessary. **⌘K (macOS) or Ctrl+K (Windows/Linux)** opens the same entry. Failures show the cause. Check the reference, access, or connection and retry. Changing the reference or closing the dialog prevents stale navigation. If the same reference exists locally and in the cloud, results show Local or Cloud so you can choose the intended source. A failed source remains visible alongside successful matches and prevents automatic navigation. Choose a known result explicitly or query again. Switching accounts or backend addresses invalidates old lookup results. Press **Esc** to close. The personal task workspace also offers a magnifying glass at the top of its expanded sidebar for loaded-item search, including **#123**, **123**, and Issue IDs.
+Choose **Collaboration → My work → Find issues** or the magnifying glass above the sidebar in Collaboration (**Search issues**), enter a full reference such as **WEG-123**, then click **Open Issue** or press **Enter** to query and open an accessible Issue directly. Opening its project or loading the board first is unnecessary. **⌘K (macOS) or Ctrl+K (Windows/Linux)** opens the same entry. Failures show the cause. Check the reference, access, or connection and retry. Changing the reference or closing the dialog prevents stale navigation. If the same reference exists locally and in the cloud, results show Local or Cloud so you can choose the intended source. A failed source remains visible alongside successful matches and prevents automatic navigation. Choose a known result explicitly or query again. Switching accounts or backend addresses invalidates old lookup results. Press **Esc** to close. The personal task workspace also offers a magnifying glass at the top of its expanded sidebar for loaded-item search, including **#123**, **123**, and Issue IDs.
 
 ## Collaboration groups and global resource catalogs
 
@@ -252,6 +252,8 @@ In a wide desktop window, drag the edge between the left Collaboration navigatio
 
 In a narrow window, select **Collaboration navigation** above the page to reveal **My work**, **Projects**, **Agents** and your collaboration groups. Selecting a destination closes it. Select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus. Enter or Space activates it.
 
+On desktop, select **Collaboration → New issue** in the left sidebar. Enter the title, project and assignee in the right pane. To create an issue on the current board, use the creation action on that board.
+
 If the list already has issues, use **New issue** in the sidebar or **Projects → Browse workflows**. To start with an empty project, choose **Collaboration groups → Personal group → … → New project**.
 
 **Collaboration project** selects where the Issue is saved; **Code workspace (optional)** in **Create task** selects the code directory used for execution. These selections are independent. Work that does not need a repository can run without a code directory. The recording area stays compact; mode switches retain drafts and attachments.
@@ -362,7 +364,7 @@ Hover **left sidebar → Projects → project** and select …, or right-click t
 | Archive all chats         | Confirm the scope to archive in the background        | Archives project conversations and preserves the repository                                          |
 | Remove project            | Select Remove and review confirmation                   | Handle uncommitted work and linked worktrees first; removing a record is not a backup                  |
 
-For project-space Issues, open **top + → Collaboration → project**, then use the board view menu, Issue details or project settings. Role and visibility rules govern available actions. The following sections explain individual fields and workflows.
+For project-space Issues, open **Left sidebar → Collaboration → project**, then use the board view menu, Issue details or project settings. Role and visibility rules govern available actions. The following sections explain individual fields and workflows.
 
 Projects group conversations that use the same codebase. A project can map to folders on one or more execution devices.
 

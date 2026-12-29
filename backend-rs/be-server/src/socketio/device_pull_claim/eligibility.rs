@@ -11,8 +11,13 @@ use super::{
 use crate::config::AuthConfig;
 use crate::permissions::ResourceLookup;
 
+pub(crate) enum Eligibility {
+    Blocked(&'static str),
+    Ready { coordinator: Option<i64> },
+}
+
 #[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
-pub(crate) async fn claim_blocker(
+pub(crate) async fn eligibility(
     lookup: ResourceLookup<'_>,
     auth_config: &AuthConfig,
     owner_user_id: i64,
@@ -21,15 +26,15 @@ pub(crate) async fn claim_blocker(
     execution: &model::Execution,
     project_reads: &authority::ProjectReads,
     source: CandidateSource,
-) -> anyhow::Result<Option<&'static str>> {
+) -> anyhow::Result<Eligibility> {
     let selection = execution.selection();
     if selection["assignment_request"].is_object() {
-        return Ok(Some("assignment_pending"));
+        return Ok(Eligibility::Blocked("assignment_pending"));
     }
     if !matches!(execution.execution_environment.as_str(), "local" | "cloud") {
-        return Ok(Some("environment"));
+        return Ok(Eligibility::Blocked("environment"));
     }
-    if !robot_authority::authorized_for_claim(
+    let Some(grant) = robot_authority::authorized_for_claim(
         lookup,
         &auth_config.jwt_key,
         execution,
@@ -40,21 +45,28 @@ pub(crate) async fn claim_blocker(
         },
     )
     .await?
-    {
-        return Ok(Some("authorization"));
-    }
-    if selection["runner_routing"].is_object() {
-        return routing_blocker(lookup, execution, owner_user_id, runner, source, &selection).await;
-    }
-    let matches = matches_issue_device_affinity(
-        lookup.mysql,
-        owner_user_id,
-        execution_target_id,
-        runner,
-        execution,
-    )
-    .await?;
-    Ok((!matches).then_some("issue_affinity"))
+    else {
+        return Ok(Eligibility::Blocked("authorization"));
+    };
+    let blocker = if selection["runner_routing"].is_object() {
+        routing_blocker(lookup, execution, owner_user_id, runner, source, &selection).await?
+    } else {
+        let matches = matches_issue_device_affinity(
+            lookup.mysql,
+            owner_user_id,
+            execution_target_id,
+            runner,
+            execution,
+        )
+        .await?;
+        (!matches).then_some("issue_affinity")
+    };
+    Ok(match blocker {
+        Some(reason) => Eligibility::Blocked(reason),
+        None => Eligibility::Ready {
+            coordinator: grant.coordinator,
+        },
+    })
 }
 
 /// `runner_routing.eligible_runner` (`runner_routing.py:492-528`): the bound

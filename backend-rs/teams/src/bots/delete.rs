@@ -143,7 +143,7 @@ struct Team {
 
 async fn require_unused(state: &TeamsState, caller: i64, bot: &BotRow) -> Result<(), FastApiError> {
     // Match both fields on the same member, even when a Team has multiple Bots.
-    let sql = "SELECT /*+ INDEX(t ix_kinds_user_kind_ns_active) */ t.id,t.name,t.namespace,IF(n.visibility='public',1,0) AS is_public FROM kinds t \
+    let sql = "SELECT t.id,t.name,t.namespace,IF(n.visibility='public',1,0) AS is_public FROM kinds t \
         LEFT JOIN namespace n ON t.namespace!='default' AND n.name=t.namespace AND n.is_active=1 \
         WHERE t.kind='Team' AND t.user_id=? AND t.is_active=1 AND \
         CASE WHEN JSON_CONTAINS(t.json->'$.spec.members',JSON_OBJECT('botRef',JSON_OBJECT('name',?,'namespace',?))) THEN 1 \

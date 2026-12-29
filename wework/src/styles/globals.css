@@ -2401,3 +2401,13 @@ button.plugin-market-card-menu:active {
     will-change: auto;
   }
 }
+
+/* The title, tools and tab strip share the native row in the main window. */
+[data-unified-header] [data-testid='workbench-main-header-left-controls'],
+[data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
+  display: none;
+}
+
+[data-unified-header] [data-testid='titlebar-actions'] {
+  background-color: rgb(var(--color-titlebar));
+}

@@ -332,6 +332,8 @@ pub async fn build(app: &AppState) -> Result<brz_http_server::Router<AppAuthenti
 
     let llm_responses_proxy = crate::llm_proxy::routes(
         Arc::new(crate::llm_proxy::LlmProxyState {
+            auth: app.auth.clone(),
+            check_device_execution: crate::socketio::device_model::check,
             check_issue_grant: crate::personal_issues::agent_runs::check_issue_grant,
             project_model_grant_sql:
                 crate::loop_item_executions::agent_offer::project_model_grant_sql(),
@@ -344,7 +346,12 @@ pub async fn build(app: &AppState) -> Result<brz_http_server::Router<AppAuthenti
     )
     .context("failed to initialize the LLM proxy routes")?;
 
-    let sites = Arc::clone(&app.sites);
+    let sites = wegent_sites::routes(
+        Arc::clone(&app.sites),
+        app.mysql.clone(),
+        app.entity_resolvers.clone(),
+    )
+    .context("failed to register Sites routes")?;
     let device_artifacts = Arc::new(wegent_device_artifacts::DeviceArtifactState {
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
@@ -698,7 +705,7 @@ pub async fn build(app: &AppState) -> Result<brz_http_server::Router<AppAuthenti
         .merge(llm_responses_proxy)
         .merge(wegent_git_repositories::routes(git).context("failed to register Git routes")?)
         .merge(wegent_git_inbox::routes(git_inbox).context("failed to register Git inbox routes")?)
-        .merge(wegent_sites::routes(sites).context("failed to register Sites routes")?)
+        .merge(sites)
         .merge(
             wegent_resource_readiness::routes(resource_readiness)
                 .context("failed to register resource readiness routes")?,

@@ -224,24 +224,38 @@ impl Turn {
 }
 
 impl RuntimeWorkRpcHandler {
-    fn a2a_model(&self, user: i64, kind: &Kind) -> Result<Value, AppIpcError> {
-        if *kind == Kind::Assistant {
-            let store =
-                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|_| denied())?;
-            let settings = store
+    fn recipient_binding(
+        &self,
+        user: i64,
+        kind: &Kind,
+        initialize: bool,
+    ) -> Result<Value, AppIpcError> {
+        if *kind == Kind::Agent {
+            return self.default_local_interface();
+        }
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|_| denied())?;
+        let mut settings = store
+            .configured_personal_stand_in(user, &self.device_id)
+            .map_err(|_| denied())?;
+        // Existing identities and post-inference checks stay read-only.
+        if initialize && settings["primary"].is_null() {
+            self.prepare_stand_in_identity(&store, user, None)
+                .map_err(|_| denied())?;
+            settings = store
                 .configured_personal_stand_in(user, &self.device_id)
                 .map_err(|_| denied())?;
-            let primary = &settings["primary"];
-            if !primary.is_null()
-                && (primary["enabled"] != true || !self.stand_in_role_runs_here(primary))
-            {
-                return Err(denied());
-            }
-            if let Some(model) = primary.get("model").filter(|m| !m.is_null()) {
-                return Ok(model.clone());
-            }
+        } else if store
+            .assistant_is_stopped(user, "@primary")
+            .map_err(|_| denied())?
+        {
+            return Err(denied());
         }
-        self.default_local_interface()
+        let mut primary = settings["primary"].take();
+        if primary["enabled"] != true || !self.stand_in_role_runs_here(&primary) {
+            return Err(denied());
+        }
+        primary["userId"] = json!(user);
+        Ok(primary)
     }
 
     pub(super) async fn a2a_turn(
@@ -259,13 +273,12 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("bad_request", "Invalid A2A turn"))?;
         let (prompt, instructions) = turn.prompt()?;
         let owner = self.resolve_or_initialize_runtime_owner().await?;
-        let selection = self.a2a_model(owner, &turn.recipient.kind)?;
-        let (config, generation) = self.local_runner_model_registration(&selection)?;
-        let mut upstream = self
-            .text_generation_upstream(&config, None)?
-            .ok_or_else(|| {
-                AppIpcError::new("model_unavailable", "A text API model is required for A2A")
-            })?;
+        let binding = self.recipient_binding(owner, &turn.recipient.kind, true)?;
+        let mut interface = match turn.recipient.kind {
+            Kind::Assistant => self.prepare_stand_in_text(&binding, &prompt).await?,
+            Kind::Agent => self.registered_text_interface(&binding)?,
+        };
+        let upstream = &mut interface.upstream;
         upstream.max_output_tokens = Some(upstream.max_output_tokens.unwrap_or(4096).min(4096));
         if !live() {
             return Err(denied());
@@ -279,7 +292,7 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let response = local_model_proxy::generate_text(
-            &upstream,
+            upstream,
             &prompt,
             &instructions,
             turn.reply_schema().as_ref(),
@@ -289,10 +302,10 @@ impl RuntimeWorkRpcHandler {
         .await
         .map_err(|e| AppIpcError::new(e.code(), "A2A inference failed"))
         .and_then(|text| {
-            if !live() || self.a2a_model(owner, &turn.recipient.kind)? != selection {
+            if !live() || self.recipient_binding(owner, &turn.recipient.kind, false)? != binding {
                 return Err(denied());
             }
-            self.check_local_runner_model_generation(&selection, generation)?;
+            interface.check_current(self)?;
             turn.response(&text)
         });
         log_executor_event(

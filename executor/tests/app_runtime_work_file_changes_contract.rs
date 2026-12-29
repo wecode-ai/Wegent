@@ -145,7 +145,7 @@ async fn runtime_transcript_normalizes_codex_rich_turn_items() {
     assert_eq!(assistant["subtaskId"], "turn-rich");
     assert_eq!(assistant["blocks"].as_array().unwrap().len(), 5);
     assert_eq!(assistant["blocks"][0]["type"], "thinking");
-    assert_eq!(assistant["blocks"][1]["type"], "text");
+    assert_eq!(assistant["blocks"][1]["type"], "thinking");
     assert_eq!(assistant["blocks"][1]["content"], "I checked the files.");
     assert_eq!(assistant["blocks"][2]["tool_name"], "exec_command");
     assert_eq!(assistant["blocks"][2]["tool_output"], "ok");
@@ -207,7 +207,8 @@ async fn runtime_transcript_preserves_codex_web_search_actions() {
     assert_eq!(assistant["role"], "assistant");
     assert_eq!(assistant["content"], "Done");
     assert_eq!(assistant["blocks"].as_array().unwrap().len(), 3);
-    assert_eq!(assistant["blocks"][0]["type"], "text");
+    assert_eq!(assistant["blocks"][0]["type"], "thinking");
+    assert_eq!(assistant["blocks"][0]["content"], "I will search the web.");
     assert_eq!(assistant["blocks"][1]["type"], "tool");
     assert_eq!(assistant["blocks"][1]["tool_name"], "web_search");
     assert_eq!(assistant["blocks"][1]["tool_input"]["type"], "search");

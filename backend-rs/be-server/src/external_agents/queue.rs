@@ -466,7 +466,7 @@ impl Cursor {
                    WHEN 'external_finished' THEN created_at <= ({DATABASE_NOW_SQL})-INTERVAL 2 DAY
                    WHEN 'external_a2a' THEN due_at IS NULL OR due_at<=({DATABASE_NOW_SQL})
                  END END
-              FROM loop_items FORCE INDEX (idx_loop_items_status)
+              FROM loop_items
               WHERE status=? AND id>? ORDER BY id LIMIT {LIMIT}"),
             (status, last)
         ).await?;
@@ -587,7 +587,7 @@ async fn expire(
                 "SELECT status,id,CASE WHEN resource_type='external_invocation'
             AND created_at <= ({DATABASE_NOW_SQL})-INTERVAL 1 DAY
             THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.deliveryId')),'') END
-          FROM loop_items FORCE INDEX (idx_loop_items_status)
+          FROM loop_items
           WHERE status IN ('external_worker_pending','external_worker_leased',
               'external_hook_pending','external_hook_sent')
             AND (status>? OR (status=? AND id>?))

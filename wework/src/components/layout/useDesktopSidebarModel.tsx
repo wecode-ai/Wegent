@@ -1,3 +1,4 @@
+import { useWorkspaceTools } from '@/features/workspace-tabs/workspaceTools'
 import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
 import { useDesktopSidebarProjectEditor } from './useDesktopSidebarProjectEditor'
@@ -11,10 +12,7 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 're
 import type { MouseEvent as ReactMouseEvent } from 'react'
 
 import { useOptionalAppUpdate } from '@/features/app-update/app-update-context'
-import type { WeworkDshSidebarNavigationItem } from '@/features/dsh-runtime/dshSidebarNavigation'
 
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
-import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import {
   getRuntimeTaskReminderItemKey,
   getRuntimeTaskReminderKey,
@@ -164,16 +162,7 @@ export function useDesktopSidebarModel({
   const appUpdate = useOptionalAppUpdate()
   const installedReleaseNotes = appUpdate?.installedReleaseNotes ?? null
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
-  const registeredSidebarNavigation = useDshSlotEntries<WeworkDshSidebarNavigationItem>(
-    WEWORK_DSH_SLOTS.sidebarNavigation
-  )
-  const sidebarNavigation = useMemo(
-    () =>
-      [...registeredSidebarNavigation]
-        .filter(item => !item.experimental || experimentalFeaturesEnabled)
-        .sort((left, right) => (left.order ?? 100) - (right.order ?? 100)),
-    [experimentalFeaturesEnabled, registeredSidebarNavigation]
-  )
+  const sidebarNavigation = useWorkspaceTools(experimentalFeaturesEnabled)
 
   const storageScope = getDesktopSidebarStorageScope(user)
   const { sidebarPreferences, projectArchives } = useMemo(

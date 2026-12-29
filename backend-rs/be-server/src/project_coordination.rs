@@ -2,6 +2,7 @@
 use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::Utc;
 use serde_json::{Value, json};
 
@@ -12,6 +13,9 @@ pub(crate) use wegent_project_execution::binding::binding_matches;
 use wegent_project_execution::binding::{
     FIELD, require_execution_binding, require_execution_binding_on, source_matches,
 };
+
+#[path = "project_coordination_candidates.rs"]
+pub(crate) mod candidates;
 
 #[path = "project_coordination_dispatch.rs"]
 mod dispatch;
@@ -97,6 +101,7 @@ async fn get_project_coordinator_binding(
 
 #[brz_http_server::put("/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id")]
 async fn set_project_coordinator_binding(
+    #[inject(redis)] redis: &Option<RedisService>,
     #[inject(mysql)] mysql: &MysqlService,
     #[auth] actor: RuntimeAccount,
     project_id: &str,
@@ -146,11 +151,21 @@ async fn set_project_coordinator_binding(
     } else {
         String::new()
     };
-    persist_binding(mysql, actor.id, project_id, group_id, &device, &body).await
+    persist_binding(
+        mysql,
+        redis.as_ref(),
+        actor.id,
+        project_id,
+        group_id,
+        &device,
+        &body,
+    )
+    .await
 }
 
 async fn persist_binding(
     mysql: &MysqlService,
+    redis: Option<&RedisService>,
     actor: i32,
     project_id: &str,
     group_id: &str,
@@ -158,7 +173,7 @@ async fn persist_binding(
     input: &Value,
 ) -> Result<Value, FastApiError> {
     let project_numeric = canonical_id(project_id)?;
-    mysql
+    let (response, pending) = mysql
         .with_transaction(async |tx| {
             apply_binding(
                 tx,
@@ -172,7 +187,11 @@ async fn persist_binding(
             .await
         })
         .await
-        .map_err(crate::cloud_projects::internal_error)?
+        .map_err(crate::cloud_projects::internal_error)??;
+    if let (Some(redis), Some(pending)) = (redis, pending) {
+        candidates::invalidate(mysql, redis, vec![pending]).await;
+    }
+    Ok(response)
 }
 
 async fn apply_binding(
@@ -183,7 +202,7 @@ async fn apply_binding(
     group_id: &str,
     device: &str,
     input: &Value,
-) -> brz_mysql::MysqlResult<Result<Value, FastApiError>> {
+) -> brz_mysql::MysqlResult<Result<(Value, Option<candidates::Pending>), FastApiError>> {
     let project: Option<store::Node> = tx.fetch_optional(
         format!("SELECT {} FROM loop_items WHERE id=? AND resource_type='project' AND {} FOR UPDATE", store::COLUMNS, store::LIVE),
         (project_id,),
@@ -217,7 +236,7 @@ async fn apply_binding(
             }));
         }
     };
-    if binding != previous {
+    let pending = if binding != previous {
         source::initialize(tx, &project.metadata.0, project_id, &previous, &mut binding).await?;
         if !project.metadata.0[FIELD].is_object() {
             project.metadata.0[FIELD] = json!({});
@@ -227,10 +246,14 @@ async fn apply_binding(
             "UPDATE loop_items SET metadata=?,version=version+1,updated_by_user_id=?,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='project'",
             (Json(project.metadata.0), actor, project_id),
         ).await?;
-    }
-    Ok(Ok(
+        Some(candidates::enqueue(tx, &previous, &binding).await?)
+    } else {
+        None
+    };
+    Ok(Ok((
         json!({"binding":binding,"canEnable":true,"canStop":priority<=1||binding["userId"]==i64::from(actor)}),
-    ))
+        pending,
+    )))
 }
 
 #[derive(FromMysqlRow)]
@@ -239,26 +262,27 @@ struct OwnedProject {
     bindings: Json<Value>,
 }
 
-fn owned_bindings_statement(actor: i32) -> String {
-    let visible = crate::cloud_projects::project_access_statement(actor, None, None);
-    format!(
-        "SELECT visible.loop_items_id AS id,JSON_EXTRACT(visible.loop_items_metadata,'$.projectCoordination') AS bindings FROM ({visible}) AS visible WHERE visible.anon_1_priority<=2 AND JSON_CONTAINS(JSON_EXTRACT(visible.loop_items_metadata,'$.projectCoordination.*.userId'),CAST(? AS JSON))=1"
-    )
-}
-
 #[brz_http_server::get("/api/v1/me/project-coordinator-bindings")]
 async fn list_own_project_coordinator_bindings(
     #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
     #[auth] actor: RuntimeAccount,
 ) -> Result<Value, FastApiError> {
-    let rows: Vec<OwnedProject> = mysql
-        .fetch_all(owned_bindings_statement(actor.id), (actor.id.to_string(),))
+    own_bindings(mysql, redis.as_ref(), actor.id)
         .await
-        .map_err(crate::cloud_projects::internal_error)?;
+        .map_err(crate::cloud_projects::internal_error)
+}
+
+async fn own_bindings(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    actor: i32,
+) -> brz_mysql::MysqlResult<Value> {
+    let rows = candidates::authorized(mysql, redis, actor).await?;
     let mut contexts = Vec::new();
     for row in rows {
         for (group, binding) in row.bindings.0.as_object().into_iter().flatten() {
-            if binding["userId"] != i64::from(actor.id) || binding["enabled"] != true {
+            if binding["userId"] != i64::from(actor) || binding["enabled"] != true {
                 continue;
             }
             contexts.push(json!({"projectId":row.id,"projectStore":"cloud","groupId":group,"binding":binding}));

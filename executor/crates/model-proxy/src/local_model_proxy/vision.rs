@@ -115,11 +115,11 @@ struct DescriptionExecution {
 }
 
 pub(super) async fn replace_images_with_descriptions(
-    sidecar: Option<&VisionSidecarUpstream>,
+    sidecar: Option<(&VisionSidecarUpstream, Option<&super::GatewayCredentials>)>,
     conversation_id: Option<&str>,
     body: &[u8],
 ) -> Result<Vec<u8>, HttpError> {
-    let Some(sidecar) = sidecar else {
+    let Some((sidecar, credentials)) = sidecar else {
         return Ok(body.to_vec());
     };
     let mut request = serde_json::from_slice::<Value>(body).map_err(|error| HttpError {
@@ -133,6 +133,15 @@ pub(super) async fn replace_images_with_descriptions(
         return Ok(body.to_vec());
     }
 
+    // A scoped task may not redirect its image data or account to a provider
+    // selected in a client payload. Unrelated ordinary sidecars keep their key.
+    let gateway = credentials.filter(|c| c.permits_vision(&sidecar.request_url));
+    if gateway.is_none() && credentials.is_some_and(|c| c.is_execution()) {
+        return Err(HttpError {
+            status: StatusCode::FORBIDDEN,
+            detail: "Invalid task vision gateway".into(),
+        });
+    }
     let started_at = Instant::now();
     log_executor_event(
         "vision sidecar request started",
@@ -189,7 +198,7 @@ pub(super) async fn replace_images_with_descriptions(
     let outcomes = stream::iter(executions)
         .map(|(job, cache_key)| async move {
             DescriptionExecution {
-                outcome: describe_image(sidecar, &job).await,
+                outcome: describe_image(sidecar, gateway, &job).await,
                 job,
                 cache_key,
             }
@@ -376,7 +385,11 @@ fn sha256_hex(value: &[u8]) -> String {
     format!("{:x}", Sha256::digest(value))
 }
 
-async fn describe_image(sidecar: &VisionSidecarUpstream, job: &ImageJob) -> Result<String, String> {
+async fn describe_image(
+    sidecar: &VisionSidecarUpstream,
+    gateway: Option<&super::GatewayCredentials>,
+    job: &ImageJob,
+) -> Result<String, String> {
     validate_image_url(&job.image_url)?;
     validate_vision_request_url(&sidecar.request_url)?;
     let deadline = tokio::time::Instant::now() + sidecar.timeout;
@@ -384,28 +397,41 @@ async fn describe_image(sidecar: &VisionSidecarUpstream, job: &ImageJob) -> Resu
         .await
         .map_err(|_| "vision model queue wait timed out".to_owned())?
         .expect("vision concurrency limiter should remain open");
-    let client = proxy_client_without_redirects(sidecar.proxy_url.as_deref())
-        .map_err(|error| error.detail)?;
+    let client =
+        proxy_client_without_redirects(sidecar.proxy_url.as_deref().filter(|_| gateway.is_none()))
+            .map_err(|error| error.detail)?;
     let body = vision_request_body(sidecar, job);
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        return Err("vision model queue wait timed out".to_owned());
-    }
     let mut request = client
         .post(&sidecar.request_url)
-        .bearer_auth(&sidecar.api_key)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .timeout(remaining)
         .json(&body);
-    if sidecar.api_format == "anthropic-messages" {
-        request = request
-            .header("x-api-key", &sidecar.api_key)
-            .header("anthropic-version", "2023-06-01");
+    if gateway.is_none() {
+        request = request.bearer_auth(&sidecar.api_key);
+        if sidecar.api_format == "anthropic-messages" {
+            request = request
+                .header("x-api-key", &sidecar.api_key)
+                .header("anthropic-version", "2023-06-01");
+        }
     }
     for (key, value) in &sidecar.default_headers {
         request = request.header(key, value);
     }
-    let response = request.send().await.map_err(vision_request_error)?;
+    let mut request = request.build().map_err(vision_request_error)?;
+    if let Some(gateway) = gateway {
+        tokio::time::timeout_at(deadline, gateway.authenticate(&client, &mut request))
+            .await
+            .map_err(|_| "vision model authorization timed out".to_owned())?
+            .map_err(|error| error.detail)?;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err("vision model request timed out".to_owned());
+    }
+    *request.timeout_mut() = Some(remaining);
+    let response = client
+        .execute(request)
+        .await
+        .map_err(vision_request_error)?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("vision model returned HTTP {}", status.as_u16()));

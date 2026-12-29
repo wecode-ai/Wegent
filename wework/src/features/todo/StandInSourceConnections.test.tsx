@@ -14,6 +14,7 @@ import { StandInConnectionCatalog } from './StandInConnectionCatalog'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInSourceConnections } from './StandInSourceConnections'
 import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
+import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 
 function createMetadataMailProvider(
   overrides: Partial<ConnectionProviderDescriptor> = {}
@@ -952,4 +953,154 @@ test('Load More failure preserves failed cursor when clicking Retry instead of r
     '',
     'cursor-page-2'
   )
+})
+
+test('connection detail suppresses unavailable fallback while checking accounts or rendering git connections, and uses scope row styling when truly unavailable', async () => {
+  const dingTalkUnchecked: ConnectionProviderDescriptor = {
+    id: STAND_IN_DINGTALK_PROVIDER,
+    displayName: 'DingTalk',
+    channel: 'message',
+    resourceSelection: 'search',
+    resourceKinds: ['group', 'direct'],
+    dependencies: [{ alias: 'dingtalk', status: 'installed' }],
+    availability: { status: 'unchecked' },
+  }
+  const dingTalkReady: ConnectionProviderDescriptor = {
+    ...dingTalkUnchecked,
+    availability: { status: 'ready', profile: 'acct-dt', accountName: 'Alex' },
+  }
+  const gitProvider: ConnectionProviderDescriptor = {
+    id: `${GIT_CONNECTION_PREFIX}github`,
+    displayName: 'GitHub',
+    channel: 'git',
+    resourceKinds: ['repository'],
+    dependencies: [],
+    availability: { status: 'unchecked' },
+  }
+  const disabledProvider: ConnectionProviderDescriptor = {
+    id: '@example/connection-chat/channel',
+    displayName: 'Example Chat',
+    channel: 'message',
+    resourceKinds: ['group'],
+    dependencies: [],
+    availability: { status: 'plugin_disabled' },
+  }
+  const accountCheck = Promise.withResolvers<{ items: ConnectionProviderDescriptor[] }>()
+  const api = {
+    connectionProviders: vi.fn<StandInExecutorApi['connectionProviders']>(
+      async (_deviceId, options) => {
+        if (options?.catalogSource === 'account') return { items: [] }
+        if (options?.providerId === STAND_IN_DINGTALK_PROVIDER) {
+          return options.checkAccounts ? accountCheck.promise : { items: [dingTalkUnchecked] }
+        }
+        if (options?.providerId === gitProvider.id) return { items: [gitProvider] }
+        if (options?.providerId === disabledProvider.id) return { items: [disabledProvider] }
+        return { items: [dingTalkUnchecked, gitProvider, disabledProvider] }
+      }
+    ),
+    searchConnectionResources: vi.fn(async () => ({ items: [], hasMore: false })),
+  } as unknown as StandInExecutorApi
+
+  const initialRole: StandInRole = {
+    ...newStandInPrimaryRole('local'),
+    connections: [
+      {
+        id: 'chat-1',
+        name: 'Release Alerts',
+        kind: 'group',
+        profile: 'acct-dt',
+        providerId: STAND_IN_DINGTALK_PROVIDER,
+        collectionKey: 'all-messages',
+        configurationSummary: 'All messages',
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+      {
+        id: 'repo-1',
+        name: 'example/repo',
+        kind: 'repository',
+        profile: 'github.com:alex',
+        providerId: gitProvider.id,
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+      {
+        id: 'room-1',
+        name: 'Ops Room',
+        kind: 'group',
+        profile: 'acct-chat',
+        providerId: disabledProvider.id,
+        configurationSummary: 'Mentions only',
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+    ],
+  }
+
+  const onChange = vi.fn()
+  const { unmount } = render(
+    <StandInConnectionSettings
+      role={initialRole}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+
+  // 1. Opening DingTalk while account check is still in flight must not flash unavailable fallback.
+  fireEvent.click(await screen.findByTestId('stand-in-add-dingtalk-connection'))
+  await screen.findByTestId('stand-in-connection-account-checking')
+  expect(
+    screen.queryByTestId(`stand-in-disconnect-${STAND_IN_DINGTALK_PROVIDER}-chat-1`)
+  ).not.toBeInTheDocument()
+
+  accountCheck.resolve({ items: [dingTalkReady] })
+  await screen.findByTestId('stand-in-dingtalk-open-scope-group-chat-1')
+  expect(
+    screen.queryByTestId(`stand-in-disconnect-${STAND_IN_DINGTALK_PROVIDER}-chat-1`)
+  ).not.toBeInTheDocument()
+  unmount()
+
+  // 2. Opening an unchecked git provider renders StandInGitConnections without duplicate fallback.
+  const { unmount: unmountGit } = render(
+    <StandInConnectionSettings
+      role={initialRole}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  fireEvent.click(await screen.findByTestId(`stand-in-add-${gitProvider.id}-connection`))
+  await screen.findByTestId('stand-in-git-github')
+  expect(
+    screen.queryByTestId(`stand-in-disconnect-${gitProvider.id}-repo-1`)
+  ).not.toBeInTheDocument()
+  unmountGit()
+
+  // 3. Genuinely unavailable provider renders unified scope-row remove control and updates role.
+  render(
+    <StandInConnectionSettings
+      role={initialRole}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  fireEvent.click(await screen.findByTestId(`stand-in-add-${disabledProvider.id}-connection`))
+  const removeButton = await screen.findByTestId(
+    `stand-in-disconnect-${disabledProvider.id}-room-1`
+  )
+  expect(removeButton).not.toHaveClass('underline')
+  expect(removeButton).toHaveAttribute('aria-label', expect.stringContaining('Ops Room'))
+  fireEvent.click(removeButton)
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({
+    ...initialRole,
+    connections: initialRole.connections?.filter(row => row.id !== 'room-1'),
+  })
 })

@@ -22,6 +22,7 @@ import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettin
 import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
 import { TaskBoardView } from '@/features/todo/TaskBoardView'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { PersonalStandInWorkspace } from '@/features/todo/PersonalStandInWorkspace'
 import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
 import { LOCAL_USER } from '@/api/local/localSession'
@@ -159,6 +160,7 @@ export function DesktopWorkbenchLayoutView({
     handleSidebarResizeStart,
   } = model
   const focused = Boolean(workspaceTabs?.focusedWindow)
+  const unified = useUnifiedWorkspace()
   const showSidebar = routeActive && !settingsOpen && !routeWorkItemsOpen && !focused
   const standInSurface = useRef<HTMLDivElement>(null)
   const [focusStandInEntry, setFocusStandInEntry] = useState<number>()
@@ -522,7 +524,7 @@ export function DesktopWorkbenchLayoutView({
                             className="flex min-h-0 min-w-0 flex-1 flex-col"
                             tabIndex={-1}
                           >
-                            {standInActive && effectiveSidebarCollapsed && (
+                            {standInActive && effectiveSidebarCollapsed && !unified && (
                               <DesktopWindowControls
                                 sidebarCollapsed
                                 onToggleSidebar={toggleSidebar}

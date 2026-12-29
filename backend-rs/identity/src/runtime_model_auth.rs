@@ -10,6 +10,9 @@ use crate::flexible_auth::{hex_sha256, verify_personal_api_key_on};
 use crate::http_compat::FastApiError;
 use std::{future::Future, pin::Pin};
 
+mod device_execution;
+pub use device_execution::{DeviceExecution, DeviceModelBinding, DeviceTurn, ManagerActivity};
+
 pub const MODEL_INFERENCE_SCOPE: &str = "model:inference";
 
 /// Resolve a currently valid personal API key to its active owner.
@@ -45,6 +48,7 @@ pub struct IssueModelRun {
 pub enum InferenceGrant {
     Project(i64),
     Issue(IssueModelRun),
+    Device(std::sync::Arc<device_execution::DeviceGrant>),
 }
 
 /// Runtime-model credential whose database verification runs on the
@@ -67,6 +71,35 @@ pub enum TransactionRuntimeModelUser {
     Delegated(String),
 }
 
+impl TransactionRuntimeModelUser {
+    pub(crate) fn from_bearer(
+        auth: &AuthConfig,
+        token: &str,
+    ) -> Result<Self, brz_http_server::AuthFailure> {
+        if token.starts_with(wegent_protocol::collaboration::DEVICE_MODEL_BINDING_PREFIX) {
+            return device_execution::principal(auth, token)
+                .ok_or(AuthFailure::InvalidCredentials)
+                .map_err(crate::auth::session_auth_failure);
+        }
+        if token.starts_with(crate::model_delegation::ACCESS_PREFIX) {
+            return Ok(TransactionRuntimeModelUser::Delegated(hex_sha256(
+                token.as_bytes(),
+            )));
+        }
+        if token.starts_with("wg-") {
+            return Ok(TransactionRuntimeModelUser::PersonalKeyHash(hex_sha256(
+                token.as_bytes(),
+            )));
+        }
+        let (name, model_kind_id) =
+            runtime_model_jwt(auth, token).map_err(crate::auth::session_auth_failure)?;
+        Ok(match model_kind_id {
+            Some((id, grant)) => TransactionRuntimeModelUser::Inference(name, id, grant),
+            None => TransactionRuntimeModelUser::Session(name),
+        })
+    }
+}
+
 impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenticator {
     async fn authenticate<'a>(
         &'a self,
@@ -78,22 +111,7 @@ impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenti
         let token = crate::auth::bearer_credential(authorization)
             .ok_or(AuthFailure::NotAuthenticated)
             .map_err(crate::auth::session_auth_failure)?;
-        if token.starts_with(crate::model_delegation::ACCESS_PREFIX) {
-            return Ok(TransactionRuntimeModelUser::Delegated(hex_sha256(
-                token.as_bytes(),
-            )));
-        }
-        if token.starts_with("wg-") {
-            return Ok(TransactionRuntimeModelUser::PersonalKeyHash(hex_sha256(
-                token.as_bytes(),
-            )));
-        }
-        let (name, model_kind_id) = runtime_model_jwt(&self.state().auth, token)
-            .map_err(crate::auth::session_auth_failure)?;
-        Ok(match model_kind_id {
-            Some((id, grant)) => TransactionRuntimeModelUser::Inference(name, id, grant),
-            None => TransactionRuntimeModelUser::Session(name),
-        })
+        TransactionRuntimeModelUser::from_bearer(&self.state().auth, token)
     }
 
     fn api_log_id<'a>(
@@ -299,6 +317,14 @@ where
             None,
             None,
         )),
+        TransactionRuntimeModelUser::Inference(
+            user_name,
+            model,
+            Some(InferenceGrant::Device(grant)),
+        ) => {
+            let user = grant.model_user(transaction, &user_name).await?;
+            Ok((user, Some(model), None))
+        }
         TransactionRuntimeModelUser::Inference(user_name, model_kind_id, _) => Ok((
             crate::auth::session_user_in_transaction(transaction, &user_name)
                 .await
@@ -388,6 +414,64 @@ mod tests {
             ));
         }
         assert!(crate::auth::verify_token(&config(), "wg-valid-device-key").is_err());
+    }
+
+    #[test]
+    fn execution_is_not_a_bearer_and_requires_both_the_device_and_a_valid_signature() {
+        let config = config();
+        let binding = DeviceModelBinding {
+            execution: DeviceExecution {
+                id: 123,
+                project: "project".into(),
+                issue: "issue".into(),
+                actor: 9,
+                owner: 7,
+                runner: 11,
+                claim: 2,
+                device: "runner".into(),
+                instance: "instance".into(),
+                task: "task".into(),
+                resume: None,
+                turn: None,
+            },
+            model_kind_id: 17,
+            model_user_id: 9,
+            model_user_name: "actor".into(),
+            project_model_grant: None,
+        };
+        let sign = |claims| {
+            crate::wework_auth_tokens::create_token(&config.jwt_key, &config.algorithm, claims)
+                .unwrap()
+        };
+        let signature = sign(serde_json::to_value(&binding).unwrap());
+        assert!(crate::auth::verify_token(&config, &signature).is_err());
+        assert!(runtime_model_jwt(&config, &signature).is_err());
+        let prefix = wegent_protocol::collaboration::DEVICE_MODEL_BINDING_PREFIX;
+        let scope = format!("{prefix}{signature}");
+        let mut mismatch = binding;
+        mismatch.model_user_id = 7;
+        for invalid in [
+            signature.clone(),
+            format!("{signature}~wg-valid"),
+            scope.clone(),
+            format!("{scope}~session"),
+            format!("{scope}x~wg-valid"),
+            format!(
+                "{prefix}{}~wg-valid",
+                sign(serde_json::json!({"sub":"actor"}))
+            ),
+            // The device owner cannot replace the assigned actor.
+            format!(
+                "{prefix}{}~wg-valid",
+                sign(serde_json::to_value(&mismatch).unwrap())
+            ),
+        ] {
+            assert!(device_execution::principal(&config, &invalid).is_none());
+        }
+        let principal = device_execution::principal(&config, &format!("{scope}~wg-valid")).unwrap();
+        assert!(
+            matches!(principal,TransactionRuntimeModelUser::Inference(name,17,Some(InferenceGrant::Device(grant))) if name=="actor" && grant.binding.execution.owner==7)
+        );
     }
 
     #[tokio::test]

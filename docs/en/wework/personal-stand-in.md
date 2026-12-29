@@ -6,9 +6,9 @@ sidebar_position: 12
 
 During initial assistant setup, if only this computer is available, choose **How to connect** below the device picker to see [cross-device instructions](./tasks.md#delegate-to-another-computer). This leaves the assistant’s execution device unchanged.
 
-In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
+<a id="delegate-work"></a>
 
-Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**.
+Choose **Assistants** in the desktop sidebar to open the default assistant. After setup, with the assistant running, select **Delegate work** and check the recipient on the right. Describe the goal and expected result, then send. To continue a conversation, select an assistant in the list.
 
 ## Start collaboration from an assistant conversation
 
@@ -74,7 +74,7 @@ In **My assistants → Default assistant**, an icon and three animated dots appe
 
 After a brief acknowledgement, the dots return below the reply only when a new progress update arrives. They disappear after six seconds without updates, when the answer starts, when the assistant needs your input, or when the turn ends. Work can continue while the dots are hidden. To see recent tasks, open **Assistant details → Recent activity** in the upper right.
 
-This presentation applies to primary and role conversations on the **My assistants** page and the embedded primary conversation on the collaboration home. Each native AI message is displayed separately; acknowledgements before background execution and results afterward are not merged. Internal guidance blocks and execution timers are hidden here. Ordinary task and coding conversations retain their execution presentation.
+This presentation applies to primary and role conversations on the **My assistants** page and the embedded primary conversation on the collaboration home. Each reply appears in a separate bubble as it arrives. If the assistant sends several updates for one request, you can read each one before the final result arrives. Internal guidance blocks and execution timers are hidden here. Ordinary task and coding conversations retain their execution presentation.
 
 Press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) in an assistant conversation to open in-conversation find. It searches both the current view and earlier retained execution segments and jumps to the matching message. Search matches only visible user messages and assistant replies, excluding hidden internal processing steps. Use `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux) to move between matches, and press `Esc` to close.
 
@@ -84,11 +84,11 @@ If **My assistants** cannot load because the execution device is offline, connec
 
 If the execution device is offline or denies access from this device, open **Manage assistant** and choose another device under **Where to run**. The selector is unavailable while the change saves.
 
-Open **Left sidebar → My assistants**, then select an assistant. Your messages appear in blue bubbles on the right. Assistant replies appear in gray bubbles on the left. Summaries of answered ordinary questions are hidden once the assistant replies. While native subagents work in the background, send another message in the same main conversation without cancelling the children or waiting in the ordinary task queue. Failed sends retain their content and attachments. Private Codex chats you initiate here default to **Full access**, the same as ordinary tasks. Codex reviews risky commands by default. Resolve pending questions and permission requests through their original cards. Chat messages never substitute for authorization. Independently tracked tasks are reserved for work that actually needs a separate conversation, workspace or lifecycle, not merely to keep chat available. On desktop, use the **Open right panel** button in the title bar to open the sidebar and select **Browser** or another available tool.
+Open **Left sidebar → Assistants**, then select an assistant. Your messages appear in blue bubbles on the right. Assistant replies appear in gray bubbles on the left. Summaries of answered ordinary questions are hidden once the assistant replies. While native subagents work in the background, send another message in the same main conversation without cancelling the children or waiting in the ordinary task queue. Failed sends retain their content and attachments. Private Codex chats you initiate here default to **Full access**, the same as ordinary tasks. Codex reviews risky commands by default. Resolve pending questions and permission requests through their original cards. Chat messages never substitute for authorization. Independently tracked tasks are reserved for work that actually needs a separate conversation, workspace or lifecycle, not merely to keep chat available. On desktop, use the **Open right panel** button in the title bar to open the sidebar and select **Browser** or another available tool.
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **My assistants** to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+The number beside **Assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **My assistants** to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
 
 To find assistant notifications from collaboration chats, open **Title bar bell → Stand-in alerts**.
 
@@ -100,11 +100,11 @@ When creating an assistant, create a Team or select an existing one. An assistan
 
 ## Organize assistant teams
 
-Open **My assistants → Teams → Create team**, enter a name, choose a lead and members, and add team duties as needed. A specialist can join multiple teams, with duties configured separately for each team. Use the primary assistant or a specialist on the current device as lead. Other members can run on their configured devices. When a member is available on multiple devices, the team sends its assignments to the device selected for that member in this team.
+Select **Assistants** in the sidebar. In the upper-right chat toolbar, select **Teams → Create team**. Enter a name, choose a lead and members, and add team duties as needed. A specialist can join multiple teams, with duties configured separately for each team. Use the primary assistant or a specialist on the current device as lead. Other members can run on their configured devices. When a member is available on multiple devices, the team sends its assignments to the device selected for that member in this team.
 
-Open a saved team from **Teams** to give it work. The lead delegates based on the team roster and duties, and results return to the team conversation. Each team conversation has its own history. Changing the lead opens a conversation under the new lead.
+Select a saved team under **Assistant teams** in the sidebar to give it work. The lead delegates based on the team roster and duties, and results return to the team conversation. Each team conversation has its own history. Changing the lead opens a conversation under the new lead.
 
-From **Teams**, edit or delete a team. Its assistants remain available individually and in other teams after deletion.
+To edit or delete a team, select **Teams** in the upper-right chat toolbar. Its assistants remain available individually and in other teams after deletion.
 
 ### Adopt your assistant team in a project
 
@@ -112,7 +112,7 @@ From **Teams**, edit or delete a team. Its assistants remain available individua
 2. Use **Select a project agent** to assign a distinct project Agent to the lead and each member. In cloud projects, the form preselects an Agent when it can identify a unique match for the same Team. When choosing manually, check the ID beside the Agent name. If the Agent is missing, invite it and grant access under **Project settings → Project members**, then reopen the form.
 3. Click **Adopt my assistant team** again to confirm. Assign a project Issue to the corresponding lead agent to have it coordinate the collaborators. Your personal team conversations use your account. Project Issues run through the bound virtual members with project permissions. Your personal connections and approval permissions stay with your account.
 
-**Editing and rebinding.** Edit the name, lead, members and duties under **My assistants → Teams**. Adjust the description, stages and execution requirements under **Project agents → Edit roles**. If the source team gains a role or the project requests rebinding, the source team owner can reopen **Adopt my assistant team**, select the original team, map the missing agents or resolve a name conflict, and confirm again. This updates the existing assignment.
+**Editing and rebinding.** In an assistant conversation, select **Teams** in the upper-right toolbar to edit the name, lead, members and duties. Adjust the description, stages and execution requirements under **Project agents → Edit roles**. If the source team gains a role or the project requests rebinding, the source team owner can reopen **Adopt my assistant team**, select the original team, map the missing agents or resolve a name conflict, and confirm again. This updates the existing assignment.
 
 **Offline use.** A local project can adopt a team stored on this device while offline. A role that references a workspace Agent requires an existing project grant for that Agent. A device-private Team runs through the selected project Agent. If this device has only a remote role’s name and device route, import the role onto this device and select the local role in your source team first. Saving a cloud project binding requires a cloud connection. When the device hosting a member must export its execution definition, that device must also be reachable. The export includes Bot prompts. [Project agents and collaborators](./projects.md#agent-capabilities)
 
@@ -136,7 +136,7 @@ Disabled or hidden assistants, missing sources and GitHub indexing delays can le
 
 ## Share an assistant or team
 
-Open **My assistants → Sharing → Share an assistant or team**. Choose what to share, search for and select a recipient, then select **Send share**. Select **Allow recipient to copy** to enable **Copy to my assistants** for the recipient under **My assistants → Sharing → Shared with me**. The recipient configures connections, execution devices, and workspaces for their own assistants.
+Select **Assistants** in the sidebar. In the upper-right chat toolbar, select **Sharing → Share an assistant or team**. Choose what to share, search for and select a recipient, then select **Send share**. If you select **Allow recipient to copy**, the recipient can open **Sharing → Shared with me** in the same toolbar and select **Copy to my assistants**. The recipient configures connections, execution devices, and workspaces for their own assistants.
 
 In **Shared with me**, select **Use directly** to start a separate conversation, then select **Open conversation** to return. Recipients can choose their own available model directly from the conversation composer without changing their primary assistant settings, and reopening the conversation keeps that model. The owner maintains the configuration, and the executor reads the current version before starting a new turn. Under **Shared by me**, select **Revoke share** to end the recipient’s access. Recipients retain any copies they created.
 
@@ -146,7 +146,7 @@ When two teams include the same source assistant, copying them on the same devic
 
 ## Delegate work to another assistant
 
-In **My assistants**, select a name above your personal chat to talk to that assistant directly. You can also select **Default assistant** and ask it to delegate. Hover over **Default assistant** or use Tab to focus it for a tip about delegation.
+In **Assistants**, select a name in the sidebar to talk to that assistant directly. You can also select **Default assistant** and ask it to delegate.
 
 In **My assistants**, name an assistant when you hand off work. When you leave the choice open, the assistant can assign work automatically if the responsibilities clearly match. If the choice affects the outcome and several assistants fit, the assistant asks first. One request can be split across assistants, and an assistant can hand off a part that calls for different expertise.
 
@@ -180,9 +180,9 @@ When opening your stand-in, the page checks onboarding status and shows an inlin
 
 Initial binding discovery shows a loading state, never a premature account-mismatch error. Within the same app session, returning from tasks or boards preserves the loaded stand-in interface while refreshing configuration in the background. Work-list and configuration-proposal polling pause while the stand-in is hidden. Changing accounts or cloud services does not reuse the previous account's page data; an ownership warning appears only after the actual binding has been read.
 
-Open **My assistants** in the Tasks sidebar to delegate work, ask follow-up questions, or draft a new assistant with AI. The header displays the default assistant and any assistants you added for switching. The default assistant’s conversation and individual work executions are stored separately. Switching back to the default assistant restores its conversation.
+Open **Assistants** in the sidebar to delegate work, ask follow-up questions, or draft a new assistant with AI. The sidebar lists the default assistant and any assistants you added for switching. The default assistant’s conversation and individual work executions are stored separately. Switching back to the default assistant restores its conversation.
 
-The **default assistant** can coordinate and delegate work. Select **Add assistant** in the header to show creation templates for DingTalk support, development and personal knowledge, plus **Start from scratch**. Choose a template to fill the default assistant’s composer, edit and send the request, then confirm the configuration proposal in chat. Close the chooser to return to the conversation. To enter the name and **Responsibilities** yourself, select **Create manually** in the upper right of the template area to open the form in a drawer, then select **Add assistant** in the form to save. Each assistant has its own conversation. You can talk to it directly or ask the default assistant to delegate work to it. The details popover shows name, intake status, issues that need attention, device and recent activity, without an avatar or outputs section. **Recent activity** shows work threads and execution timestamps, newest first. The popover previews the three latest records with status icons. Choose **View all activity** to open the full list. Open **Manage assistant → Connections → Calendar** to view or edit schedules. Work opens as a read-only preview with **Open conversation in workspace** at the bottom.
+The **default assistant** can coordinate and delegate work. Select **+** (Add assistant) next to **Personal assistants** to show creation templates for DingTalk support, development and personal knowledge, plus **Start from scratch**. Choose a template to fill the default assistant’s composer, edit and send the request, then confirm the configuration proposal in chat. Close the chooser to return to the conversation. To enter the name and **Responsibilities** yourself, select **Create manually** in the upper right of the template area to open the form in a drawer, then select **Add assistant** in the form to save. Each assistant has its own conversation. You can talk to it directly or ask the default assistant to delegate work to it. The details popover shows name, intake status, issues that need attention, device and recent activity, without an avatar or outputs section. **Recent activity** shows work threads and execution timestamps, newest first. The popover previews the three latest records with status icons. Choose **View all activity** to open the full list. Open **Manage assistant → Connections → Calendar** to view or edit schedules. Work opens as a read-only preview with **Open conversation in workspace** at the bottom.
 
 <a id="instance-binding-and-stopping"></a>
 
@@ -230,7 +230,7 @@ Select **Execution environment** in the default assistant settings to open its p
 
 Open **Assistant details → Manage assistant** to edit responsibilities and work sources for each assistant. If the default assistant's settings show **Private preferences**, describe how you'd like it to communicate with you. For example, ask it to reply in English, start with the takeaway, then list action items. After you select **Save settings**, the assistant uses these preferences only in private chats with you. For work from external sources such as DingTalk groups, it follows **Assistant responsibilities**. You can edit or clear preferences and save again at any time.
 
-Choose **Left sidebar → My assistants → Select an assistant → Assistant details → Manage assistant → Work mode**. **On demand** handles requests and connected sources without scheduled planning. **Suggest** reviews progress and waits for your decision. **Act** can start or continue tasks within existing permissions and still waits for required approvals. New assistants default to Act. Existing assistants without a mode keep their on-demand behavior.
+Choose **Left sidebar → Assistants → Select an assistant → Assistant details → Manage assistant → Work mode**. **On demand** handles requests and connected sources without scheduled planning. **Suggest** reviews progress and waits for your decision. **Act** can start or continue tasks within existing permissions and still waits for required approvals. New assistants default to Act. Existing assistants without a mode keep their on-demand behavior.
 
 Enter a goal under **Assistant responsibilities**, such as “Review the delivery plan and follow up on deadlines.” Private preferences do not supply planning goals. Set the **Planning interval (minutes)** for Suggest or Act and the **Maximum concurrent tasks** for Act. Select **Save settings**. Planning requires an enabled assistant and nonempty responsibilities. After a review, return to **Work mode** to see the last and next review times. To stop scheduled planning, select **On demand** and save. Work mode is stored on the execution device. When you switch devices, check the work mode and planning interval on the new device.
 
@@ -593,9 +593,9 @@ To select specific projects, choose **Add a receive scope → Projects and indep
 
 Email uses the email address as the username by default. Select **Use a different username** if your provider requires one.
 
-Use the header to switch between the default assistant and the assistants you added. Check operational status under **Assistant details**. Use **Manage assistant → Connections** to configure the selected identity’s intake scope.
+Use the sidebar to switch between the default assistant and the assistants you added. Check operational status under **Assistant details**. Use **Manage assistant → Connections** to configure the selected identity’s intake scope.
 
-After first-time setup, the header shows **Default assistant** and **Add assistant**. Assistants you add appear by name.
+After setup, **Personal assistants** lists the **Default assistant**. Select **+** beside the group name to add another assistant. The list shows each assistant by name.
 
 Open a connection from assistant setup to see its receive scopes. Edit or add a scope, then select **Save scope** to return to its list. Select a model and **Start chatting** from assistant setup. If you close setup with unsaved changes, the guide asks whether to discard them. Apps that require authorization prompt you to sign in.
 

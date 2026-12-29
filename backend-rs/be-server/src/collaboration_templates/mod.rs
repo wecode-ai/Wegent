@@ -152,16 +152,16 @@ fn template_grants_query(
     // In both grant queries CONCAT on a numeric ID lets the indexed column
     // determine collation. Keep the binary check for exact ID spelling.
     // FirstMatch prevents materializing every unrelated template grant per batch.
-    let (index, target) = if let Some(id) = template_id {
+    let target = if let Some(id) = template_id {
         args.push(Int(id));
-        ("uniq_resource_members_entity", "AND m.resource_id=?")
+        "AND m.resource_id=?"
     } else {
-        ("idx_resource_members_entity_lookup", "")
+        ""
     };
     let sql = format!(
-        "SELECT /*+ INDEX(n ix_namespace_name) */ n.name,n.id
+        "SELECT n.name,n.id
          FROM namespace n WHERE n.is_active=true AND ({}) AND ({})
-         AND EXISTS (SELECT /*+ SEMIJOIN(FIRSTMATCH) INDEX(m {index}) */ 1 FROM resource_members m
+         AND EXISTS (SELECT /*+ SEMIJOIN(FIRSTMATCH) */ 1 FROM resource_members m
              WHERE m.entity_type='namespace' AND m.resource_type='Template'
                AND m.entity_id=CONCAT(n.id)
                AND BINARY m.entity_id=BINARY CONCAT(n.id)

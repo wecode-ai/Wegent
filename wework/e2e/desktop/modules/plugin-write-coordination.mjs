@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
-import { openComposerPluginPicker } from './conversation-layout.mjs'
 import { holdPluginWriteLease } from './plugin-write-lease.mjs'
 import { verifyConcurrentPluginPreparation } from './plugin-concurrent-preparation.mjs'
 import {
@@ -11,7 +10,9 @@ import {
   assertInstallButton,
   assertInventory,
   assertSurfaces,
+  closeComposerPluginPicker,
   materializedPlugin,
+  openComposerPluginPicker,
   openPlugin,
   pluginApi,
   testId,
@@ -62,7 +63,7 @@ export async function verifyPluginWriteCoordination({
     await control.command('click', testId('new-chat-button'))
     await openComposerPluginPicker(control)
     await assertInventory(control, item.slug, present)
-    await control.command('click', testId('composer-plugin-picker-button'))
+    await closeComposerPluginPicker(control)
     await openPlugin(control, item)
     await assertSurfaces(control, item, present)
   }

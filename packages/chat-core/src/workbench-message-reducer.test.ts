@@ -130,6 +130,11 @@ test('only completes the targeted child while parallel assignments are starting 
     }
   ])
 
+  expect(nestWorkbenchProcessingBlocks(projected)).toMatchObject([
+    { assignmentIndex: 0, assignmentGroup: 'spawn-1' },
+    { assignmentIndex: 1, assignmentGroup: 'spawn-1' },
+    { assignmentIndex: 2, assignmentGroup: 'spawn-1' }
+  ])
   expect(projected).toEqual([
     expect.objectContaining({
       id: 'subagent-agent-1',

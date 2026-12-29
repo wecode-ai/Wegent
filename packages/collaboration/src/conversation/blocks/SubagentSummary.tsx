@@ -2,7 +2,9 @@ import { ChevronRight, CircleAlert, CirclePause } from 'lucide-react'
 import { createContext, memo, use, useId, type ReactNode } from 'react'
 import { Button as ControlButton } from '../../markdown/Button'
 import { useConversationTranslation } from '../ConversationTranslation'
-import { AgentFace, SubagentAvatar, SubagentRoute } from './SubagentBlockItem'
+import { AgentFace, ResumedAvatarContext, SubagentAvatar } from '../avatars/SubagentAvatar'
+import type { ResumedAssignments } from './subagentTurns'
+import { SubagentRoute } from './SubagentBlockItem'
 import {
   getProcessingAnchor,
   getSubagentName,
@@ -18,15 +20,19 @@ const OverviewVisible = createContext(false)
 export function SubagentOverviewProvider({
   visible,
   open,
+  resumed,
   children,
 }: {
   visible: boolean
   open: OpenSubagent
+  resumed?: ResumedAssignments
   children: ReactNode
 }) {
   return (
     <OpenOverview.Provider value={open}>
-      <OverviewVisible.Provider value={visible}>{children}</OverviewVisible.Provider>
+      <OverviewVisible.Provider value={visible}>
+        <ResumedAvatarContext.Provider value={resumed}>{children}</ResumedAvatarContext.Provider>
+      </OverviewVisible.Provider>
     </OpenOverview.Provider>
   )
 }
@@ -91,13 +97,9 @@ const SubagentSummary = memo(function SubagentSummary({
         >
           <AgentFace state="working" className="size-5" />
           <SubagentRoute />
-          <span className="flex -space-x-1">
+          <span className="flex gap-0.5">
             {sample.map(block => (
-              <SubagentAvatar
-                key={getProcessingAnchor(block)}
-                block={block}
-                className="size-5 rounded-full bg-background"
-              />
+              <SubagentAvatar key={getProcessingAnchor(block)} block={block} className="size-5" />
             ))}
           </span>
           {working > sample.length && (

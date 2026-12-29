@@ -186,18 +186,21 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(count, expected);
         }
-        let mut count = 0;
-        let value = retry_account_write(|| {
-            count += 1;
-            std::future::ready(if count == 1 {
-                Err(coordination_error("plugin_write_conflict"))
-            } else {
-                Ok(42)
-            })
-        })
-        .await
-        .unwrap();
-        assert_eq!((count, value), (2, 42));
+        for conflict in [
+            coordination_error("plugin_write_conflict"),
+            MysqlError::Database {
+                code: Some(1213),
+                sql_state: Some("40001".to_owned()),
+                message: "deadlock".to_owned(),
+            },
+        ] {
+            let mut outcomes = [Err(conflict), Ok(42)].into_iter();
+            let value = retry_account_write(|| std::future::ready(outcomes.next().unwrap()))
+                .await
+                .unwrap();
+            assert_eq!(value, 42);
+            assert_eq!(outcomes.len(), 0);
+        }
     }
 
     #[tokio::test(start_paused = true)]

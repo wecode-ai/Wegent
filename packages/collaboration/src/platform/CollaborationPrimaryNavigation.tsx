@@ -193,7 +193,7 @@ export function CollaborationPrimaryNavigation(props: PrimaryNavigationProps) {
   )
   return (
     <nav className="collaboration-primary-navigation" aria-label={messages.collaborationHome}>
-      {host.createIndependentIssue && (
+      {host.createIndependentIssue && !host.SidebarHeader && (
         <Button
           variant="primary"
           size="sm"

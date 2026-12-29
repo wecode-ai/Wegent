@@ -166,7 +166,7 @@ impl RuntimeWorkRpcHandler {
             command,
             ReservationOwner::from_request(&request),
             None,
-            move |execution_id, cancel_rx, guard| {
+            move |execution_id, mut cancel_rx, guard| {
                 if let Some(mut preparing) = preparing {
                     preparing.remove(&local_task_id);
                 }
@@ -517,50 +517,59 @@ impl RuntimeWorkRpcHandler {
                             .await?;
                         let resume_goal_only =
                             request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true));
-                        let gateway_credentials = handler
-                            .model_gateway_credentials(
+                        let (gateway_credentials, model_turn) = tokio::select! {
+                            biased;
+                            _ = &mut cancel_rx, if request.project_group_execution() => {
+                                return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                            }
+                            credentials = handler.codex_turn_credentials(
                                 &turn_local_task_id,
                                 &mut request,
                                 resume_goal_only,
-                            )
-                            .await?;
-                        crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
-                            .run(
-                                request.clone(),
-                                CodexAppServerTurnOptions {
-                                    gateway_credentials,
-                                    scoped_input_admission: scoped_followup
-                                        .map(|scope| scope.native_admission(handler.clone())),
-                                    input_admission: handler
-                                        .automatic_input_admission(&turn_local_task_id, &request),
-                                    input_delivery,
-                                    event_goal,
-                                    recover_usage_limits: true,
-                                    quota_resume: quota_recovery::wait(&recovery_turn)
-                                        .map(|wait| wait.recovery),
-                                    interrupted_turn: request
-                                        .extra
-                                        .get(command_journal::INTERRUPTED_TURN)
-                                        .and_then(Value::as_str)
-                                        .map(ToOwned::to_owned),
-                                    defer_interactive_forms: false,
-                                    direct_thread_id,
-                                    fork_thread_id,
-                                    fork_thread_path,
-                                    side_parent_conversation_id,
-                                    resume_thread_id,
-                                    resume_goal_only,
-                                    initial_thread_goal,
-                                    notifications: Some(notification_tx),
-                                    cancellation: Some(cancel_rx),
-                                    request_user_input_answers: Some(request_user_input_rx),
-                                    thread_started: Some(thread_started),
-                                    active_turn_started: Some(active_turn_started),
-                                    active_turn_finished: Some(active_turn_finished),
-                                    overload_turn_recovering: Some(overload_turn_recovering),
-                                },
-                            )
-                            .await
+                            ) => credentials?,
+                        };
+                        let result =
+                            crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
+                                .run(
+                                    request.clone(),
+                                    CodexAppServerTurnOptions {
+                                        gateway_credentials,
+                                        scoped_input_admission: scoped_followup
+                                            .map(|scope| scope.native_admission(handler.clone())),
+                                        input_admission: handler.automatic_input_admission(
+                                            &turn_local_task_id,
+                                            &request,
+                                        ),
+                                        input_delivery,
+                                        event_goal,
+                                        recover_usage_limits: true,
+                                        quota_resume: quota_recovery::wait(&recovery_turn)
+                                            .map(|wait| wait.recovery),
+                                        interrupted_turn: request
+                                            .extra
+                                            .get(command_journal::INTERRUPTED_TURN)
+                                            .and_then(Value::as_str)
+                                            .map(ToOwned::to_owned),
+                                        defer_interactive_forms: false,
+                                        direct_thread_id,
+                                        fork_thread_id,
+                                        fork_thread_path,
+                                        side_parent_conversation_id,
+                                        resume_thread_id,
+                                        resume_goal_only,
+                                        initial_thread_goal,
+                                        notifications: Some(notification_tx),
+                                        cancellation: Some(cancel_rx),
+                                        request_user_input_answers: Some(request_user_input_rx),
+                                        thread_started: Some(thread_started),
+                                        active_turn_started: Some(active_turn_started),
+                                        active_turn_finished: Some(active_turn_finished),
+                                        overload_turn_recovering: Some(overload_turn_recovering),
+                                    },
+                                )
+                                .await;
+                        drop(model_turn);
+                        result
                     }
                     .await;
                     handler.log_turn_cleanup_stage(

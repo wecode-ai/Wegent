@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { selectDesktopView } from './workbench-navigation.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
 import { startEmptyCommandHttpMcp } from './empty-command-http-mcp.mjs'
@@ -9,7 +10,7 @@ import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import { readNativeMcpCallId } from './native-tool-call-id.mjs'
-import { testId } from './plugin-regression-fixture.mjs'
+import { returnToPluginCatalog, testId } from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
   createSse,
@@ -37,9 +38,9 @@ const toggle = testId(`plugin-mcp-toggle-${name}`)
 const bearer = testId('plugin-mcp-bearer_token_env_var')
 const header = testId('plugin-mcp-http_headers-0')
 const headerValue = 'synthetic-mcp-secret-1'
-const click = (control, id) => control.command('clickWhenEnabled', testId(id))
+const click = (control, id) => control.command('clickWhenEnabled', testId(id), { visible: true })
 const waitForEnabled = (control, enabled) =>
-  control.command('waitFor', `${toggle}:enabled[aria-checked="${enabled}"]`)
+  control.command('waitFor', `${toggle}:enabled[aria-checked="${enabled}"]`, { visible: true })
 
 async function savedServer(control) {
   const { layers } = await requestExecutor(
@@ -95,7 +96,7 @@ async function addFromMarketplace(control) {
 }
 
 async function verifyToggle(control, enabled) {
-  await control.command('clickWhenEnabled', toggle)
+  await control.command('clickWhenEnabled', toggle, { visible: true })
   await waitForEnabled(control, enabled)
   assert.equal((await savedServer(control)).enabled, enabled)
 }
@@ -188,6 +189,8 @@ function invocationModel(toolName, prompt, completion, verifyOutput) {
 async function verifyInvocation(control, toolName, verifyOutput) {
   const prompt = `WEWORK_CUSTOM_MCP_${toolName}`
   const completion = `${prompt}_COMPLETE`
+  await returnToPluginCatalog(control)
+  await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
   await click(control, 'new-chat-button')
   await waitForBlankConversation(control, ACTIVE_COMPOSER_SELECTOR)
   await selectE2EModel(control)
