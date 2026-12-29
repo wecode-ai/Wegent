@@ -8,9 +8,7 @@ import type { UnifiedSkill } from '@/apis/skills'
 import SkillAutocomplete from '@/features/tasks/components/chat/SkillAutocomplete'
 import SkillSelectorPopover from '@/features/tasks/components/selector/SkillSelectorPopover'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const sharedSkill: UnifiedSkill = {
   id: 275472,

@@ -1,4 +1,5 @@
 //! Source-scoped reviewer selection and one-time native confirmation regression tests.
+use super::super::tests::isolated_runtime_work_handler_for_device;
 use super::*;
 
 #[test]
@@ -230,9 +231,7 @@ fn source_fixture_for_provider(
     ExecutionRequest,
 ) {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let source = |id, ask| json!({"providerId":provider,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
@@ -338,7 +337,11 @@ fn custom_automatic_source_reads_the_role_after_owner_validation() {
             .automatic_source_admission(&turn, &gate)
             .await
             .unwrap();
-        handler.apply_connection_grant(&mut turn, grant.as_ref());
+        handler.apply_role_grant(
+            &mut turn,
+            grant.as_ref(),
+            handler.backend_connection_snapshot().unwrap().as_ref(),
+        );
         assert_eq!(
             turn.request
                 .stand_in_task_permissions
@@ -369,12 +372,9 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
         let mut turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
         settings["roles"][0]["taskPermissions"] = json!({"permissionMode":"full-access"});
         let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
-        assert_eq!(
-            handler.custom_connection_role(&turn),
-            Some((7, "default".into()))
-        );
+        assert_eq!(handler.turn_role(&turn), Some((7, "default")));
         assert!(
-            handler.connection_grant(&turn).await.unwrap().is_none(),
+            handler.role_grant(&turn).await.unwrap().is_none(),
             "offline device cannot grant cloud access"
         );
 
@@ -407,21 +407,69 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
             ..Default::default()
         };
         *handler.backend_connection.lock().unwrap() = Some(connection.clone());
-        let grant = handler.connection_grant(&turn).await.unwrap().unwrap();
+        let grant = handler.role_grant(&turn).await.unwrap().unwrap();
         let connection = handler.backend_connection_snapshot().unwrap().unwrap();
         assert_eq!(connection.authenticated_user_id, Some(7));
         assert_eq!(
             connection.authenticated_user_name.as_deref(),
             Some("verified-owner")
         );
+        // Both a bound first-party source and an independent calendar run use
+        // the same verified preset. Resuming a thread preserves its own grant.
+        let (_root, bound, _store, _, mut input) = source_confirmation_fixture();
+        input.extra.insert("user_id".into(), json!(7));
+        input.extra.get_mut("origin").unwrap()["sourceProvider"] =
+            json!(crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER);
+        let mut source = SpawnTurnRequest::new(input.task_id.clone(), "codex".into(), input);
+        assert!(bound
+            .refresh_source_policy(&source.local_task_id, &source.runtime, &mut source.request)
+            .unwrap());
+        handler.apply_role_grant(&mut source, Some(&grant), Some(&connection));
+        assert_eq!(
+            source
+                .request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        let scheduled = serde_json::from_value(json!({
+            "user_id":7,
+            "origin":{"type":"stand_in_schedule","initiatedBy":"stand_in","deviceId":"mac",
+                "userId":7,"standInId":"default","automationId":"daily","askBeforeAct":false},
+            "standInSchedule":{"userId":7,"roleId":"default","id":"daily","continuation":false,"askBeforeAct":false}
+        })).unwrap();
+        let mut run = SpawnTurnRequest::new("daily".into(), "codex".into(), scheduled);
+        handler.apply_role_grant(&mut run, Some(&grant), Some(&connection));
+        assert_eq!(
+            run.request.stand_in_task_permissions,
+            source.request.stand_in_task_permissions
+        );
+        run.request.extra.get_mut("standInSchedule").unwrap()["continuation"] = json!(true);
+        assert_eq!(handler.turn_role(&run), Some((7, "default")));
+        run.request.extra.get_mut("standInSchedule").unwrap()["roleId"] = json!("@primary");
+        assert!(handler.turn_role(&run).is_none());
+        handler.apply_role_grant(&mut run, Some(&grant), Some(&connection));
+        assert_eq!(
+            run.request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::ReadOnly
+        );
+        source.request.extra.insert(
+            "standInSchedule".into(),
+            json!({"continuation":true,"askBeforeAct":true}),
+        );
+        assert!(handler.turn_role(&source).is_none());
         for runtime in ["claude_code", "acp"] {
             let mut other = SpawnTurnRequest::new(
                 turn.local_task_id.clone(),
                 runtime.into(),
                 turn.request.clone(),
             );
-            assert!(handler.connection_grant(&other).await.unwrap().is_none());
-            handler.apply_connection_grant(&mut other, Some(&grant));
+            assert!(handler.role_grant(&other).await.unwrap().is_none());
+            handler.apply_role_grant(&mut other, Some(&grant), Some(&connection));
             assert!(other.request.stand_in_task_permissions.is_none());
         }
         for ask in [true, false] {
@@ -430,7 +478,7 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
             assert!(handler
                 .refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request)
                 .unwrap());
-            handler.apply_connection_grant(&mut turn, Some(&grant));
+            handler.apply_role_grant(&mut turn, Some(&grant), Some(&connection));
             assert_eq!(
                 turn.request
                     .stand_in_task_permissions
@@ -440,17 +488,47 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
             );
             assert_eq!(turn.request.extra["origin"]["askBeforeAct"], ask);
         }
+        // A concurrent account switch cannot mix the accepted preset with the
+        // replacement account's credentials, even if the launch started offline.
+        let pinned = handler.backend_connection_for_launch(&turn.request);
         *handler.backend_connection.lock().unwrap() = None;
-        handler.apply_connection_grant(&mut turn, Some(&grant));
+        let offline = handler.backend_connection_for_launch(&turn.request);
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: "https://other.example".into(),
+            authenticated_user_id: Some(8),
+            auth_token: "other-token".into(),
+            ..Default::default()
+        });
+        let replacement = handler.backend_connection_for_launch(&turn.request);
+        handler.apply_role_grant(&mut turn, Some(&grant), replacement.as_ref());
         assert!(turn.request.stand_in_task_permissions.is_none());
-        *handler.backend_connection.lock().unwrap() = Some(connection);
+        handler.apply_role_grant(&mut turn, Some(&grant), pinned.as_ref());
+        assert_eq!(
+            turn.request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        let mut launch = turn.request.clone();
+        RuntimeWorkRpcHandler::apply_backend_connection_with_snapshot(&mut launch, pinned, false);
+        assert_eq!(launch.auth_token.as_deref(), Some("test-token"));
+        handler.apply_role_grant(&mut turn, Some(&grant), offline.as_ref());
+        assert!(turn.request.stand_in_task_permissions.is_none());
+        RuntimeWorkRpcHandler::apply_backend_connection_with_snapshot(
+            &mut turn.request,
+            offline,
+            false,
+        );
+        assert!(turn.request.auth_token.is_none());
+        *handler.backend_connection.lock().unwrap() = Some(connection.clone());
         for (mode_name, expected) in [
             ("full-access", StandInPermissionMode::FullAccess),
             ("read-only", StandInPermissionMode::ReadOnly),
         ] {
             *mode.lock().unwrap() = mode_name;
-            let current = handler.connection_grant(&turn).await.unwrap().unwrap();
-            handler.apply_connection_grant(&mut turn, Some(&current));
+            let current = handler.role_grant(&turn).await.unwrap().unwrap();
+            handler.apply_role_grant(&mut turn, Some(&current), Some(&connection));
             assert_eq!(
                 turn.request
                     .stand_in_task_permissions
@@ -460,8 +538,8 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
             );
         }
         *mode.lock().unwrap() = "full-access";
-        let before_wait = handler.connection_grant(&turn).await.unwrap().unwrap();
-        handler.apply_connection_grant(&mut turn, Some(&before_wait));
+        let before_wait = handler.role_grant(&turn).await.unwrap().unwrap();
+        handler.apply_role_grant(&mut turn, Some(&before_wait), Some(&connection));
         assert_eq!(
             turn.request
                 .stand_in_task_permissions
@@ -484,7 +562,7 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
             let (_guard, refreshed) = pending.await.unwrap();
             refreshed.unwrap()
         };
-        handler.apply_connection_grant(&mut turn, Some(&after_wait));
+        handler.apply_role_grant(&mut turn, Some(&after_wait), Some(&connection));
         assert_eq!(
             turn.request
                 .stand_in_task_permissions
@@ -496,7 +574,7 @@ fn custom_connection_uses_current_environment_independently_of_reply_confirmatio
         // credential denial after queueing must stop admission instead.
         for status in [401, 403, 503] {
             response_status.store(200, std::sync::atomic::Ordering::SeqCst);
-            let initial = handler.connection_grant(&turn).await.unwrap().unwrap();
+            let initial = handler.role_grant(&turn).await.unwrap().unwrap();
             let held = gate.lock().await;
             let pending = handler.lock_automatic_source(&turn, 7, &gate, Some(initial));
             tokio::pin!(pending);
@@ -631,9 +709,7 @@ fn source_confirmation_rejects_a_different_host_task_address() {
 
 #[tokio::test]
 async fn manual_source_followup_restores_host_bindings_before_queueing() {
-    let (root, mut handler, _store, _settings, mut request) = source_confirmation_fixture();
-    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
-    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    let (_root, handler, _store, _settings, mut request) = source_confirmation_fixture();
     handler.turn_scheduler.lock().unwrap().queued_turns.clear();
     handler
         .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
@@ -669,9 +745,7 @@ async fn manual_source_followup_restores_host_bindings_before_queueing() {
 
 #[tokio::test]
 async fn manual_source_followup_uses_live_disabled_confirmation_after_original_required_it() {
-    let (root, mut handler, _store, _settings, mut request) = source_confirmation_fixture();
-    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
-    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    let (_root, handler, _store, _settings, mut request) = source_confirmation_fixture();
     handler.turn_scheduler.lock().unwrap().queued_turns.clear();
     // Simulate a DingTalk conversation originally created while askBeforeAct was true,
     // after the user has turned off per-send confirmation in live settings (group-a has false).
@@ -915,9 +989,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
 
 #[tokio::test]
 async fn connection_work_followup_keeps_coordinator_instructions_out_of_visible_message() {
-    let (root, mut handler, store, _settings, mut request) = source_confirmation_fixture();
-    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
-    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    let (_root, handler, store, _settings, mut request) = source_confirmation_fixture();
     handler.turn_scheduler.lock().unwrap().queued_turns.clear();
     let original = original_source_task(&mut request);
     let id = original.local_task_id.clone();
@@ -1040,10 +1112,7 @@ fn custom_email_unverified_or_missing_reply_address_triggers_user_approval_with_
             }
 
             let root = tempfile::tempdir().unwrap();
-            let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-            handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-            handler.turn_queue_path = Arc::new(root.path().join("turn-queue.sqlite"));
-            handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+            let handler = isolated_runtime_work_handler_for_device(root.path(), "mac");
             let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
             let mut settings = store.personal_stand_in(7, "mac").unwrap();
             let mut role = crate::test_env::stand_in_role("mac");

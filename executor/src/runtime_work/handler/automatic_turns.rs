@@ -1,5 +1,5 @@
 //! Automatic input stays in the native durable queue until human participation ends.
-use super::stand_in_task_permissions::ConnectionGrant;
+use super::stand_in_role_grant::RoleGrant;
 use super::*;
 
 pub(super) fn is_automatic_input(request: &ExecutionRequest) -> bool {
@@ -131,18 +131,18 @@ impl RuntimeWorkRpcHandler {
         turn: &SpawnTurnRequest,
         user: i64,
         gate: &'a tokio::sync::Mutex<()>,
-        grant: Option<ConnectionGrant>,
-    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>), AppIpcError> {
+        grant: Option<RoleGrant>,
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<RoleGrant>), AppIpcError> {
         if let Ok(guard) = gate.try_lock() {
             return Ok((guard, grant));
         }
         let guard = gate.lock().await;
-        let (guard, grant) = if matches!(grant, Some(ConnectionGrant::Account { .. })) {
+        let (guard, grant) = if matches!(grant, Some(RoleGrant::Account { .. })) {
             drop(grant);
             drop(guard);
             // Role lookups stay outside the per-user processing gate. A second
             // collision drops the refreshed grant instead of retrying indefinitely.
-            let fresh = self.connection_grant(turn).await?;
+            let fresh = self.role_grant(turn).await?;
             match gate.try_lock() {
                 Ok(guard) => (guard, fresh),
                 Err(_) => {
@@ -153,7 +153,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             (guard, grant)
         };
-        if !matches!(grant, Some(ConnectionGrant::Account { .. })) {
+        if !matches!(grant, Some(RoleGrant::Account { .. })) {
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 self.revalidate_queued_source_owner(user),
@@ -175,15 +175,15 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: &SpawnTurnRequest,
         gate: &'a tokio::sync::Mutex<()>,
-    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>), AppIpcError> {
-        if self.custom_connection_role(turn).is_none() {
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<RoleGrant>), AppIpcError> {
+        if self.turn_role(turn).is_none() {
             let guard = gate.lock().await;
             self.validate_automatic_turn(turn).await?;
             return Ok((guard, None));
         }
         let before = self.backend_connection_snapshot()?;
         let user = self.validate_automatic_owner(turn).await?;
-        let grant = self.connection_grant(turn).await?;
+        let grant = self.role_grant(turn).await?;
         let (guard, grant) = self.lock_automatic_source(turn, user, gate, grant).await?;
         // Owner verification can populate account metadata, but the credential
         // and the selected account must still match at handoff.

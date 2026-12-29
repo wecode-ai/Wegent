@@ -1,23 +1,12 @@
 // @vitest-environment jsdom
 import { act, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { useDialogKeyboard } from '../dom-events'
 import { DialogSurface } from './DialogSurface'
 
-let container: HTMLDivElement
-let root: Root
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 function Dialog({
   onClose,
@@ -67,7 +56,7 @@ it('contains Tab in both directions, handles Escape, and restores its trigger', 
   document.body.append(trigger)
   trigger.focus()
   const close = vi.fn()
-  await act(async () => root.render(<Dialog onClose={close} />))
+  await act(async () => view.root.render(<Dialog onClose={close} />))
   const first = document.querySelector<HTMLElement>('[data-testid="first"]')!
   const last = document.querySelector<HTMLElement>('[data-testid="last"]')!
   expect(document.activeElement).toBe(first)
@@ -78,7 +67,7 @@ it('contains Tab in both directions, handles Escape, and restores its trigger', 
   expect(document.activeElement).toBe(last)
   key(last, 'Escape')
   expect(close).toHaveBeenCalledOnce()
-  await act(async () => root.render(null))
+  await act(async () => view.root.render(null))
   expect(document.activeElement).toBe(trigger)
   trigger.remove()
 })
@@ -87,7 +76,7 @@ it('leaves keyboard handling to the nested SDK dialog', async () => {
   const close = vi.fn()
   const childClose = vi.fn()
   await act(async () =>
-    root.render(<Dialog onClose={close} nestedChild onNestedClose={childClose} />)
+    view.root.render(<Dialog onClose={close} nestedChild onNestedClose={childClose} />)
   )
   const child = document.querySelector<HTMLElement>('[data-testid="native-child"]')!
   child.focus()
@@ -99,7 +88,7 @@ it('leaves keyboard handling to the nested SDK dialog', async () => {
 })
 
 it('skips controls disabled by a read-only fieldset when choosing initial focus', async () => {
-  await act(async () => root.render(<Dialog onClose={() => {}} disabledField />))
+  await act(async () => view.root.render(<Dialog onClose={() => {}} disabledField />))
   expect(document.activeElement).toBe(document.querySelector('[data-testid="first"]'))
 })
 
@@ -116,8 +105,8 @@ it('restores the trigger even when a field takes autofocus during mount', async 
   const trigger = document.createElement('button')
   document.body.append(trigger)
   trigger.focus()
-  await act(async () => root.render(<AutofocusDialog />))
-  await act(async () => root.render(null))
+  await act(async () => view.root.render(<AutofocusDialog />))
+  await act(async () => view.root.render(null))
   expect(document.activeElement).toBe(trigger)
   trigger.remove()
 })
@@ -135,15 +124,15 @@ it('captures a fresh opener each time the same dialog hook is reopened', async (
     ) : null
   }
   try {
-    await act(async () => root.render(<Toggle open={false} />))
+    await act(async () => view.root.render(<Toggle open={false} />))
     first.focus()
-    await act(async () => root.render(<Toggle open />))
-    expect(container.contains(document.activeElement)).toBe(true)
-    await act(async () => root.render(<Toggle open={false} />))
+    await act(async () => view.root.render(<Toggle open />))
+    expect(view.container.contains(document.activeElement)).toBe(true)
+    await act(async () => view.root.render(<Toggle open={false} />))
     expect(document.activeElement).toBe(first)
     second.focus()
-    await act(async () => root.render(<Toggle open />))
-    await act(async () => root.render(<Toggle open={false} />))
+    await act(async () => view.root.render(<Toggle open />))
+    await act(async () => view.root.render(<Toggle open={false} />))
     expect(document.activeElement).toBe(second)
   } finally {
     first.remove()
@@ -175,26 +164,26 @@ it('restores a remounted inline trigger after closing a portaled dialog', async 
       </button>
     )
   }
-  await act(async () => root.render(<Toggle open={false} />))
-  const original = container.querySelector<HTMLButtonElement>('[data-testid="inline"]')!
+  await act(async () => view.root.render(<Toggle open={false} />))
+  const original = view.container.querySelector<HTMLButtonElement>('[data-testid="inline"]')!
   original.focus()
-  await act(async () => root.render(<Toggle open />))
+  await act(async () => view.root.render(<Toggle open />))
   expect(document.activeElement).toBe(document.querySelector('[data-testid="exit"]'))
   expect(original.isConnected).toBe(false)
-  await act(async () => root.render(<Toggle open={false} />))
-  const remounted = container.querySelector('[data-testid="inline"]')
+  await act(async () => view.root.render(<Toggle open={false} />))
+  const remounted = view.container.querySelector('[data-testid="inline"]')
   expect(remounted).not.toBe(original)
   expect(document.activeElement).toBe(remounted)
   const outside = document.createElement('button')
   document.body.append(outside)
   try {
     outside.focus()
-    await act(async () => root.render(<Toggle open />))
-    await act(async () => root.render(<Toggle open={false} />))
-    expect(document.activeElement).toBe(container.querySelector('[data-testid="inline"]'))
-    await act(async () => root.render(<Toggle open />))
+    await act(async () => view.root.render(<Toggle open />))
+    await act(async () => view.root.render(<Toggle open={false} />))
+    expect(document.activeElement).toBe(view.container.querySelector('[data-testid="inline"]'))
+    await act(async () => view.root.render(<Toggle open />))
     outside.focus()
-    await act(async () => root.render(<Toggle open={false} />))
+    await act(async () => view.root.render(<Toggle open={false} />))
     expect(document.activeElement).toBe(outside)
   } finally {
     outside.remove()
@@ -220,16 +209,16 @@ it('uses an explicit fallback selector only when the original opener is gone', a
     )
   }
   try {
-    await act(async () => root.render(<Toggle open={false} />))
-    const original = container.querySelector<HTMLButtonElement>('[data-testid="opener"]')!
+    await act(async () => view.root.render(<Toggle open={false} />))
+    const original = view.container.querySelector<HTMLButtonElement>('[data-testid="opener"]')!
     original.focus()
-    await act(async () => root.render(<Toggle open />))
-    await act(async () => root.render(<Toggle open={false} />))
+    await act(async () => view.root.render(<Toggle open />))
+    await act(async () => view.root.render(<Toggle open={false} />))
     expect(document.activeElement).toBe(original)
     original.focus()
-    await act(async () => root.render(<Toggle open removeOpener />))
+    await act(async () => view.root.render(<Toggle open removeOpener />))
     expect(original.isConnected).toBe(false)
-    await act(async () => root.render(<Toggle open={false} />))
+    await act(async () => view.root.render(<Toggle open={false} />))
     expect(document.activeElement).toBe(fallback)
   } finally {
     fallback.remove()
@@ -241,7 +230,7 @@ it('marks document.body while any active modal DialogSurface is open and release
   expect(document.body.hasAttribute(modalFlag)).toBe(false)
 
   await act(async () =>
-    root.render(
+    view.root.render(
       <DialogSurface active={false} onClose={() => {}} render={<div />}>
         <button>Embedded</button>
       </DialogSurface>
@@ -250,7 +239,7 @@ it('marks document.body while any active modal DialogSurface is open and release
   expect(document.body.hasAttribute(modalFlag)).toBe(false)
 
   await act(async () =>
-    root.render(
+    view.root.render(
       <DialogSurface modal={false} onClose={() => {}} render={<div />}>
         <button>Non-modal</button>
       </DialogSurface>
@@ -258,14 +247,14 @@ it('marks document.body while any active modal DialogSurface is open and release
   )
   expect(document.body.hasAttribute(modalFlag)).toBe(false)
 
-  await act(async () => root.render(<Dialog onClose={() => {}} nestedChild />))
+  await act(async () => view.root.render(<Dialog onClose={() => {}} nestedChild />))
   expect(document.body.hasAttribute(modalFlag)).toBe(true)
 
-  await act(async () => root.render(<Dialog onClose={() => {}} nestedChild={false} />))
+  await act(async () => view.root.render(<Dialog onClose={() => {}} nestedChild={false} />))
   expect(document.body.hasAttribute(modalFlag)).toBe(true)
 
   await act(async () =>
-    root.render(
+    view.root.render(
       <DialogSurface suspended onClose={() => {}} render={<div />}>
         <button>Suspended</button>
       </DialogSurface>
@@ -274,7 +263,7 @@ it('marks document.body while any active modal DialogSurface is open and release
   expect(document.body.hasAttribute(modalFlag)).toBe(false)
 
   await act(async () =>
-    root.render(
+    view.root.render(
       <DialogSurface suspended={false} onClose={() => {}} render={<div />}>
         <button>Resumed</button>
       </DialogSurface>
@@ -283,7 +272,7 @@ it('marks document.body while any active modal DialogSurface is open and release
   expect(document.body.hasAttribute(modalFlag)).toBe(true)
 
   await act(async () =>
-    root.render(
+    view.root.render(
       <DialogSurface kind="alertdialog" modal={false} onClose={() => {}} render={<div />}>
         <button>Alert</button>
       </DialogSurface>
@@ -291,6 +280,6 @@ it('marks document.body while any active modal DialogSurface is open and release
   )
   expect(document.body.hasAttribute(modalFlag)).toBe(true)
 
-  await act(async () => root.render(null))
+  await act(async () => view.root.render(null))
   expect(document.body.hasAttribute(modalFlag)).toBe(false)
 })

@@ -24,9 +24,7 @@ const mockDefaultPages = [
   { path: 'other', title: 'Other', document_id: 2, has_content: true, children: [] },
 ]
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn(), push: mockPush }),

@@ -165,6 +165,22 @@ const makeTeam = (overrides: Partial<Team> = {}): Team => ({
   ...overrides,
 })
 
+function renderMessageBubble(
+  props: Partial<React.ComponentProps<typeof MessageBubble>> &
+    Pick<React.ComponentProps<typeof MessageBubble>, 'msg'>
+) {
+  return render(
+    <MessageBubble
+      index={0}
+      selectedTaskDetail={null}
+      selectedTeam={makeTeam()}
+      theme="light"
+      t={t}
+      {...props}
+    />
+  )
+}
+
 describe('MessageBubble', () => {
   beforeEach(() => {
     mockReasoningDisplay.mockClear()
@@ -187,16 +203,7 @@ describe('MessageBubble', () => {
         subtaskStatus: 'COMPLETED',
         status: 'completed',
       }
-      const { container } = render(
-        <MessageBubble
-          msg={msg}
-          index={0}
-          selectedTaskDetail={null}
-          selectedTeam={makeTeam()}
-          theme="light"
-          t={t}
-        />
-      )
+      const { container } = renderMessageBubble({ msg })
       expect(container.textContent).toContain(content)
       expect(container.textContent).not.toContain('wegent://modal/connector-oauth')
     }
@@ -214,17 +221,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        taskType="image"
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({ msg, taskType: 'image' })
 
     expect(screen.queryByTestId('video-config-badge')).not.toBeInTheDocument()
     expect(mockVideoConfigBadge).not.toHaveBeenCalled()
@@ -243,17 +240,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        taskType="video"
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({ msg, taskType: 'video' })
 
     expect(screen.queryByTestId('video-config-badge')).not.toBeInTheDocument()
     expect(mockVideoConfigBadge).not.toHaveBeenCalled()
@@ -269,17 +256,7 @@ describe('MessageBubble', () => {
       status: 'completed',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={onSaveToKnowledge}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge })
 
     expect(mockBubbleTools).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -298,17 +275,7 @@ describe('MessageBubble', () => {
       subtaskStatus: 'CANCELLED',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={jest.fn()}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge: jest.fn() })
 
     expect(screen.getByText('Partial but complete answer')).toBeVisible()
     expect(screen.getByRole('status')).toHaveTextContent('chat:messages.status_cancelled')
@@ -438,16 +405,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({ msg })
 
     expect(mockMixedContentView).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -483,17 +441,11 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={{ id: 123 } as TaskDetail}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        isPendingConfirmation
-      />
-    )
+    renderMessageBubble({
+      msg,
+      selectedTaskDetail: { id: 123 } as TaskDetail,
+      isPendingConfirmation: true,
+    })
 
     expect(mockFinalPromptMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -527,17 +479,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={jest.fn()}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge: jest.fn() })
 
     expect(mockBubbleTools).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -576,17 +518,7 @@ describe('MessageBubble', () => {
       ...overrides,
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={jest.fn()}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge: jest.fn() })
 
     expect(mockBubbleTools.mock.calls.some(call => call[0].showSaveToKnowledge === true)).toBe(
       false
@@ -602,17 +534,7 @@ describe('MessageBubble', () => {
       subtaskStatus: 'RUNNING',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={jest.fn()}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge: jest.fn() })
 
     expect(mockBubbleTools).not.toHaveBeenCalled()
   })
@@ -626,17 +548,7 @@ describe('MessageBubble', () => {
       subtaskStatus: 'COMPLETED',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={jest.fn()}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge: jest.fn() })
 
     expect(mockBubbleTools).not.toHaveBeenCalled()
   })
@@ -673,17 +585,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={onSaveToKnowledge}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge })
 
     expect(mockBubbleTools).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -731,17 +633,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        onSaveToKnowledge={jest.fn()}
-      />
-    )
+    renderMessageBubble({ msg, onSaveToKnowledge: jest.fn() })
 
     expect(mockBubbleTools).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -763,16 +655,7 @@ describe('MessageBubble', () => {
       status: 'completed',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam({ displayName: 'Friendly Agent' })}
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({ msg, selectedTeam: makeTeam({ displayName: 'Friendly Agent' }) })
 
     expect(screen.getByText('Friendly Agent')).toBeInTheDocument()
     expect(screen.queryByText('internal-agent-name')).not.toBeInTheDocument()
@@ -788,22 +671,16 @@ describe('MessageBubble', () => {
       status: 'completed',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam({
-          displayName: 'Friendly Agent',
-          bots: [
-            { bot_id: 1, bot_prompt: '' },
-            { bot_id: 2, bot_prompt: '' },
-          ],
-        })}
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({
+      msg,
+      selectedTeam: makeTeam({
+        displayName: 'Friendly Agent',
+        bots: [
+          { bot_id: 1, bot_prompt: '' },
+          { bot_id: 2, bot_prompt: '' },
+        ],
+      }),
+    })
 
     expect(screen.getByText('Friendly Agent · Planner Bot')).toBeInTheDocument()
   })
@@ -834,16 +711,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({ msg })
 
     expect(screen.getByTestId('reasoning-display')).toHaveTextContent(
       'I need to inspect the current directory.'
@@ -917,16 +785,7 @@ describe('MessageBubble', () => {
       },
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-      />
-    )
+    renderMessageBubble({ msg })
 
     expect(screen.getByTestId('thinking-display')).toBeInTheDocument()
     expect(mockThinkingDisplay).toHaveBeenCalledWith(
@@ -956,18 +815,7 @@ describe('MessageBubble', () => {
       status: 'streaming',
     }
 
-    render(
-      <MessageBubble
-        msg={msg}
-        index={0}
-        selectedTaskDetail={null}
-        selectedTeam={makeTeam()}
-        theme="light"
-        t={t}
-        isWaiting={true}
-        waitingMessage="正在思考"
-      />
-    )
+    renderMessageBubble({ msg, isWaiting: true, waitingMessage: '正在思考' })
 
     expect(screen.getByTestId('reasoning-display')).toHaveTextContent('正在思考')
     expect(mockReasoningDisplay).toHaveBeenCalledWith(

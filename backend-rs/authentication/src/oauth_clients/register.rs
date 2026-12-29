@@ -63,7 +63,7 @@ fn validate(input: &mut Registration) -> Result<()> {
     Ok(())
 }
 
-fn random(bytes: usize) -> Result<String> {
+pub(crate) fn random(bytes: usize) -> Result<String> {
     let value = random_token_urlsafe(bytes);
     if value.is_empty() {
         return Err(unhandled());
@@ -213,16 +213,13 @@ async fn ensure_issuer(
     tx: &mut impl MysqlTransaction,
     signing: Option<Value>,
 ) -> Result<Option<i64>> {
-    let issuer = format!(
-        "{}/api",
-        wegent_backend_config::public_base_url().trim_end_matches('/')
-    );
+    let issuer = crate::oauth_provider::issuer_url();
     let existing:Option<(i32,i64)>=tx.fetch_optional("SELECT i.id,CAST(i.json->>'$.spec.maxTtlSeconds' AS SIGNED)
  FROM kinds i JOIN kinds k ON k.id=CAST(i.json->>'$.spec.signingKeyRef.kindId' AS UNSIGNED)
  AND k.user_id=0 AND k.kind='SigningKey' AND k.namespace='system' AND k.is_active=1
  WHERE i.user_id=0 AND i.kind='TokenIssuer' AND i.namespace='system' AND i.is_active=1
  AND i.json->'$.spec.enabled'=true AND BINARY i.json->>'$.spec.issuer'=? AND BINARY i.json->>'$.spec.audience'='wegent-userinfo'
- ORDER BY i.created_at,i.id LIMIT 1",(issuer.as_str(),)).await.map_err(internal)?;
+ ORDER BY i.created_at,i.id LIMIT 1",(issuer,)).await.map_err(internal)?;
     if let Some((id, max)) = existing {
         if max < 3600 {
             tx.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.maxTtlSeconds',3600) WHERE id=? AND user_id=0 AND kind='TokenIssuer' AND namespace='system' AND CAST(json->>'$.spec.maxTtlSeconds' AS SIGNED)<3600",(id,)).await.map_err(internal)?;

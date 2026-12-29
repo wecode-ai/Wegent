@@ -1,20 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { useDialogRequests } from './useDialogRequests'
-let root: Root, container: HTMLDivElement
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 const labels = {
   cancel: 'Cancel',
   confirm: 'Delete',
@@ -22,7 +12,7 @@ const labels = {
   failed: 'Failed',
 }
 const button = (suffix: string) =>
-  container.querySelector<HTMLButtonElement>(`[data-testid="confirm-${suffix}"]`)!
+  view.container.querySelector<HTMLButtonElement>(`[data-testid="confirm-${suffix}"]`)!
 function dialog(onConfirm: () => Promise<void>, onClose: () => void, key = 'a') {
   return createElement(ConfirmationDialog, {
     key,
@@ -40,7 +30,7 @@ it('does not close a replacement dialog when an earlier deletion finishes', asyn
   const closeA = vi.fn(),
     closeB = vi.fn()
   await act(async () =>
-    root.render(
+    view.root.render(
       dialog(
         () =>
           new Promise(resolve => {
@@ -51,17 +41,17 @@ it('does not close a replacement dialog when an earlier deletion finishes', asyn
     )
   )
   await act(async () => button('confirm').click())
-  await act(async () => root.render(dialog(async () => {}, closeB, 'b')))
+  await act(async () => view.root.render(dialog(async () => {}, closeB, 'b')))
   await act(async () => done())
   expect(closeA).not.toHaveBeenCalled()
   expect(closeB).not.toHaveBeenCalled()
-  expect(container.querySelector('[role="alertdialog"]')?.getAttribute('aria-label')).toBe('b')
+  expect(view.container.querySelector('[role="alertdialog"]')?.getAttribute('aria-label')).toBe('b')
 })
 it('retains keyboard focus while pending and restores an actionable control after failure', async () => {
   let fail!: (reason: Error) => void
   const close = vi.fn()
   await act(async () =>
-    root.render(
+    view.root.render(
       dialog(
         () =>
           new Promise((_resolve, reject) => {
@@ -73,7 +63,7 @@ it('retains keyboard focus while pending and restores an actionable control afte
   )
   button('confirm').focus()
   await act(async () => button('confirm').click())
-  const popup = container.querySelector('[role="alertdialog"]')!
+  const popup = view.container.querySelector('[role="alertdialog"]')!
   expect(document.activeElement).toBe(popup)
   expect(
     popup.dispatchEvent(
@@ -87,7 +77,7 @@ it('retains keyboard focus while pending and restores an actionable control afte
   popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   expect(close).not.toHaveBeenCalled()
   await act(async () => fail(new Error('Retry deletion')))
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe('Retry deletion')
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('Retry deletion')
   expect(document.activeElement).toBe(button('confirm'))
   expect(button('confirm').disabled).toBe(false)
 })
@@ -97,10 +87,10 @@ it('isolates background controls and restores their state and focus after closin
   opener.textContent = 'Project navigation'
   document.body.append(opener)
   opener.focus()
-  await act(async () => root.render(dialog(async () => {}, vi.fn())))
+  await act(async () => view.root.render(dialog(async () => {}, vi.fn())))
   await vi.waitFor(() => expect(opener.hasAttribute('inert')).toBe(true))
   await vi.waitFor(() => expect(document.activeElement).toBe(button('cancel')))
-  await act(async () => root.render(null))
+  await act(async () => view.root.render(null))
   expect(opener.hasAttribute('inert')).toBe(false)
   expect(document.activeElement).toBe(opener)
   opener.remove()
@@ -112,7 +102,7 @@ it('settles queued requests through explicit approval, cancellation and owner di
     requests = useDialogRequests((_key, fallback) => fallback)
     return requests.dialogs
   }
-  await act(async () => root.render(createElement(Host)))
+  await act(async () => view.root.render(createElement(Host)))
   let approval!: Promise<boolean>
   let queued!: Promise<string | null>
   await act(async () => {
@@ -150,7 +140,7 @@ it('settles queued requests through explicit approval, cancellation and owner di
     cancelled = requests.confirm('Delete another resource?')
     disposed = requests.prompt('Another reason')
   })
-  await act(async () => root.render(null))
+  await act(async () => view.root.render(null))
   expect(await cancelled).toBe(false)
   expect(await disposed).toBeNull()
   expect(await requests.confirm('Stale action')).toBe(false)

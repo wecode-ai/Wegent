@@ -162,10 +162,7 @@ fn immutable_prewarmed_package_is_reused_without_network() {
         is_public: false,
         content_hash: Some(package.archive_hash),
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let result = runtime
         .block_on(download_skill(
             &reqwest::Client::new(),
@@ -222,10 +219,7 @@ fn prepare_codex_runtime_rejects_missing_required_skill_plan() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", root.path().to_str().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let request = with_agent_identity(ExecutionRequest {
         task_id: "missing-required-plan".to_owned(),
         bot: json!([{"shell_type": "Codex", "skills": ["required-skill"]}]),
@@ -249,10 +243,7 @@ fn prepare_codex_runtime_rejects_missing_required_skill_plan() {
 #[test]
 fn prepare_codex_runtime_enforces_required_skill_archive() {
     let _lock = crate::test_env::lock();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let _backend = EnvGuard::remove("WEGENT_BACKEND_URL");
         let _mode = EnvGuard::set("EXECUTOR_MODE", "local");
@@ -327,10 +318,7 @@ fn direct_profile_deploys_selected_backend_skills_in_its_workspace() {
 
 fn assert_codex_skill_deployment(with_owner: bool, direct_profile: bool) {
     let _lock = crate::test_env::lock();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let temp = tempfile::tempdir().unwrap();
         let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", temp.path().to_str().unwrap());

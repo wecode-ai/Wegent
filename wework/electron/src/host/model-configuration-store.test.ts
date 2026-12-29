@@ -78,9 +78,102 @@ describe('Provider YAML schema', () => {
 })
 
 describe('Provider configuration file store', () => {
+  test('does not access OS credential protection when no providers are configured', async () => {
+    const protection = {
+      encrypt: vi.fn(async (value: string) => `protected:${value}`),
+      decrypt: vi.fn(async (value: string) => ({
+        result: value.replace(/^protected:/, ''),
+        shouldReEncrypt: false,
+      })),
+    }
+    const store = new ModelConfigurationStore(
+      join(directory, 'model-connections'),
+      new SecureValueStore(directory, protection)
+    )
+
+    expect((await store.read()).providers).toEqual([])
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    expect(protection.decrypt).not.toHaveBeenCalled()
+
+    const restarted = new ModelConfigurationStore(
+      join(directory, 'model-connections'),
+      new SecureValueStore(directory, protection)
+    )
+    expect((await restarted.read()).providers).toEqual([])
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    expect(protection.decrypt).not.toHaveBeenCalled()
+
+    // Saving a provider persists a recovery snapshot; clearing all providers removes it
+    // so subsequent empty launches do not resurrect deleted providers or touch the keychain.
+    const saved = await restarted.save(
+      (await restarted.read()).revision,
+      parseModelConfiguration(YAML).config.providers
+    )
+    expect(protection.encrypt).toHaveBeenCalled()
+    protection.encrypt.mockClear()
+    protection.decrypt.mockClear()
+
+    await restarted.save(saved.revision, [])
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    expect(protection.decrypt).not.toHaveBeenCalled()
+
+    const afterClear = new ModelConfigurationStore(
+      join(directory, 'model-connections'),
+      new SecureValueStore(directory, protection)
+    )
+    expect((await afterClear.read()).providers).toEqual([])
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    expect(protection.decrypt).not.toHaveBeenCalled()
+
+    // Corrupting the now-empty file must not resurrect the previously deleted provider.
+    await writeFile(saved.path, 'version: [')
+    const afterCorrupt = new ModelConfigurationStore(
+      join(directory, 'model-connections'),
+      new SecureValueStore(directory, protection)
+    )
+    const corruptSnapshot = await afterCorrupt.read()
+    expect(corruptSnapshot.error).toBeTruthy()
+    expect(corruptSnapshot.providers).toEqual([])
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    expect(protection.decrypt).not.toHaveBeenCalled()
+  })
+
+  test('removes a previously persisted empty recovery snapshot so later launches skip credential protection', async () => {
+    const protection = {
+      encrypt: vi.fn(async (value: string) => `protected:${value}`),
+      decrypt: vi.fn(async (value: string) => ({
+        result: value.replace(/^protected:/, ''),
+        shouldReEncrypt: false,
+      })),
+    }
+    const secureStore = new SecureValueStore(directory, protection)
+    const modelsDir = join(directory, 'model-connections')
+    await secureStore.set(
+      'wework-models.last-good',
+      JSON.stringify({ path: join(modelsDir, 'model.yml'), source: 'version: 1\nproviders: []\n' })
+    )
+    protection.encrypt.mockClear()
+    protection.decrypt.mockClear()
+
+    const upgraded = new ModelConfigurationStore(modelsDir, secureStore)
+    expect((await upgraded.read()).providers).toEqual([])
+    expect(protection.decrypt).toHaveBeenCalledTimes(1)
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    protection.decrypt.mockClear()
+
+    const nextLaunch = new ModelConfigurationStore(
+      modelsDir,
+      new SecureValueStore(directory, protection)
+    )
+    expect((await nextLaunch.read()).providers).toEqual([])
+    expect(protection.encrypt).not.toHaveBeenCalled()
+    expect(protection.decrypt).not.toHaveBeenCalled()
+  })
+
   test('reports unavailable OS credential storage for a valid model configuration', async () => {
     const path = join(directory, 'model.yml')
-    const source = 'version: 1\nproviders: []\n'
+    const source =
+      'version: 1\nproviders:\n  - id: local\n    name: Local\n    base_url: http://127.0.0.1:11434/v1\n    api_format: openai-responses\n    models: []\n'
     await writeFile(path, source)
     const store = new ModelConfigurationStore(directory, {
       ...secrets,

@@ -22,9 +22,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { CodeWikiReader } from '@/features/knowledge/code-wiki/CodeWikiReader'
 import type { KnowledgeBase } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const replace = jest.fn()
 const push = jest.fn()

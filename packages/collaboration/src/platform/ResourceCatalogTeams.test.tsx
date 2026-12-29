@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { sdkSelectValue } from '../test/selectControl'
 import { AgentStudioContext } from '../agent-form/AgentManagementPage'
 import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
@@ -91,18 +91,7 @@ function catalog(
     />
   )
 }
-let root: Root
-let container: HTMLDivElement
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 function teamControl(id: string) {
   const control = document.querySelector<HTMLElement>(`[data-testid="agent-team-${id}"]`)
@@ -141,7 +130,7 @@ it('waits for agent creation, then saves the assigned role under the authorized 
   } as unknown as SharedWorkspaceApi
   const render = (agent?: CollaborationOwnedAgent) =>
     act(async () =>
-      root.render(
+      view.root.render(
         <AgentTeamPanel
           api={api}
           locale="en"
@@ -255,7 +244,7 @@ it('locates the lead with one directory read and preserves existing workflow sta
     },
   } as unknown as SharedWorkspaceApi
   await act(async () =>
-    root.render(
+    view.root.render(
       <AgentTeamPanel
         api={api}
         locale="en"
@@ -349,7 +338,7 @@ it('uses scoped project IDs and never grants access to a workspace with the same
     },
   } as unknown as SharedWorkspaceApi
   await act(async () =>
-    root.render(
+    view.root.render(
       <AgentTeamPanel
         api={api}
         locale="en"
@@ -412,7 +401,7 @@ it('edits only the chosen project binding and resolves a historic Team ID for a 
       ],
     },
   } as unknown as SharedWorkspaceApi
-  await act(async () => root.render(
+  await act(async () => view.root.render(
     <AgentTeamPanel
       api={api}
       locale="en"
@@ -422,7 +411,7 @@ it('edits only the chosen project binding and resolves a historic Team ID for a 
       onSaved={vi.fn()}
     />
   ))
-  expect(container.querySelector('[data-testid="agent-team-add-role"]')).toBeNull()
+  expect(view.container.querySelector('[data-testid="agent-team-add-role"]')).toBeNull()
   await sdkSelectValue(teamControl('binding'), '107')
   expect(teamControl('model').textContent).toContain('pinned')
   await sdkSelectValue(teamControl('model'), 'inherit')
@@ -471,7 +460,7 @@ it.each(['backend', 'local'] as const)(
     } as unknown as SharedWorkspaceApi
     const render = (id: string, groups: CollaborationGroup[] = []) =>
       act(async () =>
-        root.render(
+        view.root.render(
           <ProjectAgentPages
             api={api}
             host={{} as CollaborationPlatformHostAdapter}
@@ -511,11 +500,11 @@ it.each(['backend', 'local'] as const)(
         )
       )
     const row = (id: string) =>
-      container.querySelector<HTMLElement>(`[data-testid="project-agent-row-${id}"]`)!
+      view.container.querySelector<HTMLElement>(`[data-testid="project-agent-row-${id}"]`)!
     const edit = async () => {
       for (const action of ['profile', 'profile-edit'])
         await act(async () =>
-          container
+          view.container
             .querySelector<HTMLElement>(`[data-testid="project-agent-${action}-lead"]`)!
             .click()
         )
@@ -590,7 +579,7 @@ it('keeps the newly created project lead when multiple local agents lack a team 
     refresh: vi.fn(async () => {}),
   }
   await act(async () =>
-    root.render(
+    view.root.render(
       <AgentTeamPanel
         api={api}
         locale="en"
@@ -631,7 +620,7 @@ it('uses the authorized lead once and never substitutes the signed-in member for
   } as unknown as SharedWorkspaceApi
   const renderEditor = (key: string) =>
     act(async () =>
-      root.render(
+      view.root.render(
         <RootTeamEditor
           key={key}
           api={api}
@@ -646,14 +635,14 @@ it('uses the authorized lead once and never substitutes the signed-in member for
       )
     )
   await renderEditor('unavailable')
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(lead.name)
-  expect(container.querySelector('[data-testid="collaboration-group-form"]')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(lead.name)
+  expect(view.container.querySelector('[data-testid="collaboration-group-form"]')).toBeNull()
   expect(addAgent).not.toHaveBeenCalled()
   await renderEditor('available')
   expect(
-    container.querySelector('[data-testid="collaboration-group-leader"]')?.textContent
+    view.container.querySelector('[data-testid="collaboration-group-leader"]')?.textContent
   ).toContain(lead.name)
-  const name = container.querySelector<HTMLInputElement>(
+  const name = view.container.querySelector<HTMLInputElement>(
     '[data-testid="collaboration-group-name"]'
   )!
   await act(async () => {
@@ -661,7 +650,7 @@ it('uses the authorized lead once and never substitutes the signed-in member for
     name.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await act(async () =>
-    container
+    view.container
       .querySelector<HTMLButtonElement>('[data-testid="collaboration-group-create"]')!
       .click()
   )
@@ -680,12 +669,12 @@ it('does not show names from the previous API owner while the new roster is pend
   const second = {
     workspaces: { listMembers: vi.fn(() => pending.promise) },
   } as unknown as SharedWorkspaceApi
-  await act(async () => root.render(catalog(first)))
-  expect(container.textContent).toContain('Previous owner')
-  await act(async () => root.render(catalog(second)))
-  expect(container.textContent).not.toContain('Previous owner')
+  await act(async () => view.root.render(catalog(first)))
+  expect(view.container.textContent).toContain('Previous owner')
+  await act(async () => view.root.render(catalog(second)))
+  expect(view.container.textContent).not.toContain('Previous owner')
   await act(async () => pending.resolve(members('Current owner')))
-  expect(container.textContent).toContain('Current owner')
+  expect(view.container.textContent).toContain('Current owner')
 })
 
 it('only reads rosters for teams and ignores a response after changing the workspace list', async () => {
@@ -695,14 +684,14 @@ it('only reads rosters for teams and ignores a response after changing the works
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(members('Current roster'))
   const api = { projects: {}, workspaces: { listMembers } } as unknown as SharedWorkspaceApi
-  await act(async () => root.render(catalog(api, 'agents')))
+  await act(async () => view.root.render(catalog(api, 'agents')))
   expect(listMembers).not.toHaveBeenCalled()
-  await act(async () => root.render(catalog(api)))
-  await act(async () => root.render(catalog(api, 'teams', [...workspaces])))
+  await act(async () => view.root.render(catalog(api)))
+  await act(async () => view.root.render(catalog(api, 'teams', [...workspaces])))
   await act(async () => pending.resolve(members('Detached roster')))
   expect(listMembers).toHaveBeenCalledTimes(2)
-  expect(container.textContent).toContain('Current roster')
-  expect(container.textContent).not.toContain('Detached roster')
+  expect(view.container.textContent).toContain('Current roster')
+  expect(view.container.textContent).not.toContain('Detached roster')
 })
 
 it('keeps the team available when its roster fails to load', async () => {
@@ -711,9 +700,9 @@ it('keeps the team available when its roster fails to load', async () => {
       listMembers: vi.fn().mockRejectedValue(new Error('offline')),
     },
   } as unknown as SharedWorkspaceApi
-  await act(async () => root.render(catalog(api)))
-  expect(container.textContent).toContain('Team')
-  expect(container.textContent).toContain(platformMessages.en.human)
+  await act(async () => view.root.render(catalog(api)))
+  expect(view.container.textContent).toContain('Team')
+  expect(view.container.textContent).toContain(platformMessages.en.human)
 })
 
 it('resets the search when changing the resource kind', async () => {
@@ -721,8 +710,8 @@ it('resets the search when changing the resource kind', async () => {
     projects: {},
     workspaces: { listMembers: vi.fn(async () => members('Leader')) },
   } as unknown as SharedWorkspaceApi
-  await act(async () => root.render(catalog(api)))
-  const input = container.querySelector<HTMLInputElement>(
+  await act(async () => view.root.render(catalog(api)))
+  const input = view.container.querySelector<HTMLInputElement>(
     '[data-testid="collaboration-teams-search"]'
   )!
   await act(async () => {
@@ -733,13 +722,13 @@ it('resets the search when changing the resource kind', async () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(input.value).toBe('No match')
-  await act(async () => root.render(catalog(api, 'agents')))
+  await act(async () => view.root.render(catalog(api, 'agents')))
   expect(
-    container.querySelector<HTMLInputElement>('[data-testid="collaboration-agents-search"]')?.value
+    view.container.querySelector<HTMLInputElement>('[data-testid="collaboration-agents-search"]')?.value
   ).toBe('')
-  await act(async () => root.render(catalog(api)))
+  await act(async () => view.root.render(catalog(api)))
   expect(
-    container.querySelector<HTMLInputElement>('[data-testid="collaboration-teams-search"]')?.value
+    view.container.querySelector<HTMLInputElement>('[data-testid="collaboration-teams-search"]')?.value
   ).toBe('')
-  expect(container.textContent).toContain('Leader')
+  expect(view.container.textContent).toContain('Leader')
 })

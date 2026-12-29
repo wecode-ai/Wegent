@@ -77,6 +77,16 @@ pub trait TaskStore:
     /// both bound-knowledge-base chains).
     async fn get_regular_active_task(&self, task_id: i64) -> MysqlResult<Option<MysqlRow>>;
 
+    /// Return the owner of a regular active task. Stores can project just that column.
+    async fn regular_active_task_owner(&self, task_id: i64) -> MysqlResult<Option<i64>> {
+        use crate::task_store_statements::task_column_index;
+        let column = task_column_index("user_id").expect("mapped task owner");
+        self.get_regular_active_task(task_id)
+            .await?
+            .map(|task| task.get_at(column))
+            .transpose()
+    }
+
     /// `task_access_store._get_accessible_task`: the active task row the
     /// access store authorizes a viewer against. Unlike `get_active_task`,
     /// this read is not preceded by the store's legacy owner/migrated-copy

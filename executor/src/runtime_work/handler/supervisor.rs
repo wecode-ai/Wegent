@@ -1159,70 +1159,63 @@ mod tests {
             "CODEX_HOME",
         ]
         .map(|key| crate::test_env::ScalarEnv::set(key, home.path().to_str().unwrap()));
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                use axum::{routing::post, Json, Router};
+        crate::test_env::runtime().block_on(async {
+            use axum::{routing::post, Json, Router};
 
-                let (requests, mut received) = mpsc::unbounded_channel();
-                let output = json!({"correction": null, "rationale": "On track"}).to_string();
-                let reply = format!(
-                    "data: {}\n\ndata: {}\n\n",
-                    json!({"type":"response.output_text.delta", "delta":output}),
-                    json!({"type":"response.completed", "response":{"status":"completed"}})
-                );
-                let app = Router::new().route(
-                    "/v1/responses",
-                    post(move |Json(body): Json<Value>| async move {
-                        requests.send(body).unwrap();
-                        ([("content-type", "text/event-stream")], reply)
-                    }),
-                );
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-                let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-                let (events, _) = broadcast::channel(1);
-                let binary = home.path().join("missing-codex");
-                let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-                    "supervisor-http",
-                    binary.to_str().unwrap(),
-                    events,
-                    None,
-                    None,
-                );
-                let mut link = completed_supervised_task();
-                let supervisor = link.supervisor.as_mut().unwrap();
-                supervisor.model_selection = Some(json!({
-                    "modelType": "runtime", "modelName": "local-model:review"
-                }));
-                handler
-                    .configure_supervisor_model(
-                        &link.local_task_id,
-                        supervisor,
-                        &json!({"modelConfig": {
-                            "wework_model_kind": "model-interface",
-                            "upstream_api_format": "openai-responses",
-                            "base_url": base_url,
-                            "model_id": "review"
-                        }}),
-                    )
-                    .unwrap();
-                let result = handler
-                    .evaluate_supervisor_with_runtime_model(
-                        &link,
-                        "Visible task progress".to_owned(),
-                    )
-                    .await;
-                server.abort();
-                assert_eq!(result.unwrap(), output);
-                let request = received.try_recv().unwrap();
-                assert_eq!(request["model"], "review");
-                assert_eq!(request["tools"], json!([]));
-                assert_eq!(request["input"][0]["content"], "Visible task progress");
-                assert!(!binary.exists());
-            });
+            let (requests, mut received) = mpsc::unbounded_channel();
+            let output = json!({"correction": null, "rationale": "On track"}).to_string();
+            let reply = format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"type":"response.output_text.delta", "delta":output}),
+                json!({"type":"response.completed", "response":{"status":"completed"}})
+            );
+            let app = Router::new().route(
+                "/v1/responses",
+                post(move |Json(body): Json<Value>| async move {
+                    requests.send(body).unwrap();
+                    ([("content-type", "text/event-stream")], reply)
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (events, _) = broadcast::channel(1);
+            let binary = home.path().join("missing-codex");
+            let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                "supervisor-http",
+                binary.to_str().unwrap(),
+                events,
+                None,
+                None,
+            );
+            let mut link = completed_supervised_task();
+            let supervisor = link.supervisor.as_mut().unwrap();
+            supervisor.model_selection = Some(json!({
+                "modelType": "runtime", "modelName": "local-model:review"
+            }));
+            handler
+                .configure_supervisor_model(
+                    &link.local_task_id,
+                    supervisor,
+                    &json!({"modelConfig": {
+                        "wework_model_kind": "model-interface",
+                        "upstream_api_format": "openai-responses",
+                        "base_url": base_url,
+                        "model_id": "review"
+                    }}),
+                )
+                .unwrap();
+            let result = handler
+                .evaluate_supervisor_with_runtime_model(&link, "Visible task progress".to_owned())
+                .await;
+            server.abort();
+            assert_eq!(result.unwrap(), output);
+            let request = received.try_recv().unwrap();
+            assert_eq!(request["model"], "review");
+            assert_eq!(request["tools"], json!([]));
+            assert_eq!(request["input"][0]["content"], "Visible task progress");
+            assert!(!binary.exists());
+        });
     }
 
     #[test]

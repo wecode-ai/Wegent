@@ -40,7 +40,8 @@ pub(super) fn configure_task_mcp(
     // Saved MCP definitions are validated and rebound through thread RPC.
     // Prevent their unbound or malformed table from being loaded at child startup.
     launch.config_overrides.push("mcp_servers={}".to_owned());
-    configure_managed_wework_mcp(request, launch)?;
+    let approvals = CodexApprovalPolicy::resolve(request);
+    configure_managed_wework_mcp(request, approvals, launch)?;
     let member_request;
     let request = if launch.manager.is_some() {
         // Bot connectors bind only their own credentials. Host-owned manager
@@ -64,13 +65,12 @@ pub(super) fn configure_task_mcp(
     );
     launch.config_overrides.extend(computer_overrides);
     launch.env.extend(computer_environment);
-    let (overrides, environment) = cdp_browser_mcp_config_overrides(request)?;
+    let (overrides, environment) = cdp_browser_mcp_config_overrides(request, approvals)?;
     launch.config_overrides.extend(overrides);
     launch.env.extend(environment);
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    super::stand_in_approval::configure_identity_review(request, launch);
     Ok(())
 }
 
