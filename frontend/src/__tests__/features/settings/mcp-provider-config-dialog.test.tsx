@@ -81,6 +81,20 @@ function serviceConfig(
   }
 }
 
+function renderMcpProviderConfigDialog(
+  props: Partial<React.ComponentProps<typeof McpProviderConfigDialog>> = {}
+) {
+  return render(
+    <McpProviderConfigDialog
+      open
+      onOpenChange={jest.fn()}
+      providerId="dingtalk"
+      serviceId="ai_table"
+      {...props}
+    />
+  )
+}
+
 describe('McpProviderConfigDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -90,14 +104,7 @@ describe('McpProviderConfigDialog', () => {
   it('defaults supported services to OAuth and guides the user to the OAuth URL', async () => {
     ;(userApis.getMcpProviderService as jest.Mock).mockResolvedValue(serviceConfig())
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     await waitFor(() =>
       expect(screen.getByTestId('dingtalk-ai_table-auth-mode-oauth')).toBeInTheDocument()
@@ -142,14 +149,7 @@ describe('McpProviderConfigDialog', () => {
     })
     const onOpenChange = jest.fn()
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={onOpenChange}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog({ onOpenChange })
 
     const connectButton = await screen.findByTestId('dingtalk-ai_table-oauth-connect')
     await waitFor(() => expect(connectButton).toBeEnabled())
@@ -183,14 +183,7 @@ describe('McpProviderConfigDialog', () => {
     )
     const onOpenChange = jest.fn()
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={onOpenChange}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog({ onOpenChange })
 
     const saveButton = await screen.findByTestId('save-dingtalk-mcp-dialog-button')
     await waitFor(() =>
@@ -214,14 +207,7 @@ describe('McpProviderConfigDialog', () => {
       })
     )
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     const input = await screen.findByTestId('dingtalk-mcp-dialog-url-input')
     await waitFor(() => expect(input).toHaveValue(OAUTH_URL))
@@ -244,14 +230,7 @@ describe('McpProviderConfigDialog', () => {
       })
     )
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     const input = await screen.findByTestId('dingtalk-mcp-dialog-url-input')
     await waitFor(() => expect(input).toHaveValue(OAUTH_URL))
@@ -293,14 +272,7 @@ describe('McpProviderConfigDialog', () => {
       error: 'Authorization denied',
     })
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     fireEvent.click(await screen.findByTestId('dingtalk-ai_table-auth-mode-oauth'))
     const input = await screen.findByTestId('dingtalk-mcp-dialog-url-input')
@@ -343,14 +315,7 @@ describe('McpProviderConfigDialog', () => {
       error: 'Authorization denied',
     })
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     fireEvent.click(await screen.findByTestId('dingtalk-ai_table-auth-mode-oauth'))
     const input = await screen.findByTestId('dingtalk-mcp-dialog-url-input')
@@ -390,14 +355,7 @@ describe('McpProviderConfigDialog', () => {
       .mockResolvedValueOnce({ status: 'pending' })
       .mockResolvedValueOnce({ status: 'success' })
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     const connectButton = await screen.findByTestId('dingtalk-ai_table-oauth-connect')
     await waitFor(() => expect(connectButton).toBeEnabled())
@@ -473,30 +431,14 @@ describe('McpProviderConfigDialog', () => {
       .mockResolvedValueOnce({ status: 'pending' })
       .mockResolvedValueOnce({ status: 'error', error: 'Authorization denied' })
 
-    const view = render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-        pendingOperations={pendingOperations}
-      />
-    )
+    const view = renderMcpProviderConfigDialog({ pendingOperations })
 
     const connectButton = await screen.findByTestId('dingtalk-ai_table-oauth-connect')
     await waitFor(() => expect(connectButton).toBeEnabled())
     fireEvent.click(connectButton)
 
     view.unmount()
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-        pendingOperations={pendingOperations}
-      />
-    )
+    renderMcpProviderConfigDialog({ pendingOperations })
 
     await waitFor(() => expect(userApis.updateMcpProviderService).toHaveBeenCalledTimes(2))
     expect(userApis.getMcpProviderService).toHaveBeenCalledTimes(1)
@@ -512,14 +454,7 @@ describe('McpProviderConfigDialog', () => {
       serviceConfig({ oauth_supported: false })
     )
 
-    render(
-      <McpProviderConfigDialog
-        open
-        onOpenChange={jest.fn()}
-        providerId="dingtalk"
-        serviceId="ai_table"
-      />
-    )
+    renderMcpProviderConfigDialog()
 
     expect(
       await screen.findByText('Switch to the "API Key" tab and copy the StreamableHttp URL')

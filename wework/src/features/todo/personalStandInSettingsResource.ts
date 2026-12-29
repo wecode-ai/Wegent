@@ -305,6 +305,22 @@ export function createPersonalStandInSettingsResource({
         typeof value === 'function' ? value(personalStandInSettingsError(state.error)) : value
       publish()
     },
+    refreshIfBehind(reference: PersonalStandInSettings) {
+      const { saved } = state
+      if (
+        !listeners.size ||
+        saved?.userId !== userId ||
+        state.loading ||
+        state.saving ||
+        reference.userId !== userId ||
+        reference.executionDeviceId !== saved.executionDeviceId ||
+        reference.version <= saved.version
+      )
+        return
+      // A proposal identifies a newer baseline, never a replacement for the editable draft.
+      resetRevision = undefined
+      void resource.reload()
+    },
     reload() {
       if (!listeners.size) return
       resetRevision = editRevision

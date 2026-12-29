@@ -1881,8 +1881,9 @@ impl RuntimeWorkRpcHandler {
         let legacy: Vec<_> = changes
             .commands
             .iter()
-            .filter_map(|(_, command)| {
+            .filter_map(|(journal_key, command)| {
                 let command = command.as_ref()?;
+                super::stand_in_arrangements::note_command_write(journal_key);
                 let key = command.legacy_owner_replay_key(&self.device_id)?;
                 Some((key, (command.fingerprint.clone(), command.id.clone())))
             })

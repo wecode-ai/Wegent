@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -54,14 +55,6 @@ jest.mock('@/hooks/useTranslation', () => ({
 const mockedSearchSkills = searchSkills as jest.MockedFunction<typeof searchSkills>
 const mockedDownloadSkill = downloadSkill as jest.MockedFunction<typeof downloadSkill>
 const mockedUploadSkill = uploadSkill as jest.MockedFunction<typeof uploadSkill>
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(promiseResolve => {
-    resolve = promiseResolve
-  })
-  return { promise, resolve }
-}
 
 function searchResult(name: string) {
   return {

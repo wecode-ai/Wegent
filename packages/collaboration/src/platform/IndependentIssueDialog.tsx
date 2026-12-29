@@ -513,6 +513,7 @@ function IndependentIssueDialogContent({
                 api={api}
                 ShareFiles={ShareFiles}
                 delegation={delegating}
+                embedded={inlineCreation}
                 initialAssignee={initialAssignee}
                 initialProjectId={initialProjectId}
                 locale={locale}

@@ -12,11 +12,7 @@ jest.mock('@/contexts/SocketContext', () => ({
   useSocket: () => socketState,
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('ConnectionStatusBanner', () => {
   afterEach(() => {

@@ -646,10 +646,7 @@ fn damaged_active_cleanup_blocks_only_its_own_task_after_restart() {
         .unwrap(),
         1
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     for _ in 0..2 {
         let handler = new_handler();
         let error = runtime
@@ -674,11 +671,7 @@ fn damaged_active_cleanup_blocks_only_its_own_task_after_restart() {
 fn queue_recovery_isolates_malformed_legacy_cancellations_before_and_after_indexing() {
     let _lock = crate::test_env::lock();
     for limit in [1, 2] {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(recover_mixed_ci_queue(limit));
+        crate::test_env::runtime().block_on(recover_mixed_ci_queue(limit));
     }
 }
 
@@ -1019,10 +1012,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
             .unwrap();
         assert!(store.pending_assignment_receipts().unwrap().is_empty());
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     check_receipt(&handler, "running");
     if late || matches!(finish_at, "visible" | "discarded") {
         runtime.block_on(late_waits::close(
@@ -1456,10 +1446,7 @@ fn sequential_ci_wait_cancellations_keep_observed_closure_indexed_and_settle_onc
     for late_id in &late_ids {
         handler.save_event_subscription(late_id, &wait).unwrap();
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime
         .block_on(handler.dispatch_conversation_connection_events(true, false))
         .unwrap();

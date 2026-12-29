@@ -7,11 +7,7 @@ import { uploadAttachment } from '@/apis/attachments'
 import { useMultiAttachment } from '@/hooks/useMultiAttachment'
 import { toast } from '@/hooks/use-toast'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/hooks/use-toast', () => ({
   toast: jest.fn(),

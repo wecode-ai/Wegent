@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -29,14 +30,6 @@ jest.mock('@/hooks/useTranslation', () => ({
 }))
 
 const mockedApis = mcpProviderApis as jest.Mocked<typeof mcpProviderApis>
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(promiseResolve => {
-    resolve = promiseResolve
-  })
-  return { promise, resolve }
-}
 
 describe('McpProviderBrowser', () => {
   beforeEach(() => {

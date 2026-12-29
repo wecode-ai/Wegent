@@ -119,6 +119,13 @@ const mockSearchResults: GitRepoInfo[] = [
   },
 ]
 
+function renderRepositorySelector(
+  props: Partial<React.ComponentProps<typeof RepositorySelector>> &
+    Pick<React.ComponentProps<typeof RepositorySelector>, 'handleRepoChange'>
+) {
+  return render(<RepositorySelector selectedRepo={null} disabled={false} {...props} />)
+}
+
 describe('RepositorySelector', () => {
   const mockHandleRepoChange = jest.fn()
 
@@ -130,13 +137,7 @@ describe('RepositorySelector', () => {
   })
 
   it('should load repositories on initial mount', async () => {
-    render(
-      <RepositorySelector
-        selectedRepo={null}
-        handleRepoChange={mockHandleRepoChange}
-        disabled={false}
-      />
-    )
+    renderRepositorySelector({ handleRepoChange: mockHandleRepoChange })
 
     // Wait for initial load (may be called multiple times due to React StrictMode)
     await waitFor(
@@ -153,13 +154,7 @@ describe('RepositorySelector', () => {
 
     const user = userEvent.setup()
 
-    render(
-      <RepositorySelector
-        selectedRepo={null}
-        handleRepoChange={mockHandleRepoChange}
-        disabled={false}
-      />
-    )
+    renderRepositorySelector({ handleRepoChange: mockHandleRepoChange })
 
     // Wait for initial load
     await waitFor(
@@ -206,13 +201,7 @@ describe('RepositorySelector', () => {
   it('should restore cached repos when search is cleared', async () => {
     const user = userEvent.setup()
 
-    render(
-      <RepositorySelector
-        selectedRepo={null}
-        handleRepoChange={mockHandleRepoChange}
-        disabled={false}
-      />
-    )
+    renderRepositorySelector({ handleRepoChange: mockHandleRepoChange })
 
     // Wait for initial load
     await waitFor(
@@ -256,13 +245,7 @@ describe('RepositorySelector', () => {
   }, 30000)
 
   it('should only load repositories during initial mount, not on rerender with selected repo', async () => {
-    const { rerender } = render(
-      <RepositorySelector
-        selectedRepo={null}
-        handleRepoChange={mockHandleRepoChange}
-        disabled={false}
-      />
-    )
+    const { rerender } = renderRepositorySelector({ handleRepoChange: mockHandleRepoChange })
 
     // Wait for initial load
     await waitFor(() => {
@@ -296,13 +279,7 @@ describe('RepositorySelector', () => {
 
     const user = userEvent.setup()
 
-    render(
-      <RepositorySelector
-        selectedRepo={null}
-        handleRepoChange={mockHandleRepoChange}
-        disabled={false}
-      />
-    )
+    renderRepositorySelector({ handleRepoChange: mockHandleRepoChange })
 
     // Wait for initial load
     await waitFor(() => {
@@ -363,13 +340,7 @@ describe('RepositorySelector', () => {
 
     const user = userEvent.setup()
 
-    render(
-      <RepositorySelector
-        selectedRepo={null}
-        handleRepoChange={mockHandleRepoChange}
-        disabled={false}
-      />
-    )
+    renderRepositorySelector({ handleRepoChange: mockHandleRepoChange })
 
     await waitFor(() => {
       expect(githubApis.getRepositories).toHaveBeenCalled()

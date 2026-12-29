@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { Package } from 'lucide-react'
 import { ComposerMentionMenu, type MentionMenuRow } from './ComposerMentionMenu'
 import { SlashCommandMenu } from './SlashCommandMenu'
@@ -14,19 +14,8 @@ import type { UnifiedModel } from '@wegent/chat-core/models'
 const t = createCollaborationTranslator('en')
 
 describe('shared autocomplete menus without desktop imports', () => {
-  let root: Root
-  let container: HTMLDivElement
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
-  const element = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  const view = setupTestRoot()
+  const element = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
   async function click(id: string) {
     await act(async () => element(id).click())
   }
@@ -52,7 +41,7 @@ describe('shared autocomplete menus without desktop imports', () => {
     const select = vi.fn()
     const retry = vi.fn()
     await act(async () =>
-      root.render(
+      view.root.render(
         <SlashCommandMenu
           commands={commands}
           selectedIndex={0}
@@ -76,7 +65,7 @@ describe('shared autocomplete menus without desktop imports', () => {
     const editor = document.createElement('div')
     editor.contentEditable = 'true'
     editor.tabIndex = 0
-    container.append(editor)
+    view.container.append(editor)
     editor.focus()
     const pointer = new MouseEvent('pointerdown', {
       bubbles: true,
@@ -110,7 +99,7 @@ describe('shared autocomplete menus without desktop imports', () => {
     ]
     const select = vi.fn()
     await act(async () =>
-      root.render(
+      view.root.render(
         <ComposerMentionMenu
           translate={t}
           menuRef={createRef()}
@@ -153,9 +142,9 @@ describe('shared autocomplete menus without desktop imports', () => {
     const select = vi.fn()
     const blocked = vi.fn()
     await act(async () =>
-      root.render(
+      view.root.render(
         <ComposerAutocompletePopup
-          anchor={container}
+          anchor={view.container}
           editorRef={{ current: null }}
           label="Models"
           className=""
@@ -219,9 +208,9 @@ describe('shared autocomplete menus without desktop imports', () => {
     }
     const select = vi.fn()
     await act(async () =>
-      root.render(
+      view.root.render(
         <ComposerAutocompletePopup
-          anchor={container}
+          anchor={view.container}
           editorRef={{ current: null }}
           label="Models"
           className=""
@@ -270,7 +259,7 @@ describe('shared autocomplete menus without desktop imports', () => {
     const close = vi.fn()
     try {
       await act(async () =>
-        root.render(
+        view.root.render(
           <ComposerAutocompletePopup
             anchor={editor}
             editorRef={{ current: editor }}

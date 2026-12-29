@@ -25,14 +25,4 @@ pub fn routes(
     brz_http_server::handlers!(rc = state; group = runtime_check)
 }
 
-/// Registered paths and HTTP method bits used to verify the active gateway route table.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_runtime_check::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_runtime_check);

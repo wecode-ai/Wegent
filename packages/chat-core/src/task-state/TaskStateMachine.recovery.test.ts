@@ -16,20 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TaskStateMachine, type TaskStateMachineDeps } from '..'
-
-function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): TaskStateMachineDeps {
-  return {
-    joinTask: vi.fn().mockResolvedValue({ subtasks: [] }),
-    pullRuntime: vi.fn().mockResolvedValue({
-      task_id: 42,
-      task_status: 'COMPLETED',
-      status_updated_at: '2026-06-01T10:00:00',
-      active_stream: null,
-    }),
-    isConnected: vi.fn(() => true),
-    ...overrides,
-  }
-}
+import { createRuntimeActions, historySubtask } from './taskStateFixtures'
 
 type JoinTaskResponse = Awaited<ReturnType<TaskStateMachineDeps['joinTask']>>
 
@@ -82,29 +69,19 @@ describe('TaskStateMachine recovery', () => {
         }),
         joinTask: vi.fn().mockResolvedValue({
           subtasks: [
-            {
+            historySubtask({
               id: 10,
               task_id: 42,
-              team_id: 1,
               title: 'streaming',
-              bot_ids: [],
               role: 'ASSISTANT',
               message_id: 1,
-              parent_id: 1,
-              prompt: '',
-              executor_namespace: '',
-              executor_name: '',
               status: 'RUNNING',
               progress: 0,
-              batch: 0,
               result: { value: 'hello' },
-              error_message: '',
-              user_id: 1,
               created_at: '2026-06-01T10:00:00.000Z',
               updated_at: '2026-06-01T10:00:05.000Z',
               completed_at: null,
-              bots: [],
-            },
+            }),
           ],
           streaming: { subtask_id: 10, cached_content: 'hello world', offset: 11 },
         }),
@@ -423,29 +400,19 @@ describe('TaskStateMachine recovery', () => {
         }),
         joinTask: vi.fn().mockResolvedValue({
           subtasks: [
-            {
+            historySubtask({
               id: 10,
               task_id: 42,
-              team_id: 1,
               title: 'cancelled',
-              bot_ids: [],
               role: 'ASSISTANT',
               message_id: 1,
-              parent_id: 1,
-              prompt: '',
-              executor_namespace: '',
-              executor_name: '',
               status: 'COMPLETED',
               progress: 100,
-              batch: 0,
               result: { value: 'partial content' },
-              error_message: '',
-              user_id: 1,
               created_at: '2026-06-01T10:00:00.000Z',
               updated_at: '2026-06-01T10:00:05.000Z',
               completed_at: '2026-06-01T10:00:10.000Z',
-              bots: [],
-            },
+            }),
           ],
         }),
       })
@@ -473,29 +440,19 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 2] socket reconnect with stale RUNNING recovers to send with canCancelTask=false', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'cancelled',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'COMPLETED',
             progress: 100,
-            batch: 0,
             result: { value: '# Report\n---\nContent' },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:03:54.000Z',
             completed_at: '2026-06-08T19:04:00.000Z',
-            bots: [],
-          },
+          }),
         ],
       })
 
@@ -521,29 +478,19 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 6a] CANCELLED subtask finalizes as error', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'cancelled',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'CANCELLED',
             progress: 50,
-            batch: 0,
             result: { value: 'partial' },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:04:00.000Z',
             completed_at: '2026-06-08T19:04:00.000Z',
-            bots: [],
-          },
+          }),
         ],
       })
 
@@ -563,29 +510,20 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 6b] FAILED subtask finalizes as error, never completed', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'failed',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'FAILED',
             progress: 50,
-            batch: 0,
             result: { value: 'partial' },
             error_message: 'executor crashed',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:04:00.000Z',
             completed_at: '2026-06-08T19:04:00.000Z',
-            bots: [],
-          },
+          }),
         ],
       })
 
@@ -605,29 +543,19 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 5] late direct CHAT_CHUNK does not resurrect finalized message to streaming', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'done',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'COMPLETED',
             progress: 100,
-            batch: 0,
             result: { value: 'done' },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:04:00.000Z',
             completed_at: '2026-06-08T19:04:00.000Z',
-            bots: [],
-          },
+          }),
         ],
       })
 
@@ -680,29 +608,19 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 3] late CHAT_START after finalization does not resurrect', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'done',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'COMPLETED',
             progress: 100,
-            batch: 0,
             result: { value: 'done' },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:04:00.000Z',
             completed_at: '2026-06-08T19:04:00.000Z',
-            bots: [],
-          },
+          }),
         ],
       })
 
@@ -730,29 +648,19 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 1c] stale RUNNING subtask with no stream: finalized as error, not streaming', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'still running',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'RUNNING',
             progress: 50,
-            batch: 0,
             result: { value: 'partial' },
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:04:00.000Z',
             completed_at: null,
-            bots: [],
-          },
+          }),
         ],
       })
 
@@ -783,29 +691,19 @@ describe('TaskStateMachine recovery', () => {
     it('[MATRIX 1d] stale PENDING subtask with no stream: finalized as error, not streaming or completed', async () => {
       const joinTask = vi.fn().mockResolvedValue({
         subtasks: [
-          {
+          historySubtask({
             id: 58,
             task_id: 9,
-            team_id: 1,
             title: 'pending',
-            bot_ids: [],
             role: 'ASSISTANT',
             message_id: 2,
-            parent_id: 1,
-            prompt: '',
-            executor_namespace: '',
-            executor_name: '',
             status: 'PENDING',
             progress: 0,
-            batch: 0,
             result: {},
-            error_message: '',
-            user_id: 1,
             created_at: '2026-06-08T19:03:00.000Z',
             updated_at: '2026-06-08T19:04:00.000Z',
             completed_at: null,
-            bots: [],
-          },
+          }),
         ],
       })
 

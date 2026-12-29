@@ -8,6 +8,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 export function InteractionPopover({
   enabled,
   anchorId,
+  heading,
   label,
   closed,
   onClose,
@@ -15,6 +16,7 @@ export function InteractionPopover({
 }: {
   enabled: boolean
   anchorId: string
+  heading: ReactNode
   label: string
   closed: boolean
   onClose: () => void
@@ -53,6 +55,7 @@ export function InteractionPopover({
         ref={panel}
         anchor={`#${CSS.escape(anchorId)}`}
         side="right"
+        sideOffset={16}
         align="center"
         initialFocus={() =>
           panel.current?.querySelector<HTMLInputElement>(
@@ -62,19 +65,24 @@ export function InteractionPopover({
         finalFocus="none"
         aria-label={label}
         data-testid="interaction-popover"
-        className="interaction-popover z-system-popover flex max-h-[var(--available-height)] w-[min(600px,var(--available-width))] flex-col overflow-y-auto overscroll-contain rounded-xl bg-popover text-text-primary shadow-lg"
+        className="z-system-popover flex max-h-[var(--available-height)] w-[min(520px,var(--available-width))] flex-col overflow-hidden rounded-xl bg-popover p-0 text-text-primary shadow-lg"
       >
-        <Button
-          size="icon"
-          variant="ghost"
-          type="button"
-          data-testid="interaction-popover-close"
-          className="absolute right-2 top-2 z-10 size-7 text-text-secondary"
-          aria-label={t('standIn.close')}
-          onClick={close}
-        >
-          <X aria-hidden="true" />
-        </Button>
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border pl-4 pr-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-base font-medium">
+            {heading}
+          </div>
+          <Button
+            size="icon"
+            variant="ghost"
+            type="button"
+            data-testid="interaction-popover-close"
+            className="shrink-0 text-text-secondary"
+            aria-label={t('standIn.close')}
+            onClick={close}
+          >
+            <X aria-hidden="true" />
+          </Button>
+        </div>
         {children}
       </PopoverContent>
     </Popover>

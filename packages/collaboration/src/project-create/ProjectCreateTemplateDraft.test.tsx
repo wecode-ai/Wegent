@@ -1,25 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { CollaborationTemplateContext } from '../templates/context'
 import { CollaborationTemplateStore } from '../templates/store'
 import { builtinCollaborationTemplates } from '../templates/builtins'
 import { ProjectCreateDialog } from './ProjectCreateDialog'
 import { projectCreateLabels } from './labels'
 
-let root: Root
-let container: HTMLDivElement
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 const get = <T extends HTMLElement>(id: string) =>
   document.querySelector<T>(`[data-testid="${id}"]`)!
 const click = async (id: string) => {
@@ -35,7 +24,7 @@ it.each(['用户说明：仅审核桌面端。\n保留权限范围 🔒', ''])(
       persistence: { read: async () => [], write: async () => {} },
     })
     await act(async () =>
-      root.render(
+      view.root.render(
         <CollaborationTemplateContext value={store}>
           <ProjectCreateDialog
             targets={[{ location: 'cloud', create: vi.fn() }]}

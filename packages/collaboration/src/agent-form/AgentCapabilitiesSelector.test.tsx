@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestRoot } from "../test/setupTestRoot";
+import { describe, expect, it, vi } from "vitest";
 import {
   AgentCapabilitiesSelector,
   type AgentCapabilitiesLabels,
@@ -46,20 +46,8 @@ const skill: AgentCapabilitySkill = {
   namespace: "default",
 };
 
-let container: HTMLDivElement;
-let root: Root;
 
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-});
-
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
+const view = setupTestRoot();
 
 function element<T extends HTMLElement>(testId: string): T {
   const result = document.querySelector<T>(`[data-testid="${testId}"]`)
@@ -105,7 +93,7 @@ describe("AgentCapabilitiesSelector", () => {
     vi.stubGlobal('fetch', fetchMetadata)
     try {
       const field = { label: 'MCP', testId: 'agent-mcp', value: '{}', onChange: vi.fn() }
-      act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
+      act(() => view.root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
       act(() => element('agent-mcp-add').click())
       const address = element<HTMLInputElement>('agent-mcp-address')
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -140,7 +128,7 @@ describe("AgentCapabilitiesSelector", () => {
       authorize: (slug: string) => <span data-testid={'authorize-' + slug} />,
       disconnect: async () => {},
     }
-    await act(async () => root.render(
+    await act(async () => view.root.render(
       <AgentMcpConnections.Provider value={adapter}>
         <SharedMcpConnections adapter={adapter} slugs={slugs} labels={agentEditorMessages.en.mcp} />
       </AgentMcpConnections.Provider>
@@ -170,7 +158,7 @@ describe("AgentCapabilitiesSelector", () => {
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
     }
-    act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
+    act(() => view.root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
     click('docs-edit')
     click('advanced')
     expect(element('agent-mcp-advanced').getAttribute('aria-expanded')).toBe('true')
@@ -206,7 +194,7 @@ describe("AgentCapabilitiesSelector", () => {
         value = next
       },
     }
-    act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
+    act(() => view.root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
     act(() => element('agent-mcp-add').click())
     act(() => element('agent-mcp-mode-json').click())
 
@@ -228,14 +216,14 @@ describe("AgentCapabilitiesSelector", () => {
   })
 
   it("closes each picker after selecting a capability", () => {
-    act(() => root.render(<Harness />));
+    act(() => view.root.render(<Harness />));
 
     act(() => element<HTMLButtonElement>("agent-skills-add").click());
     expect(element("agent-skills-picker")).toBeTruthy();
 
     act(() => element<HTMLInputElement>("agent-skill-1").click());
     expect(
-      container.querySelector('[data-testid="agent-skills-picker"]'),
+      view.container.querySelector('[data-testid="agent-skills-picker"]'),
     ).toBeNull();
 
     act(() => element<HTMLButtonElement>("agent-plugins-add").click());
@@ -247,7 +235,7 @@ describe("AgentCapabilitiesSelector", () => {
       ).click(),
     );
     expect(
-      container.querySelector('[data-testid="agent-plugins-picker"]'),
+      view.container.querySelector('[data-testid="agent-plugins-picker"]'),
     ).toBeNull();
   });
 });

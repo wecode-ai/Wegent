@@ -1,13 +1,19 @@
 import type { ComponentType, ReactNode } from 'react'
 
+import type { WorkbenchDeviceSummary } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkStatus } from '@/types/workbench'
 import { importDshUiModule } from './dshUiModules'
 import { getDshSlotEntries, WEWORK_DSH_SLOTS, type WeworkDshSlotEntry } from './dshUiSlots'
 
+export const SIDEBAR_VIEWS = ['task', 'assistant', 'board', 'pending'] as const
+export type SidebarView = (typeof SIDEBAR_VIEWS)[number]
+
 interface WeworkDshSidebarNavigationItemBase extends WeworkDshSlotEntry {
   activeItem?: string
+  view?: SidebarView
   placement?: 'shortcut' | 'account' | 'menu'
+  accountOrder?: number
   experimental?: boolean
   icon?: string
   label: string
@@ -42,8 +48,10 @@ type WeworkDshSidebarNavigationModuleItem = Extract<
 >
 
 export interface WeworkDshSidebarNavigationModuleProps {
+  presentation?: 'account' | 'menu'
   cloudWorkStatus?: CloudWorkStatus
   devices: DeviceInfo[]
+  deviceSummary: WorkbenchDeviceSummary
   item: WeworkDshSidebarNavigationModuleItem
   onOpenDialog: (render: (close: () => void) => ReactNode) => void
   onAddRemoteDevice: () => void

@@ -645,11 +645,7 @@ fn declared_provider_reviews_its_own_native_replies_and_preserves_role_scope() {
 fn verify_provider_rework(provider_id: &'static str, kind: &'static str, declared: bool) {
     // The provider callback is process-global, as in the other protocol integration tests.
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(review_actual_replies(provider_id, kind, declared));
+    crate::test_env::runtime().block_on(review_actual_replies(provider_id, kind, declared));
 }
 
 async fn review_actual_replies(provider_id: &'static str, kind: &'static str, declared: bool) {

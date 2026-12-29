@@ -9,11 +9,7 @@ import userEvent from '@testing-library/user-event'
 import type { QueueMessage } from '@/apis/work-queue'
 import { MessageDetailDialog } from '@/features/inbox/components/MessageDetailDialog'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children, open }: { children: React.ReactNode; open: boolean }) =>
