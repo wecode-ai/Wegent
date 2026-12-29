@@ -44,6 +44,7 @@ import {
 } from './assistantMarkdownLinks'
 import {
   hasMarkdownReferenceDefinitions,
+  isOversizedAtomicMarkdownChunk,
   splitStaticMarkdownChunks,
 } from './assistantMarkdownWindowing'
 import { splitCodexInlineVisualizations } from './codex-directives'
@@ -130,10 +131,11 @@ function createStreamingBlockParser() {
         return { content: base.source, tail: projected }
       }
     }
-    // Keep the visible text until Streamdown commits a new block after a
-    // structural append. Rewrites and other blocks must never inherit it.
-    previous = tail?.target
-    return { content: source, tail }
+    // Streamdown commits structural changes asynchronously. Keep projected
+    // rows mounted while replacing inline syntax within the same list.
+    const visible = base && source.startsWith(base.source) ? projected : undefined
+    previous = visible?.target
+    return { content: source, tail: visible }
   }
 
   function targetFor(index: number, content: string) {
@@ -147,6 +149,7 @@ const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
+const ProjectedList = createContext<string | undefined>(undefined)
 const PlainListTail = createContext<string | undefined>(undefined)
 
 // Streamdown maps the blocks after parsing. Select the subscriber here so
@@ -156,9 +159,16 @@ function StreamingMarkdownBlock(props: BlockProps) {
   const target = blocks?.targetFor(props.index, props.content)
   const tail = target ? use(StreamingListTail) : undefined
   const active = tail?.target === target ? tail : undefined
+  const projectRows =
+    active && active.block !== props.content && !isOversizedAtomicMarkdownChunk(active.block)
   return (
     <PlainListTail.Provider value={active?.text}>
-      <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
+      <ProjectedList.Provider value={projectRows ? active.block : undefined}>
+        <AssistantMarkdownBlock
+          {...props}
+          content={projectRows ? props.content : (active?.block ?? props.content)}
+        />
+      </ProjectedList.Provider>
     </PlainListTail.Provider>
   )
 }
@@ -186,7 +196,33 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: Block
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
-type ListItemProps = { children?: ReactNode } & ExtraProps
+type ListItemProps = {
+  children?: ReactNode
+  literal?: string
+  loose?: boolean
+  tail?: boolean
+} & ExtraProps
+
+// Only the validated plain list at the stream boundary can have projected rows.
+// Match hast-util-to-jsx-runtime keys and whitespace so richer Markdown can take
+// over the same mounted items without disturbing selection or scroll anchors.
+function projectedRows(block: string, Item: React.ComponentType<ListItemProps>) {
+  const loose = block.includes('\n\n')
+  const rows: ReactNode[] = ['\n']
+  const lines = block.split('\n').filter(Boolean)
+  for (const [index, line] of lines.entries()) {
+    rows.push(
+      <Item
+        key={`li-${index}`}
+        literal={line.slice(2).trimEnd()}
+        loose={loose}
+        tail={index === lines.length - 1}
+      />,
+      '\n',
+    )
+  }
+  return rows
+}
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
 // Only reuse that exact shape or a tight list's literal text. Inline markup,
@@ -209,6 +245,13 @@ function useListText(node: Element | undefined, children: ReactNode) {
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
+  if (previous.literal !== undefined || next.literal !== undefined) {
+    return (
+      previous.literal === next.literal &&
+      previous.loose === next.loose &&
+      previous.tail === next.tail
+    )
+  }
   if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
     return false
   if (typeof previous.children === 'string') return previous.children === next.children
@@ -421,28 +464,52 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
       h6: heading('h6'),
     }
   }, [headingClasses, headingRef, sourceLineAnchors])
-  const components = useMemo(
-    () => ({
-      ...headings,
-      p: function MarkdownParagraph({ children, node }: ListItemProps) {
+  const components = useMemo(() => {
+    function MarkdownParagraph({ children, node }: ListItemProps) {
+      return (
+        <p
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
+        >
+          {useListText(node, children)}
+        </p>
+      )
+    }
+    const Item = memo(
+      function MarkdownListItem({ children, node, literal, loose, tail }: ListItemProps) {
+        const text = tail ? (use(PlainListTail) ?? literal) : literal
         return (
-          <p
+          <li
             data-scroll-anchor
             {...sourceLineData(node, sourceLineAnchors)}
-            className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
+            className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
           >
-            {useListText(node, children)}
-          </p>
+            {text === undefined
+              ? useListText(node, children)
+              : loose
+                ? ['\n', <MarkdownParagraph key="p-0">{text}</MarkdownParagraph>, '\n']
+                : text}
+          </li>
         )
       },
-      ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <ul
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
-        >
-          {children}
-        </ul>
-      ),
+      sourceLineAnchors ? undefined : sameListText,
+    )
+    return {
+      ...headings,
+      p: MarkdownParagraph,
+      li: Item,
+      ul: function MarkdownList({ children, node }: ListItemProps) {
+        const block = useContext(ProjectedList)
+        return (
+          <ul
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
+          >
+            {block ? projectedRows(block, Item) : children}
+          </ul>
+        )
+      },
       ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
@@ -451,20 +518,6 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         >
           {children}
         </ol>
-      ),
-      li: memo(
-        function MarkdownListItem({ children, node }: ListItemProps) {
-          return (
-            <li
-              data-scroll-anchor
-              {...sourceLineData(node, sourceLineAnchors)}
-              className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
-            >
-              {useListText(node, children)}
-            </li>
-          )
-        },
-        sourceLineAnchors ? undefined : sameListText
       ),
       strong: ({ children }: { children?: ReactNode }) => (
         <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>
@@ -561,9 +614,8 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
           sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
         />
       ),
-    }),
-    [headings, variant, sourceLineAnchors]
-  )
+    }
+  }, [headings, variant, sourceLineAnchors])
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.
   const linkSafety = useMemo(
