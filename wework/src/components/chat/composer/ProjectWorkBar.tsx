@@ -2,6 +2,7 @@ import {
   ProjectWorkBar as SharedProjectWorkBar,
   type ProjectWorkBarProps,
 } from '@wegent/collaboration/controls/ProjectWorkBar'
+import { PROJECT_MENU_ACTION_BUTTON_CLASS } from '@wegent/collaboration/controls/project-work-bar-utils'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { Button } from '@wegent/collaboration/markdown/Button'
@@ -45,19 +46,22 @@ export function ProjectWorkBar({
             props={{ closeMenu, context: { onCreateProjectMode: props.onCreateProjectMode } }}
             slot={WEWORK_DSH_SLOTS.projectCreateSection}
           />
-          <Button
-            variant="unstyled"
-            type="button"
-            data-testid="project-picker-manage-devices"
-            className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-sm hover:bg-muted md:min-h-8"
-            onClick={() => {
-              closeMenu()
-              navigateTo('/settings/connections')
-            }}
-          >
-            <Monitor aria-hidden className="size-4" />
-            {t('workbench.manage_devices')}
-          </Button>
+          <div>
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              data-testid="project-picker-manage-devices"
+              className={PROJECT_MENU_ACTION_BUTTON_CLASS}
+              onClick={() => {
+                closeMenu()
+                navigateTo('/settings/connections')
+              }}
+            >
+              <Monitor aria-hidden="true" className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t('workbench.manage_devices')}</span>
+            </Button>
+          </div>
         </>
       )}
       renderWorkSection={project =>
