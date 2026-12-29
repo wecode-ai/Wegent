@@ -80,6 +80,7 @@ function filterGroups(
 export const AutomationListPane = memo(function AutomationListPane({
   automations,
   directory,
+  deviceNames,
   directoryIncomplete,
   query,
   status,
@@ -100,6 +101,7 @@ export const AutomationListPane = memo(function AutomationListPane({
 }: {
   automations: Automation[]
   directory?: ScheduleIndex
+  deviceNames?: ReadonlyMap<number, string>
   directoryIncomplete?: boolean
   query: string
   status: StatusFilter
@@ -250,18 +252,24 @@ export const AutomationListPane = memo(function AutomationListPane({
                       <span className="h-px flex-1 bg-border" />
                     </h3>
                   )}
-                  {group.items.map(automation => (
-                    <AutomationRow
-                      key={scheduleItemKey(automation)}
-                      automation={automation}
-                      format={format}
-                      selected={!directory && sameSchedule(selected, automation)}
-                      focusRequest={
-                        sameSchedule(rowFocusRequest, automation) ? rowFocusRequest : undefined
-                      }
-                      onSelect={onSelect}
-                    />
-                  ))}
+                  {group.items.map(automation => {
+                    const key = scheduleItemKey(automation)
+                    return (
+                      <AutomationRow
+                        key={key}
+                        previousOwner={
+                          deviceNames?.size ? directory?.previousLabel(key, deviceNames) : undefined
+                        }
+                        automation={automation}
+                        format={format}
+                        selected={!directory && sameSchedule(selected, automation)}
+                        focusRequest={
+                          sameSchedule(rowFocusRequest, automation) ? rowFocusRequest : undefined
+                        }
+                        onSelect={onSelect}
+                      />
+                    )
+                  })}
                 </section>
               )
             })}
@@ -566,12 +574,14 @@ function AutomationSuggestions({
 
 const AutomationRow = memo(function AutomationRow({
   automation,
+  previousOwner,
   format,
   selected,
   focusRequest,
   onSelect,
 }: {
   automation: Automation
+  previousOwner?: string
   format: ReturnType<typeof createScheduleFormatter>
   selected: boolean
   focusRequest?: object
@@ -600,6 +610,9 @@ const AutomationRow = memo(function AutomationRow({
       >
         <span className="min-w-0">
           <span className="block truncate text-base font-medium">{automation.name}</span>
+          {previousOwner && (
+            <span className="block truncate text-sm text-text-secondary">{previousOwner}</span>
+          )}
           <Tooltip
             label={automation.schedule.type === 'cron' ? automation.schedule.expression : ''}
             onlyWhenTruncated="not-full"

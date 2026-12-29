@@ -1,13 +1,15 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import type { Attachment } from '@/types/api'
+import type { Attachment, DeviceInfo } from '@/types/api'
 import { renderHook } from '@testing-library/react'
 import * as runtimeMode from '@/lib/runtime-mode'
-import { readRegisteredDeviceNames } from '@/lib/workbench-device'
+import { mapWorkbenchDeviceMetadata, readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { WORKBENCH_AUTOMATIONS_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import { formatOperationError } from '@/lib/operation-error'
 import { createHybridWorkbenchServices } from './hybridServices'
+import { getScheduleCatalog } from '../../../dsh/ui-automations/src/scheduleDirectory'
+import { scheduleOwnerKey } from '../../../dsh/ui-automations/src/contract'
 import {
   createRemoteDeviceCatalogRegistry,
   type RemoteRunnerCatalogPayload,
@@ -122,6 +124,94 @@ const task = {
   runtime: 'claude_code',
   workspacePath: 'project',
 } as const
+
+test('pauses a previous device’s schedule even after the new executor lists the same ID', async () => {
+  const identity = { userId: 1, roleId: 'review' }
+  const member = { ...identity, deviceId: 'cloud', name: 'Review' }
+  const members = new Map([[scheduleOwnerKey(member), member]])
+  const directory = { userId: 1, members, deviceIds: [member.deviceId] }
+  const devices: DeviceInfo[] = [
+    {
+      id: 0,
+      device_id: 'desktop',
+      name: 'Desktop',
+      device_type: 'local',
+      status: 'online',
+      is_default: true,
+    },
+  ]
+  const row = (deviceId: string) => ({
+    id: 'shared',
+    enabled: true,
+    sourceDeviceId: 'cloud',
+    schedule: { type: 'interval', value: 1, unit: 'days' },
+    taskRequest: { deviceId, standInOwner: identity, standInCalendar: {} },
+  })
+  const local = row('desktop')
+  const cloud = row('cloud')
+  const executor = (item: typeof local) => async (method: string, params: { enabled: boolean }) => {
+    if (method === 'runtime.automations.list') return { items: [item] }
+    if (method === 'runtime.automations.toggle') {
+      item.enabled = params.enabled
+      return { automation: item }
+    }
+    throw new Error(method)
+  }
+  request.mockImplementation(executor(local))
+  remoteRequest.mockImplementation(executor(cloud))
+  const services = createServices()
+  const api = services.automationApi!
+  const { items } = await api.listAutomations()
+  const [schedule] = items
+  const catalog = getScheduleCatalog(directory, items, devices, 'Independent')
+  const names = catalog.deviceNames(devices, 'Current device')
+  const entry = catalog.targetFor(schedule, names)
+  expect(entry?.group.items).toEqual([schedule])
+  const target = entry?.owner
+  expect(target).toMatchObject({ ...identity, deviceId: 'local-device', name: 'Review · Desktop' })
+  const renamed = mapWorkbenchDeviceMetadata(devices, device => ({
+    ...device,
+    name: 'Office',
+    status: 'busy',
+  }))
+  expect(getScheduleCatalog(directory, items, renamed, 'Independent')).toBe(catalog)
+  const updated = catalog.deviceNames(renamed, 'Current device')
+  expect(catalog.targetFor(schedule, updated)?.owner?.name).toBe('Review · Office')
+  const idle = mapWorkbenchDeviceMetadata(renamed, device => ({ ...device, status: 'online' }))
+  expect(catalog.deviceNames(idle, 'Current device')).toBe(updated)
+  const ambiguous = [...devices, { ...devices[0], id: 1, device_type: 'cloud' }]
+  const visible = (rows: typeof items, sources = devices) =>
+    Array.from(getScheduleCatalog(directory, rows, sources, 'Independent').groups.values()).flatMap(
+      group => group.items
+    )
+  expect(visible(items, ambiguous)).toEqual([])
+  expect([...members.values()]).toEqual([{ ...identity, deviceId: 'cloud', name: 'Review' }])
+  for (const overrides of [
+    { deviceId: undefined },
+    { deviceId: 'cloud' },
+    { standInOwner: { ...identity, userId: 2 } },
+    { standInOwner: { ...identity, roleId: 'retired' } },
+  ]) {
+    const other = { ...schedule, taskRequest: { ...schedule.taskRequest!, ...overrides } }
+    expect(visible([other])).toEqual([])
+  }
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const remote = {
+    id: 1,
+    device_type: 'cloud',
+    device_id: 'cloud',
+    name: 'Cloud',
+    status: 'online',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [remote] }))
+  await services.cloudBackgroundApi!.listDevices!()
+  expect((await api.listAutomations({ deviceId: member.deviceId })).items).toMatchObject([
+    { id: schedule.id, sourceDeviceId: member.deviceId },
+  ])
+  await api.toggleAutomation(schedule, false)
+  expect(local.enabled).toBe(false)
+  expect(cloud.enabled).toBe(true)
+})
 
 test('shares a single local identity lookup across concurrent cold stand-in reads', async () => {
   status.mockResolvedValue({ running: true, ready: true, deviceId: task.deviceId })

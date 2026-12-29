@@ -179,6 +179,7 @@ export class SmartAppManager {
   private readonly decisionTokens = new Map<string, string>()
   private readonly verificationService: SmartAppVerificationService
   private operation = Promise.resolve()
+  private summaries?: readonly { id: string; displayName: string }[]
 
   constructor(private readonly options: SmartAppManagerOptions) {
     this.verificationService =
@@ -187,6 +188,17 @@ export class SmartAppManager {
         runtimeRoot: options.runtimeRoot,
         environment: options.environment,
       })
+  }
+
+  // Pickers need the last committed names, not runtime state or linked package validation.
+  listSummaries() {
+    return this.serial(async () => {
+      this.summaries ??= (await this.readRegistry()).map(({ id, manifest }) => ({
+        id,
+        displayName: manifest.displayName,
+      }))
+      return this.summaries
+    })
   }
 
   async list(installationId?: string): Promise<SmartAppInstallation[]> {
@@ -811,6 +823,7 @@ export class SmartAppManager {
       mode: 0o600,
     })
     await rename(temporary, path)
+    this.summaries = undefined
   }
 
   private requiredRuntimeHost(): SmartAppRuntimeHost {

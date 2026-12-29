@@ -198,6 +198,7 @@ async fn execute_inner(
                 &app.requests.mysql,
                 app.requests.redis.as_ref(),
                 &app.requests.task_store,
+                &app.hooks.background_jobs,
                 &mut data,
             )
             .await?;
@@ -258,7 +259,7 @@ pub(crate) async fn mark_running(
 }
 
 #[path = "subscription_cancel.rs"]
-mod cancel;
+pub(super) mod cancel;
 pub(crate) use cancel::cancel_task;
 
 pub(super) async fn bots(
@@ -293,6 +294,7 @@ async fn prepare_bound_task(
     mysql: &MysqlService,
     redis: Option<&RedisService>,
     task_store: &Arc<dyn TaskStore>,
+    jobs: &crate::background_jobs::BackgroundJobsClient,
     data: &mut context::ContextData,
 ) -> Result<()> {
     use wegent_task_store::{
@@ -325,9 +327,23 @@ async fn prepare_bound_task(
         .0;
     if matches!(
         crd["status"]["status"].as_str(),
-        Some("RUNNING" | "PENDING")
+        Some("RUNNING" | "PENDING" | "CANCELLING")
     ) {
-        if !cancel_task(mysql, redis, task_store, id, owner).await? {
+        if !cancel::cancel_scoped_task(
+            mysql,
+            redis,
+            task_store,
+            jobs,
+            id,
+            owner,
+            cancel::CancellationScope::Placement(&crd, data),
+        )
+        .await?
+        {
+            anyhow::ensure!(
+                !context::target_changed(&crd, data.device.as_deref()),
+                "Could not stop the old subscription execution before switching devices"
+            );
             return Ok(());
         }
         // Cancellation commits independently. Recheck ownership and reload

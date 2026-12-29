@@ -58,8 +58,6 @@ export interface SitesPageOwner {
 interface SitesPageInput {
   t: Translate
   isDesktop: boolean
-  search: string
-  experimentalFeatures: { loaded: boolean; enabled: boolean }
   openRuntimeTask(address: RuntimeTaskAddress): Promise<void>
 }
 interface SitesPageSnapshot {
@@ -79,7 +77,6 @@ export function createSitesPageSource() {
   let generation = 0,
     createRequest = 0,
     continueRequest = 0
-  let navigationGate: string | undefined
   let noticeOwner: object | undefined
   const listeners = new Set<() => void>()
   const publish = (change: Partial<SitesPageSnapshot>) => {
@@ -188,14 +185,6 @@ export function createSitesPageSource() {
       pluginName: createStrategy.pluginName,
       marketplaceName: createStrategy.marketplaceName,
     }
-  }
-  function normalizeNavigation(next: SitesPageInput) {
-    const requested = new URLSearchParams(next.search).get('app_type') === 'smart_app'
-    const { loaded, enabled } = next.experimentalFeatures
-    const gate = JSON.stringify([requested, loaded, enabled])
-    if (navigationGate === gate) return
-    navigationGate = gate
-    if (requested && loaded && !enabled) navigateTo('/sites')
   }
   return {
     observe(nextOwner: SitesPageOwner) {
@@ -310,13 +299,11 @@ export function createSitesPageSource() {
             noticeOwner = undefined
           }
           input = next
-          normalizeNavigation(next)
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
               if (listeners.size) return
               generation++
-              navigationGate = undefined
             })
           }
         },

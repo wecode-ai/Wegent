@@ -983,13 +983,12 @@ export function createWorkbenchDataRefreshSource(
     reconcileLocalWorkWithPendingBootstrapDevices(runtimeWork)
     if (latest && !transport.cloudBackgroundApi?.listRuntimeWork)
       releaseConfirmedArchivedRuntimeTasks(runtimeWork)
+    const { devices, runtimeWorkLoad } = readState()
     dispatch({
       type: 'runtime_work_refreshed',
-      runtimeWork: selectVisibleRuntimeWork(runtimeWork, cloudRuntimeState, readState().devices),
+      runtimeWork: selectVisibleRuntimeWork(runtimeWork, cloudRuntimeState, devices),
+      loadPhase: latest ? 'ready' : runtimeWorkLoad.phase === 'loading' ? 'refreshing' : undefined,
     })
-    if (latest) dispatch({ type: 'runtime_work_load_succeeded' })
-    else if (readState().runtimeWorkLoad.phase === 'loading')
-      dispatch({ type: 'runtime_work_load_started' })
     onPublished?.()
     return runtimeWork
   }

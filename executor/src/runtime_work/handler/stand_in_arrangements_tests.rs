@@ -881,6 +881,54 @@ async fn calendar_due_routes_directly_with_contents_regardless_of_legacy_timing_
 }
 
 #[test]
+fn failed_backlog_write_defers_only_the_stale_calendar_until_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now();
+    let first = now - chrono::Duration::hours(2);
+    let mut hourly = automation();
+    hourly.id = "hourly".into();
+    hourly.task_request["standInCalendar"] = json!({});
+    hourly.schedule =
+        serde_json::from_value(json!({"type":"interval","value":1,"unit":"hours"})).unwrap();
+    hourly.next_run_at = Some(first);
+    fs::write(
+        root.path().join("automations.json"),
+        json!({"version":2,"automations":{"hourly":hourly}}).to_string(),
+    )
+    .unwrap();
+    let handler = handler(root.path());
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let schedules = &handler.automation_store;
+    let old = schedules.due(first).unwrap().pop().unwrap().1;
+    let latest = schedules.due(now).unwrap().pop().unwrap().1;
+    let mut independent = automation();
+    independent.task_request["standInCalendar"] = json!({});
+    schedules.create(independent).unwrap();
+    let other = schedules.due(chrono::Utc::now()).unwrap().pop().unwrap().1;
+
+    let temp = root.path().join("automations.json.tmp");
+    fs::create_dir(&temp).unwrap();
+    handler.arrangement_contexts(&store).unwrap();
+    let events = store.stand_in_events(7).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["runId"], other.id);
+    assert_eq!(
+        schedules.get_run(&old.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+
+    fs::remove_dir(temp).unwrap();
+    handler.arrangement_contexts(&store).unwrap();
+    let events = store.stand_in_events(7).unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().any(|event| event["runId"] == latest.id));
+    assert_eq!(
+        schedules.get_run(&old.id).unwrap().status,
+        AutomationRunStatus::Skipped
+    );
+}
+
+#[test]
 fn a_calendar_enqueue_failure_does_not_block_other_calendar_runs() {
     let root = tempfile::tempdir().unwrap();
     let handler = handler(root.path());

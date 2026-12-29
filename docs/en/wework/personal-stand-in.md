@@ -545,6 +545,7 @@ In **Assistants**, click **Scheduled** just before **+** in the **Personal assis
 
 - When assistants are available, open **All schedules** to choose an assistant or **Independent schedules**. Filter by **Active** or **Paused**, or search by assistant name, schedule name or instructions.
 - Open a schedule to view run history or edit it. Closing the details keeps your filters. If some schedules fail to load, click **Reload**.
+- If an assistant changes devices, existing schedules stay on the original device. For schedules you can still access, the device name appears next to the assistant’s name. Open the schedule and click **Pause** to stop future runs without switching the assistant back.
 - **New schedule** uses the selected assistant or independent task option. When viewing all schedules, new schedules and templates default to the current connected personal assistant. You can change **Run by** before saving.
 - To configure a task yourself, select **Custom task** at the bottom of **Run by**. You can start a new task or continue an existing one and enable **Keep pursuing a goal**. For new tasks, you can also select the project, device and model.
 
@@ -553,11 +554,13 @@ Select a personal assistant to manage its events directly from the chat. These a
 - Click **Schedule** in the right pane header to view and edit this assistant’s events and check run history.
 - Click **Schedule** beside the composer to create an event. The form uses the draft text and leaves attachments in the chat. Choose a time and a one-time or recurring schedule. Nothing is saved or run until you confirm.
 
-The assistant uses its current responsibilities, device, model and working directory at run time. Due events run without waiting for the next connection collection window.
+Each schedule runs on the device where it was saved, using the assistant’s current responsibilities, model and working directory. Due events run without waiting for the next connection collection window.
 
 Existing schedules keep their original assignments and stay enabled or paused as before. Independent tasks retain their original goal, target task, model and execution environment when you switch assistants. Experimental features are optional.
 
 Open an entry and choose **Run now** to try it. In **Run history**, click **Open work** to return to the original task. If you have unsaved changes, you’ll be asked to confirm before leaving.
+
+If an ordinary recurring assistant schedule misses several runs, only the latest one runs when execution resumes. When the next occurrence is due, the executor marks earlier occurrences it has yet to accept as **Skipped**. Cancelling the latest occurrence won’t restart older ones. Previously accepted tasks, manual runs, one-time schedules and reviews that process distinct history windows are unaffected.
 
 When an assistant starts an ordinary standalone task on a schedule, it uses its default task permissions. To handle approvals yourself, enable **Manage assistant → Connections → Schedule → Ask me before acting** and save. Each run reads the current policy at trigger time. If scheduled work was paused in a previous version, choose **Resume scheduled work** and save settings to reuse the existing arrangements. Resumed source conversations also retain their original permission and approval requirements. Assistant memory consolidation and weekly reviews use their own review policies.
 

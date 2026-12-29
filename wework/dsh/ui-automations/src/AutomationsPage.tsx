@@ -44,7 +44,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCallback, useImperativeHandle, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAutomationPageSource } from './automationPageSource'
 
-import { indexSchedules, sameSchedule } from './scheduleDirectory'
+import { getScheduleCatalog, sameSchedule } from './scheduleDirectory'
 import {
   AutomationEmptyState,
   AutomationError,
@@ -169,14 +169,7 @@ export function AutomationsPage({
     readSnapshot,
     loadRuns,
   } = source
-  const assistantDevices = useMemo(
-    () =>
-      scheduleDirectory &&
-      [
-        ...new Set(Array.from(scheduleDirectory.members.values(), member => member.deviceId)),
-      ].sort(),
-    [scheduleDirectory]
-  )
+  const assistantDevices = scheduleDirectory?.deviceIds
   const subscribeCatalog = useCallback(
     (notify: () => void) => source.subscribeCatalog(notify, assistantDevices),
     [source, assistantDevices]
@@ -187,25 +180,27 @@ export function AutomationsPage({
     source.catalog.getSnapshot
   )
   const automations = catalog.data?.items ?? EMPTY_AUTOMATIONS
-  const directory = useMemo(
-    () =>
-      scheduleDirectory &&
-      indexSchedules(
-        scheduleDirectory,
-        state.devices,
-        automations,
-        t('standIn.workspace.schedule_independent')
-      ),
-    [scheduleDirectory, state.devices, automations, t]
+  const directory =
+    scheduleDirectory &&
+    getScheduleCatalog(
+      scheduleDirectory,
+      automations,
+      state.devices,
+      t('standIn.workspace.schedule_independent')
+    )
+  const deviceNames = useMemo(
+    () => directory?.deviceNames(state.devices, t('standIn.current_device')),
+    [directory, state.devices, t]
   )
-  const editingGroup = editing && directory?.groupFor(editing)
-  const ownerUnavailable = Boolean(editing && directory && !editingGroup && !saving)
-  const executorKey = editing?.taskRequest?.standInCalendar
-    ? editingGroup?.key
-    : draft?.scheduleExecutor
+  const editingTarget = editing && deviceNames && directory?.targetFor(editing, deviceNames)
+  const ownerUnavailable = Boolean(editing && directory && !editingTarget && !saving)
+  const executorKey = draft?.scheduleExecutor
   const creatingInDirectory = !!executorKey && !editing
-  const executor =
-    executorKey && executorKey !== 'task' ? scheduleDirectory?.members.get(executorKey) : undefined
+  const executor = editing?.taskRequest?.standInCalendar
+    ? editingTarget?.owner
+    : executorKey
+      ? scheduleDirectory?.members.get(executorKey)
+      : undefined
   const missingExecutor = creatingInDirectory && executorKey !== 'task' && !executor
   const calendarMode = Boolean(standInOwner || executor || missingExecutor)
   const scheduleExecutors = useMemo(() => {
@@ -365,11 +360,13 @@ export function AutomationsPage({
       return {
         id: editing?.id,
         version: editing?.version,
-        source: executor
-          ? target && (isCloudDevice(target) || isRemoteDevice(target))
-            ? 'cloud'
-            : 'local'
-          : draft.source,
+        source:
+          editing?.source ??
+          (executor
+            ? target && (isCloudDevice(target) || isRemoteDevice(target))
+              ? 'cloud'
+              : 'local'
+            : draft.source),
         name: draft.name.trim(),
         description: '',
         prompt: draft.prompt.trim(),
@@ -384,7 +381,11 @@ export function AutomationsPage({
           standInCalendar:
             editing?.taskRequest?.standInCalendar ??
             (draft.calendarTemplate ? { template: draft.calendarTemplate } : {}),
-          deviceId: executor?.deviceId ?? standInDeviceId ?? draft.deviceId,
+          deviceId:
+            editing?.taskRequest?.deviceId ??
+            executor?.deviceId ??
+            standInDeviceId ??
+            draft.deviceId,
           runtime: getDefaultRuntimeProvider().id,
           message: draft.prompt.trim(),
           title: draft.name.trim(),
@@ -611,6 +612,7 @@ export function AutomationsPage({
         <AutomationListPane
           calendar={Boolean(standInOwner || scheduleDirectory)}
           directory={directory}
+          deviceNames={deviceNames}
           directoryIncomplete={directoryIncomplete}
           automations={automations}
           query={query}

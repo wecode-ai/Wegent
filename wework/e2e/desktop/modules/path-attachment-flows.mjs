@@ -273,7 +273,7 @@ async function verifyPastedZipAttachment({ composerSelector, control, prepareCon
   assert.deepEqual(
     { width: imageTile.width, height: imageTile.height },
     { width: 112, height: 84 },
-    'The composer image tile must keep its compact thumbnail dimensions'
+    'The composer image thumbnail must keep its compact dimensions'
   )
   await control.command('click', '[data-testid="attachment-image-preview-button"]')
   await control.command('waitFor', '[data-testid="attachment-image-lightbox"]', {

@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled beside Personal assistants to see schedules grouped by assistant alongside independent tasks. Search by assistant name or filter by assistant and status."
+      "text": "Click Scheduled beside Personal assistants to filter schedules by assistant or status, with independent schedules in their own group. After a device change, open the schedule labeled with the original device to pause it."
     },
     {
       "id": "full",
@@ -1316,6 +1316,11 @@
       "id": "openPendingPreview",
       "module": "workbench",
       "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+    },
+    {
+      "id": "openCustomWorkbench",
+      "module": "workbench",
+      "text": "Select Workbenches next to WeWork at the upper left of the main window. Choose a local workbench or select Manage workbenches at the bottom to open the marketplace."
     }
   ]
 }

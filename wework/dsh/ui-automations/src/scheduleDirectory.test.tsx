@@ -41,7 +41,11 @@ it('isolates the same role and schedule ID on two devices when access changes du
     <WorkbenchContext.Provider value={workbench}>
       <AutomationsPage
         embedded
-        scheduleDirectory={{ userId: 7, members: incomplete ? new Map() : members }}
+        scheduleDirectory={{
+          userId: 7,
+          members: incomplete ? new Map() : members,
+          deviceIds: incomplete ? [] : ['local', 'remote'],
+        }}
         directoryIncomplete={incomplete}
       />
     </WorkbenchContext.Provider>

@@ -19,6 +19,8 @@ export function scheduleOwnerKey(owner: Pick<ScheduleOwner, 'roleId' | 'deviceId
 export interface ScheduleDirectory {
   userId: number
   members: ReadonlyMap<string, ScheduleOwner>
+  /** Includes previous executors for reads. Only current members can own new schedules. */
+  deviceIds: readonly string[]
   preferred?: string
 }
 

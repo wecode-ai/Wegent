@@ -74,8 +74,10 @@ export function StandInSchedulePane({
   const catalog = useMemo(() => {
     if (!personal) return
     const members = new Map<string, ScheduleOwner>()
+    const deviceIds = new Set<string>()
     function add(member: ScheduleOwner) {
       members.set(scheduleOwnerKey(member), member)
+      deviceIds.add(member.deviceId)
     }
     if (primaryDeviceId && !retired.has('@primary'))
       add({
@@ -91,6 +93,7 @@ export function StandInSchedulePane({
     for (const { value, label } of choices) {
       const role = byKey.get(value)!
       if (!role.executionDeviceId || retired.has(role.id)) continue
+      for (const id of role.previousExecutionDevices ?? []) deviceIds.add(id)
       add({
         userId,
         roleId: role.id,
@@ -101,6 +104,7 @@ export function StandInSchedulePane({
     return {
       userId,
       members,
+      deviceIds: [...deviceIds].sort(),
       preferred:
         owner && owner.userId === userId && members.has(scheduleOwnerKey(owner))
           ? scheduleOwnerKey(owner)
