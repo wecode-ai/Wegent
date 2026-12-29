@@ -15,7 +15,7 @@ import {
   runtimeConversationSnapshotSettlesLatestTurn,
 } from '@/features/workbench/runtimeConversationCache'
 
-import { isCommittedRuntimeTranscript } from '@/features/workbench/runtimeConversationCacheStore'
+import { committedRuntimeTranscriptSource } from '@/features/workbench/runtimeConversationCacheStore'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
 import { emptyTranscriptPage, type PaneTranscriptState } from './workbenchPaneSessionState'
 import {
@@ -100,15 +100,17 @@ export function hydrateRuntimePaneTranscript(
   const { key: loadKey, address } = runtimeTaskLoadTarget
   const clearLoading = () =>
     context.actions.setTranscriptLoadingKey(current => (current === loadKey ? null : current))
+  const loaded = context.live.loadedRuntimeTranscript
   if (
-    context.live.loadedRuntimeTranscriptKey === loadKey &&
+    loaded?.key === loadKey &&
+    (!loaded.source || loaded.source === committedRuntimeTranscriptSource(address)) &&
     context.live.displayedTranscriptIdentity === runtimeTaskLoadTarget.identityKey
   ) {
     clearLoading()
     return
   }
 
-  context.live.loadedRuntimeTranscriptKey = null
+  context.live.loadedRuntimeTranscript = null
   let cancelNavigationLoad = () => {}
   signal.addEventListener('abort', () => cancelNavigationLoad(), { once: true })
   const cachedSeededMessages = getRuntimeConversationMessages(address)
@@ -157,15 +159,16 @@ export function hydrateRuntimePaneTranscript(
         const hasMoreBefore = runtimeTranscriptHasMoreBefore(transcript)
         // Reuse a complete read when the inventory catches up with its confirmed thread.
         // Partial pages still need a fresh cursor and navigation scope on address changes.
-        context.live.loadedRuntimeTranscriptKey =
+        const source = committedRuntimeTranscriptSource(address)
+        context.live.loadedRuntimeTranscript =
           transcript.threadId &&
           !hasMoreBefore &&
           !transcript.hasMoreAfter &&
           !transcript.historyUnavailable &&
           transcript.runtime === address.runtime &&
-          isCommittedRuntimeTranscript(address, transcript)
-            ? runtimeTaskLoadAddressKey(address, transcript.threadId)
-            : loadKey
+          source?.deref() === transcript
+            ? { key: runtimeTaskLoadAddressKey(address, transcript.threadId), source }
+            : { key: loadKey }
         publishTranscript({
           transcriptLoadingKey: null,
           transcriptFullContent: transcript.fullContent === true,
@@ -199,7 +202,7 @@ export function hydrateRuntimePaneTranscript(
     .catch(error => {
       if (!signal.aborted && isTranscriptScopeCurrent()) {
         if (error instanceof SupersededConversationRead) return clearLoading()
-        context.live.loadedRuntimeTranscriptKey = null
+        context.live.loadedRuntimeTranscript = null
         publishTranscript({
           ...emptyTranscriptPage(),
           transcriptLoadingKey: null,

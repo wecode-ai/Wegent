@@ -2157,6 +2157,15 @@ export function useWorkbenchRuntimeMessaging({
         } else {
           lifecycleStore.sendAccepted(address)
         }
+        // Commit the source draft with task acceptance. Inventory refresh can finish
+        // after the user has already moved on to another draft.
+        if (mainSurface && sourceBlankChatKey !== null) {
+          dispatch({
+            type: 'blank_chat_committed',
+            standaloneChatKey: sourceBlankChatKey,
+            background: !runtimeTasks.isCurrentRuntimeTask(address),
+          })
+        }
         const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
           void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
             console.warn('[Wework] Failed to notify main window about runtime task creation', {
@@ -2186,13 +2195,6 @@ export function useWorkbenchRuntimeMessaging({
               error,
             })
           }
-        }
-        if (mainSurface && sourceBlankChatKey !== null) {
-          dispatch({
-            type: 'blank_chat_committed',
-            standaloneChatKey: sourceBlankChatKey,
-            background: !runtimeTasks.isCurrentRuntimeTask(address),
-          })
         }
         return address
       } catch (error) {

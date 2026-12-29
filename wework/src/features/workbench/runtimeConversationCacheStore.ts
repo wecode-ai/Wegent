@@ -115,17 +115,13 @@ export function recordRuntimeTranscriptAuthority(
   })
 }
 
-// A superseded read may return a page without committing it. Match the exact
-// response without retaining its message graph for the lifetime of the cache.
-export function isCommittedRuntimeTranscript(
-  address: RuntimeTaskAddress,
-  transcript: RuntimePaneTranscript
-): boolean {
+// The weak reference doubles as a receipt that expires on replacement or eviction.
+export function committedRuntimeTranscriptSource(address: RuntimeTaskAddress) {
   const key = runtimeConversationKey(address)
   const receipt = transcriptAuthorityByConversation.get(key)
-  return (
-    receipt?.source.deref() === transcript && receipt.threadId === threadIdsByConversation.get(key)
-  )
+  return receipt && receipt.threadId === threadIdsByConversation.get(key)
+    ? receipt.source
+    : undefined
 }
 
 export function hasRuntimeTranscriptAuthority(

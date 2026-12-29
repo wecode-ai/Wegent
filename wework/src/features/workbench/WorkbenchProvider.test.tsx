@@ -150,6 +150,7 @@ import {
   isRuntimeConversationArchived,
   setRuntimeConversationGoal,
 } from './runtimeConversationCache'
+import { cacheRuntimeConversationTurns } from './runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from './runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleStore,
@@ -7519,13 +7520,14 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test.each([
-    [undefined, 1, false],
-    ['first-thread', 1, false],
-    ['first-thread', 2, true],
-    ['replacement-thread', 2, false],
+    [undefined, 1, 'current'],
+    ['first-thread', 1, 'current'],
+    ['first-thread', 2, 'superseded'],
+    ['first-thread', 2, 'evicted'],
+    ['replacement-thread', 2, 'current'],
   ] as const)(
-    'keeps a newly created task running across a stale accepted-task refresh with %s (%i reads, superseded %s)',
-    async (threadId, reads, superseded) => {
+    'keeps a newly created task running across a stale accepted-task refresh with %s (%i reads, %s)',
+    async (threadId, reads, cacheState) => {
       const inventory = deferred<void>()
       let createdTaskId = ''
       const initialRuntimeWork = createRuntimeWork({
@@ -7562,7 +7564,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       const runtimeWorkApi = createRuntimeWorkApiMock({
         listRuntimeWork,
         getRuntimeTranscript: vi.fn(async (address: RuntimeTaskAddress) => {
-          if (superseded && !address.threadId) {
+          if (cacheState === 'superseded' && !address.threadId) {
             const competing = beginRuntimeConversationHydration(address)
             abortRuntimeConversationHydration(address, competing)
           }
@@ -7592,11 +7594,16 @@ describe('WorkbenchProvider runtime tasks', () => {
 
       await userEvent.click(await screen.findByText('select project'))
       await userEvent.click(screen.getByText('set input'))
+      const draftKey = screen.getByTestId('standalone-chat-key').textContent
       await userEvent.click(screen.getByText('send'))
 
       await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
       await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
       await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(1))
+      expect(screen.getByTestId('standalone-chat-key').textContent).not.toBe(draftKey)
+      if (cacheState === 'evicted') {
+        for (let i = 0; i < 50; i++) cacheRuntimeConversationTurns(`other-${i}`, [])
+      }
       await act(async () => inventory.resolve())
       expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(reads)
       expect(screen.getByTestId('current-created-runtime-task-running')).toHaveTextContent(

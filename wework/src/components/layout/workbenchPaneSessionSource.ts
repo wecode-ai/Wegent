@@ -184,7 +184,7 @@ export function createWorkbenchPaneSessionSource(
   const live: PaneTransactionState = {
     browserAnnotationCommandSequence: 0,
     draftEditVersions: initial.draftEditVersions,
-    loadedRuntimeTranscriptKey: null as string | null,
+    loadedRuntimeTranscript: null,
     displayedTranscriptIdentity: null as string | null,
     interruptAndSendInFlight: false,
     continuationInFlight: false,
@@ -776,7 +776,7 @@ export function createWorkbenchPaneSessionSource(
             publish()
           })
         } else {
-          live.loadedRuntimeTranscriptKey = null
+          live.loadedRuntimeTranscript = null
           live.displayedTranscriptIdentity = null
           state = {
             ...state,
