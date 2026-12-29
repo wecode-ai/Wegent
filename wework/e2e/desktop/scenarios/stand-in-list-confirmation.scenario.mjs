@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  issueQuestionEvents,
+  verifyStandInIssueQuestions,
+} from '../modules/stand-in-issue-questions.mjs'
 import { access, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -169,10 +173,13 @@ export function createDesktopScenario(options) {
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
       const input = JSON.stringify(body.input ?? [])
-      if (!input.includes(PROMPT)) return false
+      const questions = issueQuestionEvents(body)
+      if (!questions && !input.includes(PROMPT)) return false
       const id = `list-approval-${Date.now()}`
       let events
-      if (requestContainsToolOutput(body, 'stand-in-file-write')) {
+      if (questions) {
+        events = questions
+      } else if (requestContainsToolOutput(body, 'stand-in-file-write')) {
         events = [
           assistantMessage(
             input.includes('DECLINE_EXPECTED')
@@ -284,6 +291,15 @@ export function createDesktopScenario(options) {
       })
       await assert.rejects(access(file), { code: 'ENOENT' })
       await captureScreenshot(control, '05-declined-without-chat-answer.png')
+      if (!options.cloudRole) {
+        await selectDesktopView(control, 'board', uiTimeoutMs)
+        await verifyStandInIssueQuestions(control, {
+          userId,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          captureScreenshot,
+        })
+      }
     },
   }
 }

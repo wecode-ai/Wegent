@@ -11,6 +11,11 @@ import {
   toolOutputText,
 } from './response-protocol.mjs'
 import { waitForLocalStandInTask } from './stand-in-status-flows.mjs'
+import { seedStandInRoleFixture } from './stand-in-role-fixture.mjs'
+import {
+  createLocalCollaborationProject,
+  configureFirstProjectExecutionEnvironment,
+} from './workspace-flows.mjs'
 
 const ISSUE = '确认试用版本的发布计划'
 const QUESTION = '这个版本先开放给哪组用户？'
@@ -45,8 +50,16 @@ export function issueQuestionEvents(body) {
 }
 
 export async function verifyStandInIssueQuestions(control, options) {
-  const { projectId, userId, uiTimeoutMs } = options
+  const { userId, uiTimeoutMs } = options
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+  await seedStandInRoleFixture(rpc, userId)
+  const content = '[data-workspace-tab-content][aria-hidden="false"]'
+  const { id: projectId } = await createLocalCollaborationProject(
+    control,
+    content,
+    '助理待办-' + process.pid
+  )
+  await configureFirstProjectExecutionEnvironment(control, content, uiTimeoutMs)
   const params = { projectId, userId, projectStore: 'local' }
   const previous = await rpc('runtime.stand_in.get', params)
   const catalog = await rpc('runtime.runner.catalog', {})
@@ -65,7 +78,7 @@ export async function verifyStandInIssueQuestions(control, options) {
     settings: { ...previous, enabled: false, model },
   })
   try {
-    await verifyOwnerQuestions(control, rpc, options)
+    await verifyOwnerQuestions(control, rpc, { ...options, projectId })
   } finally {
     await rpc('runtime.stand_in.save', {
       ...params,
