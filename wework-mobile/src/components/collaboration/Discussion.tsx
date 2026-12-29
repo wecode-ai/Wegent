@@ -3,6 +3,7 @@ import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'reac
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import type { ProjectChatMessage as Message } from '../../../../packages/chat-core/src/project-chat'
+import { projectReplyTarget } from '../../../../packages/collaboration/src/execution/projectComment'
 import { groupIssueTimelineThreads } from '../../../../packages/collaboration/src/issue-detail/issueThreads'
 import { issueActivityTimeline } from '../../../../packages/collaboration/src/issue-detail/issueActivityTimeline'
 import {
@@ -26,7 +27,7 @@ import { displayTime, type DiscussionItem } from './DetailRows'
 import { ChoiceRow, FormGroup } from './FormControls'
 import { Segments, styles, statusName, usePalette } from './controls'
 
-export type Reply = { id: string; name: string }
+export type Reply = { id: string; name: string; externalAgent?: Message['sender'] }
 type Source = { data?: Message[]; currentUserId?: string }
 export function useDiscussion(target: IssueTarget, issue: Issue, messages: Source, userId: number) {
   const [mode, setMode] = useState<DiscussionMode>('all')
@@ -277,6 +278,7 @@ const labels: Record<string, string> = {
 
 const Entry = memo(function Entry({
   message: m,
+  latest,
   nested,
   files,
   viewer,
@@ -285,7 +287,7 @@ const Entry = memo(function Entry({
   opening,
   live,
   mentioned,
-}: ThreadProps & { message: Message; nested?: boolean }) {
+}: ThreadProps & { message: Message; latest?: Message; nested?: boolean }) {
   const { accent, colors, sub, dark } = usePalette()
   const agent = m.sender.type === 'agent'
   const name = issueActivitySender(m, '助手代发', undefined, viewer).label
@@ -387,7 +389,10 @@ const Entry = memo(function Entry({
               accessibilityLabel={'回复' + name}
               accessibilityRole="button"
               style={ui.action}
-              onPress={() => reply({ id: m.messageId, name })}
+              onPress={() => {
+                const { rootMessageId, externalAgent } = projectReplyTarget(m, latest)
+                reply({ id: rootMessageId, name, externalAgent })
+              }}
             >
               <InterfaceIcon name="arrow-undo-outline" color={sub} size={18} />
             </Pressable>
@@ -479,7 +484,11 @@ export const DiscussionRow = memo(function DiscussionRow({
           />
         </View>
       )}
-      <Entry {...props} message={item.card.root} />
+      <Entry
+        {...props}
+        message={item.card.root}
+        latest={props.live ? item.card.replies.at(-1) : undefined}
+      />
       {replies.length > 1 && (
         <View style={stem}>
           <Pressable

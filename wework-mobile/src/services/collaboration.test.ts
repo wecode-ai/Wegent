@@ -49,6 +49,66 @@ function setup() {
 }
 afterEach(() => vi.unstubAllGlobals())
 describe('mobile collaboration transport and ownership', () => {
+  it('respects discussion-only receipts and invitation scope and resolves explicit project agents on demand', async () => {
+    const { api, service, fetcher } = setup()
+    const executeTaskComment = vi.fn().mockResolvedValue([])
+    const subscribe = vi.fn().mockResolvedValue({
+      snapshot: { messages: [], latestSequence: 0, currentUserId: '7' },
+      unsubscribe: vi.fn(),
+    })
+    const send = vi.fn(async ({ clientMessageId, text, mentions }) => ({
+      messageId: clientMessageId + '-saved',
+      taskId: issue.id,
+      projectId: project.id,
+      sender: { type: 'user', id: '7' },
+      content: text,
+      sequenceNumber: Number(clientMessageId),
+      metadata: mentions[0]?.type === 'user' ? { execution_dispatch: 'comment_only' } : {},
+    }))
+    vi.spyOn(api, 'projectChat').mockReturnValue({
+      subscribe,
+      send,
+      executeTaskComment,
+    } as unknown as ProjectChatClient)
+    const feed = createIssueDiscussion(service, api, { id: issue.id, project })
+    const stop = feed.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('ready'))
+      await feed.send('[$@同事](wework-member://8) 你好', '1', 'parent')
+      expect(send.mock.calls[0][0]).toMatchObject({
+        text: '@同事 你好',
+        mentions: [{ type: 'user', id: '8', label: '同事' }],
+      })
+      await feed.send('@QA 请查看', '2', undefined, { commentOnly: true })
+      expect(executeTaskComment).not.toHaveBeenCalled()
+      await feed.send('继续', '3', 'parent')
+      expect(executeTaskComment.mock.calls[0][0]).toEqual({
+        projectId: 'p',
+        taskId: issue.id,
+        triggerMessageId: '3-saved',
+        attachmentIds: [],
+      })
+      expect(fetcher).not.toHaveBeenCalled()
+      fetcher.mockResolvedValueOnce(
+        Response.json([
+          { id: 21, name: 'Code Reviewer' },
+          { id: 22, name: 'QA' },
+        ])
+      )
+      await feed.send('@Code Reviewer，请检查', '4')
+      await feed.send('再请 @QA 看一下 @QA', '5')
+      expect(fetcher).toHaveBeenCalledOnce()
+      expect(send.mock.calls[3][0].mentions).toEqual([
+        { type: 'agent', id: '21', label: 'Code Reviewer' },
+      ])
+      expect(send.mock.calls[4][0].mentions).toEqual([{ type: 'agent', id: '22', label: 'QA' }])
+      expect(executeTaskComment).toHaveBeenCalledTimes(3)
+      expect(feed.getSnapshot().data).toHaveLength(5)
+    } finally {
+      stop()
+    }
+  })
+
   it('updates live text without rebuilding discussions and hides messages after access loss', async () => {
     const { api, service } = setup()
     const row: ProjectChatMessage = {
@@ -88,7 +148,19 @@ describe('mobile collaboration transport and ownership', () => {
             denyRefresh = reject
           })
       )
-    vi.spyOn(api, 'projectChat').mockReturnValue({ subscribe } as unknown as ProjectChatClient)
+    let save!: (message: ProjectChatMessage) => void
+    const send = vi.fn(
+      () =>
+        new Promise<ProjectChatMessage>(resolve => {
+          save = resolve
+        })
+    )
+    const executeTaskComment = vi.fn()
+    vi.spyOn(api, 'projectChat').mockReturnValue({
+      subscribe,
+      send,
+      executeTaskComment,
+    } as unknown as ProjectChatClient)
     const feed = createIssueDiscussion(service, api, { id: issue.id, project })
     const changed = vi.fn()
     const stop = feed.subscribe(changed)
@@ -138,6 +210,8 @@ describe('mobile collaboration transport and ownership', () => {
       feed.setActive(true)
       const latest = feed.getSnapshot().data
       expect(latest?.map(item => item.sequenceNumber)).toEqual([1, 2, 3, 4])
+      const sending = feed.send('later', 'late')
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
       feed.reload()
       expect(feed.getSnapshot().status).toBe('loading')
       expect(feed.getSnapshot().data).toBe(latest)
@@ -146,6 +220,9 @@ describe('mobile collaboration transport and ownership', () => {
       feed.setActive(false)
       denyRefresh(new Error('denied'))
       await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('error'))
+      save({ ...row, messageId: 'late' })
+      await sending
+      expect(executeTaskComment).not.toHaveBeenCalled()
       expect(subscribe).toHaveBeenCalledTimes(2)
       expect(feed.getSnapshot().data).toBeUndefined()
       chunk({ ...row, content: 'late' })

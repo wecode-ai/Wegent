@@ -58,12 +58,13 @@ import {
 } from './controls'
 import { PeoplePicker } from './Compose'
 import { AgentRun } from './AgentRun'
+import { CommentRunnerPicker } from './CommentRunnerPicker'
 import { IssueBody } from './IssueBody'
 import { Disclosure, TaskRow, type DetailRow, type DetailSection } from './DetailRows'
 
 export function Detail({ route, navigation }: Screen<'issue'>) {
   const target = route.params
-  const { service } = useCollaboration()
+  const { service, changed } = useCollaboration()
   const resource = useMemo(
     () => createAsyncResource(target.id, signal => service.detail(target, signal)),
     [target, service]
@@ -82,7 +83,17 @@ export function Detail({ route, navigation }: Screen<'issue'>) {
           navigation={navigation}
           target={target}
           issue={state.data}
-          setIssue={updated => resource.update(() => updated)}
+          setIssue={(updated, background) => {
+            const current = resource.getSnapshot().data
+            if (
+              !current ||
+              (background && current !== state.data) ||
+              updated.version < current.version
+            )
+              return
+            resource.update(() => updated)
+            changed(target, updated)
+          }}
         />
       )}
     </View>
@@ -98,9 +109,9 @@ function IssueContent({
   navigation: Screen<'issue'>['navigation']
   issue: Issue
   target: IssueTarget
-  setIssue: (issue: Issue) => void
+  setIssue: (issue: Issue, background?: boolean) => void
 }) {
-  const { service, changed, userId, runtime } = useCollaboration()
+  const { service, userId, runtime } = useCollaboration()
   const { project } = target
   const { colors, sub } = usePalette()
   const permissions =
@@ -179,14 +190,14 @@ function IssueContent({
     r => r.kind === 'agent' && String(r.id) === issue.assignee_agent_id
   )
   const team = resource?.team_id
-  async function perform(operation: () => Promise<void>, title: string) {
+  async function perform(operation: () => Promise<void>, title: string | (() => string)) {
     if (lock.current) return
     lock.current = true
     setBusy(true)
     try {
       await operation()
     } catch (error) {
-      showErrorAlert(error, { title })
+      showErrorAlert(error, { title: typeof title === 'function' ? title() : title })
     } finally {
       lock.current = false
       setBusy(false)
@@ -197,7 +208,6 @@ function IssueContent({
     void perform(async () => {
       const next = await service.change(target, issue.version, fields)
       setIssue(next)
-      changed(target, next)
     }, '未能更新事项')
   }
   function markRead() {
@@ -208,20 +218,32 @@ function IssueContent({
         issue.content_revision ?? issue.version
       )
       setIssue(next)
-      changed(target, next)
     }, '未能标记已读')
   }
   function send(body: string, clear: () => void) {
     if (!body) return
-    void perform(async () => {
-      await comments.send(body, randomUUID(), reply?.id)
-      clear()
-      setReply(undefined)
-      files.invalidate()
-    }, '评论未发送')
+    let persisted = false
+    void perform(
+      () =>
+        comments.send(body, randomUUID(), reply?.id, {
+          commentOnly: issue.invited_only || (!!project && !permissions.canStartWork),
+          externalAgent: reply?.externalAgent,
+          onPersisted() {
+            persisted = true
+            clear()
+            setReply(undefined)
+            files.invalidate()
+          },
+          onIssueUpdated: updated => setIssue(updated, true),
+        }),
+      () => (persisted ? '评论已发送，未能确认智能体执行' : '评论未发送')
+    )
   }
   return (
     <>
+      {active && comments.runners && messages.live && messages.status !== 'error' && (
+        <CommentRunnerHost source={comments.runners} />
+      )}
       {selectingOwner ? (
         <InlineBack onBack={cancelOwner}>
           <CollaborationViewport screen="owner">
@@ -458,6 +480,17 @@ function IssueContent({
       )}
     </>
   )
+}
+
+function CommentRunnerHost({
+  source,
+}: {
+  source: NonNullable<ReturnType<typeof createIssueDiscussion>['runners']>
+}) {
+  const pending = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  return pending ? (
+    <CommentRunnerPicker key={pending.id} pending={pending} close={() => source.close(pending)} />
+  ) : null
 }
 
 const commentInputID = 'collab-comment-input'

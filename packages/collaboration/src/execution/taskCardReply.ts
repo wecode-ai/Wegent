@@ -3,32 +3,17 @@ import type { RuntimeTaskAddress } from "@wegent/chat-core/runtime";
 import type { RuntimePaneQueuedMessage } from "@wegent/chat-core/conversation-queue";
 import { remoteAttachmentIds } from "@wegent/chat-core/runtime-attachments";
 import {
-  isCommentOnly,
   startTaskAiRun,
   type CommentExecutionTask,
   type StartTaskAiRunInput,
 } from "./taskAiExecution";
+import { projectReplyTarget, sendProjectComment } from './projectComment'
+
+export { commentAgentMentions } from './projectComment'
 
 export interface TaskReplyCard {
   root: ProjectChatMessage;
   replies: ProjectChatMessage[];
-}
-export function commentAgentMentions(
-  text: string,
-  agents: { id: string; name: string }[],
-) {
-  return agents
-    .filter((agent) => {
-      const escaped = agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(?:^|\\s)@${escaped}(?=$|\\s|[，。！？,!?])`).test(
-        text,
-      );
-    })
-    .map((agent) => ({
-      type: "agent" as const,
-      id: agent.id,
-      label: agent.name,
-    }));
 }
 export interface TaskCardDispatchResult {
   ok: boolean;
@@ -114,34 +99,23 @@ export async function dispatchTaskCommentReply(input: {
     const text = input.prepareComment
       ? await input.prepareComment(input.reply.content, attachments)
       : input.reply.content;
-    const message = await input.client.send({
+    await sendProjectComment({
+      client: input.client,
       projectId: input.projectId,
       taskId: input.taskId,
       clientMessageId: input.reply.id,
       text,
-      mentions: (input.reply.mentions ?? []).filter(
-        (mention) =>
-          mention.type === "user" ||
-          (mention.type === "agent" && mention.id === input.externalAgentId),
-      ),
+      mentions: input.reply.mentions,
       replyToMessageId: input.rootMessageId,
-      model: null,
-    });
-    persisted = true;
-    input.onPersisted?.(message);
-    input.onMessages([message]);
-    if (isCommentOnly(message)) return { ok: true, persisted };
-    input.onMessages(
-      await input.client.executeTaskComment({
-        ...(input.humanRequestId
-          ? { humanRequestId: input.humanRequestId }
-          : {}),
-        projectId: input.projectId,
-        taskId: input.taskId,
-        triggerMessageId: message.messageId,
-        attachmentIds: remoteAttachmentIds(attachments),
-      }),
-    );
+      externalAgentId: input.externalAgentId,
+      humanRequestId: input.humanRequestId,
+      attachmentIds: remoteAttachmentIds(attachments),
+      onPersisted(message) {
+        persisted = true
+        input.onPersisted?.(message)
+      },
+      onMessages: input.onMessages,
+    })
     return { ok: true, persisted };
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : input.sendFailedText;
@@ -166,18 +140,13 @@ export async function dispatchTaskCardReply<
     sendFailedText,
   } = input;
   if (client.executeTaskComment) {
-    const latest = card.replies.at(-1);
-    const last = latest?.sender.type === "agent" ? latest : card.root;
-    const external =
-      last.metadata.externalInvocation === true && last.metadata.a2a
-        ? last
-        : undefined;
+    const target = projectReplyTarget(card.root, card.replies.at(-1))
     return dispatchTaskCommentReply({
       client,
       projectId: project.id,
       taskId: task.id,
-      rootMessageId: external?.messageId ?? card.root.messageId,
-      externalAgentId: external?.sender.id,
+      rootMessageId: target.rootMessageId,
+      externalAgentId: target.externalAgent?.id,
       humanRequestId: input.humanRequestId,
       reply,
       prepareComment: input.prepareComment,

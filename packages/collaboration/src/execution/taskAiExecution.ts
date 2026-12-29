@@ -24,6 +24,9 @@ import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { selectedModelExecutionFields } from '../controls/runtimeModelSelection'
 import { isExecutionTerminal } from '../issue-detail/executionStatus'
 import { compareIssueTimestamps } from '../issue-detail/issueTimestamp'
+import { isCommentOnly, refreshTaskAfterComment } from './projectComment'
+
+export { isCommentOnly, refreshTaskAfterComment }
 
 export interface CommentExecutionTask {
   id: string
@@ -32,32 +35,6 @@ export interface CommentExecutionTask {
   status: string
 }
 
-export function isCommentOnly(message: ProjectChatMessage) {
-  return message.metadata?.execution_dispatch === 'comment_only'
-}
-
-export async function refreshTaskAfterComment<Task>({
-  projectId,
-  taskId,
-  getTask,
-  onTaskUpdated,
-}: {
-  projectId: string | number
-  taskId: string
-  getTask?: (taskId: string) => Promise<Task>
-  onTaskUpdated?: (task: Task) => void
-}): Promise<void> {
-  if (!getTask || !onTaskUpdated) return
-  try {
-    onTaskUpdated(await getTask(taskId))
-  } catch (error) {
-    console.warn('[collaboration] Failed to refresh Issue after saving comment', {
-      projectId,
-      issueId: taskId,
-      error,
-    })
-  }
-}
 export interface CommentRuntimeCreateOptions<ExecutionProject> {
   project?: ExecutionProject | null
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }

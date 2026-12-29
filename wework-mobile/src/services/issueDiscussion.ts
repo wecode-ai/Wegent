@@ -3,8 +3,16 @@ import {
   type AsyncResourceSnapshot,
 } from '../../../packages/chat-core/src/async-resource'
 import type { ProjectChatMessage } from '../../../packages/chat-core/src/project-chat'
+import { createRunnerSelectionSource } from '../../../packages/collaboration/src/agent-form/runnerSelectionSource'
+import {
+  commentAgentMentions,
+  refreshTaskAfterComment,
+  sendProjectComment,
+} from '../../../packages/collaboration/src/execution/projectComment'
+import { issueCommentSubmission } from '../../../packages/collaboration/src/issue-detail/issueCommentMentions'
 import { createIssueProjectChatSource } from '../../../packages/collaboration/src/issue-detail/issueProjectChatSource'
-import type { Collaboration, IssueTarget } from './collaboration'
+import type { Collaboration, Issue, IssueTarget } from './collaboration'
+import { mobileAbortError } from './mobileAbort'
 import type { RuntimeApi } from './runtimeApi'
 
 export type LiveDiscussion = Pick<
@@ -15,6 +23,31 @@ type Snapshot = AsyncResourceSnapshot<ProjectChatMessage[]> & {
   currentUserId?: string
   live?: LiveDiscussion
 }
+type SendOptions = {
+  commentOnly?: boolean
+  externalAgent?: { id: string; name: string }
+  onPersisted?: () => void
+  onIssueUpdated?: (issue: Issue) => void
+}
+
+async function projectComment(
+  service: Collaboration,
+  projectId: string,
+  body: string,
+  replyTo: string | undefined,
+  options: SendOptions
+) {
+  const { body: text, mentions } = issueCommentSubmission(body)
+  const users = mentions.filter(mention => mention.type === 'user')
+  if (options.commentOnly || (replyTo && !options.externalAgent)) return { text, mentions: users }
+  let agents = mentions.filter(mention => mention.type === 'agent')
+  if (!agents.length && /(?:^|\s)@\S/.test(body))
+    agents = options.externalAgent
+      ? commentAgentMentions(text, [options.externalAgent])
+      : await service.projectAgentMentions(projectId, text)
+  return { text, mentions: [...agents, ...users] }
+}
+
 export function createIssueDiscussion(
   service: Collaboration,
   api: RuntimeApi,
@@ -26,17 +59,20 @@ export function createIssueDiscussion(
     return {
       ...resource,
       getSnapshot: (): Snapshot => resource.getSnapshot(),
-      async send(body: string, clientId: string, replyTo?: string) {
+      async send(body: string, clientId: string, replyTo?: string, options: SendOptions = {}) {
         await service.comment(target, body, clientId, replyTo)
+        options.onPersisted?.()
         void resource.reload()
       },
     }
   }
   const issueId = target.id
+  const runners = createRunnerSelectionSource('issue')
   const listeners = new Set<() => void>()
   let active = true
   let visibilityRevision = 0
   let source: ReturnType<typeof createIssueProjectChatSource> | undefined
+  let detailRead: AbortController | undefined
   let release: (() => void) | undefined
   let snapshot: Snapshot = { status: 'loading', settled: false, data: undefined, error: null }
   function publish(next: Snapshot) {
@@ -76,7 +112,20 @@ export function createIssueDiscussion(
       publish({ status: 'error', settled: true, data: undefined, error })
     }
   }
+  function refreshDetail(current: () => boolean, update: (issue: Issue) => void) {
+    const controller = new AbortController()
+    detailRead = controller
+    void refreshTaskAfterComment({
+      projectId: projectId!,
+      taskId: issueId,
+      getTask: () => service.detail(target, controller.signal),
+      onTaskUpdated: issue => {
+        if (current() && !controller.signal.aborted) update(issue)
+      },
+    })
+  }
   return {
+    runners,
     getSnapshot: () => snapshot,
     setActive(visible: boolean) {
       if (active === visible) return
@@ -89,6 +138,7 @@ export function createIssueDiscussion(
       return () => {
         listeners.delete(notify)
         if (!listeners.size) {
+          detailRead?.abort()
           release?.()
           release = undefined
           source = undefined
@@ -99,18 +149,46 @@ export function createIssueDiscussion(
       if (source) source.refresh()
       else if (listeners.size) start()
     },
-    async send(body: string, clientId: string, replyTo?: string) {
+    async send(body: string, clientId: string, replyTo?: string, options: SendOptions = {}) {
       const feed = source
       const epoch = feed?.captureSendReceipt()
       if (!feed || epoch == null) throw new Error('请先连接项目讨论')
-      const receipt = await feed.getSnapshot().owner.client!.send({
-        projectId,
-        taskId: issueId,
-        clientMessageId: clientId,
-        text: body,
-        replyToMessageId: replyTo,
-      })
-      feed.mergeSendReceipt(epoch, [receipt])
+      // A previous refresh must not replace this send's Issue while execution is pending.
+      if (!replyTo) detailRead?.abort()
+      const current = () => source === feed && feed.captureSendReceipt() === epoch
+      const comment = await projectComment(service, projectId, body, replyTo, options)
+      if (!current()) throw mobileAbortError()
+      let persisted = false
+      try {
+        await sendProjectComment({
+          client: feed.getSnapshot().owner.client!,
+          projectId,
+          taskId: issueId,
+          clientMessageId: clientId,
+          ...comment,
+          replyToMessageId: replyTo,
+          externalAgentId: options.externalAgent?.id,
+          attachmentIds: [],
+          onPersisted() {
+            persisted = true
+            if (current()) options.onPersisted?.()
+          },
+          onMessages: incoming => feed.mergeSendReceipt(epoch, incoming),
+          canExecute: () => !options.commentOnly && current(),
+          async requestRunnerSelection(request) {
+            if (!current()) throw mobileAbortError()
+            const selection = await runners.request(request)
+            if (!current()) throw mobileAbortError()
+            return selection
+          },
+        })
+      } catch (error) {
+        if (current() && !(error instanceof Error && error.name === 'RunnerSelectionCancelled'))
+          throw error
+      } finally {
+        if (persisted && !replyTo && current() && options.onIssueUpdated)
+          refreshDetail(current, options.onIssueUpdated)
+      }
     },
   }
 }
