@@ -1,34 +1,39 @@
+import { DialogLaunch } from '@wegent/collaboration/controls/DialogSurface'
+import type { ComponentType } from 'react'
 import { lazyWorkspaceView } from '@/features/workspace-tabs/lazyWorkspaceView'
 import { EditorStatusDialog } from './EditorStatusDialog'
 
-// Load each editor with its rich text controls so focus and draft ownership start together.
-export const TodoEditor = lazyWorkspaceView(
+// Load the whole editor with its controls. Only modal launches own the opener across the swap.
+function lazyEditor<P extends object>(
+  key: string,
+  load: () => Promise<ComponentType<P>>,
+  dialogClose: (props: P) => (() => void) | undefined
+) {
+  const View = lazyWorkspaceView(key, load, (props, feedback) => {
+    const close = dialogClose(props)
+    return close ? <EditorStatusDialog onClose={close}>{feedback}</EditorStatusDialog> : feedback
+  })
+  return function Editor(props: P) {
+    return (
+      <DialogLaunch active={Boolean(dialogClose(props))}>
+        <View {...props} />
+      </DialogLaunch>
+    )
+  }
+}
+
+export const TodoEditor = lazyEditor(
   'todo-editor',
   async () => (await import('./TodoEditor')).TodoEditor,
-  (props, feedback) =>
-    props.presentation === 'workspace-panel' ? (
-      feedback
-    ) : (
-      <EditorStatusDialog onClose={props.onClose}>{feedback}</EditorStatusDialog>
-    )
+  props => (props.presentation === 'workspace-panel' ? undefined : props.onClose)
 )
-export const IssueComposer = lazyWorkspaceView(
+export const IssueComposer = lazyEditor(
   'issue-composer',
   async () => (await import('./IssueComposer')).IssueComposer,
-  (props, feedback) =>
-    props.presentation === 'popup' ? (
-      <EditorStatusDialog onClose={props.onCancel}>{feedback}</EditorStatusDialog>
-    ) : (
-      feedback
-    )
+  props => (props.presentation === 'popup' ? props.onCancel : undefined)
 )
-export const IndependentIssueDialog = lazyWorkspaceView(
+export const IndependentIssueDialog = lazyEditor(
   'independent-issue',
   async () => (await import('./IndependentIssueDialog')).IndependentIssueDialog,
-  (props, feedback) =>
-    props.presentation === 'embedded' ? (
-      feedback
-    ) : (
-      <EditorStatusDialog onClose={props.onClose}>{feedback}</EditorStatusDialog>
-    )
+  props => (props.presentation === 'embedded' ? undefined : props.onClose)
 )

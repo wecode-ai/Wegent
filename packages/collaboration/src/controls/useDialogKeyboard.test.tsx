@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { setupTestRoot } from '../test/setupTestRoot'
 import { expect, it, vi } from 'vitest'
 import { useDialogKeyboard } from '../dom-events'
-import { DialogSurface } from './DialogSurface'
+import { DialogLaunch, DialogSurface } from './DialogSurface'
 
 const view = setupTestRoot()
 
@@ -70,6 +70,33 @@ it('contains Tab in both directions, handles Escape, and restores its trigger', 
   await act(async () => view.root.render(null))
   expect(document.activeElement).toBe(trigger)
   trigger.remove()
+})
+
+it('restores the original trigger after a loading dialog is replaced', async () => {
+  const trigger = document.createElement('button')
+  document.body.append(trigger)
+  try {
+    trigger.focus()
+    const show = (phase: string) =>
+      act(async () =>
+        view.root.render(
+          <DialogLaunch>
+            <Dialog key={phase} onClose={() => {}} />
+          </DialogLaunch>
+        )
+      )
+    await show('loading')
+    const loading = view.container.querySelector<HTMLButtonElement>('[data-testid="last"]')!
+    loading.focus()
+    expect(document.activeElement).toBe(loading)
+    await show('editor')
+    expect(loading.isConnected).toBe(false)
+    expect(document.activeElement).toBe(view.container.querySelector('[data-testid="first"]'))
+    await act(async () => view.root.render(null))
+    expect(document.activeElement).toBe(trigger)
+  } finally {
+    trigger.remove()
+  }
 })
 
 it('leaves keyboard handling to the nested SDK dialog', async () => {
