@@ -36,7 +36,7 @@ fn the_envelope_injects_the_logical_device_identity() {
         "payload": {"taskId": "runtime-1", "data": {"kind": "text"}},
         "type": "event"
     });
-    let envelope = working_envelope(data.as_object().unwrap(), "logical-7");
+    let envelope = working_envelope(data.as_object().unwrap().clone(), "logical-7");
     let nested = envelope.get("payload").unwrap().as_object().unwrap();
     assert_eq!(nested.get("deviceId").unwrap(), "logical-7");
     assert_eq!(nested.get("device_id").unwrap(), "logical-7");
@@ -47,7 +47,7 @@ fn the_envelope_injects_the_logical_device_identity() {
 #[test]
 fn a_missing_nested_payload_becomes_the_device_identity() {
     let data = json!({"event": "x"});
-    let envelope = working_envelope(data.as_object().unwrap(), "logical-7");
+    let envelope = working_envelope(data.as_object().unwrap().clone(), "logical-7");
     assert_eq!(
         envelope.get("payload").unwrap(),
         &json!({"deviceId": "logical-7", "device_id": "logical-7"})
@@ -61,8 +61,8 @@ fn consent_markers_stay_private_and_app_readers_get_the_record_route() {
         "appRemoteTaskAccessEnabled": true,
         "payload": {"taskId": "task-1", "deviceId": "reported-id"}
     });
-    let persisted = working_envelope(data.as_object().unwrap(), "logical-id");
-    let relayed = working_envelope(persisted.as_object().unwrap(), "app-record-72");
+    let persisted = working_envelope(data.as_object().unwrap().clone(), "logical-id");
+    let relayed = working_envelope(persisted.as_object().unwrap().clone(), "app-record-72");
     assert!(relayed.get("appRemoteTaskAccessEnabled").is_none());
     assert_eq!(persisted["payload"]["deviceId"], "logical-id");
     assert_eq!(relayed["payload"]["deviceId"], "app-record-72");

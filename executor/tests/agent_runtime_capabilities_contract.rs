@@ -2243,8 +2243,10 @@ fn read_arguments(path: &Path) -> Value {
     json!(arguments)
 }
 
-#[test]
-fn fake_claude_preserves_multiline_and_special_character_arguments() {
+#[tokio::test]
+async fn fake_claude_preserves_multiline_and_special_character_arguments() {
+    // A concurrent fork can inherit the script writer and cause ETXTBSY on Linux.
+    let _lock = env_lock().await;
     let root = tempfile::tempdir().unwrap();
     let log = root.path().join("arguments");
     let native = write_fake_claude(&log);

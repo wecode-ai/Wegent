@@ -1326,6 +1326,11 @@
       "id": "expandSmartAppSidebar",
       "module": "workbench",
       "text": "New Smart app tabs open with the sidebar collapsed. Select Expand sidebar in the upper left to see your tasks on the left and the app on the right."
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "If you own a group, ask your assistant in private to say hello to a member’s default assistant. You can read the reply and follow up in the same chat."
     }
   ]
 }
