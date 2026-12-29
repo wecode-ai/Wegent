@@ -278,9 +278,13 @@ function refreshTurns(previous: Hierarchy, conversations: Map<string, SubagentBl
   return turns
 }
 
-function assignmentSnapshot(groups: SiblingGroups = new Map()) {
+function assignmentSnapshot(
+  groups: SiblingGroups = new Map(),
+  branchMembers = new WeakMap<ChildTranscripts, SnapshotMap<Member>>()
+) {
   return {
     groups,
+    branchMembers,
     hierarchy: undefined as Hierarchy | undefined,
     byActivity: new Map<string, SubagentBlock>(),
     conversations: new Map<string, SubagentBlock>(),
@@ -389,7 +393,7 @@ export function createSubagentCollector() {
       prior.detailId === detailId
     )
       return prior.result
-    const current = assignmentSnapshot(history?.groups)
+    const current = assignmentSnapshot(history?.groups, history?.branchMembers)
     const result = collectSubagentConversations(
       rows,
       includeTurns,
@@ -402,6 +406,8 @@ export function createSubagentCollector() {
       childTranscripts,
       detailId
     )
+    if (current.hierarchy && current.hierarchy.members !== history?.hierarchy?.members)
+      current.branchMembers.set(current.hierarchy.transcripts, current.hierarchy.members)
     prior = { rows, includeTurns, childTranscripts, detailId, result }
     history = current
     last = result.resumed
@@ -428,6 +434,10 @@ function collectSubagentConversations(
   const drafts = new Map<string, TurnDraft>()
   const members = new Map<string, Member>()
   const cached = history?.hierarchy
+  // Hidden panes omit transcripts. Reuse only the index from this pane's
+  // exact branch snapshot when it becomes visible again.
+  const restored =
+    !cached && childTranscripts ? current.branchMembers.get(childTranscripts) : undefined
   const addition = childTranscripts && branchAdditions.get(childTranscripts)
   let compatible =
     !navigationChanged &&
@@ -460,6 +470,7 @@ function collectSubagentConversations(
     // Navigation invalidates turn layout, but a resumed thread keeps its
     // original artwork even when its first live dispatch has another anchor.
     const prior =
+      restored?.get(thread)?.historical ??
       history?.conversations.get(thread) ??
       cached?.members.get(thread)?.historical ??
       history?.byActivity.get(anchor)

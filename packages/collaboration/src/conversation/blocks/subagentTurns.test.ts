@@ -243,14 +243,20 @@ describe('native subagent hierarchy', () => {
       expect(current.focusTarget('child')?.turnId).toBe(open ? 'first' : undefined)
     }
     const live = message('later', [{ ...worker('child'), id: 'live', status: 'streaming' }])
+    const look = { assignmentGroup: 'child', assignmentIndex: 0 }
+    expect(replay.getActivity('child')).toMatchObject(look)
+    const visible = collect([first, live], true, [], 'pane', histories)
+    expect(visible.getActivity('live')).toMatchObject(look)
+    collect([first], true, undefined, 'pane', histories)
+    // A hidden pane omits branch transcripts while live events keep arriving.
+    expect(collect([first], false, undefined, 'pane').total).toBe(2)
+    collect([first, live], false, undefined, 'pane')
     const next = collect([first, live], true, [], 'pane', histories)
     expect(next.total).toBe(3)
     expect(next.turns[0].counts.working).toBe(1)
     expect(next.getActivity('child')).toBeUndefined()
     expect(next.turns[0].parents?.get(2)).toBe(0)
     expect(next.focusTarget('live')?.turnId).toBe('first')
-    const look = { assignmentGroup: 'child', assignmentIndex: 0 }
-    expect(replay.getActivity('child')).toMatchObject(look)
     expect(next.getActivity('live')).toMatchObject(look)
     expect(next.resumed?.get('live')).toMatchObject(look)
     const done = message('later', [{ ...worker('child'), id: 'live' }])
