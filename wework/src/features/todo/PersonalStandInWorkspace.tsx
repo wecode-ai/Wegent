@@ -8,6 +8,7 @@ import {
 } from '@/api/personalAssistantAccount'
 import { Button } from '@/components/ui/button'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
+import type { ScheduleOwnerAddress } from '@/features/dsh-runtime/EmbeddedAutomations'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -95,7 +96,11 @@ type PersonalStandInWorkspaceProps = {
   rightWorkspaceAction?: ReactNode
 }
 
-type HostedDirectory = { directory: StandInRoleCatalog; directoryIncomplete: boolean }
+type HostedDirectory = {
+  directory: StandInRoleCatalog
+  directoryIncomplete: boolean
+  preferredOwner?: ScheduleOwnerAddress
+}
 
 const FallbackTarget = createContext<{
   directoryRef: Ref<HostedDirectory>
@@ -104,18 +109,21 @@ const FallbackTarget = createContext<{
 
 function AssistantFallback({
   children,
+  preferredOwner,
   incomplete = false,
   ...source
 }: StandInRoleSource & {
   children: ReactNode
   incomplete?: boolean
+  preferredOwner?: ScheduleOwnerAddress
 }) {
   const { directoryRef } = useContext(FallbackTarget)
   const directory = useStandInRoleCatalog(directoryRef ? source : {})
-  useImperativeHandle(directoryRef, () => ({ directory, directoryIncomplete: incomplete }), [
-    directory,
-    incomplete,
-  ])
+  useImperativeHandle(
+    directoryRef,
+    () => ({ directory, directoryIncomplete: incomplete, preferredOwner }),
+    [directory, incomplete, preferredOwner]
+  )
   // Keep the original lookup status and recovery actions above the schedule editor.
   if (directoryRef && incomplete)
     return <div className="max-h-[40%] shrink-0 overflow-y-auto">{children}</div>
@@ -478,12 +486,14 @@ function AccountStandInWorkspace({
     view.selectionScope === accountScope
       ? view.roleLocation
       : routeLocation?.location)
-  const selectedDefinition = account?.definitions.find(
-    entry => entry.roleId === requestedRoleLocation?.roleId
+  const requestedRoleId = requestedRoleLocation?.roleId ?? '@primary'
+  const selectedDefinition = useMemo(
+    () => account?.definitions.find(entry => entry.roleId === requestedRoleId),
+    [account?.definitions, requestedRoleId]
   )
   const roleLocation =
     !requestedRoleLocation ||
-    selectedDefinition ||
+    (requestedRoleLocation.roleId && selectedDefinition) ||
     isKnownAssistantDevice(requestedRoleLocation.deviceId)
       ? requestedRoleLocation
       : undefined
@@ -661,6 +671,26 @@ function AccountStandInWorkspace({
     !entryError && !entryLoading && target
       ? { account, primaryDeviceId: deviceId, roleLocations: directory?.roles }
       : undefined
+  const overviewAvailable = roleSource && !needsDevice && api
+  const preferredDevice =
+    hosted &&
+    overviewAvailable &&
+    target?.userId === ownerId &&
+    (binding?.status === 'active' || independentRole) &&
+    !assigning &&
+    !selectedDefinition?.stopped &&
+    !selectedDefinition?.startPending &&
+    !selectedDefinition?.stopPending
+      ? selectedDevice
+      : undefined
+  const preferredRole = roleLocation?.roleId ?? '@primary'
+  const preferredOwner = useMemo(
+    () =>
+      preferredDevice
+        ? { userId: ownerId, deviceId: preferredDevice, roleId: preferredRole }
+        : undefined,
+    [ownerId, preferredDevice, preferredRole]
+  )
   const workspace = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
       {active && !embedded && blocked && !entryError && (
@@ -875,12 +905,12 @@ function AccountStandInWorkspace({
     </div>
   )
   if (embedded) return workspace
-  const overviewAvailable = roleSource && !needsDevice && api
   // Keep the same schedule page until the user leaves, even as devices recover.
   if (!overviewAvailable || hosted)
     return (
       <AssistantFallback
         {...roleSource}
+        preferredOwner={preferredOwner}
         incomplete={Boolean(entryError || entryLoading || !binding)}
       >
         {!overviewAvailable && workspace}

@@ -1,5 +1,5 @@
 import { getDefaultRuntimeProvider, supportsRuntimeCapability } from '@/providers'
-import type { AutomationPageProps } from './contract'
+import { scheduleOwnerKey, type AutomationPageProps } from './contract'
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
@@ -60,6 +60,7 @@ export function AutomationsPage({
   embedded = false,
   active = true,
   scheduleDirectory,
+  preferredScheduleOwner,
   directoryIncomplete,
   standInOwner,
   standInDeviceId,
@@ -275,8 +276,14 @@ export function AutomationsPage({
       requestLeave(() => {
         setRowFocusRequest(undefined)
         const nextDraft = createDraft(template)
-        if (scheduleDirectory)
-          nextDraft.scheduleExecutor = group ?? scheduleDirectory.preferred ?? 'task'
+        if (scheduleDirectory) {
+          const key =
+            preferredScheduleOwner?.userId === scheduleDirectory.userId
+              ? scheduleOwnerKey(preferredScheduleOwner)
+              : undefined
+          nextDraft.scheduleExecutor =
+            group ?? (key && scheduleDirectory.members.has(key) ? key : 'task')
+        }
         source.select(
           null,
           nextDraft,

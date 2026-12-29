@@ -4,6 +4,7 @@ import {
   EmbeddedAutomations,
   type AutomationNavigationHandle,
   type ScheduleOwner,
+  type ScheduleOwnerAddress,
 } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ArrowLeft } from 'lucide-react'
@@ -53,6 +54,7 @@ export function StandInScheduleProvider({ children }: { children: ReactNode }) {
 
 export function StandInSchedulePane({
   owner,
+  preferredOwner = owner,
   directory,
   directoryIncomplete,
   userId,
@@ -60,6 +62,7 @@ export function StandInSchedulePane({
   active = true,
 }: {
   owner?: ScheduleOwner
+  preferredOwner?: ScheduleOwnerAddress
   active?: boolean
   directory: StandInRoleCatalog
   directoryIncomplete?: boolean
@@ -105,12 +108,8 @@ export function StandInSchedulePane({
       userId,
       members,
       deviceIds: [...deviceIds].sort(),
-      preferred:
-        owner && owner.userId === userId && members.has(scheduleOwnerKey(owner))
-          ? scheduleOwnerKey(owner)
-          : undefined,
     }
-  }, [personal, roles, userId, primaryDeviceId, retired, t, owner])
+  }, [personal, roles, userId, primaryDeviceId, retired, t])
   if (!schedules?.mode) return null
   const selected = personal ? undefined : owner
   const initial = schedules.initialSchedule
@@ -163,6 +162,7 @@ export function StandInSchedulePane({
             ref={editorRef}
             active={active}
             scheduleDirectory={catalog}
+            preferredScheduleOwner={personal ? preferredOwner : undefined}
             directoryIncomplete={directoryIncomplete}
             scheduleOwnerName={selected?.name}
             initialSchedule={matchingDraft}

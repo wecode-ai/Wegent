@@ -112,6 +112,7 @@ import {
   isRecord,
   isSameRuntimeTaskIdentity,
   mergeRuntimeTaskHandles,
+  workspaceOnDevice,
 } from './workbenchRuntimeHelpers'
 import type { WorkbenchRuntimeTasks } from './useWorkbenchRuntimeTasks'
 import {
@@ -2668,7 +2669,7 @@ export function useWorkbenchRuntimeMessaging({
 }
 
 export function buildOptimisticRuntimeWorkspace({
-  baseWorkspace,
+  baseWorkspace: candidate,
   devices,
   deviceId,
   workspacePath,
@@ -2684,6 +2685,7 @@ export function buildOptimisticRuntimeWorkspace({
   hasProject?: boolean
   workspaceKind?: RuntimeDeviceWorkspace['workspaceKind']
 }): RuntimeDeviceWorkspace {
+  const baseWorkspace = workspaceOnDevice(candidate, deviceId, devices)
   const device = findWorkbenchDevice(devices, deviceId)
   return {
     ...baseWorkspace,

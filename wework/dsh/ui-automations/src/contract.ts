@@ -5,14 +5,17 @@ export interface AutomationNavigationHandle {
   returnToList?(): void
 }
 
-export interface ScheduleOwner {
+export interface ScheduleOwnerAddress {
   userId: number
   roleId: string
-  name: string
   deviceId: string
 }
 
-export function scheduleOwnerKey(owner: Pick<ScheduleOwner, 'roleId' | 'deviceId'>) {
+export interface ScheduleOwner extends ScheduleOwnerAddress {
+  name: string
+}
+
+export function scheduleOwnerKey(owner: Pick<ScheduleOwnerAddress, 'roleId' | 'deviceId'>) {
   return JSON.stringify([owner.roleId, owner.deviceId])
 }
 
@@ -21,13 +24,14 @@ export interface ScheduleDirectory {
   members: ReadonlyMap<string, ScheduleOwner>
   /** Includes previous executors for reads. Only current members can own new schedules. */
   deviceIds: readonly string[]
-  preferred?: string
 }
 
 export interface AutomationPageProps {
   embedded?: boolean
   active?: boolean
   scheduleDirectory?: ScheduleDirectory
+  /** Only used when creating a draft without an explicit executor. */
+  preferredScheduleOwner?: ScheduleOwnerAddress
   /** The host is displaying a pending or failed assistant lookup. */
   directoryIncomplete?: boolean
   ref?: Ref<AutomationNavigationHandle>
