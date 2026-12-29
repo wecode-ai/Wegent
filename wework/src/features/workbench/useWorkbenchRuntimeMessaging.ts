@@ -2098,8 +2098,12 @@ export function useWorkbenchRuntimeMessaging({
         })
         const resolvedWorkspacePath = address.workspacePath ?? optimisticWorkspacePath
         const optimisticTaskStillSelected = runtimeTasks.isCurrentRuntimeTask(optimisticAddress)
-        if (!resolvedSameIdentity && optimisticWorkspace) {
-          dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+        if (!resolvedSameIdentity) {
+          // Move the pending send before publishing a newer task at the resolved address.
+          lifecycleStore.rename(optimisticAddress, address)
+          if (optimisticWorkspace) {
+            dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+          }
         }
         if (resolvedWorkspacePath && !options?.ephemeral) {
           dispatch({
@@ -2127,7 +2131,6 @@ export function useWorkbenchRuntimeMessaging({
           })
         }
         if (!resolvedSameIdentity) {
-          lifecycleStore.rename(optimisticAddress, address)
           debugRuntimeCreateFlow('create-final-open', {
             taskId: address.taskId,
             runtime,

@@ -9416,9 +9416,13 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test.each([true, false])(
-    'opens the runtime route and shows thinking while runtime task creation is pending (sync=%s)',
-    async syncRuntimeTaskLifecycle => {
+  test.each([
+    { sync: true, reassigned: false },
+    { sync: false, reassigned: false },
+    { sync: true, reassigned: true },
+  ])(
+    'keeps the pending send when creation settles in the background (sync=$sync, reassigned=$reassigned)',
+    async ({ sync, reassigned }) => {
       const createRuntimeTask =
         deferred<
           Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
@@ -9443,7 +9447,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           </WorkbenchProbeSessionProvider>
         </WorkbenchProvider>
       )
-      const { rerender } = render(view(syncRuntimeTaskLifecycle))
+      const { rerender } = render(view(sync))
 
       await waitFor(() => expect(screen.getByText('select project')).toBeInTheDocument())
       await userEvent.click(screen.getByText('select project'))
@@ -9466,18 +9470,17 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(
         lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
       ).toBe('submitting')
+      const taskId = reassigned ? 'runtime-assigned' : request.taskId
       await act(async () => {
         createRuntimeTask.resolve({
           accepted: true,
           deviceId: 'device-1',
-          taskId: request.taskId,
+          taskId,
           workspacePath: '/workspace/project-alpha',
           runtime: 'claude_code',
         })
       })
-      expect(
-        lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
-      ).toBe('awaiting')
+      expect(lifecycleStore.getTask({ deviceId: 'device-1', taskId })?.turn.phase).toBe('awaiting')
       await waitFor(() => expect(screen.getByTestId('sending-state')).toHaveTextContent('idle'))
       expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
     }
