@@ -12,9 +12,9 @@ export function useWorkbenchDataRefresh(options: WorkbenchDataRefreshOptions) {
     setOwner(source)
   }
   const cloudWorkStatus = useSyncExternalStore(
-    listener => source.subscribe(options, listener),
+    source.subscribe,
     source.getSnapshot,
     source.getSnapshot
   )
-  return { cloudWorkStatus, ...source.commands }
+  return { dataRefresh: { source, options }, cloudWorkStatus, ...source.commands }
 }

@@ -220,6 +220,9 @@ export function OwnedWorkbenchProvider({
     [cloudConnection, onStartupReadyChange, programAccount, resolvedServices, workbenchIdentity]
   )
   const observation = session.observe({
+    get dataRefresh() {
+      return dataRefresh
+    },
     services: resolvedServices,
     cloudConnected: cloudConnection.isConnected,
     notificationRegistry,
@@ -602,6 +605,7 @@ export function OwnedWorkbenchProvider({
     updateRuntimeProject,
     markRuntimeTasksArchived: markRuntimeTasksArchivedInView,
     markRuntimeProjectRemoved,
+    dataRefresh,
     refreshWorkLists,
     refreshRuntimeTask,
     refreshDevices,

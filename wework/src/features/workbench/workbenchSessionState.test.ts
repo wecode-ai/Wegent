@@ -98,6 +98,9 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
 
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.setLifecycleEnabled(false)
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
   session.dispose()
 })
 

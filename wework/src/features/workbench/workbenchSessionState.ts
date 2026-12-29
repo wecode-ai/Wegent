@@ -105,6 +105,8 @@ export function createWorkbenchSessionState(
       )
     )
   }
+  // Only a new inventory can supersede live facts in the shared lifecycle store.
+  let pendingInventory = false
   const syncLifecycle = (
     previous: typeof snapshot.state | null,
     receivedRuntimeWork = false,
@@ -117,8 +119,11 @@ export function createWorkbenchSessionState(
     }
     if (
       receivedRuntimeWork ||
-      (!inventoryOnly && (!previous || previous.runtimeWork !== state.runtimeWork))
-    ) {
+      (!inventoryOnly && previous && previous.runtimeWork !== state.runtimeWork)
+    )
+      pendingInventory = true
+    if (pendingInventory && alive && lifecycleEnabled) {
+      pendingInventory = false
       lifecycleStore.syncRuntimeWork(state.runtimeWork)
     }
     if (!previous || previous.currentRuntimeTask !== state.currentRuntimeTask)
