@@ -8,6 +8,7 @@ import { createPasswordFieldGuard } from '../browser-password-fields.js'
 import type { PasswordEvent, PasswordRequest, PasswordReply } from '../shared/browser-passwords.js'
 import { BrowserPasswordStore, DuplicateAccount, StaleAccount } from './browser-password-store.js'
 import { BrowserPasswords } from './browser-passwords.js'
+import { withPausedPasswordCheck } from './browser-password-handoff.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 
 const ipc = vi.hoisted(() => ({ on: vi.fn(), handle: vi.fn() }))
@@ -125,6 +126,48 @@ test('keeps a revealed replacement private until cleared without blocking unrela
   expect(createPasswordFieldGuard().isPopulated(input({ id: original.id }))).toBe(false)
 })
 
+test('a late attachment after timeout releases only the handoff session', async () => {
+  const attached = new Set(['shared'])
+  let finish!: () => void
+  const session = Object.assign(new EventEmitter(), {
+    isAttached: () => true,
+    async sendCommand(method: string, params: { sessionId: string }) {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'main' } }
+      if (method === 'Target.attachToTarget') {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+        attached.add('late')
+        return { sessionId: 'late' }
+      }
+      if (method === 'Target.detachFromTarget') attached.delete(params.sessionId)
+    },
+  })
+  const guest = Object.assign(new EventEmitter(), {
+    mainFrame: { framesInSubtree: [{}] },
+    debugger: session,
+  })
+  const complete = vi.fn()
+  vi.useFakeTimers()
+  try {
+    const checking = withPausedPasswordCheck(
+      guest as unknown as WebContents,
+      new AbortController().signal,
+      complete
+    )
+    const timeout = expect(checking).rejects.toThrow('Handoff check timed out')
+    await vi.advanceTimersByTimeAsync(2000)
+    await timeout
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(complete).not.toHaveBeenCalled()
+    expect([...attached]).toEqual(['shared'])
+    expect(session.eventNames()).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a populated password', async () => {
   const host = { mainFrame: {}, isDestroyed: () => false, send: vi.fn() }
   const frame = {
@@ -136,6 +179,50 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   }
   const child = { send: vi.fn(), isDestroyed: () => false, detached: false }
   const replies = new EventEmitter()
+  const paused = new Set<string>()
+  let populatedAfterReply = false
+  let failInspection = false
+  const debuggerEvents = new EventEmitter()
+  const session = Object.assign(debuggerEvents, {
+    isAttached: () => true,
+    async sendCommand(method: string, params: Record<string, unknown>, id: string) {
+      const message = (name: string, data = {}) =>
+        debuggerEvents.emit('message', {}, name, data, id)
+      switch (method) {
+        case 'Target.getTargetInfo':
+          return { targetInfo: { targetId: 'main' } }
+        case 'Target.getTargets':
+          return { targetInfos: [{ targetId: 'child', parentFrameId: 'main' }] }
+        case 'Target.attachToTarget':
+          return { sessionId: params.targetId }
+        case 'Page.getFrameTree':
+          return { frameTree: { frame: { id } } }
+        case 'Runtime.enable':
+          message('Runtime.executionContextCreated', {
+            context: {
+              id: 1,
+              name: 'Electron Isolated Context',
+              auxData: { frameId: id, type: 'isolated' },
+            },
+          })
+          break
+        case 'Runtime.evaluate':
+          if (params.expression === 'debugger;') {
+            paused.add(id)
+            message('Debugger.paused')
+            return new Promise<void>(resolve => debuggerEvents.once('resume-' + id, resolve))
+          }
+          if (failInspection) throw new Error('Renderer unavailable')
+          return { result: { value: populatedAfterReply && id === 'main' ? -1 : 0 } }
+        case 'DOM.performSearch':
+          return { resultCount: 0 }
+        case 'Debugger.resume':
+          paused.delete(id)
+          debuggerEvents.emit('resume-' + id)
+          break
+      }
+    },
+  })
   let canResume = false
   frame.send.mockImplementation((channel, nonce) => {
     if (channel === 'browser-password:check')
@@ -143,6 +230,7 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   })
   let url = origin
   const guest = Object.assign(new EventEmitter(), {
+    debugger: session,
     mainFrame: frame,
     ipc: replies,
     hostWebContents: host,
@@ -200,7 +288,7 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
     expect.objectContaining({ login, documentKey: 'doc', selection: 1 })
   )
   send({ kind: 'filled', documentKey: 'doc' })
-  const resume = vi.fn()
+  const resume = vi.fn(() => [...paused])
   await guard.resume('tab', guest as unknown as WebContents, resume)
   expect(resume).not.toHaveBeenCalled()
   expect(events()).toContainEqual({ blocked: 'tab' })
@@ -277,9 +365,28 @@ test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a
   replies.emit(oldProfileChannel, { senderFrame: child }, true)
   await changingProfile
   expect(resume).not.toHaveBeenCalled()
+  // The main frame was clear when it answered. It changed while the child
+  // was still handling its request.
+  child.send.mockImplementationOnce((_, nonce) => {
+    populatedAfterReply = true
+    replies.emit('browser-password:checked:' + nonce, { senderFrame: child }, true)
+  })
+  await resumeTab()
+  expect(resume).not.toHaveBeenCalled()
+  expect(paused.size).toBe(0)
+  populatedAfterReply = false
+  failInspection = true
+  answer(child, true)
+  await resumeTab()
+  expect(resume).not.toHaveBeenCalled()
+  expect(paused.size).toBe(0)
+  failInspection = false
   answer(child, true)
   await guard.resume('tab', guest as unknown as WebContents, resume)
   expect(resume).toHaveBeenCalledOnce()
+  expect(resume).toHaveReturnedWith(['main', 'child'])
+  expect(paused.size).toBe(0)
+  expect(session.eventNames()).toEqual([])
   expect(replies.eventNames()).toEqual([])
   expect(guest.listenerCount('frame-created')).toBe(0)
   expect(JSON.stringify(events())).not.toContain(login.password)

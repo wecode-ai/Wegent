@@ -206,7 +206,9 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
           '<script>const field = document.querySelector("input");' +
           'field.onfocus = () => parent.postMessage("focused", "*");' +
           'field.oninput = () => { field.type = "text"; if (field.value) parent.postMessage("revealed", "*") };' +
-          'window.onmessage = () => { field.value = ""; parent.postMessage("cleared", "*") };' +
+          'window.onmessage = ({data}) => {' +
+          'if (data === "focus") field.focus();' +
+          'if (data === "clear") { field.value = ""; parent.postMessage("cleared", "*") } };' +
           'parent.postMessage("ready", "*")</script>'
         document.body.append(frame)
       })()`
@@ -223,6 +225,12 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         true
       )
       await click(target, '#private-frame')
+      // The outer target's hit test stops at the out-of-process iframe on
+      // Linux. Let the child focus its input before sending trusted text.
+      await read(
+        target,
+        'document.querySelector("#private-frame").contentWindow.postMessage("focus", "*")'
+      )
       await frameState('focused')
       await send(target, 'Input.insertText', { text: password })
       await frameState('revealed')
@@ -237,6 +245,35 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         'document.querySelector("#private-frame").contentWindow.postMessage("clear", "*")'
       )
       await frameState('cleared')
+      await read(
+        target,
+        `(() => {
+        const container = document.createElement('div')
+        container.id = 'closed-login'
+        const field = document.createElement('input')
+        field.type = 'password'
+        field.value = 'fixture-only'
+        container.attachShadow({ mode: 'closed' }).append(field)
+        document.body.append(container)
+      })()`
+      )
+      // The previous alert may still be visible. Observe a fresh verdict.
+      await read(
+        host,
+        `(() => {
+        window.closedLoginBlocked = false
+        const stop = window.weworkBrowserPasswords.subscribe(event => {
+          if (event.blocked) {
+            window.closedLoginBlocked = true
+            stop()
+          }
+        })
+      })()`
+      )
+      await click(host, resume)
+      await wait(host, 'window.closedLoginBlocked', 'A closed shadow password must block AI')
+      assert.equal((await bridgeCall({ action: 'inspect' })).handoff, 'waiting')
+      await read(target, 'document.querySelector("#closed-login").remove()')
       await click(host, resume)
       await wait(
         host,

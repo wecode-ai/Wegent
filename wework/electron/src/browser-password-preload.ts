@@ -73,6 +73,13 @@ function setValue(field: HTMLInputElement, value: string) {
 export function installBrowserPasswords() {
   const main = window.top === window
   const sensitive = main ? passwordGuardFor(document) : trackFramePasswords(window)
+  // Only the isolated preload context exposes this verdict to the host.
+  Object.defineProperty(document, Symbol.for('wework.browser.checkPasswordFields'), {
+    value: () => {
+      const coverage = { inputs: 0 }
+      return hasPopulatedPassword(document, sensitive, coverage) ? -1 : coverage.inputs
+    },
+  })
   ipcRenderer.on('browser-password:check', (_, nonce: string) => {
     const populated = hasPopulatedPassword(document, sensitive)
     ipcRenderer.send('browser-password:checked:' + nonce, !populated)

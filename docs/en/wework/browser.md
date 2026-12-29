@@ -141,7 +141,9 @@ Late search or pagination responses do not replace current results. Failed refre
 
 In the desktop browser, click a username or password field and choose a saved account. Submit the form yourself. The scheme, host and port must match. HTTP sends passwords in clear text and requires an extra confirmation. Only recognized sign-in forms on the main page are supported. HTML forms must submit by POST to the same origin, so the password stays out of the URL.
 
-After submitting a new password, look for a save or update prompt when the browser recognizes a successful sign-in. If the outcome is uncertain, check that you signed in before clicking the key within one minute. **Not now** discards the pending login. You can undo **Never** in Password manager. Finish signing in or clear sensitive fields before returning control to AI. Browser AI tools have no password vault access.
+After submitting a new password, look for a save or update prompt when the browser recognizes a successful sign-in. If the outcome is uncertain, check that you signed in before clicking the key within one minute. **Not now** discards the pending login. You can undo **Never** in Password manager. Browser AI tools have no password vault access.
+
+Finish signing in or clear sensitive fields before returning control to AI. The browser briefly pauses page scripts to check the page and its embedded frames. AI stays paused if the check is inconclusive. In closed components, a text field can be indistinguishable from a revealed password. Clear the relevant fields and try again.
 
 Open **… → Password manager** or **Settings → Browser → Password manager → Manage** to search by site or username, add, edit or delete logins, and manage save and fill preferences. Showing or copying a password requires Touch ID on a supported Mac. Passwords are stored encrypted on this device. Clearing browsing data removes them only when you select **Saved passwords** for all time.
 

@@ -286,7 +286,7 @@ export class EmbeddedBrowserManager {
   resumeAgent(label: string) {
     const entry = this.required(label)
     const resume = () => this.setAgentControlPaused(label, false)
-    if (entry.handoff && this.passwordGuard && /^https?:/.test(entry.contents.getURL()))
+    if (entry.handoff && this.passwordGuard)
       return this.passwordGuard.resume(label, entry.contents, resume)
     resume()
   }

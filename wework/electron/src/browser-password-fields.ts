@@ -72,10 +72,11 @@ export function trackFramePasswords(frame: Window) {
   return guard
 }
 
-// Each live frame checks its own document exactly once per handoff.
+// Count reachable inputs so the debugger can detect additional closed roots.
 export function hasPopulatedPassword(
   page: Document,
-  sensitive: ReturnType<typeof createPasswordFieldGuard>
+  sensitive: ReturnType<typeof createPasswordFieldGuard>,
+  coverage?: { inputs: number }
 ) {
   const roots: (Document | ShadowRoot)[] = [page]
   // Form controls named "shadowRoot" can mask the native property.
@@ -84,8 +85,10 @@ export function hasPopulatedPassword(
     const walker = page.createTreeWalker(roots.pop()!, NodeFilter.SHOW_ELEMENT)
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const element = node as Element
-      if (element.localName === 'input' && sensitive.isPopulated(element as HTMLInputElement))
-        return true
+      if (element.localName === 'input') {
+        if (sensitive.isPopulated(element as HTMLInputElement)) return true
+        if (coverage) coverage.inputs++
+      }
       const nested = shadow.call(element)
       if (nested) roots.push(nested)
     }

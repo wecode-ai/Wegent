@@ -9,6 +9,7 @@ import {
   type PasswordRequest,
 } from '../shared/browser-passwords.js'
 import { BrowserPasswordStore, DuplicateAccount, StaleAccount } from './browser-password-store.js'
+import { withPausedPasswordCheck } from './browser-password-handoff.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { systemSecretProtection } from './secret-protection.js'
 
@@ -119,7 +120,6 @@ export class BrowserPasswords {
     this.generation++
     // A private step can have subframes without a top-level password prompt.
     for (const check of this.resumeChecks.values()) check.abort()
-    this.resumeChecks.clear()
     this.opening = undefined
     this.store?.close()
     this.store = undefined
@@ -144,7 +144,6 @@ export class BrowserPasswords {
   }
   release(guest: WebContents) {
     this.resumeChecks.get(guest)?.abort()
-    this.resumeChecks.delete(guest)
     this.drop(guest)
     if (!guest.isDestroyed()) guest.send('browser-password:command', { kind: 'reset' })
   }
@@ -514,30 +513,38 @@ export class BrowserPasswords {
     }
     const url = guest.getURL()
     const revision = this.browser.privacyRevision(label)
+    const deadline = performance.now() + 2000
     const check = new AbortController()
     this.resumeChecks.set(guest, check)
-    let safe: boolean
-    try {
-      safe = await this.safeToResume(guest, check.signal)
-    } finally {
-      if (this.resumeChecks.get(guest) === check) this.resumeChecks.delete(guest)
+    const commit = () => {
+      if (
+        state?.filling ||
+        !this.browser.passwordTarget(label, guest) ||
+        url !== guest.getURL() ||
+        this.browser.privacyRevision(label) !== revision ||
+        guest.isLoadingMainFrame() ||
+        this.states.get(guest) !== state
+      )
+        return false
+      this.release(guest)
+      if (!state) guest.hostWebContents?.send('browser-password:event', { closed: label })
+      complete()
+      return true
     }
-    if (guest.isDestroyed() || check.signal.aborted) return
-    if (
-      !safe ||
-      state?.filling ||
-      !this.browser.passwordTarget(label, guest) ||
-      url !== guest.getURL() ||
-      this.browser.privacyRevision(label) !== revision ||
-      guest.isLoadingMainFrame() ||
-      this.states.get(guest) !== state
-    ) {
+    try {
+      // Reject known secrets before attaching. A second inspection under a
+      // script pause covers closed roots and invalidates stale early replies.
+      if (
+        (await this.safeToResume(guest, check.signal)) &&
+        !check.signal.aborted &&
+        (await withPausedPasswordCheck(guest, check.signal, commit, deadline).catch(() => false))
+      )
+        return
+      if (guest.isDestroyed() || check.signal.aborted) return
       if (state) this.emit(state, { blocked: label })
       else guest.hostWebContents?.send('browser-password:event', { blocked: label })
-      return
+    } finally {
+      this.resumeChecks.delete(guest)
     }
-    this.release(guest)
-    if (!state) guest.hostWebContents?.send('browser-password:event', { closed: label })
-    complete()
   }
 }
