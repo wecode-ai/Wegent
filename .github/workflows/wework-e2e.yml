@@ -588,7 +588,7 @@ jobs:
           test "$(uname -m)" = x86_64
 
       - name: Prepare local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'stand-in-acp-provider')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'stand-in-acp-provider')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
       - name: Restore Antigravity CLI
@@ -626,12 +626,6 @@ jobs:
         run: |
           node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
           .github/scripts/restore-wework-core-e2e-build.sh
-
-      - name: Set up Collaboration frontend
-        if: contains(matrix.segments, 'collaboration-shared-core') || contains(matrix.segments, 'collaboration-agent-automation-chain')
-        uses: ./.github/actions/setup-node-workspace
-        with:
-          setup-toolchain: "false"
 
       - name: Configure the native directory opener
         if: contains(matrix.segments, 'startup-fault-isolation')
