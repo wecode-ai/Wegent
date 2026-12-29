@@ -311,14 +311,21 @@ async fn automatic(
             if !recovering && !automatic_enabled && generation.is_null() {
                 continue;
             }
+            let source = pkg.source();
             let blocked = rows(tx, p.user_id, "ConnectorConnection")
                 .await?
                 .iter()
                 .any(|r| {
                     let s = &r.json["spec"];
-                    s["sourceIdentity"] == pkg.source()
+                    s["sourceIdentity"] == source
                         && s["connectorSlug"] == slug
-                        && (s["status"] == "disconnected" || !granted(s, p))
+                        && (s["status"] == "disconnected"
+                            || !granted(s, p)
+                            // Exclusive transfer detaches the local credential.
+                            || (pkg.definition["exportMode"] == "exclusive"
+                                && s["installedPluginId"] == id
+                                && s["authDefinition"] == pkg.definition
+                                && require_connected(s).is_ok()))
                 });
             if !recovering && blocked && generation.is_null() {
                 continue;

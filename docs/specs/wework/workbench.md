@@ -55,9 +55,10 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
 - Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
-- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。
-- Leave native window controls clear. Show one pending preview beside the
-  sidebar toggle. Use only a small source icon and a gray summary on a lightly
+- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。短摘要不滚动。超宽摘要在开头短暂停留，自动横向滚动到末尾，停留片刻后回到开头。悬停、聚焦或手动滚动时暂停自动滚动。系统开启「减少动态效果」时仅支持手动滚动。手动操作支持触控板左右滑动、按住 Shift 转动滚轮、横向拖动或聚焦后按左右方向键。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。
+- 多标签时，标签按标题定宽，切换标签或收起侧栏时标签栏起点保持不变。收起侧栏后，「工作台」右侧优先显示待办，没有待办时显示「搜索对话」和「新建任务」。新待办不能中断正在进行的搜索。进入「待处理」后，提示区域留给拖动窗口。单标签收起侧栏时隐藏提示和快捷操作，保留「工作台」。
+- Leave native window controls clear. Show one pending preview in the upper
+  left of the window bar. Use only a small source icon and a gray summary on a lightly
   tinted background. Omit arrows and extra labels. Keep the icon fixed.
   When the summary overflows, pause briefly at the start, scroll horizontally
   to the end, pause again and return to the start. Keep short summaries still.
@@ -67,8 +68,13 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   arrow keys when focused. Scrolling preserves the item and its unread
   status. Hover to see the source and reply to supported questions. Click
   to open the same item in Pending.
-  When the queue is empty or Pending is open, leave the space clear for dragging.
-  Hide the preview when the sidebar is collapsed.
+  With multiple tabs, size tabs to fit their labels and keep the start of the
+  tab strip fixed across selection and sidebar changes. When the sidebar is
+  collapsed, show the pending preview to the right of Workbenches. Show Search
+  conversations and New task there only when the queue is empty. Keep any
+  open search intact when a new item arrives. Leave the preview area clear for
+  dragging in Pending. With one tab and a collapsed sidebar, keep Workbenches
+  visible and hide the preview and shortcuts.
 - 在标题或标签页旁保留「+」（打开新标签页），用于打开其他视图、工具和扩展页面。独立窗口也保留「+」菜单。
 - Place + (Open new tab) beside the title or tabs for other views, tools and
   extensions. Keep the + menu in detached windows. Opening another page shows
@@ -185,7 +191,9 @@ Use the supplied Codex capture as the composition target for home.
 
 ## Title bar and window controls
 
-- 双击侧栏会话时，在独立窗口中先显示任务标题、对话、输入框和「完整版」。展开时保留同一任务、草稿和阅读位置，不改变其他窗口的侧栏偏好。
+- 双击侧栏任务会话或右键选择「在新窗口中打开」时，在独立窗口中先显示任务标题、对话、输入框和「完整版」。右键打开时保留原窗口的当前页面。展开时保留同一任务、草稿和阅读位置，不改变其他窗口的侧栏偏好。
+- Right-clicking a sidebar task conversation and choosing Open in new window
+  opens that conversation without changing the original window’s selection.
 - A conversation opened from the sidebar starts with a single title bar, the
   conversation and its composer. Full workspace reveals navigation in place.
   Keep native window controls available. Moving an existing tab to a window

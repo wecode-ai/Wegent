@@ -33,7 +33,7 @@ export interface PluginWorkspaceServices {
   connectorHealth: ReturnType<typeof createPluginConnectorHealthState>
   selectedMarketplacePluginId: string | number | null
   selectedPluginId: string | number | null
-  localConnectorAuthBySlug: Record<string, PluginDetailAuthState>
+  localConnectorAuthBySlug: (slug: string) => PluginDetailAuthState | undefined
   setPluginDetailActionError(value: PluginDetailActionError | null): void
   selectedMarketplacePlugin: PluginMarketplaceItem | null
   selectedMarketplacePluginDetail: InstalledPluginItem | null

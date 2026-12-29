@@ -8,6 +8,7 @@ interface PaneContextObservation {
   current: RuntimeTaskAddress | null | undefined
   resolved: RuntimeTaskAddress | null | undefined
   runtimeWork: RuntimeWorkListResponse | null | undefined
+  subscribeTaskSummary(listener: () => void): () => void
   openTask(address: RuntimeTaskAddress): Promise<unknown>
 }
 
@@ -70,12 +71,10 @@ function buildPaneContext(
 
 /** One pane/account owns its live execution context and bound-address navigation. */
 export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore) {
-  const listeners = new Set<() => void>()
-  let release: (() => void) | undefined
+  let subscribers = 0
   let committed: PaneContextObservation | undefined
   let generation = 0
   let attempted: { current: RuntimeTaskAddress; resolved: RuntimeTaskAddress } | undefined
-  const notify = () => listeners.forEach(listener => listener())
   const reconcile = (next: PaneContextObservation, wasActive: boolean) => {
     const { active, current, resolved } = next
     if (!active || !current || !resolved || hasResolvedExecutionAddress(current, resolved)) {
@@ -94,7 +93,7 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
     // openTask commits its selected address synchronously. Its runtime service retains
     // the existing generation, held-session and active-route fences for later reads.
     void next.openTask(resolved).catch(error => {
-      if (!listeners.size || ownerGeneration !== generation || committed !== next) return
+      if (!subscribers || ownerGeneration !== generation || committed !== next) return
       console.error('[Workbench] Failed to reconcile the pane execution address', error)
     })
   }
@@ -126,18 +125,17 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
         subscribe(listener: () => void) {
           const wasActive = committed?.active ?? false
           committed = input
-          listeners.add(listener)
-          if (!release) release = store.subscribe(notify)
+          subscribers += 1
+          const release = input.subscribeTaskSummary(listener)
           reconcile(input, wasActive)
           return () => {
-            listeners.delete(listener)
+            release()
+            subscribers -= 1
             queueMicrotask(() => {
-              if (listeners.size) return
+              if (subscribers) return
               generation += 1
               attempted = undefined
               committed = undefined
-              release?.()
-              release = undefined
             })
           }
         },

@@ -10,7 +10,10 @@ import {
 } from '@wegent/collaboration/controls/MenuParts'
 import { controlMenuTriggerDensity, controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useInstalledWorkbenches } from '@/features/harness-apps/useInstalledWorkbenches'
-import { PANE_MENU_ITEM_CLASS } from '@/components/layout/paneHeaderStyles'
+import {
+  PANE_MENU_ITEM_CLASS,
+  SIDEBAR_HEADER_ICON_BUTTON_CLASS,
+} from '@/components/layout/paneHeaderStyles'
 import { Tooltip } from '@/components/ui/tooltip'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -18,7 +21,13 @@ import { cn } from '@/lib/utils'
 import { useWorkspaceTabs } from './workspaceTabsContextValue'
 import { openWorkspaceTool } from './workspaceTools'
 
-export function WorkbenchLauncher({ triggerTarget }: { triggerTarget: HTMLElement | null }) {
+export const WorkbenchLauncher = memo(function WorkbenchLauncher({
+  triggerTarget,
+  compact,
+}: {
+  triggerTarget: HTMLElement | null
+  compact: boolean
+}) {
   const { t } = useTranslation('common')
   const label = t('workbench.workspace_tab_workbenches')
   // Keep one menu and trigger identity while the sidebar mounts or changes ownership.
@@ -28,26 +37,42 @@ export function WorkbenchLauncher({ triggerTarget }: { triggerTarget: HTMLElemen
       id={triggerId}
       data-testid="workbench-launcher"
       aria-label={label}
-      className={cn(
-        controlMenuTriggerDensity.dense,
-        'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2 text-base font-medium whitespace-nowrap text-text-primary shadow-sm outline-none hover:bg-muted aria-expanded:border-text-secondary/50 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-        'max-md:px-1 max-md:text-sm [@container(width<252px)]:gap-1 [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
-      )}
+      className={
+        compact
+          ? SIDEBAR_HEADER_ICON_BUTTON_CLASS
+          : cn(
+              controlMenuTriggerDensity.dense,
+              'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2 text-base font-medium whitespace-nowrap text-text-primary shadow-sm outline-none hover:bg-muted aria-expanded:border-text-secondary/50 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+              'max-md:px-1 max-md:text-sm [@container(width<252px)]:gap-1 [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
+            )
+      }
     >
       <LayoutGrid
-        className="size-4 [@container(width<252px)]:hidden max-md:hidden"
+        className={compact ? undefined : 'size-4 [@container(width<252px)]:hidden max-md:hidden'}
         aria-hidden="true"
       />
-      {label}
-      <ChevronDown
-        className="size-3 text-text-secondary group-aria-expanded:rotate-180 max-sm:hidden"
-        aria-hidden="true"
-      />
+      {!compact && (
+        <>
+          {label}
+          <ChevronDown
+            className="size-3 text-text-secondary group-aria-expanded:rotate-180 max-sm:hidden"
+            aria-hidden="true"
+          />
+        </>
+      )}
     </MenuTrigger>
   )
   return (
     <Menu itemShortcuts={false}>
-      {triggerTarget ? createPortal(trigger, triggerTarget) : trigger}
+      {triggerTarget ? (
+        createPortal(trigger, triggerTarget)
+      ) : compact ? (
+        <Tooltip label={label} testId="workbench-launcher-tooltip">
+          {trigger}
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <MenuContent
         data-testid="workbench-launcher-menu"
         data-embedded-browser-occlusion
@@ -60,7 +85,7 @@ export function WorkbenchLauncher({ triggerTarget }: { triggerTarget: HTMLElemen
       </MenuContent>
     </Menu>
   )
-}
+})
 
 // The menu mounts this content only while open. A new subscription reads installations
 // made since the last visit without watching the local registry in every retained tab.

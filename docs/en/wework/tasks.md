@@ -90,7 +90,9 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 ### Sidebar task management
 
-Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
+On desktop, click a task conversation in the left sidebar to view it in the current window. To keep your current page open, right-click another conversation and choose **Open in new window**. This option is disabled when the workspace is unavailable.
+
+The new window shows just the task title, conversation, and composer. Double-clicking a conversation also opens a focused window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
 
 On desktop, hover over a task in the left sidebar, then move to the row you want in the preview and click its copy icon. You get the full value even when the text is truncated or a path starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
 
@@ -427,6 +429,10 @@ With auto-correct enabled (outside manual-only mode), a background task sends it
 ## Inspect failures and retry status
 
 While a reply is retrying, the processing area distinguishes server overload, rate limiting, and reconnection, and shows attempt counts when supplied by the runtime. The status disappears when progress resumes. A terminal failure shows the relevant timeout, connection, or overload message below the reply, with **Retry** and **Switch model and retry** when available. Select **Error details** to expand the original diagnostics, or select it again to collapse them. Internal recovery information such as an app-server restart appears only in these details. A response timeout means no progress arrived within the stated interval; it does not establish that the model provider was slow.
+
+<a id="retry-git-summary"></a>
+
+Select **Toggle summary** in the top-right corner of the task and look under **Environment**. If the workspace is available but Git information fails to load, select **Retry** beside the message to read the branch and change counts again. This leaves the repository unchanged. The counts beside **Changes** stay blank while unavailable. A confirmed count of zero additions and deletions appears as `+0 -0`.
 
 <a id="processing-activity"></a>
 
