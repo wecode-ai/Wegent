@@ -2,11 +2,23 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use serde_json::json;
 
 use super::*;
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -397,6 +409,14 @@ fn coordination_tool_detection_matches_antigravity_dispatch_tools() {
         coordination_tool_name(&json!({"title": "Invoke Subagent: researcher"})),
         Some("invoke_subagent")
     );
+    assert_eq!(
+        coordination_tool_name(&json!({"title": "Run invoke_subagent"})),
+        Some("invoke_subagent")
+    );
+    assert_eq!(
+        coordination_tool_name(&json!({"title": "Run swarm"})),
+        Some("swarm")
+    );
     assert_eq!(coordination_tool_name(&json!({"title": "read_file"})), None);
 }
 
@@ -477,6 +497,7 @@ async fn async_observer_suppresses_repeated_dispatch_calls_and_settles_on_cancel
 ) {
     let (handler, root) =
         super::super::super::tests::isolated_runtime_work_handler("ag-subagent-cancel");
+    let _cleanup = TempDirGuard(root.clone());
     let brain = root.join("brain");
     let session_id = "async-session";
     let (cancel_tx, _cancel_rx) = tokio::sync::oneshot::channel();
@@ -581,11 +602,10 @@ async fn async_observer_suppresses_repeated_dispatch_calls_and_settles_on_cancel
         .unwrap()
         .stop_requested = true;
 
-    observer
-        .finish(&ExecutionOutcome::Cancelled {
-            message: "cancelled".into(),
-        })
-        .await;
+    let cancelled = ExecutionOutcome::Cancelled {
+        message: "cancelled".into(),
+    };
+    observer.finish(&cancelled, &sink).await;
 
     let blocks = sink.finish_transcript();
     let subagent = blocks
@@ -653,4 +673,322 @@ fn bounds_large_child_tool_args_and_handles_chunk_boundary_lines() {
         "tool event must stay bounded under 64 KiB, got {serialized_len}"
     );
     assert_eq!(events[1].data["block"]["content"], "After huge line");
+}
+
+#[test]
+fn send_message_invalidates_cached_historical_subagent_and_late_flush_tools_settle() {
+    let root = tempfile::tempdir().unwrap();
+    let brain = root.path().join("brain");
+    let session_id = "resume-wake";
+    let mut core = ObserverCore::new(brain.clone(), session_id.into(), builder());
+
+    let parent_transcript = brain
+        .join(session_id)
+        .join(".system_generated/logs/transcript.jsonl");
+    append_file(
+        &parent_transcript,
+        &format!(
+            "{}\n{}\n",
+            json!({"step_index": 0, "type": "USER_INPUT", "content": "turn 1"}),
+            json!({"step_index": 10, "type": "USER_INPUT", "content": "turn 2"})
+        ),
+    );
+    write_file(
+        &brain
+            .join(session_id)
+            .join(".system_generated/subagents/old-child.json"),
+        &json!({
+            "conversationId": "old-child",
+            "subagentDescriptor": {"typeName": "self", "role": "Sleeper"},
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": 2
+        })
+        .to_string(),
+    );
+
+    // First scan caches subagents/ dir and skips old-child (spawnStepIndex 2 < 10).
+    assert!(core.poll(false).is_empty());
+
+    // Parent later wakes old-child via send_message; cache must invalidate and project it.
+    core.record_coordination_tool("send_message", &json!({"Recipient": "old-child"}));
+    let woken = core.poll(false);
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0].data["block"]["id"], "subagent-old-child");
+    assert_eq!(woken[0].data["block"]["title"], "Sleeper");
+
+    // Mark child Done, then simulate a late pending child tool written before final flush.
+    append_file(
+        &parent_transcript,
+        &format!(
+            "{}\n",
+            json!({
+                "step_index": 12,
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-29T02:44:00Z sender=system priority=HIGH content=Subagent old-child has gone idle. This was the subagent's most recent response: done\n</SYSTEM_MESSAGE>"
+            })
+        ),
+    );
+    assert_eq!(core.poll(false).len(), 1);
+
+    append_file(
+        &brain
+            .join("old-child")
+            .join(".system_generated/logs/transcript.jsonl"),
+        &format!(
+            "{}\n",
+            json!({
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"echo late\""}}]
+            })
+        ),
+    );
+    let late = core.poll(true);
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].data["block"]["status"], "pending");
+
+    // Even though child is already Done, settle() must still close its pending child tool.
+    let settled = core.settle(TerminalOutcome::Completed);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].data["updates"]["status"], "done");
+}
+
+#[test]
+fn reverse_scan_skips_large_historical_parent_transcript_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let brain = root.path().join("brain");
+    let session_id = "huge-parent";
+    let parent_transcript = brain
+        .join(session_id)
+        .join(".system_generated/logs/transcript.jsonl");
+
+    // Exceed the 256 KiB reverse-scan threshold with turn 1 history.
+    append_file(
+        &parent_transcript,
+        &format!(
+            "{}\n{}\n",
+            json!({"step_index": 0, "type": "USER_INPUT", "content": "turn 1"}),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "x".repeat(300_000)})
+        ),
+    );
+    append_file(
+        &parent_transcript,
+        &format!(
+            "{}\n",
+            json!({"step_index": 50, "type": "USER_INPUT", "content": "turn 2"})
+        ),
+    );
+    write_file(
+        &brain
+            .join(session_id)
+            .join(".system_generated/subagents/turn1-child.json"),
+        &json!({
+            "conversationId": "turn1-child",
+            "subagentDescriptor": {"typeName": "self", "role": "Turn 1"},
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": 2
+        })
+        .to_string(),
+    );
+    write_file(
+        &brain
+            .join(session_id)
+            .join(".system_generated/subagents/turn2-child.json"),
+        &json!({
+            "conversationId": "turn2-child",
+            "subagentDescriptor": {"typeName": "self", "role": "Turn 2"},
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": 51
+        })
+        .to_string(),
+    );
+
+    let mut core = ObserverCore::new(brain, session_id.into(), builder());
+    let created = core.poll(false);
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].data["block"]["id"], "subagent-turn2-child");
+}
+
+#[tokio::test]
+async fn stop_requested_race_and_dropped_observer_still_settle_unsettled_blocks() {
+    let (handler, root) =
+        super::super::super::tests::isolated_runtime_work_handler("ag-subagent-race");
+    let _cleanup = TempDirGuard(root.clone());
+    let brain = root.join("brain");
+    let session_id = "race-session";
+    let (cancel_tx, _cancel_rx) = tokio::sync::oneshot::channel();
+    let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let execution_id = handler.start_local_task_execution("task-race".into(), cancel_tx, stop_rx);
+    let request = crate::protocol::ExecutionRequest {
+        task_id: "task-race".into(),
+        subtask_id: "turn-race".into(),
+        ..Default::default()
+    };
+    let sink = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "task-race".into(),
+        execution_id,
+        request,
+    );
+    let builder = ResponsesEventBuilder::new("task-race", "turn-race", "gemini");
+    let mut observer = SubagentObserver::new(Some(brain.clone()), session_id);
+
+    // First call omits Prompt; second call with Prompt must still enqueue the hint.
+    assert!(observer.handle_acp_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-r1",
+            "title": "Run invoke_subagent",
+            "rawInput": {"TypeName": "self", "Role": "Race Worker"}
+        }),
+        &builder,
+        &sink,
+    ));
+    assert!(observer.handle_acp_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-r1",
+            "title": "Run invoke_subagent",
+            "rawInput": {"TypeName": "self", "Role": "Race Worker", "Prompt": "Delayed prompt"}
+        }),
+        &builder,
+        &sink,
+    ));
+
+    write_file(
+        &brain
+            .join(session_id)
+            .join(".system_generated/subagents/child-race.json"),
+        &json!({
+            "conversationId": "child-race",
+            "subagentDescriptor": {"typeName": "self", "role": "Race Worker"},
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": 1
+        })
+        .to_string(),
+    );
+    append_file(
+        &brain
+            .join("child-race")
+            .join(".system_generated/logs/transcript.jsonl"),
+        &format!(
+            "{}\n",
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"sleep 10\""}}]
+            })
+        ),
+    );
+    observer.nudge();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let blocks = sink.snapshot_blocks();
+            if blocks.iter().any(|b| b["id"] == "subagent-child-race")
+                && blocks.iter().any(|b| b["type"] == "tool")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("observer must project both subagent and pending child tool");
+
+    // Flip stop_requested BEFORE writing completion so the observer's normal sink.send()
+    // drops the Done/tool-done updates while ObserverCore transitions child to Done.
+    handler
+        .active_local_executions
+        .lock()
+        .unwrap()
+        .get_mut("task-race")
+        .unwrap()
+        .stop_requested = true;
+    append_file(
+        &brain
+            .join(session_id)
+            .join(".system_generated/logs/transcript.jsonl"),
+        &format!(
+            "{}\n",
+            json!({
+                "step_index": 2,
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-29T02:44:00Z sender=system priority=HIGH content=Subagent child-race has gone idle. This was the subagent's most recent response: late\n</SYSTEM_MESSAGE>"
+            })
+        ),
+    );
+    observer.nudge();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Even after stop_requested dropped the Done update, finish() converges both blocks.
+    let cancelled = ExecutionOutcome::Cancelled {
+        message: "cancelled".into(),
+    };
+    observer.finish(&cancelled, &sink).await;
+
+    let blocks = sink.finish_transcript();
+    let subagent = blocks
+        .iter()
+        .find(|b| b["id"] == "subagent-child-race")
+        .expect("persisted subagent block");
+    assert_eq!(subagent["description"], "Delayed prompt");
+    assert_eq!(subagent["status"], "error");
+    assert_eq!(subagent["agent_status"], "interrupted");
+    let child_tool = blocks
+        .iter()
+        .find(|b| b["type"] == "tool")
+        .expect("persisted child tool block");
+    assert_eq!(child_tool["status"], "error");
+
+    // Also verify lease-revocation / dropped-observer path via sink.settle_unsettled_subagent_blocks.
+    let (cancel_tx2, _cancel_rx2) = tokio::sync::oneshot::channel();
+    let (_stop_tx2, stop_rx2) = tokio::sync::oneshot::channel();
+    let exec2 = handler.start_local_task_execution("task-revoke".into(), cancel_tx2, stop_rx2);
+    let sink2 = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "task-revoke".into(),
+        exec2,
+        crate::protocol::ExecutionRequest {
+            task_id: "task-revoke".into(),
+            subtask_id: "turn-revoke".into(),
+            ..Default::default()
+        },
+    );
+    let builder2 = ResponsesEventBuilder::new("task-revoke", "turn-revoke", "gemini");
+    let _ = sink2
+        .send(builder2.response_subagent_block_created(
+            "subagent-revoked",
+            "invoke_subagent",
+            &json!({"description": "Work"}),
+            None,
+            Some("Revoked Worker"),
+            Some("streaming"),
+        ))
+        .await;
+    let _ = sink2
+        .send(builder2.response_tool_block_created(
+            "subagent-revoked:000001-tool",
+            "run_command",
+            &json!({}),
+            Some("subagent-revoked"),
+        ))
+        .await;
+    sink2.settle_unsettled_subagent_blocks(&ExecutionOutcome::Failed {
+        message: "revoked".into(),
+    });
+    let revoked_blocks = sink2.finish_transcript();
+    let revoked_sub = revoked_blocks
+        .iter()
+        .find(|b| b["id"] == "subagent-revoked")
+        .unwrap();
+    assert_eq!(revoked_sub["status"], "error");
+    assert_eq!(revoked_sub["agent_status"], "done");
+    let revoked_tool = revoked_blocks
+        .iter()
+        .find(|b| b["id"] == "subagent-revoked:000001-tool")
+        .unwrap();
+    assert_eq!(revoked_tool["status"], "error");
 }

@@ -232,7 +232,7 @@ pub(super) fn emit_claude_tool_result(
             output,
             None,
             tool_use.parent_tool_use_id.as_deref(),
-            None,
+            Some("done"),
         )
     } else {
         builder.response_tool_block_updated(

@@ -478,7 +478,12 @@ impl ResponsesEventBuilder {
         if let Some(parent_tool_use_id) = parent_tool_use_id {
             updates["parent_tool_use_id"] = json!(parent_tool_use_id);
         }
-        if let Some(agent_status) = agent_status {
+        let derived_agent_status = agent_status.or(match status {
+            Some("streaming" | "queued" | "running") => Some("running"),
+            Some("done" | "completed" | "error" | "failed") => Some("done"),
+            _ => None,
+        });
+        if let Some(agent_status) = derived_agent_status {
             updates["agent_status"] = json!(agent_status);
         }
         self.envelope(

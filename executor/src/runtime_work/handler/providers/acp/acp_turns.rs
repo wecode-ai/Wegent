@@ -331,6 +331,7 @@ impl RuntimeWorkRpcHandler {
                         }
                         outcome => outcome,
                     };
+                    sink.settle_unsettled_subagent_blocks(&outcome);
                     let blocks = sink.finish_transcript();
                     handler
                         .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion, None)
@@ -870,7 +871,7 @@ impl RuntimeWorkRpcHandler {
         };
         if cancel_timed_out {
             let outcome = cancelled();
-            subagent_observer.finish(&outcome).await;
+            subagent_observer.finish(&outcome, sink).await;
             return outcome;
         }
         let outcome = if stopped_by_owner {
@@ -917,7 +918,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             outcome
         };
-        subagent_observer.finish(&outcome).await;
+        subagent_observer.finish(&outcome, sink).await;
         trace_stage(match outcome {
             ExecutionOutcome::Completed { .. } => "prompt_finished",
             ExecutionOutcome::Cancelled { .. } => "prompt_cancelled",

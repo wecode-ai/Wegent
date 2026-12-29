@@ -56,7 +56,96 @@ pub(super) struct FileCursor {
     oversized_partial: bool,
 }
 
+const REVERSE_SCAN_THRESHOLD_BYTES: u64 = 256 * 1024;
+const MAX_REVERSE_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+
 impl FileCursor {
+    /// On first activation for a large parent transcript, seek directly to the
+    /// start of the latest `USER_INPUT` line from EOF so multi-turn catch-up is
+    /// `O(current_turn_bytes)` instead of scanning the entire session history.
+    pub(super) fn seek_to_last_user_input(&mut self, path: &Path) {
+        if self.offset > 0 || self.stamp.is_some() {
+            return;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        let len = meta.len();
+        if len <= REVERSE_SCAN_THRESHOLD_BYTES {
+            return;
+        }
+        let Ok(mut file) = File::open(path) else {
+            return;
+        };
+        let mut cursor = len;
+        let mut scanned = 0u64;
+        let mut tail = Vec::new();
+        let mut tail_oversized = false;
+        let mut buf = Vec::with_capacity(READ_CHUNK_BYTES);
+        let mut scratch = Vec::new();
+        while cursor > 0 && scanned < MAX_REVERSE_SCAN_BYTES {
+            let start = cursor.saturating_sub(READ_CHUNK_BYTES as u64);
+            let to_read = (cursor - start) as usize;
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                return;
+            }
+            buf.resize(to_read, 0);
+            if file.read_exact(&mut buf).is_err() {
+                return;
+            }
+            scanned += to_read as u64;
+            let first_nl = buf.iter().position(|&b| b == b'\n');
+            if start > 0 && first_nl.is_none() {
+                if !tail_oversized {
+                    if buf.len() + tail.len() <= MAX_PARTIAL_LINE_BYTES {
+                        scratch.clear();
+                        scratch.extend_from_slice(&buf);
+                        scratch.extend_from_slice(&tail);
+                        std::mem::swap(&mut tail, &mut scratch);
+                    } else {
+                        tail.clear();
+                        tail_oversized = true;
+                    }
+                }
+                cursor = start;
+                continue;
+            }
+            let inspect_from = if start == 0 { 0 } else { first_nl.unwrap() + 1 };
+            let inspect_slice = if tail_oversized {
+                buf[inspect_from..]
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map(|last_nl| &buf[inspect_from..inspect_from + last_nl])
+            } else if tail.is_empty() {
+                Some(&buf[inspect_from..])
+            } else {
+                scratch.clear();
+                scratch.extend_from_slice(&buf[inspect_from..]);
+                scratch.extend_from_slice(&tail);
+                Some(scratch.as_slice())
+            };
+            if let Some(rel_offset) = inspect_slice.and_then(find_last_user_input_line_offset) {
+                self.offset = start + (inspect_from + rel_offset) as u64;
+                return;
+            }
+            let Some(pos) = first_nl else {
+                break;
+            };
+            // Save bytes strictly before the first newline (excluding `\n`) as the
+            // suffix of the line straddling `start`.
+            let prefix = &buf[..pos];
+            if prefix.len() <= MAX_PARTIAL_LINE_BYTES {
+                tail.clear();
+                tail.extend_from_slice(prefix);
+                tail_oversized = false;
+            } else {
+                tail.clear();
+                tail_oversized = true;
+            }
+            cursor = start;
+        }
+    }
+
     /// Stream newly appended lines in bounded chunks without retaining full-file buffers.
     pub(super) fn visit_new_lines(
         &mut self,
@@ -169,6 +258,33 @@ impl FileCursor {
             self.partial_line.shrink_to(0);
         }
     }
+}
+
+fn find_last_user_input_line_offset(slice: &[u8]) -> Option<usize> {
+    let mut end = slice.len();
+    while end > 0 {
+        let line_start = match slice[..end].iter().rposition(|&b| b == b'\n') {
+            Some(pos) => pos + 1,
+            None => 0,
+        };
+        let raw = slice[line_start..end]
+            .strip_suffix(b"\r")
+            .unwrap_or(&slice[line_start..end]);
+        if !raw.is_empty() && raw.windows(12).any(|w| w == b"\"USER_INPUT\"") {
+            if let Ok(text) = std::str::from_utf8(raw) {
+                if let Ok(entry) = serde_json::from_str::<ParentTranscriptLine>(text) {
+                    if entry.kind.as_deref() == Some("USER_INPUT") {
+                        return Some(line_start);
+                    }
+                }
+            }
+        }
+        if line_start == 0 {
+            break;
+        }
+        end = line_start - 1;
+    }
+    None
 }
 
 fn emit_utf8_line(raw: &[u8], on_line: &mut impl FnMut(&str)) {

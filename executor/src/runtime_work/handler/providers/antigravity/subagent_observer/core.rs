@@ -100,6 +100,7 @@ pub(in crate::runtime_work::handler) struct ObserverCore {
     brain_root: PathBuf,
     session_id: String,
     builder: ResponsesEventBuilder,
+    parent_initialized: bool,
     parent_transcript: FileCursor,
     board_cursor: FileCursor,
     members_stamp: Option<FileStamp>,
@@ -128,6 +129,7 @@ impl ObserverCore {
             brain_root,
             session_id,
             builder,
+            parent_initialized: false,
             parent_transcript: FileCursor::default(),
             board_cursor: FileCursor::default(),
             members_stamp: None,
@@ -190,7 +192,15 @@ impl ObserverCore {
                 }
             }
             CoordinationHint::SendMessage { recipient } => {
-                self.active_recipients.insert(recipient);
+                if self.active_recipients.insert(recipient.clone())
+                    && !self.children.contains_key(&recipient)
+                {
+                    self.subagents_dir_stamp = None;
+                    let file_key = format!("{recipient}.json");
+                    self.subagent_stamps.remove(&file_key);
+                    self.failed_subagent_stamps.remove(&file_key);
+                    self.members_stamp = None;
+                }
             }
         }
     }
@@ -243,13 +253,15 @@ impl ObserverCore {
             TerminalOutcome::Cancelled => {
                 (ChildState::Interrupted, "error", Some("interrupted"), true)
             }
-            TerminalOutcome::Failed => (ChildState::Error, "error", None, true),
+            TerminalOutcome::Failed => (ChildState::Error, "error", Some("done"), true),
         };
         for child in self.children.values_mut() {
+            // Final flush can discover trailing tool calls even on an already-Done child;
+            // always close any open nested tool blocks before persisting the turn.
+            settle_pending_child_tools(&self.builder, child, tool_error, &mut events);
             if child.state != ChildState::Streaming {
                 continue;
             }
-            settle_pending_child_tools(&self.builder, child, tool_error, &mut events);
             child.state = target_state;
             let output = if terminal == TerminalOutcome::Completed && child.last_output.is_none() {
                 child.latest_text.clone()
@@ -279,6 +291,10 @@ impl ObserverCore {
 
     fn poll_parent_transcript(&mut self, flush_partial: bool) -> Vec<(String, Option<String>)> {
         let path = self.session_system_dir().join("logs/transcript.jsonl");
+        if !self.parent_initialized {
+            self.parent_initialized = true;
+            self.parent_transcript.seek_to_last_user_input(&path);
+        }
         let mut completions = Vec::new();
         let turn_start_step = &mut self.turn_start_step;
         self.parent_transcript
@@ -621,15 +637,16 @@ impl ObserverCore {
                 .brain_root
                 .join(child_id)
                 .join(".system_generated/logs/transcript.jsonl");
-            let mut lines = Vec::new();
-            child.cursor.visit_new_lines(&path, flush_partial, |line| {
+            let mut cursor = std::mem::take(&mut child.cursor);
+            cursor.visit_new_lines(&path, flush_partial, |line| {
+                if !line.contains("\"PLANNER_RESPONSE\"") && !line.contains("\"GENERIC\"") {
+                    return;
+                }
                 if let Ok(entry) = serde_json::from_str::<Value>(line) {
-                    lines.push(entry);
+                    project_child_transcript_entry(builder, child, &entry, events);
                 }
             });
-            for entry in lines {
-                project_child_transcript_entry(builder, child, &entry, events);
-            }
+            child.cursor = cursor;
         }
     }
 

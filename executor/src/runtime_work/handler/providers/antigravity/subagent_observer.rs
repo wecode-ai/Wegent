@@ -22,7 +22,7 @@ use std::{
 
 use serde_json::Value;
 use tokio::{
-    sync::{mpsc, Notify},
+    sync::{mpsc, oneshot, Notify},
     task::JoinHandle,
 };
 use wegent_acp_harness::Launch;
@@ -134,17 +134,24 @@ fn match_coordination_name(raw: &str) -> Option<&'static str> {
         .next()
         .unwrap_or_default()
         .trim();
-    if prefix.is_empty() || prefix.len() > 16 || !prefix.is_ascii() {
+    let trimmed = if prefix.len() > 4 && prefix[..4].eq_ignore_ascii_case("run ") {
+        prefix[4..].trim_start()
+    } else if prefix.len() > 8 && prefix[..8].eq_ignore_ascii_case("running ") {
+        prefix[8..].trim_start()
+    } else {
+        prefix
+    };
+    if trimmed.is_empty() || trimmed.len() > 16 || !trimmed.is_ascii() {
         return None;
     }
     let mut buf = [0u8; 16];
-    for (dst, &byte) in buf.iter_mut().zip(prefix.as_bytes()) {
+    for (dst, &byte) in buf.iter_mut().zip(trimmed.as_bytes()) {
         *dst = match byte {
             b'-' | b' ' => b'_',
             other => other.to_ascii_lowercase(),
         };
     }
-    match &buf[..prefix.len()] {
+    match &buf[..trimmed.len()] {
         b"invoke_subagent" => Some("invoke_subagent"),
         b"swarm" => Some("swarm"),
         b"swarm_wait" => Some("swarm_wait"),
@@ -230,13 +237,9 @@ pub(super) fn extract_coordination_hint(
     }
 }
 
-enum ObserverCommand {
-    Hint(CoordinationHint),
-    Shutdown(TerminalOutcome),
-}
-
 struct ActiveObserver {
-    commands: mpsc::Sender<ObserverCommand>,
+    hints: mpsc::Sender<CoordinationHint>,
+    shutdown: Option<oneshot::Sender<TerminalOutcome>>,
     nudge: std::sync::Arc<Notify>,
     task: JoinHandle<()>,
 }
@@ -326,14 +329,14 @@ impl SubagentObserver {
         self.activate(builder, sink);
         let mut sent_hint = false;
         if let Some(tool_name) = detected {
-            if let Some(raw_input) = update.get("rawInput").filter(|v| !v.is_null()) {
-                if self.recorded_hint_calls.insert(call_id.to_owned()) {
+            if !self.recorded_hint_calls.contains(call_id) {
+                if let Some(raw_input) = update.get("rawInput").filter(|v| !v.is_null()) {
                     if let Some(hint) = extract_coordination_hint(tool_name, raw_input) {
                         if let Some(active) = &self.active {
-                            sent_hint = active
-                                .commands
-                                .try_send(ObserverCommand::Hint(hint))
-                                .is_ok();
+                            if active.hints.try_send(hint).is_ok() {
+                                self.recorded_hint_calls.insert(call_id.to_owned());
+                                sent_hint = true;
+                            }
                         }
                     }
                 }
@@ -352,18 +355,21 @@ impl SubagentObserver {
         let Some((brain_root, session_id)) = self.target.take() else {
             return;
         };
-        let (commands, rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let (hints, hints_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let nudge = std::sync::Arc::new(Notify::new());
         let task = tokio::spawn(run_observer_loop(
             brain_root,
             session_id,
             builder.clone(),
             sink.clone(),
-            rx,
+            hints_rx,
+            shutdown_rx,
             nudge.clone(),
         ));
         self.active = Some(ActiveObserver {
-            commands,
+            hints,
+            shutdown: Some(shutdown_tx),
             nudge,
             task,
         });
@@ -377,7 +383,11 @@ impl SubagentObserver {
 
     /// Perform one final flush (unless cancelled), settle remaining streaming
     /// subagent blocks, and stop the background observer task within a bounded timeout.
-    pub(in crate::runtime_work::handler) async fn finish(mut self, outcome: &ExecutionOutcome) {
+    pub(in crate::runtime_work::handler) async fn finish(
+        mut self,
+        outcome: &ExecutionOutcome,
+        sink: &ShellRuntimeEventSink,
+    ) {
         let Some(mut active) = self.active.take() else {
             return;
         };
@@ -387,9 +397,9 @@ impl SubagentObserver {
         } else {
             FINISH_TIMEOUT_COMPLETED
         };
-        let _ = active
-            .commands
-            .try_send(ObserverCommand::Shutdown(terminal));
+        if let Some(shutdown) = active.shutdown.take() {
+            let _ = shutdown.send(terminal);
+        }
         active.nudge.notify_one();
         if tokio::time::timeout(timeout, &mut active.task)
             .await
@@ -397,6 +407,9 @@ impl SubagentObserver {
         {
             active.task.abort();
         }
+        // Converge any blocks whose normal updates were dropped by `stop_requested`
+        // or whose background observer timed out before completing settlement.
+        sink.settle_unsettled_subagent_blocks(outcome);
     }
 }
 
@@ -450,7 +463,8 @@ async fn run_observer_loop(
     session_id: String,
     builder: ResponsesEventBuilder,
     sink: ShellRuntimeEventSink,
-    mut commands: mpsc::Receiver<ObserverCommand>,
+    mut hints: mpsc::Receiver<CoordinationHint>,
+    mut shutdown: oneshot::Receiver<TerminalOutcome>,
     nudge: std::sync::Arc<Notify>,
 ) {
     let mut core = Some(ObserverCore::new(brain_root, session_id, builder));
@@ -461,22 +475,20 @@ async fn run_observer_loop(
     let mut last_poll = Instant::now() - MIN_NUDGE_INTERVAL;
 
     loop {
-        let mut shutdown = None;
-        while let Ok(command) = commands.try_recv() {
-            match command {
-                ObserverCommand::Hint(hint) => {
-                    if let Some(core) = core.as_mut() {
-                        core.record_hint(hint);
-                    }
-                }
-                ObserverCommand::Shutdown(terminal) => shutdown = Some(terminal),
+        while let Ok(hint) = hints.try_recv() {
+            if let Some(core) = core.as_mut() {
+                core.record_hint(hint);
             }
         }
-        if let Some(terminal) = shutdown {
-            if let Some(owned) = core.take() {
-                finish_observer_core(owned, terminal, &sink).await;
+        match shutdown.try_recv() {
+            Ok(terminal) => {
+                if let Some(owned) = core.take() {
+                    finish_observer_core(owned, terminal, &sink).await;
+                }
+                return;
             }
-            return;
+            Err(oneshot::error::TryRecvError::Closed) => return,
+            Err(oneshot::error::TryRecvError::Empty) => {}
         }
         if let Some(mut owned) = core.take() {
             last_poll = Instant::now();
@@ -495,18 +507,20 @@ async fn run_observer_loop(
         }
         tokio::select! {
             biased;
-            command = commands.recv() => {
-                match command {
-                    Some(ObserverCommand::Hint(hint)) => {
+            result = &mut shutdown => {
+                if let Ok(terminal) = result {
+                    if let Some(owned) = core.take() {
+                        finish_observer_core(owned, terminal, &sink).await;
+                    }
+                }
+                return;
+            }
+            hint = hints.recv() => {
+                match hint {
+                    Some(hint) => {
                         if let Some(core) = core.as_mut() {
                             core.record_hint(hint);
                         }
-                    }
-                    Some(ObserverCommand::Shutdown(terminal)) => {
-                        if let Some(owned) = core.take() {
-                            finish_observer_core(owned, terminal, &sink).await;
-                        }
-                        return;
                     }
                     None => return,
                 }
@@ -516,18 +530,20 @@ async fn run_observer_loop(
                 if let Some(remaining) = MIN_NUDGE_INTERVAL.checked_sub(last_poll.elapsed()) {
                     tokio::select! {
                         biased;
-                        command = commands.recv() => {
-                            match command {
-                                Some(ObserverCommand::Hint(hint)) => {
+                        result = &mut shutdown => {
+                            if let Ok(terminal) = result {
+                                if let Some(owned) = core.take() {
+                                    finish_observer_core(owned, terminal, &sink).await;
+                                }
+                            }
+                            return;
+                        }
+                        hint = hints.recv() => {
+                            match hint {
+                                Some(hint) => {
                                     if let Some(core) = core.as_mut() {
                                         core.record_hint(hint);
                                     }
-                                }
-                                Some(ObserverCommand::Shutdown(terminal)) => {
-                                    if let Some(owned) = core.take() {
-                                        finish_observer_core(owned, terminal, &sink).await;
-                                    }
-                                    return;
                                 }
                                 None => return,
                             }
