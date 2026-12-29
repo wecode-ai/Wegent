@@ -323,6 +323,7 @@ async function verifyLegacyNativeOAuth({
         value: JSON.stringify({ ...target, ...fields, action }),
       })
     )
+  const registrationTimeoutMs = 10_000
   const start = async (expectedStatus = 'ok') => {
     const initial = await auth('start')
     const pending = new Set(['preparing', 'waiting_browser', 'verifying'])
@@ -331,7 +332,7 @@ async function verifyLegacyNativeOAuth({
           () => auth('poll', { sessionId: initial.sessionId }),
           value => !pending.has(value.status),
           'The real Native OAuth registration did not complete',
-          10_000
+          registrationTimeoutMs
         )
       : initial
     assert.equal(result.status, expectedStatus, JSON.stringify(result))
@@ -425,7 +426,12 @@ async function verifyLegacyNativeOAuth({
     ['hold-response']
   )
   const verifyRecoveryIntent = async () => {
-    const reply = await enrollment.wait(1, 'return the Native OAuth recovery rejection')
+    // Capture starts before login, so allow the same registration window as the login poll.
+    const reply = await enrollment.wait(
+      1,
+      'return the Native OAuth recovery rejection',
+      registrationTimeoutMs
+    )
     const response = reply.readHeldResponse()
     assert.equal(response.status, 409)
     assert.equal(JSON.parse(response.body).detail, 'plugin_auth_reconnect_required')
