@@ -4,6 +4,68 @@ use crate::runtime_work::handler::{acp_turns, turns};
 
 pub(super) const ID: &str = "wework/timer";
 
+impl RuntimeWorkRpcHandler {
+    // Local deadlines must progress even on devices without a DSH host.
+    // A single sleep covers every durable timer, including after restart.
+    pub(in crate::runtime_work::handler) async fn run_timer_schedule(self) {
+        if let Err(error) = event_store::recover_timer_retries(&self.event_subscription_path()) {
+            log_executor_event("Timer recovery failed", &[("code", error.code)]);
+        }
+        let mut workers = stream::FuturesUnordered::new();
+        let mut active = Vec::<String>::new();
+        let mut retry_at = tokio::time::Instant::now();
+        loop {
+            tokio::select! {
+                Some(done) = workers.next(), if !active.is_empty() => {
+                    active.retain(|id| id != &done);
+                }
+                next = async {
+                    if retry_at > tokio::time::Instant::now() {
+                        tokio::time::sleep_until(retry_at).await;
+                    }
+                    self.next_due_timer(&active).await
+                }, if active.len() < 4 => match next {
+                    Ok(Some((id, snapshot))) => {
+                        active.push(id.clone());
+                        workers.push(self.deliver_timer(id, snapshot));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log_executor_event("Timer dispatch deferred", &[("code", error.code)]);
+                        retry_at = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn deliver_timer(&self, id: String, snapshot: Value) -> String {
+        if let Err(error) = Box::pin(self.poll_subscription(&id, snapshot, &mut false)).await {
+            log_executor_event("Timer delivery deferred", &[("code", error.code)]);
+        }
+        id
+    }
+
+    pub(super) async fn next_due_timer(
+        &self,
+        active: &[String],
+    ) -> Result<Option<(String, Value)>, AppIpcError> {
+        let path = self.event_subscription_path();
+        let Some((id, deadline)) = event_store::next_timer(&path, active)? else {
+            self.timer_schedule_changed.notified().await;
+            return Ok(None);
+        };
+        let remaining = deadline.saturating_sub(now_ms());
+        if remaining > 0 {
+            tokio::select! {
+                _ = self.timer_schedule_changed.notified() => return Ok(None),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => {},
+            }
+        }
+        Ok(event_store::claim_due_timer(&path, &id, deadline)?.map(|record| (id, record)))
+    }
+}
+
 pub(super) fn provider() -> Value {
     json!({
         "id":ID, "displayName":"定时唤醒 / Timer", "resourceKinds":["delay"],

@@ -641,6 +641,9 @@ impl RuntimeWorkRpcHandler {
             event_store::Scope::TaskProjection(task),
             TaskProjection::Full,
         )?;
+        if record["source"]["providerId"] == timer::ID {
+            self.timer_schedule_changed.notify_one();
+        }
         // Admission now sees the durable cancellation, even if queue cleanup is interrupted.
         drop(queued_cancel);
         if let Some(task) = record["task_id"].as_str() {
