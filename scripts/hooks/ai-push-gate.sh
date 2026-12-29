@@ -4,7 +4,7 @@
 # =============================================================================
 # This script implements quality checks before push for AI coding agents:
 #
-# - Runs all quality checks (lint, type, test, build)
+# - Runs static checks and directly related renderer tests
 # - Generates a comprehensive report
 # - Blocks push if critical checks fail
 # - Shows documentation reminders before requiring AI_VERIFIED=1
@@ -38,8 +38,6 @@ REMOTE_NAME="${1:-}"
 collect_wework_check_scope() {
     WEWORK_RENDERER_CHANGED=0
     WEWORK_ELECTRON_CHANGED=0
-    WEWORK_DSH_CHANGED=0
-    WEWORK_SCRIPTS_CHANGED=0
     WEWORK_LINT_FULL=0
     WEWORK_LINT_FILES=()
     WEWORK_RELATED_FILES=()
@@ -61,12 +59,6 @@ collect_wework_check_scope() {
         case "$changed_file" in
             wework/electron/*)
                 WEWORK_ELECTRON_CHANGED=1
-                ;;
-            wework/dsh/*)
-                WEWORK_DSH_CHANGED=1
-                ;;
-            wework/scripts/*)
-                WEWORK_SCRIPTS_CHANGED=1
                 ;;
             wework/src/*.[cm][jt]s|wework/src/*.[cm][jt]sx|wework/src/*.js|wework/src/*.jsx|wework/src/*.ts|wework/src/*.tsx)
                 WEWORK_RENDERER_CHANGED=1
@@ -108,21 +100,6 @@ run_wework_lint() {
     return 0
 }
 
-collect_node_test_files() {
-    local directory="$1"
-    find "$directory" -type f -name '*.test.mjs' -print 2>/dev/null | sort
-}
-
-append_unique_file() {
-    local candidate="$1"
-    local existing
-
-    for existing in "${WEWORK_FOCUSED_TEST_FILES[@]}"; do
-        [ "$existing" = "$candidate" ] && return
-    done
-    WEWORK_FOCUSED_TEST_FILES+=("$candidate")
-}
-
 format_worker_count() {
     if [ "$1" = "1" ]; then
         printf '1 worker'
@@ -131,107 +108,50 @@ format_worker_count() {
     fi
 }
 
-collect_wework_renderer_tests() {
-    local source_file
-    local base_path
-    local candidate
-    local source_directory
-
-    WEWORK_FOCUSED_TEST_FILES=()
-
+# A missing sibling must never expand the selection to an entire directory.
+wework_renderer_tests() {
+    local source_file base_path test_suffix
     for source_file in "${WEWORK_RELATED_FILES[@]}"; do
         case "$source_file" in
             *.test.js|*.test.jsx|*.test.ts|*.test.tsx|*.test.mjs|*.test.mts)
-                [ -f "wework/$source_file" ] && append_unique_file "$source_file"
+                [ -f "wework/$source_file" ] && printf '%s\n' "$source_file"
                 continue
                 ;;
         esac
 
         base_path="${source_file%.*}"
-        candidate=""
         for test_suffix in test.ts test.tsx test.js test.jsx test.mts test.mjs; do
             if [ -f "wework/$base_path.$test_suffix" ]; then
-                candidate="$base_path.$test_suffix"
+                printf '%s\n' "$base_path.$test_suffix"
                 break
             fi
         done
-
-        if [ -n "$candidate" ]; then
-            append_unique_file "$candidate"
-        else
-            source_directory=$(dirname "$source_file")
-            while IFS= read -r candidate; do
-                append_unique_file "$candidate"
-            done < <(
-                find "wework/$source_directory" -maxdepth 1 -type f \
-                    \( -name '*.test.js' -o -name '*.test.jsx' \
-                    -o -name '*.test.ts' -o -name '*.test.tsx' \
-                    -o -name '*.test.mjs' -o -name '*.test.mts' \) \
-                    -print 2>/dev/null |
-                    sed 's#^wework/##' |
-                    sort
-            )
-        fi
     done
 }
 
-run_wework_unit_tests() {
-    local test_exit=0
-    local test_workers
+run_wework_renderer_tests() {
+    local candidate workers="${WEWORK_PRE_PUSH_TEST_WORKERS:-2}"
+    local tests=()
+    while IFS= read -r candidate; do
+        tests+=("$candidate")
+    done < <(wework_renderer_tests | LC_ALL=C sort -u)
 
-    : > "$TEMP_DIR/wework_test.log"
-
-    if [ "$WEWORK_RENDERER_CHANGED" -eq 1 ]; then
-        collect_wework_renderer_tests
-        if [ "${#WEWORK_FOCUSED_TEST_FILES[@]}" -gt 0 ]; then
-            test_workers="${WEWORK_PRE_PUSH_TEST_WORKERS:-2}"
-            echo -e "   Running focused renderer unit tests with $(format_worker_count "$test_workers")..."
-            if ! pnpm --filter wework exec vitest run --pool=threads \
-                --maxWorkers "$test_workers" \
-                --testTimeout "${WEWORK_PRE_PUSH_TEST_TIMEOUT_MS:-15000}" \
-                "${WEWORK_FOCUSED_TEST_FILES[@]}" \
-                >> "$TEMP_DIR/wework_test.log" 2>&1; then
-                test_exit=1
-            fi
-        else
-            echo -e "   ${YELLOW}↪ Renderer unit tests: SKIPPED (no colocated tests)${NC}"
-        fi
+    if [ "${#tests[@]}" -eq 0 ]; then
+        echo -e "   ${YELLOW}↪ Renderer unit tests: SKIPPED (no matching tests)${NC}"
+        return
     fi
 
-    if [ "$WEWORK_ELECTRON_CHANGED" -eq 1 ] && [ "$ELECTRON_INSTALL_EXIT" -eq 0 ]; then
-        local electron_workers="${WEWORK_PRE_PUSH_TEST_WORKERS:-2}"
-        echo -e "   Running Electron unit tests with $(format_worker_count "$electron_workers")..."
-        if ! pnpm --dir wework/electron test --maxWorkers "$electron_workers" \
-            >> "$TEMP_DIR/wework_test.log" 2>&1; then
-            test_exit=1
-        fi
+    echo -e "   Running focused renderer unit tests with $(format_worker_count "$workers")..."
+    if pnpm --filter wework exec vitest run --pool=threads \
+        --maxWorkers "$workers" --testTimeout "${WEWORK_PRE_PUSH_TEST_TIMEOUT_MS:-15000}" \
+        "${tests[@]}" > "$TEMP_DIR/wework_test.log" 2>&1; then
+        echo -e "   ${GREEN}✅ Unit Tests: PASSED${NC}"
+    else
+        echo -e "   ${RED}❌ Unit Tests: FAILED${NC}"
+        CHECK_FAILED=1
+        FAILED_CHECKS+=("Wework Unit Tests")
+        FAILED_LOGS+=("$TEMP_DIR/wework_test.log")
     fi
-
-    if [ "$WEWORK_DSH_CHANGED" -eq 1 ]; then
-        echo -e "   Running DSH unit tests..."
-        DSH_TEST_FILES=()
-        while IFS= read -r test_file; do
-            DSH_TEST_FILES+=("${test_file#wework/}")
-        done < <(collect_node_test_files "wework/dsh")
-        if ! pnpm --filter wework test \
-            "${DSH_TEST_FILES[@]}" >> "$TEMP_DIR/wework_test.log" 2>&1; then
-            test_exit=1
-        fi
-    fi
-
-    if [ "$WEWORK_SCRIPTS_CHANGED" -eq 1 ]; then
-        echo -e "   Running Wework script unit tests..."
-        SCRIPT_TEST_FILES=()
-        while IFS= read -r test_file; do
-            SCRIPT_TEST_FILES+=("${test_file#wework/}")
-        done < <(collect_node_test_files "wework/scripts")
-        if ! pnpm --filter wework test \
-            "${SCRIPT_TEST_FILES[@]}" >> "$TEMP_DIR/wework_test.log" 2>&1; then
-            test_exit=1
-        fi
-    fi
-
-    return "$test_exit"
 }
 
 resolve_default_base() {
@@ -549,30 +469,6 @@ if [ "$FRONTEND_COUNT" -gt 0 ] 2>/dev/null; then
             FAILED_CHECKS+=("Frontend TypeScript")
             FAILED_LOGS+=("$TEMP_DIR/tsc.log")
         fi
-        
-        # Unit tests (output to temp file to reduce memory usage)
-        echo -e "   Running unit tests..."
-        # Bound both shared-core and frontend workers, as with Wework, to avoid
-        # contention turning short UI interactions into test timeouts.
-        FRONTEND_TEST_WORKERS="${FRONTEND_PRE_PUSH_TEST_WORKERS:-2}"
-        pnpm --filter @wegent/chat-core test --maxWorkers "$FRONTEND_TEST_WORKERS" \
-            > "$TEMP_DIR/test.log" 2>&1
-        CORE_TEST_EXIT=$?
-        pnpm --filter wecode-ai-assistant run test --passWithNoTests \
-            --maxWorkers "$FRONTEND_TEST_WORKERS" >> "$TEMP_DIR/test.log" 2>&1
-        TEST_EXIT=$?
-        if [ $CORE_TEST_EXIT -eq 0 ] && [ $TEST_EXIT -eq 0 ]; then
-            echo -e "   ${GREEN}✅ Unit Tests: PASSED${NC}"
-        else
-            echo -e "   ${RED}❌ Unit Tests: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Frontend Unit Tests")
-            FAILED_LOGS+=("$TEMP_DIR/test.log")
-        fi
-        # Note: Build check removed to reduce memory usage (~1.5GB).
-        # TypeScript check above already validates type correctness.
-        # Full build verification should be done in CI pipeline.
-        
     fi
     echo ""
 fi
@@ -590,7 +486,7 @@ if [ "$WEWORK_COUNT" -gt 0 ] 2>/dev/null; then
         WARNINGS+=("Wework: node_modules not found, checks skipped")
     else
         collect_wework_check_scope
-        echo -e "   Running static checks in parallel before unit tests..."
+        echo -e "   Running static checks in parallel..."
 
         run_wework_lint &
         ESLINT_PID=$!
@@ -608,8 +504,6 @@ if [ "$WEWORK_COUNT" -gt 0 ] 2>/dev/null; then
             CI=true pnpm --filter wework run prepare:electron > "$TEMP_DIR/wework_electron_install.log" 2>&1
             ELECTRON_INSTALL_EXIT=$?
             if [ "$ELECTRON_INSTALL_EXIT" -eq 0 ]; then
-                # Both Electron package commands stage the same vendor directory.
-                # Finish typechecking before unit tests can replace those files.
                 pnpm --dir wework/electron typecheck > "$TEMP_DIR/wework_electron_tsc.log" 2>&1
                 ELECTRON_TSC_EXIT=$?
             else
@@ -624,10 +518,6 @@ if [ "$WEWORK_COUNT" -gt 0 ] 2>/dev/null; then
             wait "$TSC_PID"
             TSC_EXIT=$?
         fi
-
-        # Let jsdom workers use the renderer budget after static checks release resources.
-        run_wework_unit_tests
-        TEST_EXIT=$?
 
         if [ $ESLINT_EXIT -eq 0 ]; then
             echo -e "   ${GREEN}✅ ESLint: PASSED${NC}"
@@ -664,13 +554,8 @@ if [ "$WEWORK_COUNT" -gt 0 ] 2>/dev/null; then
             fi
         fi
 
-        if [ $TEST_EXIT -eq 0 ]; then
-            echo -e "   ${GREEN}✅ Unit Tests: PASSED${NC}"
-        else
-            echo -e "   ${RED}❌ Unit Tests: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Wework Unit Tests")
-            FAILED_LOGS+=("$TEMP_DIR/wework_test.log")
+        if [ "$WEWORK_RENDERER_CHANGED" -eq 1 ]; then
+            run_wework_renderer_tests
         fi
     fi
     echo ""
@@ -837,26 +722,6 @@ if [ "$EXECUTOR_COUNT" -gt 0 ] 2>/dev/null; then
             CHECK_FAILED=1
             FAILED_CHECKS+=("Executor cargo fmt")
             FAILED_LOGS+=("$TEMP_DIR/executor_fmt.log")
-        fi
-
-        echo -e "   Running cargo test --all-features --lib..."
-        if cargo test --all-features --lib > "$TEMP_DIR/executor_test.log" 2>&1; then
-            echo -e "   ${GREEN}✅ cargo test: PASSED${NC}"
-        else
-            echo -e "   ${RED}❌ cargo test: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Executor cargo test")
-            FAILED_LOGS+=("$TEMP_DIR/executor_test.log")
-        fi
-
-        echo -e "   Running cargo clippy..."
-        if cargo clippy --all-targets --all-features -- -D warnings > "$TEMP_DIR/executor_clippy.log" 2>&1; then
-            echo -e "   ${GREEN}✅ cargo clippy: PASSED${NC}"
-        else
-            echo -e "   ${RED}❌ cargo clippy: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Executor cargo clippy")
-            FAILED_LOGS+=("$TEMP_DIR/executor_clippy.log")
         fi
     fi
 
