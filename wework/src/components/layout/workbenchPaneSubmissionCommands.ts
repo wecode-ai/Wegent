@@ -183,11 +183,14 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     // A rolled-back task takes its composer and queue with it. Keep what was added there meanwhile.
     let restoreNewerInput = () => {}
     let restoreRolledBackContext = () => {}
+    let rolledBack = false
     const takeNewerInput = (address: RuntimeTaskAddress) => {
       const taskScope = getRuntimeTaskChatScopeKey(address)
       const queued = getRuntimeConversationQueuedMessages(address)
       const texts = [
-        ...queued.map(message => message.displayContent ?? message.content),
+        ...queued.map(
+          message => message.imageMarkupDraftText ?? message.displayContent ?? message.content
+        ),
         draftStore.read(taskScope).value,
       ]
       const attachments = persistAttachmentReferences([
@@ -196,6 +199,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       ])
       if (queued.length) cacheRuntimeConversationQueuedMessages(address, [])
       draftStore.replace(taskScope, '')
+      rolledBack = true
       restoreRolledBackContext = () => options.onRuntimeTaskSubmissionRestored?.()
       restoreNewerInput = () => {
         texts.forEach(text => draftStore.append(inputScopeKey, text))
@@ -269,6 +273,11 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         (sessionOwner.live.draftEditVersions.get(scopeKey) ?? 0) === revision.edits
       ) {
         replaceInputForScope(scopeKey, value)
+      } else if (rolledBack && value) {
+        // Its task is gone, so the draft typed meanwhile must not hide the submitted message.
+        const newerDraft = draftStore.read(scopeKey).value
+        draftStore.replace(scopeKey, value)
+        draftStore.append(scopeKey, newerDraft)
       }
     }
     const currentAttachments = options.standaloneAttachments

@@ -1525,6 +1525,9 @@ function ProjectSendProbe({
       >
         open local workspace over cloud path
       </button>
+      <button type="button" onClick={() => paneSession.setInput('稍后补充')}>
+        set newer input
+      </button>
       <button type="button" onClick={() => paneSession.setInput('修复 CI')}>
         set input
       </button>
@@ -9787,6 +9790,42 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
     expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
     expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test('keeps the submitted message when the blank draft changed before the task opened', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    let finishPreparation!: (prepared: boolean) => void
+    const preparation = new Promise<boolean>(resolve => {
+      finishPreparation = resolve
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: {
+        ...runtimeWorkApi,
+        prepareRuntimeModel: vi.fn(() => preparation),
+      } as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud: vi.fn().mockRejectedValue(new Error('Upload failed')),
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toBeEmptyDOMElement())
+    await userEvent.click(screen.getByText('set newer input'))
+    await act(async () => finishPreparation(true))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
+    )
+    expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n稍后补充')
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
   })
 
   test('keeps the failed project task when the create request itself fails', async () => {
