@@ -205,6 +205,11 @@ it('preserves malformed JSON text until explicit apply and supports recovery', a
   )
   await act(() => control('local-model-catalog-cancel').props.onPress())
   expect(control('local-model-save').props.disabled).toBe(false)
+  const entry = { slug: 'custom-profile', input_modalities: ['text'], extra: { enabled: true } }
+  await act(() => control('local-model-catalog').props.onChangeText(JSON.stringify(entry)))
+  await act(() => control('local-model-catalog-apply').props.onPress())
+  expect(control('local-model-save').props.disabled).toBe(false)
+  expect(JSON.parse(control('local-model-catalog').props.value)).toEqual(entry)
 })
 it('searches, discovers, adds and hides models while preserving existing overrides', async () => {
   await seed()

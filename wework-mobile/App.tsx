@@ -5,7 +5,7 @@ import { taskAddress } from '@/domain/work'
 import { StatusBar } from 'expo-status-bar'
 import { NavigationContainer, type NavigatorScreenParams } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Keyboard, StyleSheet, useColorScheme } from 'react-native'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Dialog, PaperProvider, Portal, Text, useTheme } from 'react-native-paper'
@@ -173,17 +173,43 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const handleComposerFocus = useCallback((request: number) => {
     setComposerFocusRequest(current => (current === request ? 0 : current))
   }, [])
-  const enterConversation = () => {
+  const enterConversation = useCallback(() => {
     clearComposerFocus()
     conversationEntryRevisionRef.current += 1
     setConversationEntryRevision(conversationEntryRevisionRef.current)
     return conversationEntryRevisionRef.current
-  }
-  const openSettings = (navigation: { navigate: (name: 'settings') => void }) => {
+  }, [clearComposerFocus])
+  const {
+    setProjectPinned,
+    renameProject,
+    removeProject,
+    archiveConversation,
+    startNewConversation,
+  } = runtime
+  const projectActions = useMemo<ListProps['projectActions']>(
+    () => ({
+      onPin: setProjectPinned,
+      onRename: renameProject,
+      onRemove: removeProject,
+      onArchive: async project => {
+        for (const workspace of project.deviceWorkspaces)
+          for (const task of workspace.tasks)
+            await archiveConversation(taskAddress(workspace, task))
+      },
+    }),
+    [setProjectPinned, renameProject, removeProject, archiveConversation]
+  )
+  const createConversation = useCallback<ListProps['onNewConversation']>(
+    workspace => {
+      pendingComposerFocus.current = enterConversation()
+      startNewConversation(workspace)
+    },
+    [enterConversation, startNewConversation]
+  )
+  const createProject = useCallback(() => {
     Keyboard.dismiss()
-    navigation.navigate('settings')
-  }
-
+    setProjectVisible(true)
+  }, [])
   const workspaces = useMemo(
     () =>
       runtime.work.projects.flatMap(project =>
@@ -295,31 +321,16 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                       />
                     )}
                     renderHome={(active, bottomDockOffset) => (
-                      <ConversationListScreen
+                      <RuntimeConversationList
+                        navigation={navigation}
+                        setConversationPinned={runtime.setConversationPinned}
+                        renameConversation={runtime.renameConversation}
+                        archiveConversation={archiveConversation}
+                        openConversation={runtime.openConversation}
+                        enterConversation={enterConversation}
                         active={active}
                         bottomDockOffset={bottomDockOffset}
-                        onArchives={() => navigation.navigate('archives')}
-                        projectActions={{
-                          onPin: runtime.setProjectPinned,
-                          onRename: runtime.renameProject,
-                          onRemove: runtime.removeProject,
-                          onArchive: async project => {
-                            for (const workspace of project.deviceWorkspaces)
-                              for (const task of workspace.tasks)
-                                await runtime.archiveConversation(taskAddress(workspace, task))
-                          },
-                        }}
-                        conversationActions={item => {
-                          return {
-                            threadId: item.pinThreadId ?? item.address.threadId ?? null,
-                            canPin: Boolean(item.pinThreadId),
-                            pinned: Boolean(item.pinThreadId && item.pinned),
-                            onPin: () => runtime.setConversationPinned(item.address, !item.pinned),
-                            onRename: title => runtime.renameConversation(item.address, title),
-                            onArchive: () => runtime.archiveConversation(item.address),
-                            onSettings: () => openSettings(navigation),
-                          }
-                        }}
+                        projectActions={projectActions}
                         failures={runtime.failures}
                         devicePinScope={devicePinScope}
                         showDeviceFilters={runtime.cloudConnected}
@@ -329,23 +340,10 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         devices={runtime.devices}
                         loading={runtime.loading}
                         snapshotReady={runtime.listSnapshotReady}
-                        onNewConversation={workspace => {
-                          pendingComposerFocus.current = enterConversation()
-                          runtime.startNewConversation(workspace)
-                          navigation.navigate('conversation')
-                        }}
-                        onNewProject={() => {
-                          Keyboard.dismiss()
-                          setProjectVisible(true)
-                        }}
+                        onNewConversation={createConversation}
+                        onNewProject={createProject}
                         onSearch={setSearch}
                         onRefresh={runtime.refresh}
-                        onSelectConversation={item => {
-                          enterConversation()
-                          void runtime.openConversation(item)
-                          navigation.navigate('conversation')
-                        }}
-                        onSettings={() => openSettings(navigation)}
                         search={search}
                         refreshing={runtime.refreshing}
                         selectedDeviceId={runtime.selectedDeviceId}
@@ -714,4 +712,63 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
 const styles = StyleSheet.create({
   app: { flex: 1 },
   transparentScreen: { backgroundColor: 'transparent' },
+})
+
+const openSettings = (navigation: { navigate: (name: 'settings') => void }) => {
+  Keyboard.dismiss()
+  navigation.navigate('settings')
+}
+
+type ListProps = ComponentProps<typeof ConversationListScreen>
+
+const RuntimeConversationList = memo(function RuntimeConversationList({
+  navigation,
+  setConversationPinned,
+  renameConversation,
+  archiveConversation,
+  openConversation,
+  onNewConversation,
+  enterConversation,
+  ...props
+}: Omit<ListProps, 'conversationActions' | 'onSelectConversation' | 'onSettings' | 'onArchives'> &
+  Pick<
+    ReturnType<typeof useMobileRuntime>,
+    'setConversationPinned' | 'renameConversation' | 'archiveConversation' | 'openConversation'
+  > & {
+    navigation: { navigate: (name: 'settings' | 'conversation' | 'archives') => void }
+    enterConversation: () => void
+  }) {
+  const actions = useCallback<NonNullable<ListProps['conversationActions']>>(
+    item => ({
+      threadId: item.pinThreadId ?? item.address.threadId ?? null,
+      canPin: Boolean(item.pinThreadId),
+      pinned: Boolean(item.pinThreadId && item.pinned),
+      onPin: () => setConversationPinned(item.address, !item.pinned),
+      onRename: title => renameConversation(item.address, title),
+      onArchive: () => archiveConversation(item.address),
+      onSettings: () => openSettings(navigation),
+    }),
+    [setConversationPinned, renameConversation, archiveConversation, navigation]
+  )
+  const select = useCallback<ListProps['onSelectConversation']>(
+    item => {
+      enterConversation()
+      void openConversation(item)
+      navigation.navigate('conversation')
+    },
+    [enterConversation, openConversation, navigation]
+  )
+  return (
+    <ConversationListScreen
+      {...props}
+      onSettings={() => openSettings(navigation)}
+      onArchives={() => navigation.navigate('archives')}
+      onNewConversation={workspace => {
+        onNewConversation(workspace)
+        navigation.navigate('conversation')
+      }}
+      conversationActions={actions}
+      onSelectConversation={select}
+    />
+  )
 })
