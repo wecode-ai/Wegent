@@ -1,3 +1,4 @@
+import { verifySplitFrame } from './layout-metrics.mjs'
 import assert from 'node:assert/strict'
 import { openStandInSettings, startTaskFromStandIn } from './stand-in-profile-navigation.mjs'
 import { until } from './plugin-regression-fixture.mjs'
@@ -13,10 +14,7 @@ export async function verifyStandInInstantReturn(control) {
     '[data-workspace-tab-content][aria-hidden="false"] [data-testid="desktop-workbench-frame"]'
   await control.command('waitFor', `${primary}[aria-current="page"]`)
   await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
-  assert.equal(
-    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
-    '16px'
-  )
+  await verifySplitFrame(control, frame)
   const shadow = await control.command('getComputedStyleValue', frame, { value: 'box-shadow' })
   await openStandInSettings(control)
   await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
@@ -38,7 +36,7 @@ export async function verifyStandInInstantReturn(control) {
     shadow,
     'Tasks and My assistants must share the same content-frame elevation'
   )
-  // Assert readiness in the next browser macrotask, not after a data-loading wait.
+  // The composer must be ready on the next task after the view update, during the fade.
   await control.command('clickThenMacrotask', '[data-testid="personal-stand-in-button"]', {
     target: composer,
   })

@@ -83,7 +83,9 @@ const testSidebarNavigation = [
   {
     id: 'automations.navigation',
     activeItem: 'automation',
-    icon: 'alarm-clock',
+    view: 'assistant',
+    placement: 'shortcut',
+    icon: 'clock',
     labelKey: 'workbench.automation',
     label: '已安排',
     order: 10,

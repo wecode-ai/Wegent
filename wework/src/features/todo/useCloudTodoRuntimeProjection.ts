@@ -26,7 +26,7 @@ import { projectSpaceKey, projectSpaceRef } from './projectSpaceSelection'
 import {
   projectRuntimeStatusSignature,
   toWeworkIssueTaskBinding,
-} from './WeworkCollaborationPlatform'
+} from './weworkCollaborationRuntime'
 import { loopItemLocalProject } from '@/api/localProjectAssociation'
 import { useIssueTaskLifecycleLookup } from './issueTaskExecutionStates'
 import { runtimeWorkItemReference } from './runtimeMyWork'

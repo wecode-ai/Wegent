@@ -346,7 +346,11 @@ export async function verifyCatalogDelegation(
     Number(await control.command('getElementCount', sidebar('collaboration-management-toggle'))),
     0
   )
-  await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="false"]`)
+  await wait(
+    control,
+    `${sidebar('collaboration-primary-home')}:not([aria-current]):not([aria-expanded])`
+  )
+  await wait(control, testId('personal-home-scope-assigned'), { visible: false })
   await sharing.capture('projects')
   // Catalog creation always uses the cloud editor, even after visiting a project.
   await click(control, `collaboration-projects-board-${project.id}`)

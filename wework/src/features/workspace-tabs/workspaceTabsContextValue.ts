@@ -6,6 +6,7 @@ import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
   display?: WorkspaceDisplayTabs
+  previousTaskView?: WorkspaceTab
   tabs: WorkspaceTab[]
   activeTabId: string
   activeTab: WorkspaceTab

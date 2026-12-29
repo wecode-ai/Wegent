@@ -3,6 +3,7 @@ import type { StandInBindingTarget } from '@/api/standIn'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { reportStandInError } from '@/lib/stand-in-error-message'
+import { sameTarget } from './standInLocalInstanceSource'
 
 interface RoleLocation {
   deviceId: string
@@ -40,41 +41,32 @@ export function createPersonalStandInWorkspaceSource() {
   const listeners = new Set<() => void>()
   let observation: WorkspaceObservation | undefined
   let previousEntry: string | undefined
-  let readRevision = 0
+  let projectTarget: WorkspaceObservation['target']
+  let projectsLoaded = false
+  let projectRead: symbol | undefined
+  let startupNotified = false
   let selectionRevision = 0
   const publish = (patch: Partial<WorkspaceSnapshot>) => {
     snapshot = { ...snapshot, ...patch }
     for (const listener of listeners) listener()
   }
-  const loadProjects = async () => {
+  const loadProjects = async (background = false) => {
     const owner = observation
-    const revision = ++readRevision
-    if (
-      owner &&
-      (snapshot.projectsScope !== owner.accountScope || snapshot.projectsApi !== owner.api)
-    )
-      publish({
-        projectsScope: owner.accountScope,
-        projectsApi: owner.api,
-        projects: [],
-        error: null,
-      })
-    if (!owner || owner.embedded || !owner.active || !owner.api || !owner.target) {
-      if (snapshot.loadingProjects) publish({ loadingProjects: false })
-      return
-    }
-    const api = owner.api
-    publish({ loadingProjects: true })
+    if (!owner?.active || owner.embedded || !owner.api || !owner.target) return
+    const read = Symbol()
+    projectRead = read
+    if (!background || !projectsLoaded || snapshot.error) publish({ loadingProjects: true })
     try {
-      const projects = await api.projects.list()
-      if (listeners.size && readRevision === revision) publish({ projects, error: null })
+      const projects = await owner.api.projects.list()
+      if (projectRead !== read) return
+      projectRead = undefined
+      projectsLoaded = true
+      publish({ projects, loadingProjects: false, error: null })
     } catch (cause) {
-      if (listeners.size && readRevision === revision) {
-        reportStandInError('load_projects', cause)
-        publish({ error: { kind: 'projects', cause } })
-      }
-    } finally {
-      if (listeners.size && readRevision === revision) publish({ loadingProjects: false })
+      if (projectRead !== read) return
+      projectRead = undefined
+      if (listeners.size) reportStandInError('load_projects', cause)
+      publish({ loadingProjects: false, error: { kind: 'projects', cause } })
     }
   }
   const consumeEntry = () => {
@@ -94,9 +86,27 @@ export function createPersonalStandInWorkspaceSource() {
   return {
     getSnapshot: () => snapshot,
     subscribe(owner: WorkspaceObservation, listener: () => void) {
-      const previous = observation
+      const activating =
+        owner.active && !owner.embedded && (!observation?.active || observation.embedded)
       observation = owner
       listeners.add(listener)
+      const ownerChanged =
+        snapshot.projectsScope !== owner.accountScope ||
+        snapshot.projectsApi !== owner.api ||
+        !sameTarget(projectTarget, owner.target) ||
+        projectTarget?.backendUrl !== owner.target?.backendUrl
+      if (ownerChanged) {
+        projectRead = undefined
+        projectsLoaded = false
+        projectTarget = owner.target
+        publish({
+          projectsScope: owner.accountScope,
+          projectsApi: owner.api,
+          projects: [],
+          loadingProjects: false,
+          error: null,
+        })
+      }
       if (owner.accountScope && snapshot.selectionScope !== owner.accountScope) {
         const changed = !!snapshot.selectionScope
         selectionRevision++
@@ -106,23 +116,17 @@ export function createPersonalStandInWorkspaceSource() {
         })
       }
       consumeEntry()
+      // Revalidate on return without disabling a usable directory or duplicating pending reads.
+      if ((activating || ownerChanged) && !projectRead) void loadProjects(true)
       if (
-        !previous ||
-        previous.api !== owner.api ||
-        previous.accountScope !== owner.accountScope ||
-        previous.active !== owner.active ||
-        previous.embedded !== owner.embedded ||
-        previous.target !== owner.target
-      )
-        void loadProjects()
-      if (
-        owner.active &&
-        !owner.embedded &&
-        (!previous || !previous.active || previous.embedded) &&
+        !startupNotified &&
+        activating &&
         isElectronRuntime() &&
         getDesktopWindowLabel() === 'main'
       ) {
+        startupNotified = true
         void invokeDesktopHost<void>('renderer.startupReady').catch(cause => {
+          startupNotified = false
           console.error('[Wework] Failed to reveal the personal stand-in workspace', cause)
         })
       }
@@ -130,10 +134,8 @@ export function createPersonalStandInWorkspaceSource() {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
-          readRevision++
           selectionRevision++
           observation = undefined
-          publish({ loadingProjects: false })
         })
       }
     },
