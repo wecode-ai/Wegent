@@ -25,13 +25,10 @@ const BRANCH_UPSTREAM_PATH = `/repos/${GITHUB_BRANCH_FIXTURE.upstream}`
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
 
 export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
+  const { stdout } = await run('which', ['gh'])
+  const gh = stdout.trim()
   const directory = join(resultDir, 'github-protocol')
   await mkdir(directory, { recursive: true })
-  // macOS uses gh's Unix transport; Linux also covers the older distro gh
-  // through a process-scoped TLS proxy. Neither changes the system trust store.
-  const socketDirectory = await mkdtemp(join(tmpdir(), 'gh-auth-'))
-  const socketPath = join(socketDirectory, 'http.sock')
-  const transportEnvironment = {}
   const state = {
     deviceMode: 'normal',
     approved: false,
@@ -261,58 +258,8 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
     sockets.add(socket)
     socket.once('close', () => sockets.delete(socket))
   })
-  if (process.platform === 'linux') {
-    const cert = join(socketDirectory, 'github.crt')
-    const key = join(socketDirectory, 'github.key')
-    await run('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '1',
-      '-subj',
-      '/CN=github.com',
-      '-addext',
-      'subjectAltName=DNS:github.com,DNS:api.github.com',
-      '-keyout',
-      key,
-      '-out',
-      cert,
-    ])
-    const secureContext = createSecureContext({
-      key: await readFile(key),
-      cert: await readFile(cert),
-    })
-    server.on('connect', (request, socket, head) => {
-      socket.on('error', () => socket.destroy())
-      if (!['github.com:443', 'api.github.com:443'].includes(request.url)) {
-        state.requests.push({ method: 'CONNECT', path: request.url, account: null })
-        socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
-        return
-      }
-      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-      if (head.length) socket.unshift(head)
-      const secured = new TLSSocket(socket, { isServer: true, secureContext })
-      secured.on('error', () => secured.destroy())
-      server.emit('connection', secured)
-    })
-    transportEnvironment.WEWORK_E2E_GITHUB_CA = cert
-  } else {
-    transportEnvironment.WEWORK_E2E_GITHUB_SOCKET = socketPath
-  }
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    if (process.platform === 'linux') server.listen(0, '127.0.0.1', resolve)
-    else server.listen(socketPath, resolve)
-  })
-  if (process.platform === 'linux')
-    transportEnvironment.WEWORK_E2E_GITHUB_PROXY = `http://127.0.0.1:${server.address().port}`
   const log = join(directory, 'processes.jsonl')
   await writeFile(log, '')
-  const { stdout } = await run('which', ['gh'])
-  const gh = stdout.trim()
   const processModule = fileURLToPath(new URL('./github-auth-process.mjs', import.meta.url))
   const wrap = async (name, kind, binary) => {
     const wrapper = join(directory, name)
@@ -321,6 +268,23 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
     return wrapper
   }
   await wrap('gh', 'gh', gh)
+  // macOS uses gh's Unix transport; Linux also covers the older distro gh
+  // through a process-scoped TLS proxy. Neither changes the system trust store.
+  const socketDirectory = await mkdtemp(join(tmpdir(), 'gh-auth-'))
+  const socketPath = join(socketDirectory, 'http.sock')
+  const transportEnvironment = {}
+
+  async function dispose() {
+    for (const socket of sockets) socket.destroy()
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    await rm(socketDirectory, { recursive: true, force: true })
+  }
+  try {
+    await startTransport(server, socketDirectory, socketPath, transportEnvironment, state)
+  } catch (error) {
+    await dispose()
+    throw error
+  }
   return {
     state,
     directory,
@@ -376,6 +340,7 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
     async cleanup() {
       // The runner stops the desktop before tearing down the protocol fixture.
       state.branchPhase = null
+      await dispose()
       await writeFile(
         join(resultDir, 'github-auth-protocol-diagnostics.json'),
         JSON.stringify(
@@ -388,9 +353,6 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
           2
         )
       )
-      for (const socket of sockets) socket.destroy()
-      await new Promise(resolve => server.close(resolve))
-      await rm(socketDirectory, { recursive: true, force: true })
       assert.ok(
         state.requests.every(
           request =>
@@ -410,4 +372,55 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
       )
     },
   }
+}
+
+async function startTransport(server, socketDirectory, socketPath, transportEnvironment, state) {
+  if (process.platform === 'linux') {
+    const cert = join(socketDirectory, 'github.crt')
+    const key = join(socketDirectory, 'github.key')
+    await run('openssl', [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=github.com',
+      '-addext',
+      'subjectAltName=DNS:github.com,DNS:api.github.com',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+    ])
+    const secureContext = createSecureContext({
+      key: await readFile(key),
+      cert: await readFile(cert),
+    })
+    server.on('connect', (request, socket, head) => {
+      socket.on('error', () => socket.destroy())
+      if (!['github.com:443', 'api.github.com:443'].includes(request.url)) {
+        state.requests.push({ method: 'CONNECT', path: request.url, account: null })
+        socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+        return
+      }
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head.length) socket.unshift(head)
+      const secured = new TLSSocket(socket, { isServer: true, secureContext })
+      secured.on('error', () => secured.destroy())
+      server.emit('connection', secured)
+    })
+    transportEnvironment.WEWORK_E2E_GITHUB_CA = cert
+  } else {
+    transportEnvironment.WEWORK_E2E_GITHUB_SOCKET = socketPath
+  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    if (process.platform === 'linux') server.listen(0, '127.0.0.1', resolve)
+    else server.listen(socketPath, resolve)
+  })
+  if (process.platform === 'linux')
+    transportEnvironment.WEWORK_E2E_GITHUB_PROXY = `http://127.0.0.1:${server.address().port}`
 }

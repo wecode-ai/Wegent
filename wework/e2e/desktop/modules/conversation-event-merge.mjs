@@ -20,7 +20,6 @@ const key = (task, round) => `${task.id}_${round}`
 export async function createMergeStory(options, marker) {
   const { executorHome, workspacePath, uiTimeoutMs, modelResponseTimeoutMs, rpc } = options
   const github = await createMergeProtocol(options)
-  github.setStatus(initial)
   const tasks = ['first', 'second'].map(name => ({
     id: `${marker}_${name}`,
     deliveries: [],
@@ -84,6 +83,7 @@ export async function createMergeStory(options, marker) {
 
   async function verify(control) {
     const call = (method, params) => rpc(control, method, params)
+    github.setStatus(initial)
     const resources = await call('runtime.connections.resources', {
       providerId,
       kind: 'repository',
@@ -169,13 +169,33 @@ export async function createMergeStory(options, marker) {
         },
       })
       assert.equal(created.accepted, true)
-      return delivered(task, 1, initial)
     }
 
     const [first, second] = tasks
-    const digest = await start(first)
+    await start(first)
+    const digest = await delivered(first, 1, initial)
     const baseline = first.requests
-    assert.equal(await start(second), digest)
+    await start(second)
+    // The shared collector keeps its existing deadline. Only a sample taken after
+    // the second activation can wake it. Refresh through the still-armed first wait.
+    await waitForValue(
+      async () => {
+        if (!second.deliveries.length) return null
+        const { task } = await call('runtime.tasks.get', { taskId: second.id })
+        return { running: task.running, status: task.status }
+      },
+      task => task && !task.running && task.status === 'done',
+      'Second conversation must finish subscribing to the shared PR',
+      modelResponseTimeoutMs
+    )
+    const shared = receipt(first, 1).observationId
+    assert.ok(shared)
+    assert.equal(receipt(second, 0).observationId, shared)
+    const sample = await refresh(first)
+    assert.equal(sample.subscription.error_code, null)
+    assert.equal(sample.subscription.status, 'armed')
+    assert.equal(sample.subscription.resource_states[0].data.ciFailureIdentity, digest)
+    assert.equal(await delivered(second, 1, initial), digest)
     assert.notEqual(receipt(first, 1).sessionId, receipt(second, 1).sessionId)
     for (const task of tasks) {
       const before = task.requests
