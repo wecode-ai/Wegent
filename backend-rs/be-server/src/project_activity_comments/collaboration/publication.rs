@@ -13,7 +13,9 @@ use super::{
 use crate::{http_compat::FastApiError, json_compat::python_json_value};
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
-use wegent_project_coordination::loop_item_executions::CommentExecution;
+use wegent_project_coordination::{
+    loop_item_executions::CommentExecution, project_group_access::manager_reply_decision_id,
+};
 
 pub(super) struct Publication<'a> {
     pub dispatch: &'a CommentExecution,
@@ -107,7 +109,7 @@ impl Publication<'_> {
         &self,
         tx: &mut impl MysqlTransaction,
         runs: &[CommentExecution],
-    ) -> Result<Option<String>, WriteError> {
+    ) -> Result<(Option<String>, Option<i64>), WriteError> {
         let who = self.identity;
         let fallback = || self.author.activity.as_ref().map(|a| a.message_id.clone());
         let Some(trigger) = who
@@ -115,7 +117,7 @@ impl Publication<'_> {
             .as_ref()
             .or(who.trigger_comment_id.as_ref())
         else {
-            return Ok(fallback());
+            return Ok((fallback(), None));
         };
         if who
             .trigger_comment_id
@@ -144,7 +146,14 @@ impl Publication<'_> {
             run.execution.id
         );
         let found = first(tx, &filter).await?;
-        Ok(found.map(|m| m.message_id).or_else(fallback))
+        // Only automatic replies carry the execution trigger as well as the
+        // reply target. Explicit replies must keep their own thread identity.
+        let execution = who
+            .execution_trigger_comment_id
+            .as_deref()
+            .filter(|id| Some(*id) == who.trigger_comment_id.as_deref())
+            .map(|_| run.execution.id);
+        Ok((found.map(|m| m.message_id).or_else(fallback), execution))
     }
     pub async fn reply(&self, tx: &mut impl MysqlTransaction) -> Result<ReplyContext, WriteError> {
         let who = self.identity;
@@ -182,6 +191,7 @@ impl Publication<'_> {
         tx: &mut impl MysqlTransaction,
         key: &str,
         reply: &ReplyContext,
+        reply_execution: Option<i64>,
     ) -> Result<Option<i64>, WriteError> {
         let agent = lit(&self.author.id);
         let client = lit(key);
@@ -208,10 +218,29 @@ impl Publication<'_> {
         if self.identity.wait_for_reply || self.author.member().is_some() {
             return Ok(None);
         }
-        let filter = format!(
+        let mut filter = format!(
             "{} AND project_chat_messages.agent_id = {agent}",
             self.scope
         );
+        // Limit a resumed manager's automatic output to this execution's
+        // two receipts, including on retries after the dispatch has moved on.
+        if let Some(execution) = reply_execution {
+            let row = &self.dispatch.execution;
+            let id = |receipt| {
+                lit(&manager_reply_decision_id(
+                    &row.cloud_project_id,
+                    &row.loop_item_id,
+                    &self.identity.dispatch_id,
+                    execution,
+                    receipt,
+                ))
+            };
+            filter.push_str(&format!(
+                " AND project_chat_messages.message_id IN ({}, {})",
+                id("progress_decision"),
+                id("final_decision")
+            ));
+        }
         if let Some(row) = first(tx, &format!("{filter} AND {} = {client}", status_key())).await? {
             verify(
                 &row,
@@ -219,11 +248,11 @@ impl Publication<'_> {
                 self.body,
                 self.mentions,
                 &reply.message_id,
-                self.target.is_some(),
+                self.target.is_some() && reply_execution.is_none(),
             )?;
             return Ok(Some(row.id));
         }
-        if self.target.is_some()
+        if (self.target.is_some() && reply_execution.is_none())
             || !self.mentions.is_empty()
             || self.identity.phase == Some(Phase::Start)
         {

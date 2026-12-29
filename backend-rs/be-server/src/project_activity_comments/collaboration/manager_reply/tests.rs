@@ -24,8 +24,8 @@ async fn manager_questions_resume_once_for_a_matching_reply() -> anyhow::Result<
         let origin = json!({"dispatch_protocol_version":2,"dispatch_role":"manager","dispatch_id":"d","manager_agent_id":"lead"});
         let intent = json!({"origin_context":origin,"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}});
         let key = coordination_key("issue_coordination",&["1001","root","d"]);
-        mysql.execute("INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,status,runtime_device_id,runtime_task_id,execution_payload,error_message)
-            VALUES ('root','1001','lead','running','device','task',?,'')",(intent.to_string(),)).await?;
+        mysql.execute("INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,runtime_device_id,runtime_task_id,execution_payload,error_message)
+            VALUES ('root','1001','lead',7,'running','device','task',?,'')",(intent.to_string(),)).await?;
         mysql.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,status,runtime_activity_key)
             VALUES (?,'','','','','','coordination','',JSON_OBJECT('project_id','1001','issue_id','root'),'active','root-key'),
             ('q','1001','root','agent','lead','Manager','text','Question',?,'completed','question-key')",
@@ -64,6 +64,7 @@ async fn manager_questions_resume_once_for_a_matching_reply() -> anyhow::Result<
             continuation["comment_continue_task_id"] = json!(task);
             let first = seed_attempt(tx, continuation, task).await?;
             route.enqueued(tx,trigger.id,first).await?;
+            verify_decision_echo(tx,dispatch,task,first).await?;
             assert!(has_progress(tx,run).await?);
             let (Json(root),):(Json<Value>,) = tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=?",(key.as_str(),)).await?.unwrap();
             assert!(root["pending_reply"].is_null());
@@ -218,5 +219,70 @@ async fn verify_resumed_question(
         root["pending_reply"]["turn_id"],
         manager_round_turn("d", "2")
     );
+    Ok(())
+}
+
+async fn verify_decision_echo(
+    tx: &mut impl MysqlTransaction,
+    dispatch: &CommentExecution,
+    task: &str,
+    execution: i64,
+) -> MysqlResult<()> {
+    use super::super::{CommentBody, author::Author, publication::Publication};
+    use crate::project_activity_comments::automation::ReplyContext;
+    use wegent_project_coordination::project_group_access::manager_reply_decision_id;
+    let id = manager_reply_decision_id("1001", "root", "d", execution, "final_decision");
+    let row = tx.execute(
+        "INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,
+         sender_name,agent_id,message_type,content,metadata,status,runtime_activity_key,runtime_task_id)
+         VALUES (?,'1001','root','agent','lead','Manager','lead','text','QA passed',
+         JSON_OBJECT('activity_type','manager_status_comment','dispatch_id','d'),'completed','status-key',?)",
+        (id,task),
+    ).await?.last_insert_id as i64;
+    let identity = Identity::decode(
+        &json!({"device_id":"device","task_id":task,"dispatch_id":"d",
+        "message_id":"output","trigger_comment_id":"reply","execution_trigger_comment_id":"reply"}),
+    )
+    .unwrap();
+    let author = Author {
+        id: "lead".into(),
+        name: "Manager".into(),
+        activity: None,
+        execution: None,
+    };
+    let body = CommentBody::prepare("QA passed", false).unwrap();
+    let publication = Publication {
+        dispatch,
+        identity: &identity,
+        author: &author,
+        scope: "project_chat_messages.project_id='1001' AND project_chat_messages.task_id='root'",
+        body: &body,
+        mentions: &[],
+        target: Some("reply"),
+    };
+    let reply = ReplyContext {
+        message_id: "reply".into(),
+        ..Default::default()
+    };
+    let runs = CommentExecution::for_issue(tx, "1001", "root").await?;
+    let (_, verified) = publication.mirror(tx, &runs).await.unwrap();
+    assert_eq!(verified, Some(execution));
+    let key = publication.key("output");
+    for other in [None, Some(execution + 1)] {
+        assert_eq!(
+            publication.previous(tx, &key, &reply, other).await.unwrap(),
+            None
+        );
+    }
+    // Both delivery and replay must resolve to the original decision row.
+    for _ in 0..2 {
+        assert_eq!(
+            publication
+                .previous(tx, &key, &reply, verified)
+                .await
+                .unwrap(),
+            Some(row)
+        );
+    }
     Ok(())
 }
