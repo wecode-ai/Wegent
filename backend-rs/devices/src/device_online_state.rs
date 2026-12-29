@@ -153,6 +153,17 @@ async fn read_online_bytes<R: Redis + ?Sized>(
     }
 }
 
+/// Read the writer's current value when a replica may lag a preceding write.
+/// The Redis client routes EVAL to the primary even for a read-only script.
+pub async fn redis_primary_get(
+    redis: &brz_redis::RedisService,
+    key: &str,
+) -> brz_redis::RedisResult<Option<brz_redis::RedisBytes>> {
+    redis
+        .eval("return redis.call('GET', KEYS[1])", [key], [] as [&str; 0])
+        .await
+}
+
 /// Source `cache_manager.get`: read one key and decode its orjson payload;
 /// errors and missing keys degrade to `None`.
 ///

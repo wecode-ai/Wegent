@@ -5454,6 +5454,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "wegent-python-compat",
 ]
 
 [[package]]
