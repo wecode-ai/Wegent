@@ -6737,6 +6737,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "wegent-access",
  "wegent-attachment-links",

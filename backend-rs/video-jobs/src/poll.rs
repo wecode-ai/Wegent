@@ -110,6 +110,9 @@ async fn poll_claimed(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Complet
         return fail_provider(state, poll).await;
     }
     if poll.result_pending {
+        if !store::save(state, poll, None, poll.last_progress, None, None).await? {
+            return Ok(Completion::Success(json!({"status":"stale"})));
+        }
         return complete_video(state, poll).await;
     }
     let data = match request(poll).await {
@@ -222,14 +225,7 @@ async fn provider_request_failed(
     if error.retryable {
         poll.provider_failures = poll.provider_failures.saturating_add(1);
     }
-    tracing::warn!(
-        reason = %error,
-        retryable = error.retryable,
-        subtask_id = poll.subtask_id,
-        job_id = %poll.job_id,
-        failures = poll.provider_failures,
-        "Video provider request failed"
-    );
+    log_provider_request_failure(poll, &error);
     match provider_failure_action(poll, &error) {
         ProviderFailureAction::Retry => continuation(poll),
         ProviderFailureAction::Timeout => {
@@ -244,6 +240,17 @@ async fn provider_request_failed(
         }
         ProviderFailureAction::Fail => fail_provider(state, poll).await,
     }
+}
+
+fn log_provider_request_failure(poll: &Poll, error: &ProviderRequestError) {
+    tracing::warn!(
+        reason = %error,
+        retryable = error.retryable,
+        subtask_id = poll.subtask_id,
+        job_id = %poll.job_id,
+        failures = poll.provider_failures,
+        "Video provider request failed"
+    );
 }
 
 async fn fail_provider(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {

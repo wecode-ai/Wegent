@@ -41,3 +41,4 @@ wegent-task-views.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt"] }

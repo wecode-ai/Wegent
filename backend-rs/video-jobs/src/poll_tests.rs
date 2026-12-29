@@ -283,8 +283,30 @@ fn spawn_provider_response(status_line: &str, body: &str) -> (String, std::threa
     (format!("http://{address}"), handle)
 }
 
+#[derive(Clone, Default)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn provider_error_bodies_are_never_logged_or_returned() {
+    let capture = LogCapture::default();
+    let writer = capture.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let sensitive_body = "denied for api-key-sensitive-provider-token";
     for (status_line, expected_code, retryable) in [
         ("503 Service Unavailable", 503, true),
@@ -299,6 +321,7 @@ async fn provider_error_bodies_are_never_logged_or_returned() {
             .await
             .expect_err("non-success status must fail");
         server.join().unwrap();
+        log_provider_request_failure(&poll, &error);
         assert_eq!(error.retryable, retryable, "{status_line}");
         assert_eq!(
             error.to_string(),
@@ -306,4 +329,7 @@ async fn provider_error_bodies_are_never_logged_or_returned() {
         );
         assert!(!error.to_string().contains(sensitive_body));
     }
+    let logs = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
+    assert!(logs.contains("Video provider request failed"));
+    assert!(!logs.contains(sensitive_body));
 }

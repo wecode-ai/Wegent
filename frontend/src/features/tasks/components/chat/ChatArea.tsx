@@ -444,6 +444,7 @@ function ChatAreaContent({
     teamId: chatState.selectedTeam?.id ?? null,
     taskId: effectiveTaskId ?? null,
     taskModelId: taskVideoModelId,
+    taskModelType: selectedTaskDetail?.force_override_bot_model_type ?? null,
     selectedTeam: chatState.selectedTeam,
     disabled: !usesVideoModel,
     enabled: usesVideoModel,

@@ -89,6 +89,8 @@ export interface UseModelSelectionOptions {
   taskId: number | null
   /** Task's model_id from backend - used as fallback when no session preference exists */
   taskModelId?: string | null
+  /** Recorded model type when the task overrode the bot's bound model */
+  taskModelType?: string | null
   /** Initial force override value when restoring a persisted non-task selection */
   initialForceOverride?: boolean
   /** Currently selected team with bot details */
@@ -210,8 +212,16 @@ function findConfiguredModel(models: Model[], config: Record<string, unknown>): 
 function findTaskModel(
   models: Model[],
   team: TeamWithBotDetails | null | undefined,
-  taskModelId: string
+  taskModelId: string,
+  taskModelType?: string | null
 ): Model | undefined {
+  if (taskModelType) {
+    return models.find(
+      model =>
+        (model.name === taskModelId || model.displayName === taskModelId) &&
+        model.type === taskModelType
+    )
+  }
   const boundConfig = team?.bots?.[0]?.bot?.agent_config as Record<string, unknown> | undefined
   if (!boundConfig || getModelFromConfig(boundConfig) !== taskModelId) {
     return models.find(m => m.name === taskModelId || m.displayName === taskModelId)
@@ -275,6 +285,7 @@ export function useModelSelection({
   teamId,
   taskId,
   taskModelId,
+  taskModelType,
   selectedTeam,
   enabled = true,
   modelCategoryType = 'llm',
@@ -297,6 +308,7 @@ export function useModelSelection({
   const prevTeamIdRef = useRef<number | null | undefined>(undefined)
   const prevTaskIdRef = useRef<number | null | undefined>(undefined)
   const prevTaskModelIdRef = useRef<string | null | undefined>(undefined)
+  const prevTaskModelTypeRef = useRef<string | null | undefined>(undefined)
   const hasInitializedRef = useRef(false)
   const isRestoringRef = useRef(false)
 
@@ -460,11 +472,14 @@ export function useModelSelection({
       hasInitializedRef.current &&
       prevTaskIdRef.current !== taskId &&
       (typeof prevTaskIdRef.current === 'number' || typeof taskId === 'number')
-    const taskModelChanged = hasInitializedRef.current && prevTaskModelIdRef.current !== taskModelId
+    const taskModelChanged =
+      hasInitializedRef.current &&
+      (prevTaskModelIdRef.current !== taskModelId || prevTaskModelTypeRef.current !== taskModelType)
 
     prevTeamIdRef.current = currentTeamId
     prevTaskIdRef.current = taskId
     prevTaskModelIdRef.current = taskModelId
+    prevTaskModelTypeRef.current = taskModelType
 
     // Case 1: Initial load or team/task changed - restore model
     if (!hasInitializedRef.current || teamChanged || taskChanged || taskModelChanged) {
@@ -478,7 +493,7 @@ export function useModelSelection({
       // admin. Keep it selected so the existing task can continue; the backend
       // still resolves persisted references by name.
       if (taskModelId && taskModelId !== DEFAULT_MODEL_NAME) {
-        const foundModel = findTaskModel(models, selectedTeam, taskModelId)
+        const foundModel = findTaskModel(models, selectedTeam, taskModelId, taskModelType)
         if (foundModel) {
           restoredModel = foundModel
         } else {
@@ -563,7 +578,7 @@ export function useModelSelection({
       // the real model so its type and capability metadata become available.
       const recordedModel =
         taskModelId && selectedModel.name === taskModelId && !selectedModel.type
-          ? findTaskModel(models, selectedTeam, taskModelId)
+          ? findTaskModel(models, selectedTeam, taskModelId, taskModelType)
           : undefined
       if (recordedModel) {
         isRestoringRef.current = true
@@ -603,6 +618,7 @@ export function useModelSelection({
     teamId,
     taskId,
     taskModelId,
+    taskModelType,
     compatibleProvider,
   ])
 

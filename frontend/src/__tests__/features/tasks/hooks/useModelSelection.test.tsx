@@ -483,6 +483,63 @@ describe('useModelSelection', () => {
     expect(result.current.selectedModel?.modelId).toBe(publicSeedance26.modelId)
   })
 
+  it('restores the recorded override model type instead of the bot binding on a name collision', async () => {
+    const userSeedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'user-seedance-2-6',
+      type: 'user',
+      namespace: 'default',
+    }
+    const publicSeedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'Doubao-Seedance-2.6-261215',
+      type: 'public',
+      namespace: 'default',
+    }
+    ;(getModelFromConfig as jest.Mock).mockReturnValue(userSeedance26.name)
+    ;(getModelTypeFromConfig as jest.Mock).mockReturnValue('public')
+    ;(getModelNamespaceFromConfig as jest.Mock).mockReturnValue('default')
+    const teamBindingPublicModel: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            agent_config: {
+              bind_model: publicSeedance26.name,
+              bind_model_type: 'public',
+            },
+          },
+        },
+      ],
+    }
+    const modelLoad = mockDeferredModelsLoad([publicSeedance26, userSeedance26])
+
+    const { result } = renderHook(() =>
+      useModelSelection({
+        teamId: teamBindingPublicModel.id,
+        taskId: 100,
+        taskModelId: userSeedance26.name,
+        taskModelType: 'user',
+        selectedTeam: teamBindingPublicModel,
+        modelCategoryType: 'video',
+      })
+    )
+
+    await modelLoad.resolve()
+
+    await waitFor(() => {
+      expect(result.current.selectedModel).toEqual(expect.objectContaining(userSeedance26))
+    })
+    expect(result.current.selectedModel?.type).toBe('user')
+    expect(result.current.selectedModel?.modelId).toBe(userSeedance26.modelId)
+  })
+
   it('selects the first available image model instead of the chat default option', async () => {
     const imageModel: Model = {
       name: 'gpt-image-2',
