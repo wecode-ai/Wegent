@@ -14,7 +14,7 @@ import type {
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import { ChevronDown } from 'lucide-react'
-import { createContext, Fragment, use, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -68,6 +68,7 @@ interface AssistantMessageProps {
   showProcessingStatus?: boolean
   renderVisualization?: RenderMessageVisualization
   message: WorkbenchMessage
+  textBatched?: boolean
   runtimeTurn?: RuntimeConversationTurn
   conversationKey?: string | number | null
   isActiveTurn?: boolean
@@ -189,7 +190,10 @@ function createAssistantMessageProjector() {
   }
 }
 
-export const BatchedAssistantMessageContext = createContext<string | null>(null)
+export const BatchedAssistantMessageContext = createContext<{
+  message: WorkbenchMessage
+  turn?: RuntimeConversationTurn
+} | null>(null)
 
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
@@ -216,6 +220,7 @@ function AssistantMessageContent({
   renderVisualization,
   showProcessingStatus = true,
   message,
+  textBatched,
   runtimeTurn,
   conversationKey,
   isActiveTurn = false,
@@ -276,8 +281,6 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  // Only the live row subscribes. History must not rerender when a text batch ends.
-  const textBatched = isStreaming && use(BatchedAssistantMessageContext) === message.id
   // Prose and reasoning deltas reuse the projected tool history.
   const { hasRunningBlocks, hasPlanResponse, mcpBlocks, subagents } = useMemo(
     () => collectProcessingActivity(displayBlocks),

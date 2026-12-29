@@ -1,4 +1,4 @@
-import { RemoteTerminal } from '@/components/layout/workspace-panels/RemoteTerminal'
+import { RemoteTerminal } from '@/components/layout/workspace-panels/WorkspacePanelViews'
 import { useMemo } from 'react'
 import { Terminal, X } from 'lucide-react'
 import type { DeviceInfo, DeviceSessionResponse } from '@/types/devices'
