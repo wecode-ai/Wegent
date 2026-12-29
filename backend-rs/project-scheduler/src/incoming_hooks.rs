@@ -22,20 +22,20 @@
 //!    `x-github-delivery`, `x-gitlab-event-uuid`, `idempotency-key`,
 //!    `x-request-id`, else `sha256(raw_body)`.
 //! 5. An event with that public id already exists -> the duplicate receipt.
-//! 6. Insert with the deployed schema defaults, commit, and re-read the
-//!    persisted event ID for the receipt.
+//! 6. Return the inserted ID after commit. On a duplicate key, resolve the
+//!    winning event on the writer after rollback.
 //!
 //! The route is unauthenticated: the source's public router declares no
 //! security dependency, so the token is the only credential.
 use brz_http_server::{Body, Response, StatusCode};
 use brz_json::OpaqueJson;
-use brz_mysql::{FromMysqlRow, Json, Mysql, RequestMysql};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction, RequestMysql};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_http_compat::FastApiError;
-use wegent_project_coordination::cloud_projects::{LOOP_ITEMS_COLUMNS, entity_columns};
+use wegent_project_coordination::cloud_projects::LOOP_ITEMS_COLUMNS;
 use wegent_project_coordination::loop_node_storage::LoopNodeSchema;
 use wegent_project_coordination::project_store::id as numeric_id;
 use wegent_python_compat::json_compat::python_json_value;
@@ -86,13 +86,6 @@ struct ExistingEventRow {
     source: Option<String>,
 }
 
-/// `db.refresh(event)` re-selects the persisted primary key.
-#[derive(Debug, FromMysqlRow)]
-struct RefreshedEventRow {
-    #[mysql(rename = "id")]
-    id: String,
-}
-
 /// `ProjectIncomingReceipt`: aliases render `eventId`; field order follows the
 /// source model, and `reason` keeps its explicit JSON `null`.
 #[derive(Debug, Serialize)]
@@ -139,19 +132,9 @@ fn hook_lookup_sql() -> String {
 /// — the polymorphic filter, without the deleted-at predicate.
 fn event_by_public_id_sql() -> String {
     format!(
-        "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-         WHERE loop_items.public_id = ? AND \
+        "SELECT loop_items.id AS loop_items_id, loop_items.source AS loop_items_source \
+         FROM loop_items WHERE loop_items.public_id = ? AND \
          loop_items.resource_type IN ('{INCOMING_EVENT}') \n LIMIT 1"
-    )
-}
-
-/// `db.refresh(event)`: the ORM re-selects the stored row by primary key with
-/// unaliased columns and the polymorphic filter.
-fn refresh_event_sql() -> String {
-    format!(
-        "SELECT {} \nFROM loop_items \n\
-         WHERE loop_items.id = ? AND loop_items.resource_type IN ('{INCOMING_EVENT}')",
-        entity_columns()
     )
 }
 
@@ -281,32 +264,25 @@ async fn receive(
         })
         .await;
     match insert {
-        Ok(_) => {}
-        // `except IntegrityError`: roll back and return the row the winning
-        // writer committed.
+        // The ID was supplied to INSERT. A replica may not see it yet.
+        Ok(()) => receipt_response(ProjectIncomingReceipt::accepted(source_type, event_id)),
         Err(error) if is_duplicate_key(&error) => {
+            // After rollback, use a fresh writer transaction to see the concurrent
+            // winner. A collision without a matching event must still fail.
             let existing = mysql
-                .fetch_one::<_, _, ExistingEventRow>(
-                    event_by_public_id_sql(),
-                    (event_public_id.as_str(),),
-                )
+                .with_transaction(async |tx| {
+                    tx.fetch_one::<_, _, ExistingEventRow>(
+                        event_by_public_id_sql(),
+                        (event_public_id.as_str(),),
+                    )
+                    .await
+                })
                 .await
                 .map_err(dependency_error)?;
-            return receipt_response(duplicate_receipt(&existing, &source_type));
+            receipt_response(duplicate_receipt(&existing, &source_type))
         }
-        Err(error) => return Err(dependency_error(error)),
+        Err(error) => Err(dependency_error(error)),
     }
-
-    // `db.refresh(event)` re-selects the committed row; `event.id` from that
-    // read is what the receipt reports.
-    let refreshed = mysql
-        .fetch_optional::<_, _, RefreshedEventRow>(refresh_event_sql(), (event_id.as_str(),))
-        .await
-        .map_err(dependency_error)?;
-    let Some(refreshed) = refreshed else {
-        return Err(dependency_error(brz_mysql::MysqlError::RowNotFound));
-    };
-    receipt_response(ProjectIncomingReceipt::accepted(source_type, refreshed.id))
 }
 
 /// The duplicate receipt, using `existing.source or source_type`.
@@ -464,6 +440,7 @@ fn dependency_error_message(context: &'static str, error: &dyn std::fmt::Display
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, TextWriteReply, Value as Cell};
 
     fn headers<'a>() -> IncomingHeaders<'a> {
         IncomingHeaders {
@@ -478,66 +455,157 @@ mod tests {
         }
     }
 
+    fn hook_rows(sql: &str) -> (Row, Vec<Row>) {
+        let text = |s: &str| Cell::Text(s.to_owned());
+        let row = if sql == "SHOW CREATE TABLE `loop_items`" {
+            vec![
+                ("Table", text("loop_items")),
+                (
+                    "Create Table",
+                    text("CREATE TABLE loop_items (\n`due_at` datetime NOT NULL\n)"),
+                ),
+            ]
+        } else if sql.contains("'incoming_hook'") {
+            vec![
+                ("loop_items_id", text("7")),
+                ("loop_items_cloud_project_id", text("8")),
+                ("loop_items_status", text("active")),
+                ("loop_items_source", text("gitlab")),
+                ("loop_items_created_by_user_id", Cell::I32(9)),
+                (
+                    "loop_items_metadata",
+                    text(r#"{"collection_mode":"webhook"}"#),
+                ),
+            ]
+        } else {
+            // The replica never sees the new event, even after COMMIT.
+            return (
+                vec![("loop_items_id", text("")), ("loop_items_source", text(""))],
+                vec![],
+            );
+        };
+        (row.clone(), vec![row])
+    }
+
+    fn split_mysql(writer: &MysqlRows, reader: &MysqlRows) -> brz_mysql::MysqlService {
+        brz_mysql::MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &reader.url,
+            Default::default(),
+        )
+        .unwrap()
+    }
+
+    fn receipt(response: Response) -> Value {
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let brz_http_server::ResponseBody::Owned(body) = response.body() else {
+            panic!("expected JSON receipt")
+        };
+        serde_json::from_slice(body).unwrap()
+    }
+
     #[tokio::test]
-    async fn accepted_delivery_writes_then_refreshes_using_writer_schema() {
-        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
-        let db = MysqlRows::start_results(|sql| {
-            let text = |s: &str| Cell::Text(s.to_owned());
-            let row = if sql == "SHOW CREATE TABLE `loop_items`" {
-                vec![
-                    ("Table", text("loop_items")),
-                    (
-                        "Create Table",
-                        text("CREATE TABLE loop_items (\n`due_at` datetime NOT NULL\n)"),
-                    ),
-                ]
-            } else if sql.contains("'incoming_hook'") {
-                vec![
-                    ("loop_items_id", text("7")),
-                    ("loop_items_cloud_project_id", text("8")),
-                    ("loop_items_status", text("active")),
-                    ("loop_items_source", text("gitlab")),
-                    ("loop_items_created_by_user_id", Cell::I32(9)),
-                    (
-                        "loop_items_metadata",
-                        text(r#"{"collection_mode":"webhook"}"#),
-                    ),
-                ]
-            } else if sql.contains("WHERE loop_items.public_id") {
-                return (
-                    vec![("loop_items_id", text("")), ("loop_items_source", text(""))],
-                    vec![],
-                );
-            } else if sql.starts_with("SELECT") {
-                vec![("id", text("10"))]
-            } else {
-                return (vec![], vec![]);
-            };
-            (row.clone(), vec![row])
+    async fn committed_delivery_returns_inserted_id_before_replication() {
+        let writer = MysqlRows::start_results_with_text_writes(hook_rows, |sql| {
+            sql.starts_with("INSERT ")
+                .then_some(TextWriteReply::Inserted)
         })
         .await;
-        let response = receive(&db.mysql, "example", &headers(), b"{}")
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-        let queries = db.requests();
+        let reader = MysqlRows::start_results(hook_rows).await;
+        let mysql = split_mysql(&writer, &reader);
+
+        let result = receipt(receive(&mysql, "example", &headers(), b"{}").await.unwrap());
+        let queries = writer.requests();
         let sql = &queries
             .iter()
             .find(|q| q.sql.starts_with("INSERT"))
             .unwrap()
             .sql;
+        let event_id = sql
+            .split_once("VALUES ('")
+            .unwrap()
+            .1
+            .split_once('\'')
+            .unwrap()
+            .0;
+        assert_eq!(
+            result,
+            json!({"status":"accepted","provider":"gitlab","eventId":event_id,"reason":null})
+        );
         assert!(sql.contains("'incoming_event'"));
         assert!(sql.contains("'1970-01-01 00:00:01'"));
         assert!(sql.contains("now(), now()"));
-        let operations: Vec<_> = queries
-            .iter()
-            .filter_map(|q| q.sql.split_whitespace().next())
-            .filter(|operation| !matches!(*operation, "SET" | "BEGIN"))
-            .collect();
+        assert!(queries.iter().any(|q| q.sql == "COMMIT"));
+        assert!(!queries.iter().any(|q| q.sql.starts_with("SELECT")));
+        assert_eq!(reader.queries().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_duplicate_returns_the_winners_receipt_from_the_writer() {
+        let writer = MysqlRows::start_results_with_text_writes(
+            |sql| {
+                if sql.contains("WHERE loop_items.public_id") && sql.contains("'incoming_event'") {
+                    let row = vec![
+                        ("loop_items_id", Cell::Text("42".into())),
+                        ("loop_items_source", Cell::Text("stored".into())),
+                    ];
+                    return (row.clone(), vec![row]);
+                }
+                hook_rows(sql)
+            },
+            |sql| {
+                sql.starts_with("INSERT ")
+                    .then_some(TextWriteReply::DuplicateKey)
+            },
+        )
+        .await;
+        let reader = MysqlRows::start_results(hook_rows).await;
+        let mysql = split_mysql(&writer, &reader);
+
+        let result = receipt(receive(&mysql, "example", &headers(), b"{}").await.unwrap());
         assert_eq!(
-            operations,
-            ["SELECT", "SELECT", "SHOW", "INSERT", "COMMIT", "SELECT"]
+            result,
+            json!({"status":"duplicate","provider":"stored","eventId":"42","reason":null})
         );
+        let queries = writer.requests();
+        assert!(queries.iter().any(|q| q.sql == "ROLLBACK"));
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|q| q.sql.starts_with("SELECT"))
+                .count(),
+            1
+        );
+        assert_eq!(reader.queries().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_writes_and_unrelated_duplicate_keys_do_not_issue_receipts() {
+        for failure in ["INSERT ", "COMMIT", "unrelated key"] {
+            let writer = MysqlRows::start_results_with_text_writes(hook_rows, move |sql| {
+                if sql.starts_with(failure) {
+                    Some(TextWriteReply::Rejected)
+                } else if sql.starts_with("INSERT ") {
+                    Some(if failure == "unrelated key" {
+                        TextWriteReply::DuplicateKey
+                    } else {
+                        TextWriteReply::Inserted
+                    })
+                } else {
+                    None
+                }
+            })
+            .await;
+            let error = receive(&writer.mysql, "example", &headers(), b"{}")
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{failure}"
+            );
+        }
     }
 
     #[test]
@@ -665,6 +733,5 @@ mod tests {
             )
         );
         assert!(!event_by_public_id_sql().contains("deleted_at IS NULL"));
-        assert!(refresh_event_sql().contains("loop_items.id = ?"));
     }
 }
