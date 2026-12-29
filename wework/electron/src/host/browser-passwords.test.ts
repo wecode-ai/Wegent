@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { WebContents } from 'electron'
 import { test, expect, vi, afterEach } from 'vitest'
+import { createPasswordFieldGuard } from '../browser-password-preload.js'
 import type { PasswordEvent, PasswordRequest, PasswordReply } from '../shared/browser-passwords.js'
 import { BrowserPasswordStore, DuplicateAccount, StaleAccount } from './browser-password-store.js'
 import { BrowserPasswords } from './browser-passwords.js'
@@ -88,6 +89,26 @@ test('keeps decryption bounded per page and serves search across cursors', async
   ).toEqual(['login21'])
   await expect(store.accounts(origin, undefined, '', () => false)).rejects.toThrow(StaleAccount)
   store.close()
+})
+
+test('keeps a revealed replacement private until cleared without blocking unrelated fields', () => {
+  const guard = createPasswordFieldGuard()
+  const form = {} as HTMLFormElement
+  const input = (props: Partial<HTMLInputElement>) =>
+    ({ form, type: 'text', id: '', name: '', value: 'fixture', ...props }) as HTMLInputElement
+  const original = input({ type: 'password', id: 'login-entry', name: 'entry' })
+  guard.remember(original)
+  original.type = 'text'
+  expect(guard.isPopulated(original)).toBe(true)
+  expect(guard.isPopulated(input({ id: original.id }))).toBe(true)
+  expect(guard.isPopulated(input({ name: original.name }))).toBe(true)
+  expect(guard.isPopulated(input({ name: original.name, form: null }))).toBe(false)
+  expect(guard.isPopulated(input({ id: original.id, value: '' }))).toBe(false)
+  const parentElement = {} as HTMLElement
+  guard.remember(input({ type: 'password', parentElement }))
+  expect(guard.isPopulated(input({ parentElement }))).toBe(true)
+  expect(guard.isPopulated(input({ name: 'username' }))).toBe(false)
+  expect(createPasswordFieldGuard().isPopulated(input({ id: original.id }))).toBe(false)
 })
 
 test('refuses subframes, stale prompts, unconfirmed HTTP fills and resume with a populated password', async () => {

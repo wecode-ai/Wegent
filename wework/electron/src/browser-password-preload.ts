@@ -63,23 +63,53 @@ function setValue(field: HTMLInputElement, value: string) {
   field.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+// A visibility toggle can replace the input. Track its document identity and
+// anonymous position without keeping the value or retaining detached nodes.
+export function createPasswordFieldGuard() {
+  const nodes = new WeakSet<HTMLInputElement>()
+  const ids = new Set<string>()
+  const names = new WeakMap<Element, Set<string>>()
+  const positions = new WeakSet<Element>()
+  return {
+    remember(field: HTMLInputElement) {
+      nodes.add(field)
+      if (field.id) ids.add(field.id)
+      const scope = field.form ?? field.parentElement
+      if (scope && field.name) {
+        const keys = names.get(scope) ?? new Set<string>()
+        keys.add(field.name)
+        names.set(scope, keys)
+      }
+      if (!field.id && !field.name && field.parentElement)
+        positions.add(field.previousElementSibling ?? field.parentElement)
+    },
+    isPopulated(field: HTMLInputElement) {
+      if (!field.value) return false
+      const scope = field.form ?? field.parentElement
+      return (
+        nodes.has(field) ||
+        ids.has(field.id) ||
+        !!(scope && names.get(scope)?.has(field.name)) ||
+        !!(
+          field.parentElement && positions.has(field.previousElementSibling ?? field.parentElement)
+        ) ||
+        field.type === 'password' ||
+        /password|one-time-code/i.test(field.autocomplete) ||
+        /password|passwd|otp/i.test(field.name)
+      )
+    },
+  }
+}
+
 // This module runs only in the sandboxed top-frame preload. No API is exposed to page scripts.
 export function installBrowserPasswords() {
   if (!['https:', 'http:'].includes(location.protocol)) return
   const documentKey = crypto.getRandomValues(new Uint32Array(4)).join('-')
   const send = (kind: string, data: Record<string, unknown> = {}) =>
     ipcRenderer.send('browser-password:guest', { kind, documentKey, ...data })
-  // Retain field identity across "show password" toggles, without retaining any values.
-  const sensitive = new WeakSet<HTMLInputElement>()
+  const sensitive = createPasswordFieldGuard()
   ipcRenderer.on('browser-password:check', (_, nonce: string) => {
-    const populated = Array.from(document.querySelectorAll('input')).some(
-      field =>
-        field.value &&
-        (sensitive.has(field) ||
-          field.type === 'password' ||
-          /password|one-time-code/i.test(field.autocomplete) ||
-          /password|passwd|otp/i.test(field.name))
-    )
+    const populated = Array.from(document.querySelectorAll('input')).some(sensitive.isPopulated)
     ipcRenderer.send('browser-password:checked:' + nonce, !populated)
   })
   let active: ReturnType<typeof fields>
@@ -117,7 +147,7 @@ export function installBrowserPasswords() {
     if (active?.password !== next.password) reset()
     active = next
     hidden = false
-    sensitive.add(next.password)
+    sensitive.remember(next.password)
     const rect = input.getBoundingClientRect()
     send('select', {
       selection: ++selection,
@@ -169,7 +199,7 @@ export function installBrowserPasswords() {
     'input',
     event => {
       if (!event.isTrusted || !(event.target instanceof HTMLInputElement)) return
-      if (event.target.type === 'password') sensitive.add(event.target)
+      if (event.target.type === 'password') sensitive.remember(event.target)
       if (
         event.target.type === 'password' &&
         active?.password !== event.target &&
