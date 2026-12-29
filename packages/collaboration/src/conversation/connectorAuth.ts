@@ -12,25 +12,41 @@ const marker = /^[ \t]*(?:[-*+] +)?`?(?:connector_auth_required|need_login)`?(?=
 const field =
   /^[ \t]*(?:[-*+] +)?`?(pluginKey|connectorSlug|instance)`?[ \t]*[:=][ \t]*`?([^\s`,"<>]+)`?(?=[ \t\r\n]|$)/i
 
+function nativeCacheSegment(value: unknown): value is string {
+  return typeof value === 'string' && value !== '.' && value !== '..' && /^[\w.+-]+$/.test(value)
+}
+
 export interface ConnectorAuthHint {
   pluginKey: string | null
   connectorSlug: string
   displayName: string
+  marketplaceId?: string
+  sdkRejection?: string
   instance?: string
 }
 
 export function resolveConnectorAuthTarget(
   plugin: unknown,
   connector: unknown,
-  instance: unknown
+  instance: unknown,
+  marketplaceId?: string
 ): ConnectorAuthHint | null {
   if (typeof connector !== 'string' || !/^[\w.:-]+$/.test(connector)) return null
-  if (plugin != null && (typeof plugin !== 'string' || !/^[\w.:@-]+$/.test(plugin))) return null
+  if (marketplaceId !== undefined) {
+    if (
+      !nativeCacheSegment(marketplaceId) ||
+      !nativeCacheSegment(plugin) ||
+      !/^[a-z0-9_-]{1,100}$/.test(connector)
+    )
+      return null
+  } else if (plugin != null && (typeof plugin !== 'string' || !/^[\w.:@-]+$/.test(plugin)))
+    return null
   const pluginKey = typeof plugin === 'string' ? plugin : null
   const target = {
     pluginKey,
     connectorSlug: connector,
     displayName: pluginKey ?? connector,
+    ...(marketplaceId ? { marketplaceId } : {}),
     ...(typeof instance === 'string' ? { instance } : {}),
   }
   if (pluginKey === 'gitlab' && connector.startsWith('wework-gitlab-cli-')) {

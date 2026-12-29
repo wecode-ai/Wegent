@@ -1301,6 +1301,11 @@
       "id": "copySidebarTaskInfo",
       "module": "sidebar",
       "text": "Hover over a task in the left sidebar. When the preview shows a device name, copy the full ID from the separate ID row if it differs from the name, or copy the name if they match."
+    },
+    {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
     }
   ]
 }

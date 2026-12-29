@@ -369,6 +369,14 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
         } else {
             value
         };
+        // A successful finish acknowledgement may describe a failed refresh.
+        // Only an unsuccessful foreground command can publish the hint.
+        if response["code"] == super::broker::chat::AUTH_REQUIRED
+            && (response["success"] == false
+                || (event == "plugin.auth.oauth.finish" && response["success"] == true))
+        {
+            super::broker::chat::request_check();
+        }
         if response["success"] != true {
             // Server/provider bodies are never forwarded into the model transcript.
             let code = match response["error"].as_str() {

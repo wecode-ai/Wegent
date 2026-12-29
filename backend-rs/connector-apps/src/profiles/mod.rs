@@ -439,7 +439,9 @@ pub(crate) fn runtime_client() -> Result<brz_http::Client, ()> {
             .connect_timeout(Duration::from_secs(4))
             .read_timeout(deadline)
             .timeout(deadline)
-            .pool_idle_timeout(Duration::from_secs(30))
+            // Stay below the 5s keep-alive advertised by the Node runtime and installer.
+            // Racing a socket close can fail a tool call that we must not replay.
+            .pool_idle_timeout(Duration::from_secs(4))
             .pool_max_idle_per_host(16)
             .configure(|client| {
                 client

@@ -254,7 +254,7 @@ async fn send(
     target: Value,
     ticket: &watch::Receiver<()>,
 ) -> Result<(), AuthError> {
-    let response = connector.send(target, Some(ticket.clone())).await?;
+    let response = connector.send(target, Some(ticket.clone()), false).await?;
     if response["status"] != "ok" {
         return Err(AuthError("plugin_auth_invalid_response"));
     }
@@ -273,7 +273,7 @@ async fn login_payload(
         return Ok(payload);
     }
     payload["action"] = json!("status");
-    let status = connector.send(payload.clone(), None).await?;
+    let status = connector.send(payload.clone(), None, true).await?;
     if status["reasonCode"] == "plugin_auth_account_selection_required" {
         return Err(AuthError("plugin_auth_account_selection_required"));
     }

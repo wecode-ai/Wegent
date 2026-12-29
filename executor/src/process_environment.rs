@@ -4,10 +4,13 @@ pub use wegent_subprocess::environment::{
 };
 
 pub fn process_env(extra_env: &[(String, String)]) -> std::collections::HashMap<String, String> {
-    if extra_env
-        .iter()
-        .any(|(key, value)| key == "WEGENT_PLUGIN_AUTH_MODE" && value == "project")
-    {
+    let mut chat_token = None;
+    if extra_env.iter().any(|(key, value)| {
+        if key == "WEGENT_PLUGIN_AUTH_BROKER_TOKEN" {
+            chat_token = Some(value);
+        }
+        key == "WEGENT_PLUGIN_AUTH_MODE" && value == "project"
+    }) {
         let host = std::env::vars().filter(|(key, _)| {
             !matches!(
                 key.as_str(),
@@ -28,11 +31,19 @@ pub fn process_env(extra_env: &[(String, String)]) -> std::collections::HashMap<
             host.chain(extra_env.iter().cloned()),
         );
     }
+    // Preserve a host-issued chat handle across credential hydration. Never
+    // derive a chat route from a caller-supplied task ID.
+    let mut broker = crate::plugin_account_auth::broker::environment();
+    if let Some(token) =
+        chat_token.filter(|token| crate::plugin_account_auth::broker::chat::is_bound(token))
+    {
+        broker.insert("WEGENT_PLUGIN_AUTH_BROKER_TOKEN".into(), token.clone());
+    }
     wegent_subprocess::environment::merge_process_environment(
         std::env::vars()
             .chain(crate::services::git_credentials::environment())
             .chain(extra_env.iter().cloned())
-            .chain(crate::plugin_account_auth::broker::environment()),
+            .chain(broker),
     )
 }
 

@@ -836,6 +836,7 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    chat_delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
     approvals: crate::agents::CodexApprovalPolicy,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
     goal_route_revision: u64,
@@ -1060,6 +1061,7 @@ impl RuntimeThreadEventRoute {
         generation: u64,
     ) -> Self {
         Self {
+            chat_delivery: None,
             approvals,
             goal_model_route: None,
             goal_route_revision: 0,

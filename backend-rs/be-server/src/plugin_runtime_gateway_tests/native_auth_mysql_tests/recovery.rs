@@ -231,6 +231,7 @@ pub(super) async fn verify_refresh_relogin(
         let lease = api
             .call(token, "plugin.auth.oauth.begin", execution.clone(), 200)
             .await;
+        assert!(lease.get("code").is_none());
         let automatic = intent(api, token, id, slug).await;
         let enrollment = |migration: &str| json!({"migration_id":migration,"account_id":"account","credential":fresh.to_string()});
         let denied = api
@@ -238,11 +239,14 @@ pub(super) async fn verify_refresh_relogin(
             .await;
         assert_eq!(denied["detail"], "plugin_auth_refresh_in_progress");
         if uncertain {
-            api.call(token, "plugin.auth.oauth.finish", json!({"connection_id":lease["connection_id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}), 200).await;
+            let finished = api.call(token, "plugin.auth.oauth.finish", json!({"connection_id":lease["connection_id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}), 200).await;
+            assert_eq!(finished["state"], "uncertain");
+            assert_eq!(finished["code"], "connector_auth_required");
             let denied = api
                 .call(token, "plugin.auth.enroll", enrollment(&automatic), 409)
                 .await;
             assert_eq!(denied["detail"], "plugin_auth_reconnect_required");
+            assert!(denied.get("code").is_none());
         } else {
             // Even explicit login cannot replace a live refresh lease.
             login(api, token, id, slug).await;
@@ -258,6 +262,7 @@ pub(super) async fn verify_refresh_relogin(
             .call(token, "plugin.auth.oauth.begin", execution.clone(), 409)
             .await;
         assert_eq!(denied["detail"], "plugin_auth_reconnect_required");
+        assert_eq!(denied["code"], "connector_auth_required");
         // Failure atomically creates a source-addressed ticket, even if the
         // caller exits before its supplemental recovery request is sent.
         let pending = api
@@ -275,19 +280,45 @@ pub(super) async fn verify_refresh_relogin(
             .find(|r| r["connection_id"] == connection["id"])
             .expect("durable failure ticket")
             .clone();
+        let other = native(OWNER, USER, "another-recovery-source");
+        let recovering = api
+            .call(
+                &other,
+                "plugin.auth.local_lifecycle",
+                json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status"}),
+                200,
+            )
+            .await;
+        assert_eq!(recovering["managedState"], "recovering");
+        assert_eq!(recovering["probeOutcome"], "confirmed");
+        assert!(recovering.get("account_id").is_none());
+        assert!(recovering.get("connection_id").is_none());
         // A source can remain offline beyond the short work window without
         // losing its logical request; its later claim renews only that ticket.
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.authRecovery.expires_at',1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.expires_at',1) WHERE user_id=? AND kind='ConnectorRecoveryPending' AND namespace='plugin-auth' AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.request_id'))=?",(OWNER,ticket["request_id"].as_str().unwrap())).await?;
         let waiting = api.call(token,"plugin.auth.local_lifecycle",json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status","connection_id":connection["id"]}),200).await;
         assert_eq!(waiting["managedState"], "waiting_source");
+        let ungranted = api
+            .call(
+                &other,
+                "plugin.auth.local_lifecycle",
+                json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status"}),
+                200,
+            )
+            .await;
+        assert_eq!(ungranted["status"], "waiting_source");
+        assert_eq!(ungranted["managedState"], "waiting_source");
+        assert_eq!(ungranted["probeOutcome"], "confirmed");
+        assert_eq!(ungranted["reasonCode"], "plugin_auth_source_unavailable");
+        assert!(ungranted.get("account_id").is_none());
+        assert!(ungranted.get("connection_id").is_none());
         assert_eq!(ticket["state"], "pending");
         assert!(ticket.get("credential").is_none());
         let revision = installed_write_revision(mysql, id).await?;
         let joined = api.call(token,"plugin.auth.recovery",json!({"action":"request","installed_plugin_id":id,"connector_slug":slug,"account_id":"account","connection_id":connection["id"],"credential_generation":ticket["credential_generation"]}),200).await;
         assert_eq!(joined["request_id"], ticket["request_id"]);
         assert_eq!(installed_write_revision(mysql, id).await?, revision);
-        let other = native(OWNER, USER, "another-recovery-source");
         let foreign = api
             .call(
                 &other,
@@ -571,10 +602,10 @@ struct SocketAuth<'a> {
 }
 
 impl SocketAuth<'_> {
-    async fn call(&self, operation: &str, data: Value, error: Option<&str>) -> Value {
+    async fn exchange(&self, operation: &str, data: &Value) -> Value {
         use wegent_plugin_runtime::plugin_account_auth::{SocketIdentity, exchange};
         // Keep the broker's large dispatch future off the shared test's stack.
-        let result = Box::pin(exchange(
+        Box::pin(exchange(
             &self.state.mysql,
             self.state.redis.as_ref(),
             SocketIdentity {
@@ -584,15 +615,24 @@ impl SocketAuth<'_> {
             },
             "legacy-auth-socket",
             operation,
-            &data,
+            data,
         ))
-        .await;
+        .await
+    }
+
+    async fn call(&self, operation: &str, data: Value, error: Option<&str>) -> Value {
+        let result = self.exchange(operation, &data).await;
         if let Some(error) = error {
-            assert_eq!(
-                result,
-                json!({"success":false,"error":error}),
-                "{operation}"
-            );
+            let mut expected = json!({"success":false,"error":error});
+            if operation == wegent_plugin_runtime::plugin_account_auth::EXECUTE
+                && matches!(
+                    error,
+                    "plugin_auth_device_not_granted" | "plugin_auth_reconnect_required"
+                )
+            {
+                expected["code"] = json!("connector_auth_required");
+            }
+            assert_eq!(result, expected, "{operation}");
         } else {
             assert_eq!(result["success"], true, "{operation}: {result}");
         }
@@ -785,7 +825,12 @@ async fn verify_socket_login(socket: &SocketAuth<'_>, exclusive: bool) -> anyhow
             Some("plugin_auth_refresh_in_progress"),
         )
         .await;
-    socket.call(OAUTH_FINISH,json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),None).await;
+    let uncertain = socket.call(OAUTH_FINISH,json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),None).await;
+    assert_eq!(uncertain["code"], "connector_auth_required");
+    let refused = socket.exchange(OAUTH_BEGIN, &target).await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "plugin_auth_reconnect_required");
+    assert_eq!(refused["code"], "connector_auth_required");
     socket.login(id, slug, None).await;
     let ordinary = socket.intent(id, slug).await;
     socket

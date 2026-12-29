@@ -3,7 +3,10 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { managedRoot } from './managed-plugin-root.mjs'
 import { verifyPluginAuthDetailRefresh } from './plugin-auth-detail-refresh.mjs'
-import { verifyConversationQrAuthorization } from './plugin-conversation-auth.mjs'
+import {
+  verifyConversationQrAuthorization,
+  verifySdkReauthorization,
+} from './plugin-conversation-auth.mjs'
 import { verifyLocalPluginLogin } from './plugin-auth-local-install.mjs'
 import { expectPluginLog, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
@@ -74,6 +77,7 @@ export async function verifyAccountConversationChecks({
   })
   await verifyConversationQrAuthorization({
     control,
+    installedId,
     slug,
     ordinaryPrompt,
     authModel,
@@ -82,6 +86,7 @@ export async function verifyAccountConversationChecks({
     captureScreenshot,
     homePath,
     waitForValue,
+    executorLog: join(resultDir, 'executor.log'),
     pluginRoots: await (async () => {
       const manifest = JSON.parse(
         await readFile(join(executorHome, 'capabilities/manifest-v2.json'), 'utf8')
@@ -99,6 +104,7 @@ export async function verifyAccountConversationChecks({
   await verifyLocalPluginLogin({ control, homePath, resultDir, authModel })
   await verifyScopedQrLogin({
     control,
+    authModel,
     slug,
     homePath,
     installedId,
@@ -110,6 +116,7 @@ export async function verifyAccountConversationChecks({
 
 async function verifyScopedQrLogin({
   control,
+  authModel,
   slug,
   homePath,
   installedId,
@@ -230,6 +237,19 @@ async function verifyScopedQrLogin({
   assert.equal(loggedOut.managedState, 'disabled')
   assert.notEqual(loggedOut.localSyncPending, true, 'Logout retained the failed export retry')
   await verifyLogoutDuringQrPoll(control, target, homePath, call)
+
+  // The failed export above leaves a delayed registration until logout.
+  // Start with a fresh, fully registered credential for the provider rejection.
+  assert.equal((await call('start', 'managed')).status, 'waiting_scan')
+  try {
+    assert.equal((await call('poll', 'managed')).status, 'ok')
+    const connected = await call('health', 'managed')
+    assert.equal(connected.managedState, 'ready')
+    assert.notEqual(connected.localSyncPending, true)
+    await verifySdkReauthorization({ control, authModel, homePath, installedId, captureScreenshot })
+  } finally {
+    await call('logout', 'managed')
+  }
 }
 
 async function verifyLogoutDuringQrPoll(control, target, homePath, call) {

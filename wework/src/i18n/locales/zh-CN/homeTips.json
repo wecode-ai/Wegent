@@ -1301,6 +1301,11 @@
       "id": "copySidebarTaskInfo",
       "module": "sidebar",
       "text": "将鼠标悬停在左侧栏的任务上，卡片中有设备名且设备 ID 与名称不同时，点击 ID 行的复制按钮即可复制完整 ID。两者相同时，直接复制设备名即可。"
+    },
+    {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "对话中出现插件授权卡时，按卡片提示完成登录。当前任务会自动继续，无需重新发送消息。"
     }
   ]
 }
