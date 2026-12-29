@@ -62,6 +62,12 @@
   }
 }
 
+/* The Electron guest lives under body. Keep the inbox above it by letting the
+   full-window shell share its stacking context while a workspace is retained. */
+.workspace-shell:has(> .workspace-route-host > [data-workspace-backdrop]) {
+  position: absolute;
+}
+
 /* A retained panel is painted only while the inbox exposes the workspace beneath it. */
 .workspace-route-host:not(:has([data-interaction-overlay])) [data-workspace-backdrop] {
   display: none;

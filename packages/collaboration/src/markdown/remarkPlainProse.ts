@@ -1,5 +1,4 @@
-import type { ElementContent } from 'hast'
-import type { Paragraph, Root } from 'mdast'
+import type { List, ListItem, Paragraph, Root } from 'mdast'
 import type { Plugin } from 'unified'
 
 // This subset has no inline constructs, indentation, or container continuations.
@@ -9,23 +8,19 @@ function paragraph(value: string): Paragraph {
   return { type: 'paragraph', children: [{ type: 'text', value }] }
 }
 
-function readPlainProse(source: string) {
+export function plainProseLines(source: string): string[] | undefined {
   const text = source.trimEnd()
   if (/[^ \n]/.test(source.slice(text.length))) return
-  if (plainLine.test(text)) return text
+  if (plainLine.test(text)) return [text]
   if (!text.startsWith('- ')) return
 
   const lines = text.split('\n')
-  let loose = false
-  for (const line of lines) {
-    if (!line) loose = true
-    else if (!line.startsWith('- ') || !plainLine.test(line.slice(2))) return
-  }
-  return { lines, loose }
+  if (lines.every(line => line === '' || (line.startsWith('- ') && plainLine.test(line.slice(2)))))
+    return lines
 }
 
 export function isPlainMarkdownProse(source: string): boolean {
-  return readPlainProse(source) !== undefined
+  return plainProseLines(source) !== undefined
 }
 
 export function isPlainLine(value: string) {
@@ -33,39 +28,31 @@ export function isPlainLine(value: string) {
 }
 
 function parsePlainProse(source: string): Root | undefined {
-  const prose = readPlainProse(source)
-  if (!prose) return undefined
-  if (typeof prose === 'string') return { type: 'root', children: [paragraph(prose)] }
-  const { lines, loose } = prose
+  const lines = plainProseLines(source)
+  if (!lines) return undefined
+  if (!lines[0].startsWith('- ')) return { type: 'root', children: [paragraph(lines[0])] }
 
-  // The grammar above admits only literal text. Give remark-rehype the final
-  // list children so every append avoids a second tree and Markdown visitors.
-  const children: ElementContent[] = [{ type: 'text', value: '\n' }]
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]
-    if (!line) continue
-    const properties = index === lines.length - 1 ? { dataPlainListTail: true } : {}
-    const text = { type: 'text' as const, value: line.slice(2).trimEnd() }
-    // Preserve the paragraph and newline nodes of a loose Markdown list.
-    children.push({
-      type: 'element',
-      tagName: 'li',
-      properties,
-      children: loose
-        ? [
-            { type: 'text', value: '\n' },
-            { type: 'element', tagName: 'p', properties, children: [text] },
-            { type: 'text', value: '\n' },
-          ]
-        : [text],
+  const items: ListItem[] = []
+  let spread = false
+  for (const line of lines) {
+    if (line === '') {
+      spread = true
+      continue
+    }
+    items.push({
+      type: 'listItem',
+      spread: false,
+      checked: null,
+      children: [paragraph(line.slice(2).trimEnd())],
     })
-    children.push({ type: 'text', value: '\n' })
   }
-  return {
-    type: 'root',
-    children: [],
-    data: { hChildren: [{ type: 'element', tagName: 'ul', properties: {}, children }] },
-  }
+  // Tight lists render their text in the item itself, loose lists in a paragraph.
+  const last = items.at(-1)!
+  const marker = { hProperties: { dataPlainListTail: true } }
+  last.data = marker
+  if (spread) last.children[0].data = marker
+  const list: List = { type: 'list', ordered: false, start: null, spread, children: items }
+  return { type: 'root', children: [list] }
 }
 
 /** Parse plain blocks without tokenizing Markdown syntax that they cannot contain. */

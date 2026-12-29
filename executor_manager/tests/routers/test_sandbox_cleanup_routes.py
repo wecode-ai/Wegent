@@ -5,7 +5,8 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from executor_manager.routers import sandbox as sandbox_routes
 from executor_manager.services.sandbox.manager import SandboxLifecycleUnavailable
@@ -105,3 +106,40 @@ async def test_cleanup_sandbox_by_task_id_calls_manager(mocker):
         archive_before_delete=False,
         delete_on_archive_failure=False,
     )
+
+
+def test_delayed_termination_cannot_reacquire_a_later_turn(mocker):
+    from executor_manager.services.sandbox import SandboxManager
+
+    manager = SandboxManager()
+    mocker.patch.object(sandbox_routes, "get_sandbox_manager", return_value=manager)
+    lock = manager._lifecycle_lock
+    mocker.patch.object(lock, "transfer_owned", return_value=None)
+    acquire = mocker.patch.object(lock, "acquire_owned", return_value="later-owner")
+    terminate = mocker.patch.object(manager, "_terminate_sandbox_locked")
+    app = FastAPI()
+    app.include_router(sandbox_routes.router)
+    with TestClient(app) as client:
+        response = client.post(
+            "/sandboxes/123/terminate-with-lease", json={"owner_token": "stale"}
+        )
+
+    assert response.status_code == 503
+    assert "stale" not in response.text
+    acquire.assert_not_called()
+    terminate.assert_not_called()
+
+
+def test_cleanup_state_never_reports_storage_failure_as_absence(mocker):
+    from executor_manager.services.sandbox import SandboxManager
+
+    manager = SandboxManager()
+    mocker.patch.object(sandbox_routes, "get_sandbox_manager", return_value=manager)
+    mocker.patch.object(
+        manager._repository, "load_sandbox", side_effect=OSError("unavailable")
+    )
+    app = FastAPI()
+    app.include_router(sandbox_routes.router)
+    with TestClient(app) as client:
+        response = client.get("/sandboxes/123/cleanup-state")
+    assert response.status_code == 503
