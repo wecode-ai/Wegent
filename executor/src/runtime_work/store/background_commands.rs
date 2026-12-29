@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -19,13 +19,46 @@ pub(super) struct BackgroundCommands {
 }
 
 #[derive(Clone, Default)]
-struct CompletedMessages {
+pub(in crate::runtime_work) struct CompletedMessages {
     thread: String,
     indexed: usize,
     messages: BTreeMap<String, usize>,
+    turns: BTreeMap<String, BTreeSet<usize>>,
     commands: BTreeMap<String, BTreeSet<BlockLocation>>,
-    running: usize,
+    running: RunningCommands,
     counted: usize,
+    #[cfg(test)]
+    overlay_reads: std::cell::Cell<usize>,
+}
+
+// The terminal count comes from blocks. The timeline can have a different set
+// of runtimeItems, including commands with no ID, so track those by position.
+#[derive(Clone, Default)]
+struct RunningCommands {
+    blocks: usize,
+    items: BTreeMap<usize, BTreeSet<usize>>,
+}
+
+impl RunningCommands {
+    fn change(&mut self, location: BlockLocation, before: bool, after: bool) {
+        if before == after {
+            return;
+        }
+        if location.array == BlockArray::Blocks {
+            self.blocks -= usize::from(before);
+            self.blocks += usize::from(after);
+        } else if after {
+            self.items
+                .entry(location.message)
+                .or_default()
+                .insert(location.item);
+        } else if let Some(items) = self.items.get_mut(&location.message) {
+            items.remove(&location.item);
+            if items.is_empty() {
+                self.items.remove(&location.message);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -33,6 +66,7 @@ struct BlockLocation {
     message: usize,
     array: BlockArray,
     item: usize,
+    rendered: bool,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -65,9 +99,53 @@ impl BlockArray {
 }
 
 impl CompletedMessages {
+    pub(in crate::runtime_work) fn overlay_positions(
+        &self,
+        turns: &HashSet<&str>,
+    ) -> BTreeSet<usize> {
+        turns
+            .iter()
+            .filter_map(|turn| self.turns.get(*turn))
+            .flatten()
+            .chain(self.running.items.keys())
+            .copied()
+            .collect()
+    }
+
+    pub(in crate::runtime_work) fn overlay_items<'a>(
+        &'a self,
+        ordinal: usize,
+        message: &'a Value,
+        on_page: bool,
+    ) -> impl Iterator<Item = &'a Value> {
+        let items = &message["runtimeItems"];
+        // Only page turns can have native neighbors to preserve.
+        let page = items.as_array().filter(|_| on_page);
+        let live = self.running.items.get(&ordinal).filter(|_| !on_page);
+        let selected = page
+            .into_iter()
+            .flatten()
+            .chain(live.into_iter().flatten().map(move |&item| &items[item]));
+        #[cfg(test)]
+        let selected = selected.inspect(|_| self.overlay_reads.set(self.overlay_reads.get() + 1));
+        selected
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work) fn overlay_reads(&self) -> usize {
+        self.overlay_reads.get()
+    }
+
     fn index_message(&mut self, message_index: usize, message: &Value) {
         if let Some(id) = message["id"].as_str() {
             self.messages.entry(id.to_owned()).or_insert(message_index);
+        }
+        if message["role"] == "assistant" && message["runtimeItems"].is_array() {
+            let turn = message["turnId"].as_str().unwrap_or_default();
+            self.turns
+                .entry(turn.to_owned())
+                .or_default()
+                .insert(message_index);
         }
         for_each_command(message, message_index, |id, location, block| {
             if let Some(id) = id {
@@ -76,11 +154,19 @@ impl CompletedMessages {
                     .or_default()
                     .insert(location);
             }
-            self.running += usize::from(is_running(location, block));
+            self.running
+                .change(location, false, is_running(location, block));
         });
     }
 
-    fn remove_commands(&mut self, message_index: usize, message: &Value) {
+    fn remove_message(&mut self, message_index: usize, message: &Value) {
+        let turn = message["turnId"].as_str().unwrap_or_default();
+        if let Some(positions) = self.turns.get_mut(turn) {
+            positions.remove(&message_index);
+            if positions.is_empty() {
+                self.turns.remove(turn);
+            }
+        }
         for_each_command(message, message_index, |id, location, block| {
             if let Some(id) = id {
                 if let std::collections::btree_map::Entry::Occupied(mut entry) =
@@ -92,20 +178,29 @@ impl CompletedMessages {
                     }
                 }
             }
-            self.running -= usize::from(is_running(location, block));
+            self.running
+                .change(location, is_running(location, block), false);
         });
     }
 }
 
 impl BackgroundCommands {
+    pub(super) fn completed(&self, task: &str) -> Option<&CompletedMessages> {
+        self.tasks.get(task)
+    }
+
     pub(super) fn running(&self) -> usize {
         self.running
     }
 
     pub(super) fn forget(&mut self, task: &str) {
-        if let Some(previous) = self.tasks.remove(task) {
-            self.running -= previous.counted;
-        }
+        self.detach(task);
+    }
+
+    pub(super) fn detach(&mut self, task: &str) -> Option<CompletedMessages> {
+        let previous = self.tasks.remove(task)?;
+        self.running -= previous.counted;
+        Some(previous)
     }
 
     // Metadata changes can detach the cached thread without replacing its messages.
@@ -130,7 +225,7 @@ impl BackgroundCommands {
         }
         state.indexed = messages.len();
         state.counted = if task.runtime == "codex" && task.thread_id.as_deref() == Some(thread) {
-            state.running
+            state.running.blocks
         } else {
             0
         };
@@ -170,7 +265,7 @@ impl BackgroundCommands {
                 .copied();
             if let Some(index) = index {
                 merge(&mut message, &cached[index]);
-                state.remove_commands(index, &cached[index]);
+                state.remove_message(index, &cached[index]);
                 state.index_message(index, &message);
                 cached[index] = message;
             } else {
@@ -215,8 +310,9 @@ impl BackgroundCommands {
             if let Some(block) = block.as_object_mut() {
                 update(block);
             }
-            state.running -= usize::from(was_running);
-            state.running += usize::from(is_running(location, block));
+            state
+                .running
+                .change(location, was_running, is_running(location, block));
         }
         self.sync(task);
     }
@@ -242,6 +338,8 @@ fn for_each_command(
                         message: index,
                         array,
                         item,
+                        rendered: array == BlockArray::Blocks
+                            || (message["role"] == "assistant" && value["type"] == "block"),
                     },
                     block,
                 );
@@ -251,8 +349,7 @@ fn for_each_command(
 }
 
 fn is_running(location: BlockLocation, block: &Value) -> bool {
-    // runtimeItems mirrors blocks for rendering and cannot contribute a second count.
-    location.array == BlockArray::Blocks
+    location.rendered
         && block["render_payload"]["status"] == "inProgress"
         && !matches!(block["status"].as_str(), Some("done" | "error"))
 }

@@ -3,6 +3,48 @@
 
 use super::*;
 
+pub(in crate::runtime_work::handler) async fn wait_for_native_request(
+    root: &std::path::Path,
+    method: &str,
+) -> Value {
+    wait_for_nth_native_request(root, method, 1).await
+}
+
+pub(in crate::runtime_work::handler) async fn wait_for_nth_native_request(
+    root: &std::path::Path,
+    method: &str,
+    count: usize,
+) -> Value {
+    let log = root.join("requests.jsonl");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match tokio::fs::read(&log).await {
+                Ok(bytes) => {
+                    let mut seen = 0;
+                    // The provider can still be appending the last line.
+                    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+                        if !line.ends_with(b"\n") {
+                            break;
+                        }
+                        let request: Value = serde_json::from_slice(line).unwrap();
+                        if request["method"] == method {
+                            seen += 1;
+                            if seen == count {
+                                return request;
+                            }
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => panic!("Reading native requests for {method}: {error}"),
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("Native provider did not receive request {count} for {method}"))
+}
+
 pub(in crate::runtime_work::handler) fn install_native_model_discovery(
     handler: &mut RuntimeWorkRpcHandler,
     root: &std::path::Path,
@@ -122,6 +164,10 @@ pub(in crate::runtime_work::handler) fn install_native_history(
     Remove-Item $errorFile
     [Console]::WriteLine((@{id=$request.id;error=$failure} | ConvertTo-Json -Depth 100 -Compress))
     continue
+  }
+  if ($method -eq 'thread_delete') {
+    $pending = Join-Path $PSScriptRoot 'thread_delete.error-after-first.json'
+    if (Test-Path $pending) { Move-Item -LiteralPath $pending -Destination $errorFile -ErrorAction Stop }
   }
   $notificationFile = Join-Path $PSScriptRoot ($method + '.notifications.jsonl')
   if (Test-Path $notificationFile) {

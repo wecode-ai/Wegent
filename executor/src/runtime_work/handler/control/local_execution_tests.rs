@@ -53,6 +53,7 @@ fn run_native_control(cloud_bound: bool) {
             *'"method":"thread/resume"'*) active_thread=thread-target; printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-target"}}}}}}' ;;
             *'"method":"thread/start"'*) active_thread=thread-automation; printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-automation"}}}}}}' ;;
             *'"method":"thread/read"'*) printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-target","cwd":"/tmp","status":"idle","turns":[]}}}}}}' ;;
+            *'"method":"thread/turns/list"'*) printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[],"nextCursor":null}}}}' ;;
             *'"method":"test/release"'*)
               printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
               [ -n "$pending" ] || continue

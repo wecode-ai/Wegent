@@ -175,6 +175,48 @@ fn search_reader_with_mode(
     }))
 }
 
+// Handoff needs every surviving item. Feed an append-only spool in one
+// forward scan and retain only its offsets so rollback also removes late items.
+pub(super) fn export_history<T>(
+    reader: impl BufRead,
+    cancellation: &super::transcript_work::Cancellation,
+    mut append: impl FnMut(&Value) -> std::io::Result<T>,
+) -> Result<Vec<(Value, Vec<T>)>, String> {
+    let mut reducer = LegacyProjection::new();
+    reducer.capture_native = true;
+    let mut offsets: Vec<Vec<T>> = Vec::new();
+    scan_records(reader, 0, false, |record, offset| {
+        cancellation.check().map_err(|err| err.message)?;
+        if !super::codex_rollout_page::valid_export_record(&record, true)
+            || !valid_legacy_message(&record)
+        {
+            return Err("Invalid legacy history event".into());
+        }
+        let reduced = reducer.handle(&record, offset);
+        if let Some(retained) = reduced.rollback_from {
+            offsets.truncate(retained);
+        }
+        if let Some(mut item) = reduced.item {
+            if item.turn_index >= offsets.len() {
+                offsets.resize_with(item.turn_index + 1, Vec::new);
+            }
+            if !super::codex_rollout_page::valid_export_item(&item.native) {
+                return Err("Invalid legacy message body".into());
+            }
+            item.native["position"] = json!(item.byte_offset);
+            offsets[item.turn_index].push(append(&item.native).map_err(|err| err.to_string())?);
+        }
+        Ok(true)
+    })?;
+    Ok(reducer
+        .turns
+        .into_iter()
+        .zip(offsets)
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(turn, items)| (turn.native_turn(Vec::new()), items))
+        .collect())
+}
+
 fn read_metadata(reader: impl BufRead) -> Result<LegacyProjection, String> {
     let mut reducer = LegacyProjection::new();
     scan(reader, 0, |record, offset| {
@@ -244,8 +286,17 @@ fn append_turn_matches(
 
 /// Read one record at a time. A half-written final append is not a failed history.
 fn scan(
+    reader: impl BufRead,
+    offset: u64,
+    accept: impl FnMut(Value, u64) -> Result<bool, String>,
+) -> Result<(), String> {
+    scan_records(reader, offset, true, accept)
+}
+
+fn scan_records(
     mut reader: impl BufRead,
     mut offset: u64,
+    allow_partial_tail: bool,
     mut accept: impl FnMut(Value, u64) -> Result<bool, String>,
 ) -> Result<(), String> {
     let mut line = String::new();
@@ -264,7 +315,7 @@ fn scan(
         }
         let record = match serde_json::from_str(&line) {
             Ok(record) => record,
-            Err(error) if !line.ends_with('\n') && error.is_eof() => break,
+            Err(error) if allow_partial_tail && !line.ends_with('\n') && error.is_eof() => break,
             Err(error) => return Err(format!("Invalid legacy rollout record: {error}")),
         };
         if !accept(record, start)? {
@@ -324,6 +375,7 @@ struct LegacyProjection {
     active: Option<usize>,
     rollout_index: u64,
     next_item_index: u64,
+    retained_items: u64,
     current_rollout_index: u64,
     capture_native: bool,
 }
@@ -336,6 +388,7 @@ impl LegacyProjection {
             active: None,
             rollout_index: 0,
             next_item_index: 1,
+            retained_items: 0,
             current_rollout_index: 0,
             capture_native: false,
         }
@@ -398,6 +451,7 @@ impl LegacyProjection {
         let position = *turn.item_ids.entry(id).or_insert_with(|| {
             let position = turn.item_count;
             turn.item_count += 1;
+            self.retained_items += 1;
             position
         });
         if position + 1 == turn.item_count {
@@ -411,6 +465,7 @@ impl LegacyProjection {
         let turn = &mut self.turns[index];
         turn.item_ids.entry(id).or_insert(turn.item_count);
         turn.item_count += 1;
+        self.retained_items += 1;
         turn.last_reasoning = reasoning;
         index
     }
@@ -457,13 +512,9 @@ impl LegacyProjection {
                 let retained = self.turns.len().saturating_sub(remove);
                 for turn in self.turns.drain(retained..) {
                     self.by_id.remove(&turn.id);
+                    self.retained_items -= turn.item_count as u64;
                 }
-                self.next_item_index = self
-                    .turns
-                    .iter()
-                    .map(|turn| turn.item_count as u64)
-                    .sum::<u64>()
-                    .saturating_add(1);
+                self.next_item_index = self.retained_items.saturating_add(1);
                 return Reduction {
                     item: None,
                     rollback_from: Some(retained),
@@ -703,6 +754,21 @@ fn hook_prompt_fragment(text: &str) -> bool {
             .or_else(|| captures.get(2))
             .is_some_and(|id| !id.as_str().trim().is_empty())
     })
+}
+
+fn valid_legacy_message(record: &Value) -> bool {
+    if record["type"] != "event_msg" {
+        return true;
+    }
+    let payload = &record["payload"];
+    match payload["type"].as_str() {
+        Some("agent_message") => payload["message"].is_string(),
+        Some("user_message") => {
+            payload["message"].is_string()
+                || (payload["message"].is_null() && !user_inputs(payload).is_empty())
+        }
+        _ => true,
+    }
 }
 
 fn user_inputs(payload: &Value) -> Vec<Value> {

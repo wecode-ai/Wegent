@@ -47,9 +47,11 @@ use wegent_subprocess::{decode_output, run_prepared_command, GroupedChild};
 pub use wegent_subprocess::{hide_windows_console, spawn_program_parts};
 
 mod claude_resume;
+mod isolated_review;
 mod journal;
 mod manager;
 mod protected_claude;
+pub use isolated_review::IsolatedClaudeReviewLaunch;
 pub use manager::ManagerOperations;
 pub use protected_claude::{ProtectedClaudeLaunch, ProtectedClaudeOutcome};
 use wegent_runtime_logging::native_stdout as debug_stdout;

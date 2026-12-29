@@ -144,31 +144,20 @@ fn runtime_has_provider_transcript_reader(runtime: &str) -> bool {
     runtime.trim().eq_ignore_ascii_case("codex")
 }
 
-fn provider_transcript_is_unmaterialized(link: &RuntimeTaskLink) -> bool {
-    if !runtime_has_provider_transcript_reader(&link.runtime)
-        || [
-            ("completedTranscriptThreadId", "completedTranscriptMessages"),
-            ("transcriptSnapshotThreadId", "transcriptSnapshotMessages"),
-        ]
-        .iter()
-        .any(|(thread_key, messages_key)| {
-            link.thread_id.as_deref().is_some_and(|thread_id| {
-                link.runtime_handle[*thread_key] == thread_id
-                    && link.runtime_handle[*messages_key]
-                        .as_array()
-                        .is_some_and(|messages| !messages.is_empty())
-            })
+pub(super) fn has_provider_history_evidence(link: &RuntimeTaskLink) -> bool {
+    [
+        ("completedTranscriptThreadId", "completedTranscriptMessages"),
+        ("transcriptSnapshotThreadId", "transcriptSnapshotMessages"),
+    ]
+    .iter()
+    .any(|(thread_key, messages_key)| {
+        link.thread_id.as_deref().is_some_and(|thread_id| {
+            link.runtime_handle[*thread_key] == thread_id
+                && link.runtime_handle[*messages_key]
+                    .as_array()
+                    .is_some_and(|messages| !messages.is_empty())
         })
-    {
-        return false;
-    }
-    if string_field(&link.runtime_handle, "lastTurnId")
-        .or_else(|| string_field(&link.runtime_handle, "last_turn_id"))
-        .is_some()
-    {
-        return false;
-    }
-    if link
+    }) || link
         .runtime_handle
         .get("turnIdsBySubtask")
         .or_else(|| link.runtime_handle.get("turn_ids_by_subtask"))
@@ -180,6 +169,16 @@ fn provider_transcript_is_unmaterialized(link: &RuntimeTaskLink) -> bool {
                     .is_some_and(|turn_id| !turn_id.trim().is_empty())
             })
         })
+}
+
+fn provider_transcript_is_unmaterialized(link: &RuntimeTaskLink) -> bool {
+    if !runtime_has_provider_transcript_reader(&link.runtime) || has_provider_history_evidence(link)
+    {
+        return false;
+    }
+    if string_field(&link.runtime_handle, "lastTurnId")
+        .or_else(|| string_field(&link.runtime_handle, "last_turn_id"))
+        .is_some()
     {
         return false;
     }
@@ -240,4 +239,50 @@ fn ensure_claude_execution_identity(local_task_id: &str, request: &mut Execution
     if request.subtask_id.trim().is_empty() {
         request.subtask_id = uuid::Uuid::new_v4().to_string();
     }
+}
+
+enum ClaudeContinuation {
+    Send,
+    Edit,
+}
+
+fn restore_claude_launch_settings(
+    request: &mut ExecutionRequest,
+    link: &RuntimeTaskLink,
+    action: ClaudeContinuation,
+) -> Result<(), AppIpcError> {
+    for (key, saved) in [
+        ("runtime_executable_path", "runtimeExecutablePath"),
+        ("claude_permission_mode", "claudePermissionMode"),
+    ] {
+        // An edit forks the saved session. It cannot select a different local
+        // binary or permission mode through the replacement message.
+        if matches!(action, ClaudeContinuation::Edit) {
+            request.extra.remove(key);
+            request.extra.remove(saved);
+        } else if request.extra.contains_key(key) {
+            continue;
+        }
+        let Some(raw) = link.runtime_handle.get(saved) else {
+            continue;
+        };
+        let value = raw
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| {
+                key != "claude_permission_mode"
+                    || crate::runtime_work::store::HandoffTaskMetadataPatch::valid_claude_mode(
+                        value,
+                    )
+            })
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "invalid_claude_settings",
+                    "Invalid saved Claude launch settings",
+                )
+            })?;
+        request.extra.insert(key.to_owned(), Value::from(value));
+    }
+    Ok(())
 }

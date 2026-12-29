@@ -4659,6 +4659,7 @@ mod tests {
         RuntimeTaskLink {
             task_list_connection_events: Default::default(),
             snapshot_revision: None,
+            pending_archive_deletion_at: None,
             local_task_id: id.to_owned(),
             thread_id: None,
             workspace_path: format!("/tmp/{id}"),
@@ -4673,6 +4674,10 @@ mod tests {
             goal_execution_status: None,
             interaction_status: None,
             supervisor: None,
+            supervisor_config_revision: 0,
+            active_segment_id: None,
+            active_segment_seq: None,
+            handoff_count: 0,
             git_info: None,
             created_at: 0,
             updated_at: 0,

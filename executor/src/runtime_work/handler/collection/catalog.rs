@@ -28,8 +28,13 @@ impl RuntimeWorkRpcHandler {
         limit: Option<usize>,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
     ) -> (Vec<RuntimeTaskLink>, bool) {
-        self.collect_projected_links(archived, limit, matches_task, RuntimeTaskLink::list_summary)
-            .await
+        self.collect_projected_links(
+            archived,
+            limit,
+            matches_task,
+            RuntimeTaskLink::indexed_overview,
+        )
+        .await
     }
 
     pub(in crate::runtime_work::handler) async fn collect_projected_links(
@@ -37,7 +42,10 @@ impl RuntimeWorkRpcHandler {
         archived: bool,
         limit: Option<usize>,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
-        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
+        project: fn(
+            &RuntimeTaskLink,
+            &crate::runtime_work::store::PresentationIndex,
+        ) -> RuntimeTaskLink,
     ) -> (Vec<RuntimeTaskLink>, bool) {
         let started_at = Instant::now();
         let mut links = Vec::new();
@@ -155,7 +163,7 @@ impl RuntimeWorkRpcHandler {
             &mut links,
             (&HashSet::new(), &HashSet::new()),
             started_at,
-            RuntimeTaskLink::list_summary,
+            RuntimeTaskLink::indexed_overview,
         );
         (links, summary_count.unwrap_or_default())
     }
@@ -167,7 +175,10 @@ impl RuntimeWorkRpcHandler {
         links: &mut Vec<RuntimeTaskLink>,
         (discovered_thread_ids, discovered_local_task_ids): (&HashSet<String>, &HashSet<String>),
         started_at: Instant,
-        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
+        project: fn(
+            &RuntimeTaskLink,
+            &crate::runtime_work::store::PresentationIndex,
+        ) -> RuntimeTaskLink,
     ) -> std::io::Result<usize> {
         let stage_started_at = Instant::now();
         let summaries = self.store.list_public_catalog_task_values(
@@ -262,12 +273,19 @@ impl RuntimeWorkRpcHandler {
             }
             pages += 1;
             fetched += data.len();
+            let candidates = data
+                .iter()
+                .filter_map(|thread| thread["id"].as_str().map(str::trim))
+                .collect::<Vec<_>>();
+            let Ok(frozen) = self.store.frozen_codex_threads(&candidates) else {
+                return (Vec::new(), false);
+            };
             threads.extend(data.drain(..).filter(|thread| {
                 thread["id"]
                     .as_str()
                     .map(str::trim)
                     .filter(|id| !id.is_empty())
-                    .is_none_or(|id| self.store.public_catalog_identity(id))
+                    .is_none_or(|id| !frozen.contains(id) && self.store.public_catalog_identity(id))
             }));
             cursor = string_field(&response, "nextCursor");
             if cursor.is_none() {

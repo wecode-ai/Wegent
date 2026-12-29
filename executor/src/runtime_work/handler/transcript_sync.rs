@@ -17,6 +17,15 @@ use super::super::conversation_sessions::HISTORY_PRUNED_THROUGH;
 const CLOUD_TRANSCRIPT_HANDLE_KEY: &str = "cloudTranscript";
 const UNSUPPORTED_SCOPED_SNAPSHOT: &str = "unsupported_scoped_snapshot";
 
+// The original proof predates handoffs and has no thread ID. It belongs only
+// to the opening segment, even if a later Codex thread reuses its turn ID.
+fn initial_codex_turn(link: &RuntimeTaskLink) -> &Value {
+    if link.active_segment_id.is_some() {
+        return &Value::Null;
+    }
+    &link.runtime_handle["portableInitialCodexTurn"]
+}
+
 pub(super) fn codex_portable_candidate_input(request: &ExecutionRequest) -> Option<String> {
     request
         .prompt
@@ -29,7 +38,14 @@ pub(super) fn codex_portable_candidate_input(request: &ExecutionRequest) -> Opti
                 .all(|key| {
                     request.extra.get(key).is_none_or(|value| {
                         value.is_null()
-                            || value.as_object().is_some_and(serde_json::Map::is_empty)
+                            || value.as_object().is_some_and(|obj| {
+                                obj.is_empty()
+                                    || ((key == "additionalContext"
+                                        || key == "additional_context")
+                                        && obj.keys().all(|k| {
+                                            k == crate::runtime_work::api_context::PORTABLE_HANDOFF_CONTEXT_KEY
+                                        }))
+                            })
                             || value.as_array().is_some_and(Vec::is_empty)
                     })
                 })
@@ -70,6 +86,20 @@ impl RuntimeWorkRpcHandler {
         };
         self.set_portable_scope(scope);
         Ok(json!({"accepted": true}))
+    }
+
+    pub(super) fn verified_portable_scope(&self) -> Option<(String, String)> {
+        use sha2::{Digest, Sha256};
+        let backend = self.backend_connection_snapshot().ok().flatten()?;
+        let owner = backend.authenticated_user_id?;
+        let api = format!("{}/api", backend.backend_url.trim_end_matches('/'));
+        let identity = serde_json::to_vec(&json!(["wework-sync-account-v1", api, owner])).ok()?;
+        let connected_scope = format!("{:x}", Sha256::digest(identity));
+        let current = self.portable_scope.lock().ok()?;
+        current
+            .as_ref()
+            .filter(|(scope, _)| scope == &connected_scope)
+            .cloned()
     }
 
     pub(super) fn deliver_portable_shell_input(
@@ -147,6 +177,8 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let task = task.to_owned();
         let turn = request.subtask_id.clone();
+        let handoff_first_turn =
+            request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA) == Some(&Value::Bool(true));
         Ok(Some(Box::new(move |thread, delivered| {
             let matching = delivered.filter(|input| Some(*input) == text.as_deref());
             log_executor_event(
@@ -161,7 +193,7 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
             handler
-                .record_codex_portable_input(&task, &turn, thread, matching)
+                .record_codex_portable_input(&task, &turn, thread, matching, handoff_first_turn)
                 .map_err(|_| "Could not verify Codex input provenance".to_owned())
         })))
     }
@@ -172,11 +204,16 @@ impl RuntimeWorkRpcHandler {
         turn: &str,
         thread: &str,
         text: Option<&str>,
+        handoff_first_turn: bool,
     ) -> std::io::Result<()> {
         if let Some(text) = text {
             self.store
                 .bind_initial_portable_session(task, turn, thread)?;
-            let recorded = self.deliver_portable_shell_input(task, turn, Some(thread))?;
+            // On handoff Turn 1, lineage binding is deferred until Turn 1 completes
+            // (`binding_state = 'pending_first_turn'`), so pass `session = None` to
+            // `deliver_continuation` (matching Claude Code and ACP handoff Turn 1).
+            let delivery_session = (!handoff_first_turn).then_some(thread);
+            let recorded = self.deliver_portable_shell_input(task, turn, delivery_session)?;
             log_executor_event(
                 "codex portable input delivery",
                 &[
@@ -221,7 +258,7 @@ impl RuntimeWorkRpcHandler {
         let id = self
             .store
             .read_task(task, |link| {
-                let initial = &link.runtime_handle["portableInitialCodexTurn"];
+                let initial = initial_codex_turn(link);
                 let bound = initial["nativeTurnId"].as_str();
                 initial["requestTurnId"]
                     .as_str()
@@ -256,7 +293,7 @@ impl RuntimeWorkRpcHandler {
     ) {
         use super::super::store::PortableTurnStatus;
         use crate::agents::CodexResponseValueOrigin;
-        let initial = &link.runtime_handle["portableInitialCodexTurn"];
+        let initial = initial_codex_turn(link);
         let process_fallback =
             result.response_value_origin == CodexResponseValueOrigin::ProcessFallback;
         let matching_thread = link.thread_id.as_deref() == Some(result.thread_id.as_str());
@@ -314,12 +351,17 @@ impl RuntimeWorkRpcHandler {
         let ExecutionOutcome::Completed { content } = &result.outcome else {
             return;
         };
+        let operation = if link.active_segment_id.is_some() {
+            format!("codex-assistant-{}", json!([result.thread_id, native_turn]))
+        } else {
+            format!("assistant-{native_turn}")
+        };
         let timestamp = link.updated_at.max(now_ms());
-        let persisted = self.store.record_shell_outcome(
+        let persisted = self.store.record_shell_outcome_if(
             &link.local_task_id,
             turn,
             json!({
-                "id": format!("assistant-{native_turn}"),
+                "id": operation,
                 "role": "assistant",
                 "status": "done",
                 "turnId": native_turn,
@@ -328,11 +370,25 @@ impl RuntimeWorkRpcHandler {
             }),
             timestamp,
             Some(PortableTurnStatus::Completed),
+            None,
+            |current| {
+                current.active_segment_id == link.active_segment_id
+                    && current.thread_id == link.thread_id
+                    && (current.active_segment_id.is_none()
+                        || current.runtime_handle[CODEX_CONTINUATION] == *continuation)
+            },
+            |_| {},
         );
+        if let Err(error) = &persisted {
+            log_executor_event(
+                "codex portable completion write failed",
+                &[("error", error.to_string())],
+            );
+        }
         if initial.is_object() {
             log_executor_event(
                 "codex portable terminal storage",
-                &[("persisted", persisted.is_some().to_string())],
+                &[("persisted", matches!(persisted, Ok(Some(()))).to_string())],
             );
         }
     }
@@ -1076,6 +1132,10 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 #[path = "scoped_native_restore_tests.rs"]
 mod scoped_native_restore_tests;
+
+#[cfg(test)]
+#[path = "transcript_sync_handoff_tests.rs"]
+mod handoff_tests;
 
 struct NativeRestoreInstall<T> {
     // Roll back the installed data before releasing the task gate if the requester disconnects.

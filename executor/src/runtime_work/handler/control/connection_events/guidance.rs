@@ -44,15 +44,17 @@ impl RuntimeWorkRpcHandler {
             self.save_event_subscription(id, record)?;
             return Ok(true);
         }
-        let display = event_user_message_presentation(record);
-        let mut presentation = display.clone();
+        let thread = runtime_session_id_from_link(link)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| invalid("Event conversation has no native session"))?;
+        let mut presentation = event_user_message_presentation(record);
         presentation["clientUserMessageId"] = json!(operation);
+        presentation["sessionThreadId"] = json!(thread);
         self.store
-            .upsert_user_message_presentation(task, presentation, |_| {});
+            .upsert_user_message_presentation(task, presentation, |_| {})
+            .ok_or_else(|| AppIpcError::new("storage_error", "Cannot save event guidance"))?;
         let facts = prompt_text(&request.prompt);
         let mut guidance_context = ExecutionRequest::default();
-        let thread = runtime_session_id_from_link(link)
-            .ok_or_else(|| invalid("Event conversation has no native session"))?;
         self.append_connection_event_context(task, &thread, &mut guidance_context)
             .await;
         let additional_context = guidance_context

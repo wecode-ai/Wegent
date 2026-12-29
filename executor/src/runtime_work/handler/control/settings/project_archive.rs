@@ -49,7 +49,7 @@ impl RuntimeWorkRpcHandler {
                     || self.store.has_loaded_tombstone(id)
                     || !matches!(
                         self.store
-                            .loaded_public_catalog_thread(id, RuntimeTaskLink::list_summary),
+                            .loaded_public_catalog_thread(id, RuntimeTaskLink::indexed_summary),
                         Some(None)
                     )
                 {

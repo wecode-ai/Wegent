@@ -141,8 +141,31 @@ fn started_turn_history_stays_running_before_its_transcript_buffer_is_created() 
 
 #[test]
 fn recovery_exit_settles_only_its_own_failed_turn() {
+    use crate::runtime_work::response::{RuntimeSupervisorState, RuntimeSupervisorSuggestion};
+
     for next_turn in [false, true] {
-        let (handler, root, _) = setup("native-recovery-exit");
+        let (mut handler, root, _) = setup("native-recovery-exit");
+        handler.route_codex_notification(notification("turn/started", "turn-1"));
+        let (sender, mut events) = broadcast::channel(32);
+        handler.event_tx = Some(sender);
+        handler.store.update_task("task-1", |link| {
+            let pending: RuntimeSupervisorSuggestion = serde_json::from_value(json!({
+                "id":"review", "message":"Check requirements", "rationale":"Review",
+                "status":"pending", "createdAt":now_ms(), "targetTurnId":"turn-1"
+            }))
+            .unwrap();
+            let reserved = RuntimeSupervisorSuggestion {
+                id: "reserved".into(),
+                accepted_client_message_id: Some("delivery".into()),
+                ..pending.clone()
+            };
+            link.supervisor = Some(RuntimeSupervisorState {
+                mode: "suggest".into(),
+                trigger_mode: "manual".into(),
+                suggestions: vec![pending, reserved],
+                ..Default::default()
+            });
+        });
         handler.route_codex_notification(notification("turn/started", "turn-1"));
         let mut failed = notification("turn/completed", "turn-1");
         failed["params"]["turn"]["status"] = json!("failed");
@@ -165,6 +188,23 @@ fn recovery_exit_settles_only_its_own_failed_turn() {
             .unwrap()
             .execution_state
             .unwrap();
+        let update = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| event["event"] == "runtime.turn.updated")
+            .last()
+            .unwrap();
+        let suggestions = &update["payload"]["data"]["task"]["supervisor"]["suggestions"];
+        let expected = if next_turn { "superseded" } else { "pending" };
+        assert_eq!(suggestions[0]["status"], expected);
+        assert_eq!(suggestions[1]["status"], "pending");
+        let restored = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+        let supervisor = restored.get_task("task-1").unwrap().supervisor.unwrap();
+        assert_eq!(supervisor.suggestions[0].status, expected);
+        assert_eq!(
+            supervisor.suggestions[1]
+                .accepted_client_message_id
+                .as_deref(),
+            Some("delivery")
+        );
         if next_turn {
             assert_eq!(Some(after), before);
         } else {
@@ -1348,12 +1388,28 @@ fn first_codex_completion_records_only_the_verified_portable_turn_once() {
 
 #[tokio::test]
 async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_switch() {
+    verify_portable_suggestion(AcceptanceMoment::Idle).await;
+}
+
+#[tokio::test]
+async fn codex_portable_suggestion_queues_without_steering_a_running_turn() {
+    verify_portable_suggestion(AcceptanceMoment::Running).await;
+    verify_portable_suggestion(AcceptanceMoment::Settling).await;
+}
+
+enum AcceptanceMoment {
+    Idle,
+    Running,
+    Settling,
+}
+
+async fn verify_portable_suggestion(moment: AcceptanceMoment) {
     use sha2::{Digest, Sha256};
 
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("index.json");
     let database = home.path().join("tasks.sqlite");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    let mut handler = isolated_runtime_work_handler_for_device(home.path(), "device-1");
     handler.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
     let task = "codex";
     let thread = "thread-1";
@@ -1375,13 +1431,19 @@ async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_s
         });
         handler.set_portable_scope(Some(&account(owner))).unwrap()
     };
-    let native_turn = |handler: &RuntimeWorkRpcHandler, request: &ExecutionRequest, turn, reply| {
+    let start = |handler: &RuntimeWorkRpcHandler, request: &ExecutionRequest, turn| {
         handler.apply_native_lifecycle(task, request, &notification("turn/started", turn));
         handler.record_runtime_turn_id(task, &request.subtask_id, turn, None);
+    };
+    let finish = |handler: &RuntimeWorkRpcHandler, request: &ExecutionRequest, turn, reply| {
         let mut done = notification("turn/completed", turn);
         done["params"]["turn"]["items"] =
             json!([{"id":"final","type":"agentMessage","text":reply,"phase":"final_answer"}]);
         handler.apply_native_lifecycle(task, request, &done);
+    };
+    let native_turn = |handler: &RuntimeWorkRpcHandler, request: &ExecutionRequest, turn, reply| {
+        start(handler, request, turn);
+        finish(handler, request, turn, reply);
     };
     async fn deliver_input(
         handler: &RuntimeWorkRpcHandler,
@@ -1411,7 +1473,11 @@ async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_s
         }
         deliver(thread, request.prompt.as_str()).unwrap();
     }
-    let mut link = RuntimeTaskLink::new_pending(task.into(), "/tmp".into(), "Personal".into());
+    let mut link = RuntimeTaskLink::new_pending(
+        task.into(),
+        home.path().display().to_string(),
+        "Personal".into(),
+    );
     link.thread_id = Some(thread.into());
     link.runtime_handle["portableInitialCodexTurn"] = json!({"requestTurnId":"first"});
     set_runtime_handle_messages(
@@ -1451,8 +1517,115 @@ async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_s
         .store
         .enroll_portable_continuation(task, "second", &original, &generation)
         .unwrap();
+    let execution =
+        (!matches!(moment, AcceptanceMoment::Idle)).then(|| start_test_execution(&handler, task));
     deliver_input(&handler, &request, thread, true).await;
-    native_turn(&handler, &request, "turn-2", "Second reply");
+    start(&handler, &request, "turn-2");
+    if matches!(moment, AcceptanceMoment::Idle) {
+        finish(&handler, &request, "turn-2", "Second reply");
+    }
+
+    // Accept a persisted suggestion on the same thread. Only the authenticated
+    // owner can register a continuation, and replay must return the same receipt.
+    handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+    handler.store.update_task_metadata(task, |link| {
+        link.supervisor = Some(serde_json::from_value(json!({
+            "mode":"suggest","status":"active","instructions":"",
+            "suggestions":[{
+                "id":"suggestion","message":"Check again","rationale":"Verify","status":"pending",
+                "createdAt":1,"targetTurnId":"turn-2",
+                "targetRequestId":link.runtime_handle["executionRequest"]["subtask_id"]
+            }]
+        })).unwrap());
+    });
+    let mut approval = json!({
+        "accountScope":original,
+        "sendParams":{"supervisorResolution":{
+            "address":{"deviceId":"device-1","taskId":task,"runtime":"codex"},
+            "suggestionId":"suggestion","status":"accept_and_send",
+            "verifiedScopeGeneration":"untrusted"
+        }}
+    });
+    assert_eq!(
+        handler
+            .send_personal_scoped(approval.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
+    approval["verifiedScopeGeneration"] =
+        json!(handler.capture_portable_send_scope(&approval).unwrap());
+    if matches!(moment, AcceptanceMoment::Idle) {
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_proof BEFORE INSERT ON runtime_work_portable_continuation
+            BEGIN SELECT RAISE(ABORT,'write failed'); END;",
+        )
+        .unwrap();
+        assert_eq!(
+            handler
+                .send_personal_scoped(approval.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "transcript_write_failed"
+        );
+        assert!(!handler.is_queued_local_task(task));
+        db.execute_batch("DROP TRIGGER reject_proof").unwrap();
+    } else {
+        assert_eq!(
+            handler.wait_for_guidance_turn(task).await,
+            Some((thread.into(), "turn-2".into()))
+        );
+        if matches!(moment, AcceptanceMoment::Settling) {
+            finish(&handler, &request, "turn-2", "Second reply");
+            assert!(handler.wait_for_guidance_turn(task).await.is_none());
+        }
+        assert!(handler.is_active_local_task(task));
+    }
+    let accepted = handler
+        .send_personal_scoped(approval.clone())
+        .await
+        .unwrap();
+    assert_eq!(accepted["sendReceipt"]["accepted"], true);
+    assert_eq!(accepted["sendReceipt"]["status"], "queued");
+    let replay = handler.send_personal_scoped(approval).await.unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["sendReceipt"], accepted["sendReceipt"]);
+    if matches!(moment, AcceptanceMoment::Running) {
+        finish(&handler, &request, "turn-2", "Second reply");
+    }
+    if let Some(id) = execution {
+        assert!(handler.finish_local_task_execution(task, id));
+    }
+    let turn = {
+        let mut scheduler = handler.turn_scheduler.lock().unwrap();
+        assert_eq!(scheduler.queued_turns.len(), 1);
+        scheduler.remove_queued_at(0).unwrap()
+    };
+    assert_eq!(turn.resume_thread_id.as_deref(), Some(thread));
+    assert_eq!(turn.request.prompt, "Check again");
+    deliver_input(&handler, &turn.request, thread, true).await;
+    native_turn(&handler, &turn.request, "turn-approved", "Checked");
+
+    let follow_up = handler
+        .send_personal_scoped(json!({
+            "accountScope":original,"verifiedScopeGeneration":generation,
+            "sendParams":{"taskId":task,"message":"Continue","clientUserMessageId":"after",
+                "executionRequest":{"task_id":task,"subtask_id":"after","prompt":"Continue"}}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(follow_up["status"], "queued");
+    let next = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .remove_queued_at(0)
+        .unwrap();
+    deliver_input(&handler, &next.request, thread, true).await;
+    native_turn(&handler, &next.request, "turn-after", "Continued");
 
     // The proof was valid when queued. The original session receives local-only
     // input after the account changes, including when the original owner returns.
@@ -1480,7 +1653,26 @@ async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_s
         .read_scoped_portable_feed(json!({"accountScope":original}))
         .unwrap();
     let items = page["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[3]["turnId"], next.request.subtask_id);
+    assert_eq!(
+        handler
+            .read_scoped_portable_feed(json!({
+                "accountScope": original, "receiptId":items[3]["receiptId"]
+            }))
+            .unwrap(),
+        json!({"userText":"Continue","assistantText":"Continued","status":"completed"})
+    );
+    assert_eq!(items[2]["turnId"], turn.request.subtask_id);
+    let approved = handler
+        .read_scoped_portable_feed(json!({
+            "accountScope":original,"receiptId":items[2]["receiptId"]
+        }))
+        .unwrap();
+    assert_eq!(
+        approved,
+        json!({"userText":"Check again","assistantText":"Checked","status":"completed"})
+    );
     assert_eq!(items[1]["turnId"], "second");
     assert_eq!(items[1]["turnSequence"], 2);
     let turn = handler

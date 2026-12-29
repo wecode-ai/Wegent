@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use super::archives::ArchivedDeleteKey;
 use super::*;
 use crate::runtime_work::{
     conversation_sessions::{
@@ -54,9 +55,10 @@ impl RuntimeWorkRpcHandler {
                 *cursor = None;
                 break;
             }
-            match self.delete_conversation_segment(&candidate).await {
+            match self.delete_conversation_segment(&candidate, None).await {
                 // A successful deletion can make an even older segment eligible.
-                Ok(()) => *cursor = None,
+                Ok(true) => *cursor = None,
+                Ok(false) => *cursor = Some(candidate),
                 Err(error) => {
                     log_executor_event(
                         "assistant conversation history cleanup deferred",
@@ -75,13 +77,15 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn delete_conversation_segment(
         &self,
         candidate: &RetentionCandidate,
-    ) -> Result<(), String> {
+        mut archive: Option<&mut RuntimeTaskLink>,
+    ) -> Result<bool, String> {
         let store = self.store.clone();
         let target = candidate.clone();
         let handler = self.clone();
+        let expected = archive.as_deref().map(RuntimeTaskLink::archived_delete_key);
         let prepared = tokio::task::spawn_blocking(move || {
             let Some(segment) = store
-                .read_retention_head(&target.task_id, |link| target.head(link))
+                .read_retention_head(&target.task_id, |link| target.head(link, expected.as_ref()))
                 .map_err(|error| error.to_string())?
                 .flatten()
             else {
@@ -91,15 +95,14 @@ impl RuntimeWorkRpcHandler {
                 return Err("The original Codex Home has not been established".to_owned());
             };
             let client = handler.conversation_history_client_at(Path::new(&home))?;
-            let retired = segment.retired_at.is_some();
-            if !retired {
+            if segment.retired_at.is_none() {
                 let mut did_retire = false;
                 let updated = store
                     .try_update_task_segments(
                         &target.task_id,
                         ClosedHistoryChange::Retire,
                         |link| {
-                            target.head(link).is_some_and(|current| {
+                            target.head(link, expected.as_ref()).is_some_and(|current| {
                                 current.retired_at.is_none()
                                     && current.native_home.as_deref() == Some(home.as_str())
                             })
@@ -114,30 +117,43 @@ impl RuntimeWorkRpcHandler {
                         },
                     )
                     .map_err(|error| error.to_string())?;
-                if updated.is_none() {
+                let Some(updated) = updated else {
+                    if expected.is_some() {
+                        return Ok(None);
+                    }
                     let pending = store
                         .read_retention_head(&target.task_id, |link| {
-                            target.head(link).is_some_and(|current| {
+                            target.head(link, None).is_some_and(|current| {
                                 current.retired_at.is_some()
                                     && current.native_home.as_deref() == Some(home.as_str())
                             })
                         })
                         .map_err(|error| error.to_string())?
                         .unwrap_or(false);
-                    return Ok(pending.then_some((client, false)));
-                }
+                    return Ok(pending.then_some((client, None)));
+                };
                 if !did_retire {
                     return Err("Failed to retire the conversation segment".to_owned());
                 }
+                return Ok(Some((client, Some(updated.snapshot_revision))));
             }
-            Ok(Some((client, !retired)))
+            Ok(Some((client, None)))
         })
         .await
         .map_err(|error| error.to_string())??;
-        let Some((client, newly_retired)) = prepared else {
-            return Ok(());
+        let Some((client, retired_revision)) = prepared else {
+            return if archive.is_some() {
+                Err("Archived conversation changed during cleanup".to_owned())
+            } else {
+                Ok(false)
+            };
         };
-        if newly_retired {
+        // Carry only revisions committed by this deletion, including when the
+        // native request fails or waits for a fork. Never adopt a peer's write.
+        if let Some(revision) = retired_revision {
+            if let Some(link) = archive.as_deref_mut() {
+                link.snapshot_revision = revision;
+            }
             emit_runtime_work_changed(&self.event_tx, &self.device_id, &candidate.task_id);
         }
         let params = json!({"threadId": candidate.thread_id});
@@ -148,27 +164,45 @@ impl RuntimeWorkRpcHandler {
         }
         let store = self.store.clone();
         let candidate = candidate.clone();
-        tokio::task::spawn_blocking(move || {
-            store.try_update_task_segments(
-                &candidate.task_id,
-                ClosedHistoryChange::Acknowledge,
-                |link| {
-                    candidate
-                        .head(link)
-                        .is_some_and(|segment| segment.retired_at.is_some())
-                },
-                |link| acknowledge_retired_session(link, &candidate.thread_id),
-            )
+        let expected = archive.as_deref().map(RuntimeTaskLink::archived_delete_key);
+        let acknowledged = tokio::task::spawn_blocking(move || {
+            store
+                .try_update_task_segments(
+                    &candidate.task_id,
+                    ClosedHistoryChange::Acknowledge,
+                    |link| {
+                        candidate
+                            .head(link, expected.as_ref())
+                            .is_some_and(|segment| segment.retired_at.is_some())
+                    },
+                    |link| acknowledge_retired_session(link, &candidate.thread_id),
+                )
+                .map(|updated| updated.map(|task| task.snapshot_revision))
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        Ok(())
+        if let Some(link) = archive {
+            link.snapshot_revision = acknowledged
+                .ok_or_else(|| "Archived conversation changed during cleanup".to_owned())?;
+            return Ok(true);
+        }
+        Ok(acknowledged.is_some())
     }
 }
 
 impl RetentionCandidate {
-    fn head(&self, link: &RuntimeTaskLink) -> Option<ConversationSession> {
+    fn head(
+        &self,
+        link: &RuntimeTaskLink,
+        archive: Option<&ArchivedDeleteKey>,
+    ) -> Option<ConversationSession> {
+        // Pending archives own their segment writes until completion or rollback.
+        if !archive.map_or(link.pending_archive_deletion_at.is_none(), |key| {
+            key.matches(link)
+        }) {
+            return None;
+        }
         if !is_identity_conversation(link)
             || link.thread_id.as_deref() == Some(self.thread_id.as_str())
         {

@@ -31,15 +31,16 @@ pub(super) fn process_overrides(base_url: &str) -> Vec<String> {
 
 #[cfg(test)]
 fn overrides(home: &Path, provider: &str) -> Result<Vec<String>, String> {
-    with_headers(&read_config(home)?.0, provider, Vec::new(), None).map(|(overrides, _)| overrides)
+    let config = read_config(home)?.0;
+    let selected = selected_provider(&config, provider, None)?;
+    Ok(with_headers(&config, provider, Vec::new(), selected).0)
 }
 
-pub(super) fn with_headers(
+pub(super) fn selected_provider(
     config: &Value,
     provider: &str,
-    headers: Vec<(String, String)>,
     cwd: Option<&str>,
-) -> Result<(Vec<String>, NativeTool), String> {
+) -> Result<Map<String, Value>, String> {
     if !is_builtin_codex_provider(provider) && !config["model_providers"][provider].is_object() {
         return Err(format!(
             "Selected Codex provider is not configured in its native Home: {provider}"
@@ -115,6 +116,15 @@ pub(super) fn with_headers(
     selected
         .entry("name".to_owned())
         .or_insert_with(|| json!(provider));
+    Ok(selected)
+}
+
+pub(super) fn with_headers(
+    config: &Value,
+    provider: &str,
+    headers: Vec<(String, String)>,
+    mut selected: Map<String, Value>,
+) -> (Vec<String>, NativeTool) {
     let mut merged = parse_header_map(selected.get("http_headers"));
     for (key, value) in headers {
         insert_header(&mut merged, &key, &value);
@@ -143,7 +153,7 @@ pub(super) fn with_headers(
     if let Some(enabled) = config["features"]["api_key_model_discovery"].as_bool() {
         overrides.push(format!("features.api_key_model_discovery={enabled}"));
     }
-    Ok((overrides, search))
+    (overrides, search)
 }
 
 pub(super) fn api_overrides(base_url: String, command: &str, args: Vec<String>) -> Vec<String> {

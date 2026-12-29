@@ -265,6 +265,12 @@ pub(super) fn push_accumulated_assistant(
         format!("{}-{}", context.turn_id, *segment_index)
     };
     let runtime_items = assistant.runtime_items();
+    // Message-only exports never consume a second copy in the normalized turn.
+    let turn_items = if options.include_turns {
+        runtime_items.clone()
+    } else {
+        Vec::new()
+    };
     let message_created_at = assistant
         .assistant_parts
         .first()
@@ -282,13 +288,13 @@ pub(super) fn push_accumulated_assistant(
         blocks: &assistant.blocks,
         file_changes: assistant.file_changes.clone(),
         assistant_parts: &assistant.assistant_parts,
-        runtime_items: &runtime_items,
+        runtime_items,
         memory_citations: &assistant.memory_citations,
         options,
     }));
     *segment_index += 1;
     assistant.clear_after_emit();
-    runtime_items
+    turn_items
 }
 
 fn user_message(
@@ -828,7 +834,7 @@ struct AssistantMessageDraft<'a> {
     blocks: &'a [Value],
     file_changes: Option<Value>,
     assistant_parts: &'a [AssistantTextPart],
-    runtime_items: &'a [Value],
+    runtime_items: Vec<Value>,
     memory_citations: &'a [Value],
     options: TranscriptBuildOptions,
 }
@@ -849,7 +855,7 @@ fn synthetic_assistant_message(draft: AssistantMessageDraft<'_>) -> Value {
         "createdAt": draft.created_at,
     });
     message["blocks"] = Value::Array(draft.blocks.to_vec());
-    message["runtimeItems"] = Value::Array(draft.runtime_items.to_vec());
+    message["runtimeItems"] = Value::Array(draft.runtime_items);
     if draft.options.truncate_content {
         limit_content_field(&mut message, MAX_TRANSCRIPT_MESSAGE_CONTENT_CHARS);
     }

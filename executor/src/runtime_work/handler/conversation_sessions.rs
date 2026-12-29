@@ -294,7 +294,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let Some(link) = self
             .store
-            .get_task_summary(&task)
+            .task_overview(&task)
             .filter(sessions::is_identity_conversation)
         else {
             return self.read_thread_transcript(payload, None).await;

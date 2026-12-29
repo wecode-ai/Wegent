@@ -79,6 +79,7 @@ mod tests {
                     json!({"id":"old-reply","type":"assistant"}),
                     101,
                     None,
+                    None,
                     |task| task.runtime_handle[KEY]["stage"] == 1,
                     |_| {},
                 )
@@ -90,6 +91,7 @@ mod tests {
                     "current-turn",
                     json!({"id":"current-reply","type":"assistant"}),
                     102,
+                    None,
                     None,
                     |task| task.runtime_handle[KEY]["stage"] == 2,
                     |_| {},

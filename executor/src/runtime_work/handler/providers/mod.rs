@@ -5,6 +5,19 @@ pub(super) mod antigravity;
 
 use super::*;
 
+pub(super) fn handoff_launch(request: &ExecutionRequest) -> Option<(&str, &str)> {
+    if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    Some((
+        request
+            .extra
+            .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)?
+            .as_str()?,
+        request.extra.get("handoffLaunchToken")?.as_str()?,
+    ))
+}
+
 pub(super) struct SessionContext {
     pub restore_startup: Option<Arc<RestoreStartupGate>>,
     pub execution_context: Result<Option<Value>, String>,
@@ -30,48 +43,56 @@ impl RuntimeWorkRpcHandler {
             has_task_link,
             permission_revision,
         } = context;
-        if is_codex_runtime(&turn.runtime) {
-            return self.prepare_codex_session(
-                turn,
-                restore_startup,
-                execution_context,
-                portable_input,
-            );
-        }
-        let invalid_context = |message| AppIpcError::new("invalid_execution_context", message);
-        // Keep the admitted request intact until the provider can take ownership.
-        let prepared = execution_context
-            .map_err(invalid_context)
-            .and_then(|policy| {
-                if turn.runtime == "acp" {
-                    self.prepare_acp_shell(
-                        &mut turn,
-                        restore_startup,
-                        direct_private_owner,
-                        restored_bot_grants,
-                    )
-                } else if is_claude_runtime(&turn.runtime) {
-                    self.prepare_claude_shell(
-                        &mut turn,
-                        restore_startup,
-                        has_task_link,
-                        permission_revision,
-                        policy,
-                    )
-                } else {
-                    Err(AppIpcError::new(
-                        "unsupported_runtime",
-                        format!("unsupported runtime: {}", turn.runtime),
-                    ))
+        let task = turn.local_task_id.clone();
+        let handoff_first_launch = handoff_launch(&turn.request)
+            .map(|(segment, token)| (segment.to_owned(), token.to_owned()));
+        let result = if is_codex_runtime(&turn.runtime) {
+            self.prepare_codex_session(turn, restore_startup, execution_context, portable_input)
+        } else {
+            let invalid_context = |message| AppIpcError::new("invalid_execution_context", message);
+            // Keep the admitted request intact until the provider can take ownership.
+            let prepared = execution_context
+                .map_err(invalid_context)
+                .and_then(|policy| {
+                    if turn.runtime == "acp" {
+                        self.prepare_acp_shell(
+                            &mut turn,
+                            restore_startup,
+                            direct_private_owner,
+                            restored_bot_grants,
+                        )
+                    } else if is_claude_runtime(&turn.runtime) {
+                        self.prepare_claude_shell(
+                            &mut turn,
+                            restore_startup,
+                            has_task_link,
+                            permission_revision,
+                            policy,
+                        )
+                    } else {
+                        Err(AppIpcError::new(
+                            "unsupported_runtime",
+                            format!("unsupported runtime: {}", turn.runtime),
+                        ))
+                    }
+                });
+            match prepared {
+                Ok(shell) => Some(shell),
+                Err(error) => {
+                    self.fail_session_shell_preparation(turn, error);
+                    None
                 }
-            });
-        match prepared {
-            Ok(shell) => Some(shell),
-            Err(error) => {
-                self.fail_session_shell_preparation(turn, error);
-                None
+            }
+        };
+        // If pre-spawn provider preparation failed (returning None), mark any
+        // handoff first-turn segment Failed immediately so `mark_handoff_segment_running`
+        // cannot wedge it in `running` without a spawned turn closure (P1-1).
+        if result.is_none() {
+            if let Some((seg_id, launch_token)) = handoff_first_launch {
+                self.fail_handoff_launch(&task, &seg_id, &launch_token);
             }
         }
+        result
     }
 }
 
@@ -268,7 +289,7 @@ pub(super) fn uses_executor_session(runtime: &str) -> bool {
     runtime == "acp" || is_claude_runtime(runtime)
 }
 
-pub(super) fn message_sequence_session(link: &RuntimeTaskLink) -> Option<String> {
+pub(super) fn personal_session_id(link: &RuntimeTaskLink) -> Option<String> {
     if uses_executor_session(&link.runtime) {
         string_field(&link.runtime_handle["executorSession"], "sessionId")
     } else {

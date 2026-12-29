@@ -31,7 +31,7 @@ pub(super) const SCHEMA: &str = "
     END;
 ";
 
-const TABLE: &str = "runtime_work_ci_wait_removals";
+pub(super) const TABLE: &str = "runtime_work_ci_wait_removals";
 
 // Opening a complete legacy database must remain read-only even while a peer
 // holds the write lock. Install both objects atomically on the first removal.
@@ -57,13 +57,13 @@ pub(super) fn repair_partial_schema(db: &mut Connection) -> io::Result<()> {
 
 // Fetch a task and its deltas in one snapshot, including for binding-only readers.
 // The bulk loader below instead walks the sparse removal table just once.
-pub(super) fn for_task(db: &Connection) -> io::Result<&'static str> {
-    if !table_exists(db, TABLE)? {
-        return Ok("CAST('[]' AS BLOB)");
+pub(super) fn for_task(installed: bool) -> &'static str {
+    if !installed {
+        return "CAST('[]' AS BLOB)";
     }
-    Ok("(SELECT CAST(json_group_array(json_array(
+    "(SELECT CAST(json_group_array(json_array(
         binding, wait_id, subscription_key, revision, generation)) AS BLOB)
-    FROM runtime_work_ci_wait_removals WHERE task_id = runtime_work_tasks.task_id)")
+    FROM runtime_work_ci_wait_removals WHERE task_id = t.task_id)"
 }
 
 impl TaskDatabase {
@@ -181,9 +181,6 @@ pub(super) fn read_changes(
     let Some(first) = generations.first() else {
         return Ok(None);
     };
-    if !table_exists(db, TABLE)? {
-        return Ok(None);
-    }
     let mut query = db
         .prepare_cached(
             "SELECT binding, wait_id, subscription_key, revision, generation
@@ -283,8 +280,15 @@ fn blob<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> io::Result<&'a [u8]> {
 }
 
 pub(super) fn decode_task(row: &rusqlite::Row<'_>) -> io::Result<Option<PersistedRuntimeTask>> {
-    let mut task = serde_json::from_slice(blob(row, 1)?)?;
-    Ok(apply_live(&mut task, blob(row, 2)?).then_some(task))
+    apply_row(row, 2, serde_json::from_slice(blob(row, 1)?)?)
+}
+
+pub(super) fn apply_row(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+    mut task: PersistedRuntimeTask,
+) -> io::Result<Option<PersistedRuntimeTask>> {
+    Ok(apply_live(&mut task, blob(row, column)?).then_some(task))
 }
 
 pub(super) fn restore(

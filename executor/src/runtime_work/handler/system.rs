@@ -27,6 +27,9 @@ const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn reconcile_and_resume_persisted_turns(&self) -> bool {
+        // The handler may have been constructed before entering a Tokio runtime.
+        // Queue admission independently rejects first turns from any prior boot.
+        self.spawn_handoff_recovery_once();
         if !self.reconcile_worktrees_once().await {
             return false;
         }
@@ -62,13 +65,10 @@ impl RuntimeWorkRpcHandler {
         if reconciliation.completed {
             return true;
         }
-        let now = Instant::now();
-        if reconciliation.last_attempt.is_some_and(|last_attempt| {
-            now.saturating_duration_since(last_attempt) < WORKTREE_RECONCILIATION_RETRY_INTERVAL
-        }) {
+        if !reconciliation.due() {
             return false;
         }
-        reconciliation.last_attempt = Some(now);
+        reconciliation.last_attempt = Some(Instant::now());
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
         let recoverable_goal_task_ids = self
