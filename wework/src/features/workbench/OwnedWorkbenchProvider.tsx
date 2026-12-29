@@ -928,7 +928,7 @@ export function OwnedWorkbenchProvider({
     supportsModelProviderSwitch,
     selectedModelOptions: modelSelection.selectedModelOptions,
     selectionRevision: modelSelection.selectionRevision,
-    modelSelectionDiagnostics: modelSelection.modelSelectionDiagnostics,
+    getModelSelectionDiagnostics: modelSelection.getModelSelectionDiagnostics,
     isModelCatalogReady: modelSelection.isCatalogReady,
     isModelSelectionReady: modelSelection.isSelectionReady && modelSelection.selectedModelAvailable,
     onModelSelectorOpenChange: handleModelSelectorOpenChange,
