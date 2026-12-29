@@ -273,7 +273,9 @@ fn schemas_validate_nested_fields_before_dispatch() {
     }
     assert!(catalog::validate("get_current_context", &json!({})).is_ok());
     let update = |item: Value| catalog::validate("update_board_item", &json!({"item":item}));
-    assert!(update(json!({"version":1,"status":"pending"})).is_ok());
+    for version in [json!(1), json!(3.0), json!(i64::MAX)] {
+        assert!(update(json!({"version":version,"status":"pending"})).is_ok());
+    }
     assert!(
         update(json!({"status":"pending"}))
             .unwrap_err()
@@ -283,6 +285,8 @@ fn schemas_validate_nested_fields_before_dispatch() {
         json!(0),
         json!(-1),
         json!(1.5),
+        json!(9_007_199_254_740_992.0),
+        json!(u64::MAX),
         json!("1"),
         json!(true),
         Value::Null,

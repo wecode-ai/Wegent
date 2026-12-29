@@ -282,6 +282,13 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
                             Json(json!({"detail": "Issue write access denied"})),
                         );
                     }
+                    if item_id == "AUTOMATION-10" {
+                        assert_eq!(body["version"], json!(3.0));
+                        return (StatusCode::CONFLICT, Json(json!({"detail":{
+                            "code":"automation_selection_required",
+                            "candidates":[{"id":"a","description":"x".repeat(65536)},{"id":"b"}]
+                        }})));
+                    }
                     if item_id == "AUTOMATION-8" || item_id == "AUTOMATION-9" {
                         let code = if item_id == "AUTOMATION-8" {
                             "automation_selection_required"
@@ -408,6 +415,23 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
             }})
         );
     }
+    let large = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "update_board_item",
+            json!({"space_id":target_project_id,"item_id":"AUTOMATION-10","item":{"version":3.0}}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(large["error"]["code"], "automation_selection_required");
+    assert_eq!(large["error"]["candidates"][0]["id"], "a");
+    assert_eq!(
+        large["error"]["candidates"][0]["description"],
+        "x".repeat(65536)
+    );
+    assert_eq!(large["error"]["candidates"][1]["id"], "b");
+    assert_eq!(large["error"]["retryable"], false);
     for (id, item, hint) in [
         (
             "ISSUE-2",

@@ -3199,8 +3199,12 @@ async fn backend_delivery_detail(
 }
 
 async fn issue_update_error_body(mut response: reqwest::Response) -> Value {
-    if !matches!(response.status().as_u16(), 409 | 422) {
-        return Value::Null;
+    match response.status().as_u16() {
+        // Conflict details contain actionable automation candidates, including
+        // descriptions that can exceed the validation diagnostic budget.
+        409 => return response.json().await.unwrap_or_default(),
+        422 => {}
+        _ => return Value::Null,
     }
     // Validation responses can include the entire submitted Issue.
     const MAX_ERROR_BYTES: usize = 64 * 1024;

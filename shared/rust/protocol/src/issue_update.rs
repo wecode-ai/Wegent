@@ -28,10 +28,18 @@ const INVALID: &str =
     "item.version must be an integer >= 1. Use the latest version from get_board_item.";
 
 pub fn check_version(item: &Value) -> Result<(), &'static str> {
-    match item.get("version") {
-        None => Err(MISSING),
-        Some(value) if value.as_i64().is_some_and(|version| version >= 1) => Ok(()),
-        _ => Err(INVALID),
+    let value = item.get("version").ok_or(MISSING)?;
+    // Preserve native i64 precision. A floating-point token such as 3.0 is
+    // integral too, provided adjacent versions are still distinguishable.
+    if value.as_i64().is_some_and(|version| version >= 1)
+        || (value.is_f64()
+            && value.as_f64().is_some_and(|version| {
+                (1.0..9_007_199_254_740_992.0).contains(&version) && version.fract() == 0.0
+            }))
+    {
+        Ok(())
+    } else {
+        Err(INVALID)
     }
 }
 
@@ -71,7 +79,9 @@ pub fn automation_conflict(status: u16, body: &mut Value) -> Option<Value> {
     }
     let mut detail = body["detail"].take();
     detail["retryable"] = json!(false);
-    Some(json!({"error": detail}))
+    let mut result = json!({});
+    result["error"] = detail;
+    Some(result)
 }
 
 pub fn error_hint(status: u16, body: &Value) -> Option<&'static str> {
