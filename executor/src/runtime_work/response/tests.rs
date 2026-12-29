@@ -59,6 +59,10 @@ fn git_origin_url_excludes_http_userinfo() {
 
     for (config, expected) in [
         (
+            "[remote \"origin\"]\nurl = https://example.invalid/old.git\nurl =\nurl = https://example.invalid/current.git\n",
+            Some("https://example.invalid/current.git"),
+        ),
+        (
             "[remote \"Origin\"]\nurl = https://example.invalid/other.git\n",
             None,
         ),
@@ -732,7 +736,8 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         assert_eq!(internal.runtime_handle[field], link.runtime_handle[field]);
     }
     let ordinary = local_task_json(internal);
-    let mut ipc = link.task_list_summary();
+    let mut ipc =
+        link.task_list_summary(&crate::runtime_work::store::PresentationIndex::build(&link));
     let client = Value::Object(runtime_handle_list_summary_map(&link.runtime_handle));
     for handle in [
         &direct["runtimeHandle"],

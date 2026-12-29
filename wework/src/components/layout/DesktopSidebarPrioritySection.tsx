@@ -57,12 +57,10 @@ export function DesktopSidebarPrioritySection<Item>({
   )
 
   return (
-    <div data-testid="runtime-priority-section" className="mt-6 flex flex-col gap-6">
+    <div data-testid="runtime-priority-section" className="flex flex-col gap-6">
       <section>
         <div className="group/priority sidebar-section-heading">
-          <span className="text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-            {t('workbench.priority_filter_title', '优先级')}
-          </span>
+          <span>{t('workbench.priority_filter_title', '优先级')}</span>
           <div className="sidebar-actions -mr-2 ml-auto opacity-0 transition-opacity group-hover/priority:opacity-100 focus-within:opacity-100">
             <ActionMenu
               ariaLabel={t('workbench.priority_filter_options', '优先级筛选选项')}
@@ -112,9 +110,7 @@ export function DesktopSidebarPrioritySection<Item>({
 
       {pinnedItems.length > 0 && (
         <section data-testid="runtime-priority-pinned-section">
-          <div className="sidebar-section-heading text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-            {t('workbench.pinned', '置顶')}
-          </div>
+          <div className="sidebar-section-heading">{t('workbench.pinned', '置顶')}</div>
           {renderList(pinnedItems, 'runtime-priority-pinned-list')}
         </section>
       )}
@@ -124,9 +120,7 @@ export function DesktopSidebarPrioritySection<Item>({
           key={group.dayStart}
           data-testid={`runtime-priority-recent-section-${group.dayStart}`}
         >
-          <div className="sidebar-section-heading text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-            {formatRecentGroupTitle(group)}
-          </div>
+          <div className="sidebar-section-heading">{formatRecentGroupTitle(group)}</div>
           {renderList(group.items, `runtime-priority-recent-list-${group.dayStart}`)}
         </section>
       ))}

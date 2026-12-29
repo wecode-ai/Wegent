@@ -1,22 +1,12 @@
-import { useMemo, useSyncExternalStore } from 'react'
-import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { createAppPreferencesStore } from '@/features/app-preferences/appPreferencesStore'
+import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPreferencesState'
 
 export interface ExperimentalFeaturesState {
   enabled: boolean
   loaded: boolean
 }
 
-const noSubscription = () => () => {}
-
 export function useExperimentalFeaturesState(): ExperimentalFeaturesState {
-  const appPreferences = useAppPreferencesState()
-  const store = useMemo(() => createAppPreferencesStore(), [])
-  const externalState = useSyncExternalStore(
-    appPreferences ? noSubscription : store.subscribe,
-    store.getSnapshot
-  )
-  const state = appPreferences ?? externalState
+  const state = useResolvedAppPreferences()
   return { enabled: state.preferences.experimentalFeaturesEnabled === true, loaded: state.loaded }
 }
 

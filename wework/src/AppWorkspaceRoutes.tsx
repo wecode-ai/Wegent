@@ -1,3 +1,7 @@
+import {
+  StandInDirectoryContext,
+  useWindowStandInDirectory,
+} from '@/features/workbench/useStandInMessageReminders'
 import { ProjectControl } from '@/features/workbench/ProjectControl'
 import { useProjectProviderRequested } from '@/features/workbench/projectSource'
 import { SmartAppControl } from '@/features/harness-apps/SmartAppControl'
@@ -5,7 +9,7 @@ import { createWorkspaceTabSurfaceBinding } from '@/features/workspace-tabs/work
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 
 import { LOCAL_USER } from '@/api/local/localSession'
-import { RuntimeInteractionsPage } from '@/features/notifications/RuntimeInteractionsPage'
+import { RuntimeInteractionsPage } from '@/features/workspace-tabs/WorkspaceViews'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
@@ -43,7 +47,7 @@ import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environm
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
-import { useExperimentalFeaturesState } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
+import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -230,7 +234,6 @@ interface WorkspaceTabSurfaceProps {
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
   nativeWorkbenchKind?: 'task' | 'board'
-  smartAppsEnabled?: boolean
   onOpenWeworkForAppshot?: () => void
   onWorkbenchStartupReadyChange?: (ready: boolean) => void
   services: WorkbenchServices
@@ -244,7 +247,6 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
-  smartAppsEnabled = false,
   onOpenWeworkForAppshot,
   onWorkbenchStartupReadyChange,
   services,
@@ -274,7 +276,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   )
   const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
-  const harnessAppRouteActive = smartAppsEnabled && Boolean(harnessAppInstallationId)
+  const harnessAppRouteActive = Boolean(harnessAppInstallationId)
   const nativeWorkbenchActive =
     nativeWorkbenchRoute && !iframe && !auxiliaryActive && !harnessAppLaunchActive
   // Only the destination composer can own both the draft and its in-memory trial guide.
@@ -417,7 +419,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
             user={user}
             onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
             harnessAppLaunch={
-              harnessAppInstallationId && smartAppsEnabled
+              harnessAppInstallationId
                 ? {
                     installationId: harnessAppInstallationId,
                   }
@@ -442,7 +444,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
             {workbenchContent}
           </WorkbenchProvider>
         ) : null}
-        {harnessAppInstallationId && (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
+        {harnessAppInstallationId && (harnessAppLaunch || !iframe) ? (
           <HarnessAppLaunchSurface
             installationId={harnessAppInstallationId}
             title={tab.title}
@@ -474,6 +476,25 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   )
 })
 
+function WorkspaceDirectory({
+  lifecycleStore,
+  userId,
+  services,
+  children,
+}: {
+  lifecycleStore: RuntimeTaskLifecycleStore
+  userId?: number
+  services: WorkbenchServices
+  children: ReactNode
+}) {
+  const directory = useWindowStandInDirectory(lifecycleStore.messageReceipts, userId, services)
+  return (
+    <StandInDirectoryContext.Provider value={directory}>
+      {children}
+    </StandInDirectoryContext.Provider>
+  )
+}
+
 export function AppRoutes({
   onWorkbenchStartupReadyChange,
   onOpenWeworkForAppshot,
@@ -484,7 +505,7 @@ export function AppRoutes({
   const isPopoutWindow = isPopoutWindowRuntime()
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
-  const experimentalFeatures = useExperimentalFeaturesState()
+  const { loaded: preferencesLoaded } = useResolvedAppPreferences()
   const workspaceTabs = useOptionalWorkspaceTabs()
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const { user: workbenchIdentity, key: ownershipKey } = resolveWorkbenchOwnership(
@@ -500,7 +521,7 @@ export function AppRoutes({
   const taskActivityEnabled =
     !isLoading &&
     Boolean(user) &&
-    experimentalFeatures.loaded &&
+    preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
     path !== '/auth/wework/authorize' &&
@@ -511,7 +532,7 @@ export function AppRoutes({
     getDesktopWindowLabel() === 'main' &&
     !isLoading &&
     Boolean(user) &&
-    experimentalFeatures.loaded &&
+    preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
     !deviceSurfaceExtension.isIsolatedSurface(path, search)
@@ -555,7 +576,7 @@ export function AppRoutes({
         workspaceTabs &&
           !isLoading &&
           user &&
-          (getDesktopWindowLabel() !== 'main' || experimentalFeatures.loaded) &&
+          (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
           !deviceSurfaceExtension.isIsolatedSurface(path, search)
@@ -564,7 +585,7 @@ export function AppRoutes({
         workspaceTabs &&
           !isLoading &&
           user &&
-          (getDesktopWindowLabel() !== 'main' || experimentalFeatures.loaded) &&
+          (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
           !deviceSurfaceExtension.isIsolatedSurface(path, search)
@@ -590,7 +611,7 @@ export function AppRoutes({
       workspaceTabs,
       isLoading,
       user,
-      experimentalFeatures.loaded,
+      preferencesLoaded,
       cloudConnection,
       t,
     ]
@@ -599,6 +620,16 @@ export function AppRoutes({
     subscribeRoutes,
     routeSession.getSnapshot,
     routeSession.getSnapshot
+  )
+  // The active tab can precede the session notification on its first visit.
+  const openTabs = workspaceTabs?.tabs
+  const firstVisit =
+    workspaceTabs && !mountedTabs.ids.has(workspaceTabs.activeTabId)
+      ? workspaceTabs.activeTabId
+      : undefined
+  const mountedWorkspaceTabs = useMemo(
+    () => openTabs?.filter(tab => tab.id === firstVisit || mountedTabs.ids.has(tab.id)) ?? [],
+    [openTabs, mountedTabs.ids, firstVisit]
   )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
 
@@ -621,7 +652,7 @@ export function AppRoutes({
   // Route surfaces and their sidebars must read one resolved preference snapshot.
   // Mounting them before it is available makes experimental navigation items briefly
   // disappear when a route change creates a new sidebar instance.
-  if (!experimentalFeatures.loaded) {
+  if (!preferencesLoaded) {
     return null
   }
 
@@ -677,84 +708,87 @@ export function AppRoutes({
     nextNativeWorkbenchKinds.has(lastId)
       ? lastId
       : undefined
-  const mountedWorkspaceTabs = workspaceTabs.tabs.filter(
-    tab => tab.id === workspaceTabs.activeTabId || mountedTabs.ids.has(tab.id)
-  )
   const cloudWebUrl = cloudConnection.webUrl
     ? buildCloudAppUrl(cloudConnection.webUrl, cloudConnection.token)
     : cloudConnection.webUrl
   return (
     <ReplyPredictionCoordinator services={services} store={lifecycleStore}>
-      {experimentalFeatures.enabled &&
-        isElectronRuntime() &&
-        getDesktopWindowLabel() === 'main' && (
-          <SmartAppControl
-            key={ownershipKey}
-            services={services}
-            connection={cloudConnection}
-            tabs={workspaceTabs}
-            t={t}
-          />
-        )}
-      <ProjectControl ownershipKey={ownershipKey}>
-        {mountedWorkspaceTabs.map(tab =>
-          tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
-            <WorkspacePanel key={tab.id} tab={tab} active={tab.id === workspaceTabs.activeTabId}>
-              <WorkbenchProvider
+      {isElectronRuntime() && getDesktopWindowLabel() === 'main' && (
+        <SmartAppControl
+          key={ownershipKey}
+          services={services}
+          connection={cloudConnection}
+          tabs={workspaceTabs}
+          t={t}
+        />
+      )}
+      <WorkspaceDirectory
+        lifecycleStore={lifecycleStore}
+        userId={workbenchIdentity?.id}
+        services={services}
+      >
+        <ProjectControl ownershipKey={ownershipKey}>
+          {mountedWorkspaceTabs.map(tab =>
+            tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
+              <WorkspaceTabPortalOwner key={tab.id} ownerId={tab.id}>
+                <WorkspacePanel tab={tab} active={tab.id === workspaceTabs.activeTabId}>
+                  <WorkbenchProvider
+                    lifecycleStore={lifecycleStore}
+                    services={services}
+                    user={user}
+                    workspaceTabId={tab.id}
+                    appshotReceiver={
+                      tab.id === workspaceTabs.activeTabId && onOpenWeworkForAppshot
+                        ? { onOpenWework: onOpenWeworkForAppshot }
+                        : undefined
+                    }
+                    loadTaskComposerCatalogs={tab.id === workspaceTabs.activeTabId}
+                    composerAppsSourceActive={tab.id === workspaceTabs.activeTabId}
+                    debugSnapshotEnabled={false}
+                    publishDebugSnapshots={false}
+                    consumePluginTrials={false}
+                    syncCoreDshModels={false}
+                    syncRemoteProjects={tab.id === workspaceTabs.activeTabId}
+                    syncRuntimeTaskLifecycle={tab.id === workspaceTabs.activeTabId}
+                    onStartupReadyChange={
+                      tab.id === workspaceTabs.activeTabId
+                        ? onWorkbenchStartupReadyChange
+                        : undefined
+                    }
+                  >
+                    <RuntimeInteractionsPage
+                      backdropId={backdropId}
+                      active={tab.id === workspaceTabs.activeTabId}
+                      selectedId={new URL(
+                        tab.contentRoute,
+                        window.location.origin
+                      ).searchParams.get('interaction')}
+                    />
+                  </WorkbenchProvider>
+                </WorkspacePanel>
+              </WorkspaceTabPortalOwner>
+            ) : (
+              <WorkspaceTabSurface
+                backdrop={tab.id === backdropId}
+                onOpenWeworkForAppshot={onOpenWeworkForAppshot}
+                key={tab.id}
+                active={tab.id === workspaceTabs.activeTabId}
                 lifecycleStore={lifecycleStore}
+                nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
                 services={services}
+                cloudWebUrl={cloudWebUrl}
+                onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
+                tab={
+                  tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
+                    ? { ...tab, contentRoute: `${path}${search}` }
+                    : tab
+                }
                 user={user}
-                workspaceTabId={tab.id}
-                appshotReceiver={
-                  tab.id === workspaceTabs.activeTabId && onOpenWeworkForAppshot
-                    ? { onOpenWework: onOpenWeworkForAppshot }
-                    : undefined
-                }
-                loadTaskComposerCatalogs={tab.id === workspaceTabs.activeTabId}
-                composerAppsSourceActive={tab.id === workspaceTabs.activeTabId}
-                debugSnapshotEnabled={false}
-                publishDebugSnapshots={false}
-                consumePluginTrials={false}
-                syncCoreDshModels={false}
-                syncRemoteProjects={tab.id === workspaceTabs.activeTabId}
-                syncRuntimeTaskLifecycle={tab.id === workspaceTabs.activeTabId}
-                onStartupReadyChange={
-                  tab.id === workspaceTabs.activeTabId ? onWorkbenchStartupReadyChange : undefined
-                }
-              >
-                <WorkspaceTabPortalOwner ownerId={tab.id}>
-                  <RuntimeInteractionsPage
-                    backdropId={backdropId}
-                    active={tab.id === workspaceTabs.activeTabId}
-                    selectedId={new URL(tab.contentRoute, window.location.origin).searchParams.get(
-                      'interaction'
-                    )}
-                  />
-                </WorkspaceTabPortalOwner>
-              </WorkbenchProvider>
-            </WorkspacePanel>
-          ) : (
-            <WorkspaceTabSurface
-              backdrop={tab.id === backdropId}
-              onOpenWeworkForAppshot={onOpenWeworkForAppshot}
-              key={tab.id}
-              active={tab.id === workspaceTabs.activeTabId}
-              lifecycleStore={lifecycleStore}
-              nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
-              smartAppsEnabled={experimentalFeatures.enabled}
-              services={services}
-              cloudWebUrl={cloudWebUrl}
-              onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
-              tab={
-                tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
-                  ? { ...tab, contentRoute: `${path}${search}` }
-                  : tab
-              }
-              user={user}
-            />
-          )
-        )}
-      </ProjectControl>
+              />
+            )
+          )}
+        </ProjectControl>
+      </WorkspaceDirectory>
     </ReplyPredictionCoordinator>
   )
 }

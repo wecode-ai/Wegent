@@ -47,5 +47,5 @@ export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enab
   const independent = !personal ? 0 : snapshot.error ? undefined : snapshot.data?.unlinked_count
   const count = projects.count + (independent ?? 0)
   if (projects.complete && independent != null) return count
-  return count > 0 ? `${count}+` : null
+  return count > 0 ? (`${count}+` as const) : null
 }

@@ -6,6 +6,7 @@ import {
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
   WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
 } from '@/components/topnav/TitlebarActionsPortal'
+import { rightPanelTitlebarWidth } from '@/components/topnav/useRightPanelTitlebarRef'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
 import { cn } from '@/lib/utils'
@@ -164,6 +165,9 @@ export function createDesktopWorkbenchPaneChrome(
       docked={environmentInfoDocked || environmentInfoPanelVisible}
       open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
+      handoffSegments={model.handoffSegments}
+      loadHandoffSegments={model.refreshHandoffSegments}
+      handoffTaskKey={JSON.stringify([currentRuntimeTask.deviceId, currentRuntimeTask.taskId])}
       footer={
         subagentOverview.total > 0 || runningBackgroundTerminals.length > 0 ? (
           <div className="flex flex-col gap-3">
@@ -181,7 +185,13 @@ export function createDesktopWorkbenchPaneChrome(
         ) : undefined
       }
       devices={devices}
-      onRefresh={refreshEnvironmentInfo}
+      onRefresh={
+        (model.runtimeTaskSummary?.handoffCount ?? 0) > 0 || model.handoffSegments.length > 0
+          ? async () => {
+              await Promise.all([refreshEnvironmentInfo?.(), model.refreshHandoffSegments()])
+            }
+          : refreshEnvironmentInfo
+      }
       onCommitChanges={commitEnvironmentChanges}
       onCommitAndPushChanges={commitAndPushEnvironmentChanges}
       onPushChanges={pushEnvironmentChanges}
@@ -378,6 +388,9 @@ export function createDesktopWorkbenchPaneChrome(
       {workspacePanelActions}
     </>
   )
+  const panelHeaderWidth = rightPanelTargetPx
+    ? rightPanelTitlebarWidth('var(--right-panel-w)')
+    : rightPanelShellWidth
   const desktopMainHeaderContent = isDesktop ? (
     <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden">
       <MacOSTitleBarDragRegion className="absolute inset-0 z-0 h-full w-full" />
@@ -410,7 +423,7 @@ export function createDesktopWorkbenchPaneChrome(
       <div
         data-testid="titlebar-main-actions"
         className={cn(
-          'electron-titlebar-interactive-region relative z-0 flex h-full shrink-0 items-center justify-end gap-1 pr-1.5',
+          'electron-titlebar-interactive-region relative z-0 flex h-full min-w-0 items-center gap-1 overflow-x-auto scrollbar-none pr-1.5',
           rightPanelExpanded && 'invisible'
         )}
       >
@@ -442,11 +455,9 @@ export function createDesktopWorkbenchPaneChrome(
           aria-hidden="true"
           className="shrink-0"
           style={{
-            width: rightPanelTargetPx
-              ? `max(${rightTitlebarActionsWidth}, var(--right-panel-w))`
-              : rightPanelPresent
-                ? rightPanelShellWidth
-                : rightTitlebarActionsWidth,
+            width: rightPanelPresent
+              ? `max(${rightTitlebarActionsWidth}, ${panelHeaderWidth})`
+              : rightTitlebarActionsWidth,
           }}
         />
         <div
@@ -456,12 +467,7 @@ export function createDesktopWorkbenchPaneChrome(
             !rightPanelPresent && 'invisible'
           )}
           style={{
-            width:
-              rightPanelTargetPx && rightPanelPresent
-                ? 'var(--right-panel-w)'
-                : rightPanelPresent
-                  ? rightPanelShellWidth
-                  : '0px',
+            width: rightPanelPresent ? panelHeaderWidth : '0px',
           }}
           aria-hidden={!(rightPanelOpen && rightPanelSlideOpen)}
           inert={!(rightPanelOpen && rightPanelSlideOpen)}
@@ -475,7 +481,12 @@ export function createDesktopWorkbenchPaneChrome(
               background.imagePath && background.inTopBar ? 'bg-transparent' : 'bg-background/95',
               !rightPanelLayoutExpanded && 'border-l border-border/60'
             )}
-            style={{ width: rightPanelInnerWidth, paddingRight: rightTitlebarActionsWidth }}
+            style={{
+              width: rightPanelTargetPx
+                ? rightPanelTitlebarWidth(rightPanelInnerWidth)
+                : rightPanelInnerWidth,
+              paddingRight: rightTitlebarActionsWidth,
+            }}
           />
         </div>
       </div>

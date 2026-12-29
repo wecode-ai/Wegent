@@ -83,6 +83,7 @@ export function DesktopSidebarFrame({
           testId={resizeTestId}
           sidebarId={sidebarId}
           width={width}
+          className="after:-translate-x-full"
           onResizeStart={onResizeStart}
         />
       )}

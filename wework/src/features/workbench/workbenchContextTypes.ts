@@ -246,6 +246,9 @@ export interface RuntimePaneGuidanceResult {
 export interface RuntimeTaskModelSelectionControls {
   billingModelUnavailable?: boolean
   fixedModelName?: string
+  /** Task-local edits and handoff commits advance this revision, catalog refreshes do not. */
+  selectionRevision?: number
+  activeSegmentId?: string | null
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
   /** Whether the resolved selection can be used to send, i.e. its model is available. */
@@ -320,8 +323,9 @@ export interface WorkbenchContextValue {
     setRuntimeTaskSelectedModel: (address: RuntimeTaskAddress, model: UnifiedModel | null) => void
     setRuntimeTaskSelectedModelAndOptions: (
       address: RuntimeTaskAddress,
-      model: UnifiedModel,
-      options: ModelOptions
+      model: UnifiedModel | null,
+      options: ModelOptions,
+      origin?: 'handoff'
     ) => void
     setRuntimeTaskSelectedModelOption: (
       address: RuntimeTaskAddress,

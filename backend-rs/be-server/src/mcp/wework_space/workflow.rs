@@ -325,7 +325,13 @@ async fn admit(
         let digest = hash(crate::json_compat::python_json_compact(&input));
         let previous:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? FOR UPDATE",(mid.as_str(),issue.cloud_project_id.as_str(),key)).await.map_err(internal)?;
         if let Some(reply) = manager.reply() {
-            reply.require_plan(&root, root_row, &mid, previous.as_ref().map(|(Json(v),)| v))?;
+            reply.admit_plan(
+                &mut root,
+                root_row,
+                &status,
+                &mid,
+                previous.as_ref().map(|(Json(v),)| v),
+            )?;
         }
         if let Some((Json(prior),)) = previous {
             manager.receipt(&prior, &digest, "request_digest")?;

@@ -461,12 +461,17 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     )
   }, [allAttachments, description, inlinePreviewAttachmentIds])
   const effectiveTasks = useMemo(() => {
-    if (!props.initialTaskBindings) return tasks
-    const initialTaskIds = new Set(props.initialTaskBindings.map(task => String(task.id)))
-    return [
-      ...props.initialTaskBindings,
-      ...tasks.filter(task => !initialTaskIds.has(String(task.id))),
-    ]
+    if (!props.initialTaskBindings?.length) return tasks
+    // Reselecting a retained link updates its UTC timestamp without changing its ID.
+    // Either the board snapshot or the Issue detail read can arrive first.
+    const byId = new Map<string, (typeof tasks)[number]>()
+    for (const task of props.initialTaskBindings) byId.set(String(task.id), task)
+    for (const task of tasks) {
+      const id = String(task.id)
+      const previous = byId.get(id)
+      if (!previous || task.linked_at > previous.linked_at) byId.set(id, task)
+    }
+    return [...byId.values()]
   }, [props.initialTaskBindings, tasks])
 
   const hierarchy = useIssueHierarchy(

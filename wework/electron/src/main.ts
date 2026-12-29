@@ -1416,7 +1416,7 @@ async function openWorkspaceWindow(input: {
     throw new Error('Workspace window route must belong to the Core DSH runtime')
   }
   const workspaceWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...desktopWindowFrameOptions(38),
     width: 1280,
     height: 800,
     title: input.title,
@@ -1822,8 +1822,9 @@ async function createWindow(
     pluginDevelopmentInstance && developmentTitle
       ? `Wework Plugin Development — ${developmentTitle}`
       : (developmentDockIdentity?.displayName ?? 'Wework')
+  const frameOptions = desktopWindowFrameOptions(48)
   mainWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...desktopE2EWindowOptions(process.env, process.platform),
     ...startupLayout.bounds,
     title: windowTitle,
@@ -1841,7 +1842,7 @@ async function createWindow(
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
   startupSplashWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...startupLayout.bounds,
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
@@ -3064,10 +3065,22 @@ async function configureDesktopRuntime(): Promise<void> {
     if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
     return desktopRuntime.requestExecutor(method, params)
   }
+  const createPersonalTask = (createParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
+    })
+  const sendPersonalMessage = (sendParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
+    })
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
       request: requestLocalRuntime,
+      createPersonalTask,
+      sendPersonalMessage,
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
@@ -3567,21 +3580,13 @@ async function configureDesktopRuntime(): Promise<void> {
           openScheme: openSchemeInMainWindow,
           updatePreferences: updateDesktopPreferences,
           weworkSyncAccountScope: weworkSync.accountScope,
-          weworkSyncCreatePersonalTask: createParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
-            }),
+          weworkSyncCreatePersonalTask: createPersonalTask,
           weworkSyncRespondToPersonalApproval: approvalParams =>
             weworkSync.withVerifiedAccount(accountScope => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
               return desktopRuntime.respondToScopedPersonalApproval(accountScope, approvalParams)
             }),
-          weworkSyncSendPersonalMessage: sendParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
-            }),
+          weworkSyncSendPersonalMessage: sendPersonalMessage,
           weworkSyncReadPortableFeed: (accountScope, query) =>
             weworkSync.readForAccount(accountScope, () => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')

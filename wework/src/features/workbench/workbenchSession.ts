@@ -20,6 +20,7 @@ import { EMPTY_RUNTIME_TASK_REMINDERS, type RuntimeTaskReminderState } from './r
 import { createCoreDshModelPublisher } from '@/features/dsh-models/coreDshModelPublisher'
 import { createWorkbenchTelemetry } from './workbenchTelemetry'
 import type { ExecutorClient } from '@/api/executorAccess'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
 import type { WorkspaceTabActivity } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import type { AiGenerationTelemetryInput } from './aiGenerationTelemetryService'
@@ -127,7 +128,7 @@ export function createWorkbenchSession(
     if (tabs && tabId) {
       if (!accountOwner || tabAccountOwners.get(tabs)?.get(tabId) !== accountOwner) return false
       const snapshot = tabs.getSessionSnapshot()
-      return snapshot.active && snapshot.state.tabs.some(tab => tab.id === tabId)
+      return snapshot.active && Boolean(workspaceTabForId(snapshot.state.tabs, tabId))
     }
     return observers > 0
   }
@@ -227,6 +228,7 @@ export function createWorkbenchSession(
     ownerObservations.suspend()
     workbenchTelemetry.deactivate()
     coreDshModels.suspend()
+    input?.dataRefresh.source.stop()
     state.dispose()
     projects.suspend()
     streams?.dispose()
@@ -281,7 +283,12 @@ export function createWorkbenchSession(
       }
       return
     }
-    state.setLifecycleEnabled(canSyncLifecycle())
+    const staleInventory = state.setLifecycleEnabled(
+      canSyncLifecycle(),
+      input.dataRefresh.source.cloudReadPending
+    )
+    const active = canNavigate()
+    input.dataRefresh.source.setViewActive(active, staleInventory)
     if (!running) {
       running = true
       state.activate()
@@ -294,7 +301,6 @@ export function createWorkbenchSession(
         notifyComposerAppsListeners()
       })
     } else streams?.update()
-    const active = canNavigate()
     if (observers) {
       ownerObservations.observe(input.services, input.cloudConnected, active)
       workbenchTelemetry.activate()
@@ -374,13 +380,10 @@ export function createWorkbenchSession(
       canNavigate()
     )
   }
-  /** Committed child readers hold the same native owner as the Provider state observer. */
-  function acquire(next: WorkbenchSessionInput) {
+  function activateInput(next: WorkbenchSessionInput) {
     const previous = input
     input = next
     claimAccount()
-    observers += 1
-    observerVersion += 1
     if (!stopTabs && tabs) stopTabs = tabs.subscribeSession(reconcile)
     if (
       previous &&
@@ -391,8 +394,18 @@ export function createWorkbenchSession(
       state.resources.localAppsInflightRef.current = null
     }
     reconcile()
+    // Inventory belongs to the tab session. A hidden Activity only detaches its readers.
+    const { source, options } = next.dataRefresh
+    if (previous && previous.dataRefresh.source !== source) previous.dataRefresh.source.stop()
+    if (running) source.observe(options)
     diagnostics.update(isHeld() ? next.debugSnapshot : null)
     updateNotificationSource()
+  }
+  /** Provider and child readers share one activation but hold independent leases. */
+  function acquire(next: WorkbenchSessionInput) {
+    observers += 1
+    observerVersion += 1
+    if (observers === 1 || input !== next || !running) activateInput(next)
     let released = false
     return () => {
       if (released) return

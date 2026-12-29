@@ -1,5 +1,7 @@
+import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
+import { weworkDestinationRoute } from '@/features/notifications/scheme'
+import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
-import { WorkbenchMainHeaderPortal } from '@/components/topnav/TitlebarActionsPortal'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
 import {
@@ -55,6 +57,10 @@ import {
   type PersonalAssistantDefinition,
 } from '@/api/personalAssistantAccount'
 import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
+import { StandInCalendarAction, StandInHeader } from './StandInHeader'
+import { useAvailableDshRoute } from '@/features/dsh-runtime/useAvailableDshRoutes'
+import { StandInSchedulePane } from './StandInSchedules'
+import { useStandInSchedules } from './standInScheduleContext'
 import { StandInMemoryPanel } from './StandInMemoryPanel'
 import { StandInOnboarding } from './StandInOnboarding'
 import { StandInWelcome, type StandInStarterRequest } from './StandInWelcome'
@@ -83,6 +89,39 @@ type SettingsProps = ComponentProps<typeof StandInSettingsPage>
 let transferredDraftSequence = 0
 const conversationEditor =
   '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
+
+function OpenAssistantPage({
+  userId,
+  deviceId,
+  roleId,
+  name,
+}: {
+  userId: number
+  deviceId: string
+  roleId: string
+  name?: string
+}) {
+  const { t } = useTranslation('common')
+  const target = usePortalTarget('stand-in-sidebar-action', false)
+  return target
+    ? createPortal(
+        <OpenWorkspacePageAction
+          contentRoute={() =>
+            weworkDestinationRoute({ kind: 'assistant', userId, deviceId, roleId })
+          }
+          title={
+            name?.trim() ||
+            t(
+              roleId === '@primary'
+                ? 'standIn.personal.default_role'
+                : 'standIn.personal.unnamed_assistant'
+            )
+          }
+        />,
+        target
+      )
+    : null
+}
 
 /** Hosts personal conversations, work and settings on the selected Executor. */
 export function StandInOverviewPage({
@@ -164,7 +203,7 @@ export function StandInOverviewPage({
     localDeviceId,
     { active }
   )
-  const { saved, reload } = state
+  const { saved, reload, refreshIfBehind } = state
   const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
   const manualCreate = Boolean(
     primaryDefinition?.stopped || primaryDefinition?.startPending || props.stoppedContent
@@ -238,8 +277,18 @@ export function StandInOverviewPage({
   }
   const [guideOpen, setGuideOpen] = useState(false)
   const panelRef = useRef<StandInSettingsHandle>(null)
+  const schedules = useStandInSchedules()
+  const showingSchedules = Boolean(schedules?.mode)
+  const leavePanel = useStableEvent((action: () => void) => {
+    const leaveSchedules = () => {
+      if (schedules?.mode) schedules.requestLeave(action)
+      else action()
+    }
+    if (panelRef.current) panelRef.current.requestLeave(leaveSchedules)
+    else leaveSchedules()
+  })
   useImperativeHandle(ref, () => ({
-    requestLeave: action => (panelRef.current ? panelRef.current.requestLeave(action) : action()),
+    requestLeave: leavePanel,
     closeSettings: () => setProfile(null),
   }))
   const deviceId = state.loadedDeviceId ?? props.initialDeviceId ?? saved?.executionDeviceId
@@ -339,10 +388,10 @@ export function StandInOverviewPage({
       onSelectLocation,
       onOpenTask,
       reload,
+      refreshIfBehind,
       refreshInbox: inbox.refresh,
       rememberProfileTrigger,
-      requestLeave: (action: () => void) =>
-        panelRef.current ? panelRef.current.requestLeave(action) : action(),
+      requestLeave: leavePanel,
       closeReview: () => setReview(null),
       closeDetails: () => setDetailsTarget(null),
       clearConversationSelection: () => {
@@ -373,8 +422,10 @@ export function StandInOverviewPage({
       onSelectLocation,
       onOpenTask,
       reload,
+      refreshIfBehind,
       inbox.refresh,
       rememberProfileTrigger,
+      leavePanel,
       setReport,
       openCreate,
     ]
@@ -455,10 +506,6 @@ export function StandInOverviewPage({
     },
     { enabled: active }
   )
-  const leavePanel = (action: () => void) => {
-    if (panelRef.current) panelRef.current.requestLeave(action)
-    else action()
-  }
   const bindPrimaryDevice = useStableEvent(async (device: string) => {
     if (deviceManagedByRecovery) return
     if (definition && onBindDevice) {
@@ -507,8 +554,9 @@ export function StandInOverviewPage({
       ? delegationTarget.anchor
       : null
   const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
-  const canReport = !team && !shared && !creatingAssistant && !!saved
-  const showingReport = canReport && (reportOpen ?? localReport)
+  const personalAssistant = !team && !shared && !creatingAssistant && !!saved
+  const showingReport = !showingSchedules && personalAssistant && (reportOpen ?? localReport)
+  const conversationHidden = showingSchedules || showingReport
   useEscapeKey(
     () => setReport(false),
     showingReport &&
@@ -761,6 +809,7 @@ export function StandInOverviewPage({
     ]
       .filter(Boolean)
       .join(' · ') || null
+  const savedRole = roleId ? saved?.roles.find(item => item.id === roleId) : undefined
   const shortcuts: StandInSettingsShortcut[] = []
   if (api && saved) {
     shortcuts.push({
@@ -770,7 +819,6 @@ export function StandInOverviewPage({
       description: t('standIn.memory.settings_help'),
       onClick: openMemory,
     })
-    const savedRole = roleId ? saved.roles.find(item => item.id === roleId) : undefined
     if (!roleId || savedRole) {
       const reportDeviceId = savedRole?.executionDeviceId || saved.executionDeviceId
       shortcuts.push({
@@ -912,11 +960,13 @@ export function StandInOverviewPage({
               setDetailsAnchor(null)
               detailsAnchor.focus()
             }}
-            onSettings={() => {
-              setDetailsAnchor(null)
-              setCalendarRequest(0)
-              openProfile(roleId ? 'role' : 'primary', detailsAnchor)
-            }}
+            onSettings={() =>
+              leavePanel(() => {
+                setDetailsAnchor(null)
+                setCalendarRequest(0)
+                openProfile(roleId ? 'role' : 'primary', detailsAnchor)
+              })
+            }
             onGuide={() => {
               setDetailsAnchor(null)
               setGuideOpen(true)
@@ -973,6 +1023,31 @@ export function StandInOverviewPage({
   const chatAvailable = Boolean(
     conversationAvailable && activeConversationDevice && !stoppedConversation
   )
+  const calendarRoute = useAvailableDshRoute('automations.root')
+  const canOpenCalendar =
+    !!calendarRoute?.module &&
+    personalAssistant &&
+    !assigning &&
+    chatAvailable &&
+    props.services.automationApi &&
+    saved.userId === props.userId &&
+    !saved.lifecycle?.status &&
+    !retiredRoles.has(activityRoleId) &&
+    (!roleId || !!savedRole)
+  const scheduleOwner = useMemo(
+    () =>
+      canOpenCalendar && conversationDevice
+        ? {
+            userId: props.userId,
+            roleId: activityRoleId,
+            deviceId: conversationDevice,
+            name: savedRole
+              ? savedRole.name?.trim() || t('standIn.personal.unnamed_assistant')
+              : t('standIn.personal.default_role'),
+          }
+        : undefined,
+    [canOpenCalendar, conversationDevice, props.userId, activityRoleId, savedRole, t]
+  )
   const guideVisible = Boolean(
     guideOpen &&
     !(
@@ -989,7 +1064,7 @@ export function StandInOverviewPage({
     transferredDraft ??
     (!team && !shared && exampleDraft?.roleId === roleId ? exampleDraft : undefined)
   useFocusRequest(overviewRef, draftRequest?.id, {
-    enabled: active && profile === null && Boolean(draftRequest),
+    enabled: active && !conversationHidden && profile === null && Boolean(draftRequest),
     selector: conversationEditor,
   })
   const openChatFromProfile = (create = false) =>
@@ -1014,18 +1089,32 @@ export function StandInOverviewPage({
       ref={overviewRef}
     >
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {active &&
+          unified &&
+          personalAssistant &&
+          conversationDevice &&
+          (roleId || !resumeSetup) && (
+            <OpenAssistantPage
+              userId={props.userId}
+              deviceId={
+                roleId
+                  ? (role?.executionDeviceId ?? conversationDevice)
+                  : (primaryDeviceId ?? conversationDevice)
+              }
+              roleId={activityRoleId}
+              name={role?.name}
+            />
+          )}
         {active && onAssignChange && !deviceStopped && !linkedRole && !resumeSetup && saved && (
           <StandInAssignmentAction onAssign={() => chooseRole(undefined, undefined, true)} />
         )}
         <StandInHeader unified={unified} active={active}>
           <StandInNavigation
             unified={unified}
-            teams={!deviceStopped && !linkedRole ? saved?.teams : undefined}
-            selectedTeam={team?.id}
-            openTeam={next => openAssistantDialog(() => openTeam(next))}
             assigning={assigning}
+            directoryTitle={schedules?.mode === 'personal' ? t('workbench.automation') : undefined}
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
-            primaryHelp={showingReport ? '' : t('standIn.workspace.role_help')}
+            primaryHelp={conversationHidden ? '' : t('standIn.workspace.role_help')}
             roles={roles}
             unreadCount={role => {
               const item = findConversation(
@@ -1049,7 +1138,16 @@ export function StandInOverviewPage({
                 : 'flex min-w-0 flex-wrap items-center justify-end gap-1 md:gap-2'
             }
           >
-            {canReport && (
+            {schedules && (showingSchedules || (canOpenCalendar && (roleId || !resumeSetup))) && (
+              <StandInCalendarAction
+                active={showingSchedules}
+                onToggle={() => {
+                  if (showingSchedules) leavePanel(() => setReport(false))
+                  else openAssistantDialog(() => schedules.show('assistant'))
+                }}
+              />
+            )}
+            {personalAssistant && (
               <StandInToolbarAction
                 icon={showingReport ? ArrowLeft : ChartNoAxesColumn}
                 label={t(showingReport ? 'standIn.report.back' : 'standIn.report.title')}
@@ -1123,6 +1221,20 @@ export function StandInOverviewPage({
             )}
           </div>
         </StandInHeader>
+        {showingSchedules && (
+          <StandInSchedulePane
+            active={active}
+            key={schedules?.mode}
+            directory={{
+              userId: props.userId,
+              primaryDeviceId: primaryConversationDevice,
+              roles,
+              retired: retiredRoles,
+            }}
+            onBack={() => setReport(false)}
+            owner={roleId || !resumeSetup ? scheduleOwner : undefined}
+          />
+        )}
         {showDirectoryError && (
           <p role="alert" className="px-5 py-2 text-sm text-error">
             {directoryError}
@@ -1149,12 +1261,12 @@ export function StandInOverviewPage({
             loading={live && !!api && !!deviceId && !inbox.scope && !inbox.error}
           />
         )}
-        {!showingReport && !roleId && !team && !shared && resumeSetup}
-        {state.loading && !state.saved ? (
+        {!conversationHidden && !roleId && !team && !shared && resumeSetup}
+        {!showingSchedules && state.loading && !state.saved ? (
           <p role="status" className="p-5 text-text-secondary">
             {t('standIn.loading')}
           </p>
-        ) : state.error && !state.saved ? (
+        ) : !showingSchedules && state.error && !state.saved ? (
           <div role="alert" className="p-5 text-error">
             <p>{state.error}</p>
             <ControlButton
@@ -1170,12 +1282,20 @@ export function StandInOverviewPage({
           </div>
         ) : null}
         {(state.saved || (!state.loading && !state.error)) && (
-          <div className={showingReport ? 'hidden' : 'contents'} inert={showingReport}>
+          <div className={conversationHidden ? 'hidden' : 'contents'} inert={conversationHidden}>
             {api &&
             activeConversationDevice &&
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                onSchedule={
+                  schedules && scheduleOwner && (roleId || !resumeSetup)
+                    ? prompt =>
+                        openAssistantDialog(() =>
+                          schedules.show('assistant', { prompt, owner: scheduleOwner })
+                        )
+                    : undefined
+                }
                 externalProjects={
                   props.projectDirectory && { ...props.projectDirectory, projects: props.projects }
                 }
@@ -1195,7 +1315,7 @@ export function StandInOverviewPage({
                         onAllActivity: () => setReview('work'),
                       }
                 }
-                renderDetails={team || shared || showingReport ? undefined : renderDetails}
+                renderDetails={team || shared || conversationHidden ? undefined : renderDetails}
                 timelineItem={
                   !creatingAssistant &&
                   !team &&
@@ -1298,9 +1418,9 @@ export function StandInOverviewPage({
                   }
                 }}
                 // The retained chat subscribes before the overview handles a new sidebar entry.
-                active={!showingReport && active && view.entryRequestKey === entryRequestKey}
+                active={!conversationHidden && active && view.entryRequestKey === entryRequestKey}
                 searchActive={
-                  !showingReport &&
+                  !conversationHidden &&
                   active &&
                   view.entryRequestKey === entryRequestKey &&
                   profile === null &&
@@ -1345,11 +1465,11 @@ export function StandInOverviewPage({
             ) : null}
           </div>
         )}
-        {(showingReport ||
+        {(conversationHidden ||
           !conversationAvailable ||
           (resumeSetup && !team && !shared && !roleId)) &&
           renderDetails?.([])}
-        {!showingReport && stoppedConversation && props.stoppedContent}
+        {!conversationHidden && stoppedConversation && props.stoppedContent}
         <StandInReviewDialog
           open={active && review === 'work'}
           title={t('standIn.workspace.details_activity')}
@@ -1775,28 +1895,4 @@ export function StandInOverviewPage({
     content()
   )
   return <StandInHandoffSession key={props.userId}>{surface}</StandInHandoffSession>
-}
-
-function StandInHeader({
-  unified,
-  active,
-  children,
-}: {
-  unified: boolean
-  active: boolean
-  children: ReactNode
-}) {
-  if (!unified)
-    return (
-      <header className="flex flex-wrap items-center justify-end gap-2 border-b border-border px-5 py-2">
-        {children}
-      </header>
-    )
-  return active ? (
-    <WorkbenchMainHeaderPortal>
-      <header className="flex h-full w-full min-w-0 items-center justify-end gap-2 pl-3">
-        {children}
-      </header>
-    </WorkbenchMainHeaderPortal>
-  ) : null
 }

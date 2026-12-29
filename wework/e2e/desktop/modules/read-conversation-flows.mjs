@@ -1,3 +1,10 @@
+import {
+  clickTaskViewAction,
+  openTaskViewMenu,
+  runPrimaryTaskViewAction,
+  selectTaskViewAction,
+  closeSidebarTools,
+} from './sidebar-tools.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { assert, DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
@@ -5,23 +12,19 @@ import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 const COLLAPSE_READ_SHORTCUT =
   process.platform === 'win32' ? 'Control+Alt+Shift+R' : 'Meta+Alt+Shift+R'
 
-async function selectReadConversationAction(control, action) {
-  await control.command('click', '[data-testid="runtime-task-view-menu-button"]')
-  await control.command('click', `[data-testid="runtime-task-view-${action}"]`)
-}
-
 export async function expandAllReadConversations(control) {
-  await control.command('click', '[data-testid="runtime-task-view-menu-button"]')
+  await openTaskViewMenu(control)
   const expandSelector = '[data-testid="runtime-task-view-expand-read"]'
   const deadline = Date.now() + 2000
   while (Date.now() < deadline) {
     if (Number(await control.command('getElementCount', expandSelector)) > 0) {
-      await control.command('click', expandSelector)
+      await clickTaskViewAction(control, expandSelector)
       return
     }
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   await control.command('press', 'body', { key: 'Escape' })
+  await closeSidebarTools(control)
 }
 
 export async function verifyActiveConversationSurvivesCollapse({ control, taskId, state }) {
@@ -40,7 +43,7 @@ export async function verifyActiveConversationSurvivesCollapse({ control, taskId
     'The active collapse-read fixture must already be read'
   )
 
-  await selectReadConversationAction(control, 'collapse-read')
+  await selectTaskViewAction(control, 'collapse-read')
 
   await waitForSnapshot(
     control,
@@ -104,14 +107,14 @@ export async function verifyCollapseReadConversations({
   }
   const expand = async (all = false) => {
     if (all) {
-      await selectReadConversationAction(control, 'expand-read')
+      await selectTaskViewAction(control, 'expand-read')
     } else {
       await control.command('click', expandGroupSelector)
     }
     await control.command('waitFor', rowSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   }
 
-  await selectReadConversationAction(control, 'collapse-read')
+  await selectTaskViewAction(control, 'collapse-read')
   await expectCurrentPreserved()
   await control.command('press', composerSelector, { key: COLLAPSE_READ_SHORTCUT })
   await expectCurrentPreserved()
@@ -126,18 +129,18 @@ export async function verifyCollapseReadConversations({
   await control.command('press', composerSelector, { key: COLLAPSE_READ_SHORTCUT })
   await expectCollapsed()
   await expand()
-  await control.command('click', '[data-testid="runtime-priority-filter-button"]')
+  await runPrimaryTaskViewAction(control)
   await expectCollapsed()
   await expand()
-  await selectReadConversationAction(control, 'collapse-read')
+  await selectTaskViewAction(control, 'collapse-read')
   await expectCollapsed()
   await expand(true)
   await control.command('click', rowSelector)
   await expectCurrentPreserved()
 
   // Restore the checkpoint's original primary action for subsequent scenarios.
-  await selectReadConversationAction(control, 'priority')
-  await control.command('click', '[data-testid="runtime-priority-filter-button"]')
+  await selectTaskViewAction(control, 'priority')
+  await runPrimaryTaskViewAction(control)
   await control.command('waitFor', '[data-testid="projects-section-toggle"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })

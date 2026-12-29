@@ -359,7 +359,9 @@ impl RuntimeWorkStore {
         self.try_update_task_segments(
             &measurement.task_id,
             ClosedHistoryChange::Measure(measurement),
-            |link| measurement.position(link).is_some(),
+            |link| {
+                link.pending_archive_deletion_at.is_none() && measurement.position(link).is_some()
+            },
             |link| {
                 if let Some(position) = measurement.position(link) {
                     let session = &mut link.runtime_handle[SESSIONS_KEY][position];

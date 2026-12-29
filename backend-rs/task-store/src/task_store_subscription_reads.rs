@@ -5,10 +5,24 @@
 //! Bounded subscription status and executor-session reads.
 
 use crate::task_store_statements::subtask_projection;
+use serde_json::Value;
 use wegent_backend_persistence::sql_support::{placeholders, quote_sql_literal};
 
 /// Session recovery remains available even when chat history is disabled.
 pub const SUBSCRIPTION_SESSION_LIMIT: i64 = 50;
+
+const SESSION_START_LABEL: &str = "subscriptionSessionStartMessageId";
+
+pub fn session_start_message_id(task: &Value) -> Option<i64> {
+    task["metadata"]["labels"][SESSION_START_LABEL]
+        .as_str()
+        .and_then(|value| value.parse().ok())
+        .filter(|id| *id > 0)
+}
+
+pub fn set_session_start_message_id(task: &mut Value, id: i64) {
+    task["metadata"]["labels"][SESSION_START_LABEL] = Value::String(id.to_string());
+}
 
 /// Sort only the primary-key candidate, never the full result payload.
 pub fn latest_assistant_statement(table: &str) -> String {
@@ -40,7 +54,13 @@ fn json_truthy(result: &str, path: &str) -> String {
 /// Bound statement for callers that already checked the task owner.
 pub fn recent_executor_sessions_statement(table: &str, bot_count: usize) -> String {
     let bots = placeholders(bot_count);
-    sessions_sql(table, "?", None, (bot_count > 0).then_some(bots.as_str()))
+    sessions_sql(
+        table,
+        "?",
+        None,
+        (bot_count > 0).then_some(bots.as_str()),
+        None,
+    )
 }
 
 /// The base store scopes the read to tasks owned by the caller. A sharded
@@ -50,12 +70,19 @@ pub fn recent_executor_sessions_text(
     task_id: i64,
     owner_filter: Option<i64>,
     bot_ids: impl Iterator<Item = String>,
+    session_start: Option<i64>,
 ) -> String {
     let bots = bot_ids
         .map(|id| quote_sql_literal(&id))
         .collect::<Vec<_>>()
         .join(", ");
-    sessions_sql(table, &task_id.to_string(), owner_filter, Some(&bots))
+    sessions_sql(
+        table,
+        &task_id.to_string(),
+        owner_filter,
+        Some(&bots),
+        session_start,
+    )
 }
 
 /// Partition by the normalized Python session identity before limiting the
@@ -65,6 +92,7 @@ fn sessions_sql(
     task_id: &str,
     owner_filter: Option<i64>,
     bots: Option<&str>,
+    session_start: Option<i64>,
 ) -> String {
     let result = format!("{table}.result");
     let session = format!(r#"JSON_EXTRACT({result}, '$.\"executor_session\"')"#);
@@ -106,6 +134,9 @@ fn sessions_sql(
         format!(" AND ({bot} IS NULL OR CAST({bot} AS CHAR) {predicate})")
     });
     let valid = truth("agent");
+    let placement = session_start.map_or_else(String::new, |message| {
+        format!(" AND {table}.message_id >= {message}")
+    });
     let identifiers = ["sessionId", "session_id", "threadId", "thread_id"]
         .map(|key| format!("{} = 1", truth(key)))
         .join(" OR ");
@@ -114,7 +145,7 @@ fn sessions_sql(
          row_number() OVER (PARTITION BY session_agent, session_bot, session_id, thread_id \
          ORDER BY message_id DESC, created_at DESC, id DESC) AS session_rank \
          FROM (SELECT {session} AS session, {table}.message_id AS message_id, {table}.created_at AS created_at, {table}.id AS id, \
-         {agent} AS session_agent, {bot} AS session_bot, {session_id} AS session_id, {thread_id} AS thread_id \nFROM {table} \nWHERE {table}.task_id = {task_id} AND {table}.`role` = 'ASSISTANT'{owner}{filter} AND lower(json_type(json_extract({result}, '$'))) = 'object' AND lower(json_type(json_extract({result}, '$.executor_session'))) = 'object' AND {valid} = 1 AND ({identifiers})) AS session_candidates) AS anon_1 \nWHERE anon_1.session_rank = 1 ORDER BY anon_1.message_id DESC, anon_1.created_at DESC, anon_1.id DESC \n LIMIT {SUBSCRIPTION_SESSION_LIMIT}"
+         {agent} AS session_agent, {bot} AS session_bot, {session_id} AS session_id, {thread_id} AS thread_id \nFROM {table} \nWHERE {table}.task_id = {task_id} AND {table}.`role` = 'ASSISTANT'{owner}{placement}{filter} AND lower(json_type(json_extract({result}, '$'))) = 'object' AND lower(json_type(json_extract({result}, '$.executor_session'))) = 'object' AND {valid} = 1 AND ({identifiers})) AS session_candidates) AS anon_1 \nWHERE anon_1.session_rank = 1 ORDER BY anon_1.message_id DESC, anon_1.created_at DESC, anon_1.id DESC \n LIMIT {SUBSCRIPTION_SESSION_LIMIT}"
     )
 }
 #[cfg(test)]
@@ -123,8 +154,13 @@ mod tests {
 
     #[test]
     fn base_subscription_checks_owner_in_the_ranked_read() {
-        let sql =
-            recent_executor_sessions_text("subtasks", 17, Some(8), std::iter::once("24".into()));
+        let sql = recent_executor_sessions_text(
+            "subtasks",
+            17,
+            Some(8),
+            std::iter::once("24".into()),
+            None,
+        );
         assert!(sql.contains("WHERE subtasks.task_id = 17 AND subtasks.`role` = 'ASSISTANT' AND subtasks.task_id IN (SELECT tasks.id \nFROM tasks \nWHERE tasks.user_id = 8) AND (CASE"));
         assert!(sql.contains("AS CHAR) IN ('24')) AND lower(json_type("));
         assert!(sql.ends_with("anon_1.id DESC \n LIMIT 50"));
@@ -133,9 +169,11 @@ mod tests {
 
     #[test]
     fn prechecked_shards_still_filter_bots_when_the_list_is_empty() {
-        let sql = recent_executor_sessions_text("subtasks_0123", 17, None, std::iter::empty());
+        let sql =
+            recent_executor_sessions_text("subtasks_0123", 17, None, std::iter::empty(), Some(12));
         assert!(sql.contains("FROM subtasks_0123 \nWHERE subtasks_0123.task_id = 17"));
         assert!(!sql.contains("SELECT tasks.id"));
+        assert!(sql.contains("AND subtasks_0123.message_id >= 12"));
         assert!(sql.contains("IS NULL OR CAST("));
         assert!(sql.contains("IN (NULL) AND (1 != 1))"));
     }

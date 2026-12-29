@@ -55,7 +55,6 @@ export interface DesktopSidebarProps {
   standaloneWorkspacePath?: string | null
   unreadRuntimeTaskKeys?: ReadonlySet<string>
   unreadKeySource?: RuntimeTaskUnreadKeySource
-  standInUnreadCount?: number
   preferredDeviceId?: string | null
   activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in'
   taskView?: 'workbench' | 'default-work-items'

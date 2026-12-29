@@ -1914,6 +1914,7 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.list', params =>
     requiredSmartApps(smartApps).list(optionalStringParam(params, 'installationId'))
   )
+  router.register('smartApps.listSummaries', () => requiredSmartApps(smartApps).listSummaries())
   router.register('smartApps.createDirectory', params =>
     requiredSmartApps(smartApps).createDirectory({
       parentPath: rawStringParam(params, 'parentPath'),

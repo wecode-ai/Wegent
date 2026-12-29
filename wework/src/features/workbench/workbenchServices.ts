@@ -94,6 +94,7 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
+  resumeLocalIssue?(task: RuntimeTaskAddress): Promise<string | null>
   subscribeMyWorkChanges?(listener: () => void): () => void
   batchMyWorkChanges?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>
   adoptPersonalTeam?(
@@ -161,12 +162,23 @@ export interface AutomationApi {
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
     automationId: string,
-    data: AutomationMutation
+    data: AutomationMutation,
+    deviceId?: string
   ) => Promise<{ automation: Automation }>
-  deleteAutomation: (automationId: string) => Promise<{ deleted: boolean }>
-  toggleAutomation: (automationId: string, enabled: boolean) => Promise<{ automation: Automation }>
-  runAutomationNow: (automationId: string) => Promise<{ run: AutomationRun | null }>
-  listAutomationRuns: (automationId?: string) => Promise<AutomationRunListResponse>
+  deleteAutomation: (automationId: string, deviceId?: string) => Promise<{ deleted: boolean }>
+  toggleAutomation: (
+    automationId: string,
+    enabled: boolean,
+    deviceId?: string
+  ) => Promise<{ automation: Automation }>
+  runAutomationNow: (
+    automationId: string,
+    deviceId?: string
+  ) => Promise<{ run: AutomationRun | null }>
+  listAutomationRuns: (
+    automationId?: string,
+    deviceId?: string
+  ) => Promise<AutomationRunListResponse>
 }
 
 /**

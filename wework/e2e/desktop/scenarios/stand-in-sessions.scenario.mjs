@@ -594,7 +594,14 @@ export function createDesktopScenario({
       // Prepare the real bundled plugin before the conversation starts native turns.
       const marketplace = await bundledRuntime(control)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-tab-select-fixed-board"]',
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await openStoryPrimary(control)
       const settings = await requestExecutor(
@@ -926,11 +933,12 @@ export function createDesktopScenario({
       const older = scroller + ' [data-testid="load-older-runtime-transcript-button"]'
       const measure = async selector =>
         JSON.parse(await control.command('getElementMetrics', selector))[0]
-      // The history boundary reserves space before Find adds its manual load button.
-      const historyStart = scroller + ' [data-testid="runtime-transcript-history-start"]'
-      await control.command('waitFor', historyStart + '[aria-busy="false"]', {
-        timeoutMs: uiTimeoutMs,
-      })
+      // Cached messages can reach the bottom before the restored page adds its history boundary.
+      await control.command(
+        'waitFor',
+        scroller + ' [data-testid="runtime-transcript-history-start"][aria-busy="false"]',
+        { timeoutMs: uiTimeoutMs }
+      )
       const viewport = await storyUntil(
         () => measure(scroller),
         area => area?.scrollTop > 0 && area.scrollHeight - area.scrollTop - area.clientHeight <= 1,

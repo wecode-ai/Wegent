@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { inCollaborationSidebar } from './collaboration-sidebar-navigation.mjs'
+import { inCollaborationSidebar, standInTab } from './collaboration-sidebar-navigation.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
@@ -65,10 +65,7 @@ async function openCollaborationAssistantChat(control, uiTimeoutMs) {
   await control.command('waitFor', `${BOARD_CONTENT} [data-testid="personal-home"]`, {
     timeoutMs: uiTimeoutMs,
   })
-  await control.command(
-    'clickWhenEnabled',
-    `${BOARD_CONTENT} [data-testid="personal-home-tab-stand-in"]`
-  )
+  await control.command('clickWhenEnabled', standInTab)
   await control.command('waitFor', COLLAB_EDITOR, { timeoutMs: uiTimeoutMs })
 }
 
