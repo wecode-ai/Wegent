@@ -1709,18 +1709,23 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedWorkspace).toBeNull()
   })
 
-  it.each(['uncached', 'stale', 'refreshing', 'interrupted', 'inbox-only'])(
-    'loads a missing overview project once (%s)',
+  it.each(['uncached', 'stale', 'refreshing', 'interrupted', 'inbox-only', 'standalone', 'listed'])(
+    'loads a missing overview workspace once (%s)',
     async scenario => {
       const deviceId = socketDevice.device_id
       const base = workFor(deviceId).chats[0]!
       const task = { ...base.tasks[0]!, taskId: 'new-overview-task', workspacePath: '/checkout' }
-      const workspace = { ...base, tasks: [task] }
+      const inboxTasks = [task, { ...task, taskId: 'other-inbox-task' }]
+      const standalone = scenario === 'standalone'
+      const workspace = {
+        ...base,
+        tasks: standalone || scenario === 'listed' ? inboxTasks : [task],
+      }
       const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
       const work = {
-        projects: [{ project, deviceWorkspaces: [workspace] }],
-        chats: [],
-        totalTasks: 1,
+        projects: standalone ? [] : [{ project, deviceWorkspaces: [workspace] }],
+        chats: standalone ? [workspace] : [],
+        totalTasks: workspace.tasks.length,
       }
       mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
       mocks.listWork.mockImplementation(async (id: string) => workFor(id))
@@ -1737,12 +1742,13 @@ describe('creating a conversation on the only computer', () => {
         id === deviceId ? pending.promise : Promise.resolve(workFor(id))
       )
       const inbox =
-        scenario === 'inbox-only'
+        scenario === 'inbox-only' || standalone || scenario === 'listed'
           ? projectAssistantWork(
               [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
               {
+                work: scenario === 'inbox-only' ? undefined : work,
                 inbox: {
-                  items: [task, { ...task, taskId: 'other-inbox-task' }].map(entry => ({
+                  items: inboxTasks.map(entry => ({
                     taskId: entry.taskId,
                     roleId: '@primary',
                     title: 'Inbox task',
@@ -1765,18 +1771,20 @@ describe('creating a conversation on the only computer', () => {
       expect(state.selectedProject).toBeNull()
       if (scenario === 'interrupted') await act(() => state.startNewConversation())
       await act(async () => pending.resolve(work))
-      expect(state.selectedProject).toEqual(scenario === 'interrupted' ? null : project)
+      expect(state.selectedProject).toEqual(
+        scenario === 'interrupted' || standalone ? null : project
+      )
       if (scenario === 'refreshing') {
         await act(async () => earlier.resolve(workFor(deviceId)))
         expect(state.selectedProject).toEqual(project)
       }
       if (inbox) {
         await act(() => state.openConversation(other))
-        expect(state.selectedProject).toBeNull()
+        expect(state.selectedProject).toEqual(scenario === 'listed' ? project : null)
         expect(state.listSnapshotReady).toBe(true)
       }
       await act(() => state.openConversation(item))
-      expect(state.selectedProject).toEqual(project)
+      expect(state.selectedProject).toEqual(standalone ? null : project)
       expect(state.selectedWorkspace).toEqual(workspace)
       expect(mocks.listWork).toHaveBeenCalledTimes(1)
     }

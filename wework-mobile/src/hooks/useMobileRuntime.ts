@@ -768,17 +768,15 @@ export function useMobileRuntime(
   // after the target device's index is visible, without delaying the subscription.
   useEffect(() => {
     if (!workspaceSource || !('conversation' in workspaceSource)) return
-    const { projectKey, unlistedInboxTask, address } = workspaceSource.conversation
-    if ((!projectKey && !unlistedInboxTask) || tasksRef.current.has(runtimeTaskKey(address))) return
+    const { projectKey, assistantSnapshot, address } = workspaceSource.conversation
+    if ((!projectKey && !assistantSnapshot) || tasksRef.current.has(runtimeTaskKey(address))) return
     const { deviceId } = address
     if (
       sameRuntimeAddress(currentAddressRef.current, address) &&
       (cloudConnectedRef.current || local?.ownsDevice(deviceId)) &&
       devicesRef.current.some(device => device.device_id === deviceId)
     )
-      void loadMissingWork(deviceId, projectKey ? address.taskId : undefined)?.catch(
-        readFailureRecorded
-      )
+      void loadMissingWork(workspaceSource.conversation)?.catch(readFailureRecorded)
   }, [workspaceSource, loadMissingWork, local])
 
   const startNewConversation = useCallback(

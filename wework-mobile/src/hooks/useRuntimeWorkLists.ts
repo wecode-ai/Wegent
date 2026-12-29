@@ -8,7 +8,7 @@ import {
   recordMobileDiagnostic,
   recordMobileDiagnosticFailure,
 } from '@/services/mobileDiagnostics'
-import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
+import type { ConversationItem, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
 import { messageFrom } from './mobileRuntimeHelpers'
 
@@ -52,7 +52,9 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
-  const pendingReads = useRef(new Map<string, { taskId?: string; revision: number }>())
+  const pendingReads = useRef(
+    new Map<string, { observation?: string | symbol; revision: number }>()
+  )
   const nextWorkRevision = useCallback((deviceId: string) => {
     const next = (workRequestRevisionRef.current.get(deviceId) ?? 0) + 1
     workRequestRevisionRef.current.set(deviceId, next)
@@ -86,12 +88,12 @@ export function useRuntimeWorkLists({
   const reloadWork = useCallback(
     async function loadWork(
       requestedDeviceId?: string | null,
-      missingTaskId?: string
+      observation?: string | symbol
     ): Promise<RuntimeWorkListResponse> {
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
       const revision = nextWorkRevision(deviceId)
-      pendingReads.current.set(deviceId, { taskId: missingTaskId, revision })
+      pendingReads.current.set(deviceId, { observation, revision })
       const diagnostic = beginMobileDiagnostic(
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
@@ -161,18 +163,20 @@ export function useRuntimeWorkLists({
   )
 
   const loadMissingWork = useCallback(
-    (deviceId: string, taskId?: string) => {
+    ({ address, projectKey, assistantSnapshot }: ConversationItem) => {
+      const { deviceId } = address
       // An inbox address alone needs only the device's initial sidebar load.
-      if (!taskId && workByDeviceRef.current[deviceId]) return
-      // Only a confirmed project task can require a fresher list than an ongoing read.
+      if (!projectKey && workByDeviceRef.current[deviceId]) return
+      // A confirmed project may be newer than an earlier refresh or overview.
+      const observation = assistantSnapshot ?? address.taskId
       const pending = pendingReads.current.get(deviceId)
       if (
         pending &&
-        (!taskId || pending.taskId === taskId) &&
+        (!projectKey || pending.observation === observation) &&
         pending.revision === workRequestRevisionRef.current.get(deviceId)
       )
         return
-      return reloadWork(deviceId, taskId)
+      return reloadWork(deviceId, observation)
     },
     [reloadWork, workByDeviceRef, workRequestRevisionRef]
   )

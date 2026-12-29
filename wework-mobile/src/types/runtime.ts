@@ -335,6 +335,8 @@ export type { RuntimeWorktreePreflightResponse } from '../../../packages/chat-co
 export interface ConversationItem {
   pinThreadId?: string | null
   address: RuntimeTaskAddress
+  /** Rows observed together can share a later device read without retaining the list. */
+  assistantSnapshot?: symbol
   /** The inbox supplied a task address without a matching workspace list entry. */
   unlistedInboxTask?: { ownerId: number; roleId: string }
   sourceWorkspacePath: string
