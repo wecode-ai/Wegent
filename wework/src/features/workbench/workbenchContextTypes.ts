@@ -602,14 +602,13 @@ export type WorkbenchPaneState = Pick<
   | 'projects'
   | 'devices'
   | 'runtimeWork'
-  | 'runtimeWorkLoad'
   | 'standaloneDeviceId'
   | 'standaloneWorkspacePath'
   | 'selectedDeviceWorkspaceId'
   | 'pendingProjectWorkspaceProjectId'
   | 'user'
   | 'error'
->
+> & { initialWorkLoadSettled: boolean }
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,

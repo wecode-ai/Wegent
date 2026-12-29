@@ -1,4 +1,5 @@
 import {
+  ComposerPreferencesContext,
   RuntimeTaskRemindersContext,
   WorkbenchOwnerLeaseContext,
   WorkbenchQueueActionsContext,
@@ -120,6 +121,11 @@ export function WorkbenchContextProviders({
   children: ReactNode
 }) {
   recordComponentRenderDiagnostic('workbench-context-providers')
+  const { send_key, follow_up_behavior } = value.state.user?.preferences ?? {}
+  const composerPreferences = useMemo(
+    () => ({ send_key, follow_up_behavior }),
+    [send_key, follow_up_behavior]
+  )
   const { forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError } = value
   const queueActions = useMemo(
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
@@ -170,9 +176,11 @@ export function WorkbenchContextProviders({
                           services={paneValue.services}
                           publish={publishTaskReminders}
                         >
-                          <AttachmentPreviewProvider>
-                            <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
-                          </AttachmentPreviewProvider>
+                          <ComposerPreferencesContext.Provider value={composerPreferences}>
+                            <AttachmentPreviewProvider>
+                              <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                            </AttachmentPreviewProvider>
+                          </ComposerPreferencesContext.Provider>
                         </WorkbenchReminderProvider>
                       </WorkbenchTaskStatusContext.Provider>
                     </WorkbenchQueueActionsContext.Provider>
