@@ -196,7 +196,12 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         `!document.querySelector('${resume}')`,
         'Could not return control after login'
       )
-      assert.equal((await bridgeCall({ action: 'inspect' })).ok, true)
+      const resumed = await bridgeCall({ action: 'inspect' })
+      assert.equal(resumed.kind, 'browser.inspect')
+      assert.ok(
+        resumed.nodes.some(node => node.role === 'link' && node.name === 'Sign out'),
+        'AI must be able to inspect the signed-in page after handoff'
+      )
     } finally {
       await client({ action: 'detach', target })
     }
