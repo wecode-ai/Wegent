@@ -3,6 +3,61 @@ import {
   createResponseApiStreamState,
   emitResponseApiEvent,
 } from "./response-api-stream";
+import { createRuntimeTaskStreamHandlers } from "./runtime-stream-handlers";
+import { reduceRuntimeConversationTurns } from "./runtime-turns";
+import { projectRuntimeConversationTurns } from "./runtime-turn-projection";
+import type { RuntimeConversationTurn } from "./runtime-conversation";
+
+describe("native connector authorization", () => {
+  it.each(["response.completed", "response.failed"])(
+    "keeps the typed request on the matching terminal turn for %s without assistant markup",
+    (event) => {
+      const address = { deviceId: "local", taskId: "chat" };
+      const state = createResponseApiStreamState();
+      let turns: RuntimeConversationTurn[] = [];
+      const handlers = createRuntimeTaskStreamHandlers(address, {
+        onMessageAction(action) {
+          turns = reduceRuntimeConversationTurns(turns, action);
+        },
+      });
+      const identity = { ...address, subtaskId: "turn" };
+      const connectorAuth = {
+        code: "connector_auth_required",
+        marketplaceId: "wegent",
+        pluginKey: "gitlab-intra",
+        connectorSlug: "gitlab-intra",
+        ...(event === "response.failed" ? { sdkRejection: "a".repeat(43) } : {}),
+        alternatives: [{
+          code: "connector_auth_required", pluginKey: "mail", connectorSlug: "mail",
+          marketplaceId: "wegent", sdkRejection: "b".repeat(43),
+        }],
+      };
+      emitResponseApiEvent(
+        handlers,
+        "response.created",
+        { ...identity, data: {} },
+        state,
+      );
+      emitResponseApiEvent(
+        handlers,
+        event,
+        {
+          ...identity,
+          data: {
+            ...(event === "response.failed" && { error: { message: "Access failed" } }),
+            connectorAuth: { ...connectorAuth, extra: "discard" },
+          },
+        },
+        state,
+      );
+      expect(projectRuntimeConversationTurns(turns).at(-1)).toMatchObject({
+        subtaskId: "turn",
+        connectorAuth,
+      });
+      expect(turns.at(-1)?.connectorAuth).toEqual(connectorAuth);
+    },
+  );
+});
 
 describe("native text item offsets", () => {
   it("does not read stream data for a lifecycle-only subscriber", () => {

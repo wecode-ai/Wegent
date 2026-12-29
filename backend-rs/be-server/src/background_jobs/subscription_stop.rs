@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Recover cancellation after a worker exits between SQL commit and delivery.
-use super::{AppState, BackgroundJobRegistry};
+use super::BackgroundJobRegistry;
+use crate::{background_jobs::BackgroundJobsClient, responses::dispatch::DispatchResources};
 use anyhow::{Context, Result, ensure};
 use brz_mysql::MysqlTransaction;
 use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
@@ -50,9 +51,8 @@ pub(crate) async fn acknowledge(
 impl Stop {
     // Enqueue while holding the updated subtask lock. The recovery reader waits
     // for commit and ignores rollbacks. A fresh job id also covers SQL retries.
-    pub(super) async fn schedule(&self, app: &AppState) -> Result<()> {
-        let result = app
-            .background_jobs
+    pub(super) async fn schedule(&self, jobs: &BackgroundJobsClient) -> Result<()> {
+        let result = jobs
             .submit(
                 JOB,
                 self,
@@ -67,9 +67,13 @@ impl Stop {
         Ok(())
     }
 
-    async fn committed(&self, app: &AppState) -> Result<bool> {
-        let tables = app.task_store.message_edit_tables(self.task).await?;
-        let subtasks = app.task_store.cleanup_subtask_table(self.task);
+    async fn committed(&self, app: &DispatchResources) -> Result<bool> {
+        let tables = app
+            .requests
+            .task_store
+            .message_edit_tables(self.task)
+            .await?;
+        let subtasks = app.requests.task_store.cleanup_subtask_table(self.task);
         let sql = format!(
             "SELECT JSON_UNQUOTE(JSON_EXTRACT(t.json, '$.status.executionAttempts.\"{}\"')) \
              FROM {} t STRAIGHT_JOIN {subtasks} s ON s.task_id=t.id \
@@ -78,6 +82,7 @@ impl Stop {
             self.subtask, tables.tasks
         );
         let row: Option<(Option<String>,)> = app
+            .requests
             .mysql
             .with_transaction(async |tx| {
                 tx.fetch_optional(
@@ -92,24 +97,25 @@ impl Stop {
         }))
     }
 
-    async fn recover(&self, app: &AppState) -> Result<bool> {
-        let redis = app.redis.as_ref().context("missing cancellation Redis")?;
+    async fn recover(&self, app: &DispatchResources) -> Result<bool> {
+        let redis = app
+            .requests
+            .redis
+            .as_ref()
+            .context("missing cancellation Redis")?;
         let key = receipt(self.task, self.subtask, &self.attempt);
         if redis.get::<_, String>(key).await?.is_some() || !self.committed(app).await? {
             return Ok(false);
         }
-        self.send(app).await?;
+        self.send(Some(redis)).await?;
         Ok(self
             .executor
             .as_deref()
             .is_some_and(|name| name.starts_with("device-")))
     }
 
-    pub(super) async fn send(&self, app: &AppState) -> Result<()> {
-        let redis = app
-            .redis
-            .as_ref()
-            .context("subscription cancellation requires Redis")?;
+    pub(super) async fn send(&self, redis: Option<&RedisService>) -> Result<()> {
+        let redis = redis.context("subscription cancellation requires Redis")?;
         if let Some(device) = self
             .executor
             .as_deref()
@@ -131,7 +137,10 @@ impl Stop {
     }
 }
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>) -> Result<()> {
+pub(super) fn register(
+    registry: &mut BackgroundJobRegistry,
+    app: Arc<DispatchResources>,
+) -> Result<()> {
     registry.register(JOB, move |_, payload| {
         let app = app.clone();
         async move {
@@ -147,8 +156,8 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
 }
 
 #[cfg(test)]
-pub(crate) async fn verify_recovery(app: &AppState) -> Result<()> {
-    let redis = app.redis.as_ref().unwrap();
+pub(crate) async fn verify_recovery(app: &DispatchResources) -> Result<()> {
+    let redis = app.requests.redis.as_ref().unwrap();
     let stop = Stop {
         task: 12,
         user: 7,
@@ -158,7 +167,8 @@ pub(crate) async fn verify_recovery(app: &AppState) -> Result<()> {
     };
     let key = receipt(12, 43, "43");
     redis.del(&key).await?;
-    app.mysql
+    app.requests
+        .mysql
         .execute(
             "UPDATE subtasks SET executor_name='device-old', status='RUNNING' WHERE id=43",
             (),
@@ -169,7 +179,8 @@ pub(crate) async fn verify_recovery(app: &AppState) -> Result<()> {
         "a rolled back cancellation must not send"
     );
     // Simulate losing the original worker immediately after commit.
-    app.mysql
+    app.requests
+        .mysql
         .execute("UPDATE subtasks SET status='CANCELLED' WHERE id=43", ())
         .await?;
     let mut listener = redis.subscribe("socketio").await?;
@@ -185,7 +196,8 @@ pub(crate) async fn verify_recovery(app: &AppState) -> Result<()> {
     acknowledge(redis, 12, 43, "43").await?;
     assert!(!stop.recover(app).await?, "acknowledgement ends redelivery");
     redis.del(key).await?;
-    app.mysql
+    app.requests
+        .mysql
         .execute("UPDATE subtasks SET executor_name=NULL WHERE id=43", ())
         .await?;
     Ok(())

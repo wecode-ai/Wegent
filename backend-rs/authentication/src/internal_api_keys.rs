@@ -35,7 +35,7 @@ use serde_json::Value;
 
 use crate::auth::UserRow;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use brz_mysql::MysqlService;
 use wegent_identity::flexible_auth::hex_sha256;
 use wegent_identity::sql_support::quote_sql_literal;
 
@@ -59,17 +59,15 @@ pub struct APIKeyLookupResponse {
     pub key_type: Option<&'static str>,
 }
 
-/// POST /api/internal/api-keys/lookup: the internal lookup free function,
-/// injecting the process-lifetime application state and the internal-service
-/// bearer check.
+/// Look up an API key after the internal-service bearer check.
 #[brz_http_server::post("/api/internal/api-keys/lookup")]
 async fn lookup_api_key(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] _service: wegent_identity::internal_auth::InternalService,
     body: Value,
 ) -> Result<APIKeyLookupResponse, FastApiError> {
     let api_key = parse_request(&body)?;
-    lookup_api_key_value(&state.mysql, api_key).await
+    lookup_api_key_value(mysql, api_key).await
 }
 
 /// `APIKeyLookupRequest` body validation (`app.schemas.api_key`): a required

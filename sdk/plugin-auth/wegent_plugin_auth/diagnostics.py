@@ -7,6 +7,7 @@ import contextlib
 import json
 import sys
 from contextvars import ContextVar
+from typing import NoReturn
 
 from .transport import AuthError
 
@@ -67,10 +68,30 @@ _EVENTS: ContextVar[list[dict] | None] = ContextVar("plugin_auth_events", defaul
 _MAX_EVENTS = 32
 
 
+class LoginRequired(AuthError):
+    """Provider-specific details stay within the plugin process."""
+
+    def __init__(self, reason_code: str | None, message: str | None) -> None:
+        super().__init__(
+            "connector_auth_required", stage="run", credential_effect="none"
+        )
+        self.reason_code = reason_code
+        self.message = message
+
+
+def require_login(
+    *, reason_code: str | None = None, message: str | None = None
+) -> NoReturn:
+    """Stop execute when the provider confirms this credential needs sign-in."""
+    raise LoginRequired(reason_code, message) from None
+
+
 def public_failure(error: BaseException, stage: str, effect: str) -> dict:
     """Never expose arbitrary exception text or provider response bodies."""
     code = str(error) if isinstance(error, AuthError) else ""
-    if code not in PUBLIC_AUTH_CODES:
+    if isinstance(error, LoginRequired) and stage == "run":
+        code = "connector_auth_required"
+    elif code not in PUBLIC_AUTH_CODES:
         code = "plugin_auth_adapter_failed"
     if isinstance(error, AuthError) and code != "plugin_auth_adapter_failed":
         stage = error.stage or stage

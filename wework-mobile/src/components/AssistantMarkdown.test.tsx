@@ -70,6 +70,30 @@ describe('AssistantMarkdown preview links', () => {
     })
     return renderer!.root.findByType('Markdown' as never)
   }
+  it('keeps paragraph and list line heights consistent with font scaling enabled', async () => {
+    const markdown = await render(
+      null,
+      '最新结果\n\n- 分支 \`fix/mobile-message-attachment-strip\`'
+    )
+    const { paragraph, list, code } = markdown.props.markdownStyle
+    expect(paragraph).toMatchObject({ fontSize: 16, lineHeight: 23, marginBottom: 8 })
+    expect(list).toMatchObject({ fontSize: 16, lineHeight: 23, itemSpacing: 3 })
+    expect(code.fontSize).toBeLessThan(paragraph.fontSize)
+    expect(markdown.props.allowFontScaling).toBe(true)
+    await act(() =>
+      renderer!.update(
+        <AssistantMarkdown streaming muted>
+          检查中
+        </AssistantMarkdown>
+      )
+    )
+    const progress = renderer!.root.findByType('Markdown' as never)
+    expect(progress.props.markdownStyle.list).toMatchObject({ itemSpacing: 2, marginBottom: 6 })
+    expect(progress.props.markdownStyle.paragraph).toMatchObject({
+      fontSize: paragraph.fontSize,
+      lineHeight: paragraph.lineHeight,
+    })
+  })
   it('delegates file and external links to the unified preview routing without image credentials', async () => {
     const openLink = vi.fn()
     const markdown = await render({ target: null, openLink } as unknown as MobileFilePreviewActions)
@@ -149,6 +173,29 @@ describe('AssistantMarkdown preview links', () => {
     await act(() => renderer!.unmount())
     renderer = undefined
     expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a standalone generated file in its gallery without hiding other local images', async () => {
+    const acquireImage = vi
+      .fn()
+      .mockResolvedValue({ document: { uri: 'file:///other.png' }, release: vi.fn() })
+    const owner = {
+      target: { deviceId: 'pc', path: '/repo' },
+      acquireImage,
+    } as unknown as MobileFilePreviewActions
+    await act(() => {
+      renderer = create(
+        <FilePreviewContext.Provider value={owner}>
+          <AssistantMarkdown galleryPaths={new Set(['/repo/plot.png'])}>
+            {'![generated](plot.png)\n\n![other](other.png)'}
+          </AssistantMarkdown>
+        </FilePreviewContext.Provider>
+      )
+    })
+    expect(acquireImage).toHaveBeenCalledExactlyOnceWith('other.png', expect.anything())
+    expect(renderer!.root.findByType('Markdown' as never).props.markdown).toContain(
+      'file:///other.png'
+    )
   })
 
   it('discards late device results and retries only the failed image', async () => {
@@ -264,22 +311,26 @@ describe('AssistantMarkdown preview links', () => {
 
   it('renders complete visualizations in the reply and shares the original read with full screen', async () => {
     const openVisualization = vi.fn()
+    const openLink = vi.fn()
     const loadVisualization = vi
       .fn()
       .mockResolvedValue('<button onclick="this.textContent=1">演示</button>')
     const target = { deviceId: 'app', path: '/worktrees/runtime-123/repo', taskId: 'runtime-123' }
     const context = {
       openVisualization,
+      openLink,
       visualizationResource: createVisualizationResources(loadVisualization),
       target,
     } as unknown as MobileFilePreviewActions
     const path = '/Users/example/.wegent/workspace/runtime-123/outputs/visualizations/原型.html'
-    const title = 'Wework 移动端协作 · UI/UE 交互方案'
+    const title = '[Q1] 移动端协作 · UI/UE 交互方案'
     const reference = `visualize${JSON.stringify({ path, title, mode: 'wide' })}`
     const original = await render(context, '前文\n' + reference.slice(0, -6), undefined, true)
     expect(original.props.markdown).toBe('前文')
     expect(loadVisualization).not.toHaveBeenCalled()
-    const content = ['前文', reference, '后文'].join('\n')
+    const url = 'https://github.com/example/project/pull/12'
+    const after = `后文 [PR #12](${url})`
+    const content = ['前文', reference, after].join('\n')
     await act(() =>
       renderer!.update(
         <FilePreviewContext.Provider value={context}>
@@ -289,12 +340,38 @@ describe('AssistantMarkdown preview links', () => {
     )
     expect(
       renderer!.root.findAllByType('Markdown' as never).map(item => item.props.markdown)
-    ).toEqual(['前文', '后文'])
+    ).toEqual(['前文', after])
+    const link = renderer!.root.findByProps({ testID: 'markdown-github-link-0' })
+    expect(link.props.accessibilityLabel).toBe('在 GitHub 中打开 PR #12')
+    await act(() => link.props.onPress())
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(url)
     const inline = renderer!.root.findByProps({ testID: 'markdown-visualization-preview' })
     expect(inline.props.source.html).toContain('width=device-width')
     expect(inline.props.source.html).toContain('演示')
     expect(inline.props.source.html).toContain('sandbox="allow-scripts"')
     expect(inline.props.onMessage).toBeUndefined()
+    const source = inline.props.source
+    const measured = (url: string) => act(() => inline.props.onNavigationStateChange({ url }))
+    await measured('about:blank#wework-height=762')
+    expect(inline.parent!.props.style.height).toBe(762)
+    expect(inline.props.scrollEnabled).toBe(false)
+    for (const url of [
+      'https://example.test/#wework-height=233',
+      'about:srcdoc#wework-height=233',
+      'about:blank#wework-height=-1',
+      'about:blank#wework-height=5000',
+      'about:blank#wework-height=200px',
+    ])
+      await measured(url)
+    expect(inline.parent!.props.style.height).toBe(762)
+    await measured('about:blank#wework-height=1201')
+    expect(inline.parent!.props.style.height).toBe(1200)
+    expect(inline.props.scrollEnabled).toBe(true)
+    expect(inline.props.nestedScrollEnabled).toBe(false)
+    await measured('about:blank#wework-height=163')
+    expect(inline.parent!.props.style.height).toBe(163)
+    expect(inline.props.scrollEnabled).toBe(false)
+    expect(inline.props.source).toBe(source)
     expect(loadVisualization).toHaveBeenCalledExactlyOnceWith(path, expect.anything())
     const button = renderer!.root.findByProps({ testID: 'markdown-visualization-open' })
     expect(button.props.accessibilityLabel).toContain(title)
@@ -316,9 +393,13 @@ describe('AssistantMarkdown preview links', () => {
     expect(full.root.findByProps({ testID: 'visualization-preview' }).props.source.html).toContain(
       'width=1024'
     )
+    expect(
+      full.root.findByProps({ testID: 'visualization-preview' }).props.onNavigationStateChange
+    ).toBeUndefined()
     expect(loadVisualization).toHaveBeenCalledOnce()
     await act(() => full.unmount())
     expect(renderer!.root.findByProps({ testID: 'markdown-visualization-preview' })).toBe(inline)
+    expect(inline.parent!.props.style.height).toBe(163)
     expect(Linking.openURL).not.toHaveBeenCalled()
   })
 

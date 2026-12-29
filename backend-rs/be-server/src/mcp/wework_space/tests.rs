@@ -207,7 +207,7 @@ async fn member_search_requires_auth_before_access_or_directory_queries() {
     let state = crate::app_test_support::app(db.mysql.clone());
     let body=br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_space_member_candidates","arguments":{"space":{"project_store":"backend","space_id":"42"},"query":"sample"}}}"#;
     let response = wework_space_sse_post(
-        &state,
+        &test_resources(&state),
         Some("application/json, text/event-stream"),
         Some("application/json"),
         None,
@@ -241,12 +241,12 @@ async fn member_search_blocks_dispatch_and_viewer_without_querying_accounts() {
         project_store: "backend".into(),
         space_id: "42".into(),
     };
-    let denied = search_members(&state, 7, &ctx, &space, "sample")
+    let denied = search_members(&state.mysql, 7, &ctx, &space, "sample")
         .await
         .unwrap();
     assert_eq!(denied["error"]["code"], "scope_violation");
     assert!(db.queries().is_empty());
-    let denied = search_members(&state, 7, &Context::default(), &space, "sample")
+    let denied = search_members(&state.mysql, 7, &Context::default(), &space, "sample")
         .await
         .unwrap();
     assert_eq!(denied["error"]["code"], "permission_denied");

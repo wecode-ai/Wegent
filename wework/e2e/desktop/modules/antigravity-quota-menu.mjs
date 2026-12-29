@@ -3,6 +3,8 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { testId, until } from './plugin-regression-fixture.mjs'
+import { ACTIVE_COMPOSER_SELECTOR } from './shared.mjs'
+import { currentRuntimeTaskFromDebugSnapshot } from './workspace-flows.mjs'
 
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 const windowsQuote = value => `"${value.replaceAll('%', '%%')}"`
@@ -132,7 +134,10 @@ if (args[0] === 'acp') {
       process.stdout.write(JSON.stringify({
         jsonrpc: '2.0',
         id: req.id,
-        result: { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }
+        }
       }) + '\\n')
       return
     }
@@ -212,6 +217,67 @@ if (args[0] === 'acp') {
           }
         }
       }) + '\\n')
+      return
+    }
+    if (req.method === 'session/prompt') {
+      const sessionId = req.params?.sessionId || 'antigravity-quota-e2e-session'
+      const notify = update =>
+        process.stdout.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId, update }
+          }) + '\\n'
+        )
+      // Antigravity ACP search_web sends no rawOutput/content on completion.
+      notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_web_search_e2e',
+        name: 'search_web',
+        kind: 'search',
+        status: 'in_progress',
+        title: '"antigravity.google plans" on Web',
+        rawInput: { domain: 'antigravity.google', query: 'antigravity.google plans' }
+      })
+      notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_web_search_e2e',
+        name: 'search_web',
+        kind: 'search',
+        status: 'completed',
+        title: '"antigravity.google plans" on Web',
+        rawInput: { domain: 'antigravity.google', query: 'antigravity.google plans' }
+      })
+      notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_json_output_e2e',
+        name: 'inspect_quota',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'Inspect quota',
+        rawInput: { scope: 'weekly' }
+      })
+      notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_json_output_e2e',
+        name: 'inspect_quota',
+        kind: 'other',
+        status: 'completed',
+        title: 'Inspect quota',
+        rawInput: { scope: 'weekly' },
+        rawOutput: { matches: ['plans.md'] }
+      })
+      notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Antigravity ACP search completed.' }
+      })
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { stopReason: 'end_turn' }
+        }) + '\\n'
+      )
       return
     }
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {} }) + '\\n')
@@ -364,6 +430,92 @@ async function verifyAntigravityModelSelectionList({
       await control.command('waitFor', menu, { visible: false, timeoutMs: uiTimeoutMs })
     }
   }
+}
+
+async function verifyAntigravityWebSearchRendering({ control, uiTimeoutMs, capture }) {
+  const assistant = testId('message-assistant')
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+    value: 'Verify Antigravity search_web rendering',
+  })
+  await control.command('clickWhenEnabled', testId('send-message-button'))
+  await control.command('waitFor', assistant, {
+    text: 'Antigravity ACP search completed.',
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', testId('pause-response-button'), {
+    visible: false,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', testId('web-search-sources-chip'), {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('clickWhenEnabled', testId('final-processing-toggle'))
+  await control.command('clickWhenEnabled', testId('processing-summary-toggle'))
+  await control.command(
+    'clickWhenEnabled',
+    '[data-processing-block-id="call_web_search_e2e"] [data-tool-detail-toggle]'
+  )
+  const webSearchResults = testId('web-search-activity-results')
+  await control.command('waitFor', webSearchResults, {
+    visible: true,
+    text: 'antigravity.google plans | antigravity.google',
+    timeoutMs: uiTimeoutMs,
+  })
+  assert.ok(
+    Number(await control.command('getElementCount', testId('web-search-source-icon'))) >= 1,
+    'Domain-scoped ACP web_search must render its source icon'
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-processing-block-id="call_json_output_e2e"] [data-tool-detail-toggle]'
+  )
+  await control.command('waitFor', testId('generic-tool-output'), {
+    visible: true,
+    text: 'plans.md',
+    timeoutMs: uiTimeoutMs,
+  })
+  const assistantText = await control.command('getText', assistant)
+  assert.doesNotMatch(
+    assistantText,
+    /Tool returned no content|工具未返回内容|on Web/,
+    'ACP web_search must render as a web search activity without missing-output copy'
+  )
+  await capture?.('acp-conversation-12-antigravity-web-search.png')
+
+  const task = currentRuntimeTaskFromDebugSnapshot(
+    JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  )
+  assert.ok(task?.taskId, 'Antigravity web search turn must create a runtime task')
+  const transcript = await until(
+    () =>
+      requestExecutor(control, 'runtime.tasks.transcript', { taskId: task.taskId }, uiTimeoutMs),
+    response =>
+      Array.isArray(response?.messages) &&
+      response.messages.some(
+        message =>
+          message.role === 'assistant' &&
+          Array.isArray(message.blocks) &&
+          message.blocks.some(block => block.id === 'call_web_search_e2e')
+      ),
+    'Executor transcript must persist the normalized ACP web_search and structured tool output blocks',
+    uiTimeoutMs
+  )
+  const assistantRecord = transcript.messages.find(
+    message =>
+      message.role === 'assistant' &&
+      Array.isArray(message.blocks) &&
+      message.blocks.some(block => block.id === 'call_web_search_e2e')
+  )
+  const webBlock = assistantRecord.blocks.find(block => block.id === 'call_web_search_e2e')
+  assert.equal(webBlock.tool_name, 'web_search')
+  assert.deepEqual(webBlock.tool_input, {
+    domain: 'antigravity.google',
+    query: 'antigravity.google plans',
+  })
+  const jsonOutputBlock = assistantRecord.blocks.find(block => block.id === 'call_json_output_e2e')
+  assert.equal(jsonOutputBlock.tool_name, 'Inspect quota')
+  assert.deepEqual(JSON.parse(jsonOutputBlock.tool_output), { matches: ['plans.md'] })
 }
 
 export async function verifyAntigravityAccountMenuQuota({
@@ -533,6 +685,11 @@ export async function verifyAntigravityAccountMenuQuota({
       projectRow: null,
       expectedModels: ENTERPRISE_VISIBLE_MODELS,
       forbiddenModels: [],
+      uiTimeoutMs,
+      capture,
+    })
+    await verifyAntigravityWebSearchRendering({
+      control,
       uiTimeoutMs,
       capture,
     })

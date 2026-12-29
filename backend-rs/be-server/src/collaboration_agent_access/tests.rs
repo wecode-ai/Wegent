@@ -124,7 +124,7 @@ pub(super) async fn session(state: &AppState, name: &str) -> SessionUser {
 
 pub(super) async fn grants(state: &AppState, actor: &str, team: i64) -> Result<Value, StatusCode> {
     list_access(
-        state,
+        &state.mysql,
         session(state, actor).await,
         team,
         Query(ListQuery::default()),
@@ -210,7 +210,7 @@ pub(super) async fn patch(
         changes: vec![change],
         clear_developers: false,
     };
-    match update_access(state, session(state, actor).await, team_id, body).await {
+    match update_access(&state.mysql, session(state, actor).await, team_id, body).await {
         Ok(response) => response.status(),
         Err(error) => error.status(),
     }
@@ -310,8 +310,17 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         .execute("UPDATE users SET is_active=TRUE WHERE id=8", ())
         .await?;
     access_groups::verify(&state).await?;
+    // Existing schemas may lack the optional directory and document indexes.
+    mysql
+        .execute("DROP INDEX ix_kinds_user_kind_ns_active ON kinds", ())
+        .await?;
+    mysql
+        .execute(
+            "DROP INDEX ix_knowledge_documents_kind_active_created ON knowledge_documents",
+            (),
+        )
+        .await?;
     super::a2a::tests::verify(&state).await?;
-    // Exercise the indexed directory against the migrated database.
     let owner = || session(&state, "qa-owner");
     let observer = || session(&state, "qa-observer");
     a2a::verify_card(&state, owner().await.into(), 3001, None).await;
@@ -347,7 +356,13 @@ async fn verify_paging(state: &AppState) -> anyhow::Result<()> {
     let first = grants(state, "qa-owner", 3001).await.unwrap();
     assert_eq!(first["items"].as_array().unwrap().len(), PAGE_SIZE);
     let read = async |actor, query| {
-        list_access(state, session(state, actor).await, 3001, Query(query)).await
+        list_access(
+            &state.mysql,
+            session(state, actor).await,
+            3001,
+            Query(query),
+        )
+        .await
     };
     let next = |role: &str| ListQuery {
         role: Some(String::from(role)),
@@ -381,7 +396,7 @@ async fn verify_scope_change(state: &AppState) {
             "changes":changes
         }))
         .unwrap();
-        update_access(state, session(state, actor).await, 3001, body).await
+        update_access(&state.mysql, session(state, actor).await, 3001, body).await
     };
     assert_eq!(
         clear("qa-observer", json!([]))
@@ -407,7 +422,7 @@ async fn verify_scope_change(state: &AppState) {
 async fn verify_batches(state: &AppState) {
     let save = async |changes| {
         let patch = serde_json::from_value(json!({"changes":changes})).unwrap();
-        update_access(state, session(state, "qa-owner").await, 3001, patch).await
+        update_access(&state.mysql, session(state, "qa-owner").await, 3001, patch).await
     };
     let added = save(json!([
         {"entity_type":"namespace","entity_id":"2001","role":"Developer"},
@@ -526,7 +541,7 @@ async fn verify_namespace(state: &AppState) -> anyhow::Result<()> {
 async fn verify_everyone(state: &AppState) -> anyhow::Result<()> {
     let save = async |change: Value| {
         let body = serde_json::from_value(json!({"changes":[change]})).unwrap();
-        update_access(state, session(state, "qa-owner").await, 3001, body).await
+        update_access(&state.mysql, session(state, "qa-owner").await, 3001, body).await
     };
     let allowed = async |actor, edit| {
         let sql = authorization::agent_access(actor, edit);
@@ -595,7 +610,7 @@ async fn verify_resource_grants(state: &AppState) -> anyhow::Result<()> {
         (4505,7,'Device','Retired','default',FALSE,JSON_OBJECT())",()).await?;
     let save = async |changes: Value| {
         let body = serde_json::from_value(json!({"changes":changes})).unwrap();
-        update_access(state, session(state, "qa-owner").await, 3001, body).await
+        update_access(&state.mysql, session(state, "qa-owner").await, 3001, body).await
     };
     verify_everyone(state).await?;
     let user = json!({"entity_type":"user","entity_id":"8","role":"Developer","device_id":"4501","model_id":"4502"});
@@ -646,7 +661,7 @@ async fn verify_resource_grants(state: &AppState) -> anyhow::Result<()> {
         changes: vec![],
         clear_developers: true,
     };
-    update_access(state, session(state, "qa-owner").await, 3001, body)
+    update_access(&state.mysql, session(state, "qa-owner").await, 3001, body)
         .await
         .unwrap();
     let (n,): (i64,) = state

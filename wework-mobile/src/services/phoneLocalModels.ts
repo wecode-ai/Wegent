@@ -109,7 +109,7 @@ export class PhoneLocalModelStore {
   sync(
     runtime: Pick<LocalRuntime, 'request'> & { status?: { generation: number } },
     selectedModelId?: string,
-    reuseForQueue = false
+    reuseCurrent = false
   ): Promise<void> {
     const previous = this.synchronizations.get(runtime) ?? Promise.resolve()
     const operation = previous
@@ -120,7 +120,7 @@ export class PhoneLocalModelStore {
         const local = this.mutation
         const synced = this.syncedModels.get(runtime)
         if (
-          reuseForQueue &&
+          reuseCurrent &&
           generation !== undefined &&
           synced?.generation === generation &&
           synced.model === selectedModelId &&

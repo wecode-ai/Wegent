@@ -103,6 +103,20 @@ const outcomeMessages = new WeakMap<
   { timestamps: ReadonlyMap<string, string>; replies: WorkbenchMessage[] }
 >()
 
+type TurnItem = RuntimeConversationTurn['items'][number]
+
+function outcomeText(item: TurnItem) {
+  if (item.type === 'assistant_text') return item
+  if (item.type !== 'block' || item.block.type !== 'text' || item.block.parentToolUseId)
+    return undefined
+  return {
+    id: item.id,
+    type: 'assistant_text' as const,
+    content: item.block.content,
+    createdAt: new Date(item.block.createdAt).toISOString(),
+  }
+}
+
 function visibleOutcomeTurn(turn: RuntimeConversationTurn): OutcomeTurn {
   const cached = outcomeTurns.get(turn)
   if (cached) return cached
@@ -115,15 +129,16 @@ function visibleOutcomeTurn(turn: RuntimeConversationTurn): OutcomeTurn {
     outcomeTurns.set(turn, previous)
     return previous
   }
+  const text = tail && outcomeText(tail)
   if (
     previous &&
-    tail?.type === 'assistant_text' &&
+    text &&
     previousTail?.type === 'assistant_text' &&
-    previousTail.id === tail.id &&
-    Boolean(previousTail.content.trim()) === Boolean(tail.content.trim())
+    previousTail.id === text.id &&
+    Boolean(previousTail.content.trim()) === Boolean(text.content.trim())
   ) {
     const items = previous.turn.items.slice()
-    items[items.length - 1] = tail
+    items[items.length - 1] = text
     const outcome = { ...previous, turn: { ...previous.turn, items } }
     retainProjectionForTailItem(previous.turn, outcome.turn)
     outcomeTurns.set(turn, outcome)
@@ -131,33 +146,17 @@ function visibleOutcomeTurn(turn: RuntimeConversationTurn): OutcomeTurn {
     return outcome
   }
 
-  let hasReplySinceUser = false
   const timestamps = new Map<string, string>()
-  const items = turn.items.flatMap<RuntimeConversationTurn['items'][number]>(item => {
+  const items = turn.items.flatMap<TurnItem>(item => {
     if (item.type === 'user_message') {
-      hasReplySinceUser = false
       const message = externalApprovalPresentation(item.message)
       return [message === item.message ? item : { ...item, message }]
     }
-    if (item.type === 'assistant_text') {
-      if (item.content.trim()) hasReplySinceUser = true
-      timestamps.set(item.id, item.createdAt)
-      return [item]
-    }
-    if (keepOutcomeBlock(item.block)) return [item]
-    // Each user boundary owns its acknowledgement, even after dispatching tools.
-    if (item.block.type !== 'text' || !item.block.content.trim() || hasReplySinceUser) return []
-    hasReplySinceUser = true
-    const createdAt = new Date(item.block.createdAt).toISOString()
-    timestamps.set(item.id, createdAt)
-    return [
-      {
-        id: item.id,
-        type: 'assistant_text' as const,
-        content: item.block.content,
-        createdAt,
-      },
-    ]
+    if (item.type === 'block' && keepOutcomeBlock(item.block)) return [item]
+    const reply = item === tail ? text : outcomeText(item)
+    if (!reply || !reply.content.trim()) return []
+    timestamps.set(reply.id, reply.createdAt)
+    return [reply]
   })
   const outcome = { turn: { ...turn, items, streamingThinkingContent: undefined }, timestamps }
   outcomeTurns.set(turn, outcome)

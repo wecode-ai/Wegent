@@ -1,8 +1,9 @@
+import type { RuntimeProviderAccounts } from '../../../wework/src/providers/accountContracts'
 import { beginMobileDiagnostic, recordMobileDiagnostic } from '@/services/mobileDiagnostics'
 import type { DeviceInfo } from '@/types/runtime'
 import { withLocalRuntimeFileReferences } from '@/domain/localRuntimeFiles'
 import { unwrapLocalRuntimeResponse } from './runtimeRpcResult'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import { MobileRequestNotSentError, mobileAbortError, throwIfAborted } from './mobileAbort'
 
 export interface LocalRuntimeStatus {
   supported: boolean
@@ -18,6 +19,12 @@ export interface LocalRuntimeEvent {
   sequence: number
   generation: number
   event: Record<string, unknown>
+}
+
+interface ImportedFile {
+  importId: string
+  path: string
+  size: number
 }
 
 export interface NativeLocalRuntime {
@@ -39,7 +46,15 @@ export interface NativeLocalRuntime {
     accountScope: string
     uri: string
     name: string
+    skill: string
   }): Promise<{ path: string; size: number }>
+  importFileAsync(input: {
+    accountScope: string
+    uri: string
+    name: string
+    skill?: never
+  }): Promise<ImportedFile>
+  finishImports(accountScope: string, importIds: string[], keep: boolean): boolean
   getEventsAsync(input: { accountScope: string; afterSequence: number }): Promise<{
     events: LocalRuntimeEvent[]
     latestSequence: number
@@ -72,6 +87,63 @@ export { isPhoneLocalDeviceId } from '../domain/phoneDeviceId'
 /** Owns one phone environment's native transport; remote IDs never enter this bridge. */
 export class LocalRuntime {
   private current: LocalRuntimeStatus
+  private accountSnapshot?: {
+    generation: number
+    value: RuntimeProviderAccounts
+    type: string | null
+  }
+  private readonly accountListeners = new Set<() => void>()
+  readonly subscribeAccount = (listener: () => void) => {
+    this.accountListeners.add(listener)
+    return () => {
+      this.accountListeners.delete(listener)
+    }
+  }
+  readonly activeAccountType = () =>
+    this.accountSnapshot?.generation === this.current.generation
+      ? this.accountSnapshot?.type
+      : undefined
+
+  readonly accounts = () =>
+    this.accountSnapshot?.generation === this.current.generation
+      ? this.accountSnapshot?.value
+      : undefined
+
+  private pendingAccounts?: Promise<RuntimeProviderAccounts>
+
+  readAccounts(refresh = false): Promise<RuntimeProviderAccounts> {
+    const snapshot = this.accounts()
+    if (!refresh) {
+      if (this.pendingAccounts) return this.pendingAccounts
+      if (snapshot) return Promise.resolve(snapshot)
+    }
+    return this.requestAccounts('runtime.codex.accounts.list')
+  }
+
+  switchAccount(accountId: string) {
+    return this.requestAccounts('runtime.codex.accounts.switch', { accountId })
+  }
+
+  private requestAccounts(method: string, params?: { accountId: string }) {
+    const request = this.request<RuntimeProviderAccounts>(method, params)
+      .then(value => {
+        if (!Array.isArray(value?.accounts)) throw new Error('无法读取本机账号列表')
+        if (this.pendingAccounts === request) this.recordAccount(value)
+        return value
+      })
+      .finally(() => {
+        if (this.pendingAccounts === request) this.pendingAccounts = undefined
+      })
+    this.pendingAccounts = request
+    return request
+  }
+
+  private recordAccount(value: RuntimeProviderAccounts) {
+    const type =
+      value.accounts.find(account => account.id === value.activeAccountId)?.accountType ?? null
+    this.accountSnapshot = { generation: this.current.generation, value, type }
+    this.accountListeners.forEach(listener => listener())
+  }
   private sequence = 0
   private startPending?: Promise<void>
   private runningRequested = false
@@ -223,7 +295,7 @@ export class LocalRuntime {
     throwIfAborted(signal)
     throwIfAborted(this.lifetime.signal)
     if (!this.ownsDevice(deviceId) || this.current.state !== 'running')
-      throw new Error(this.current.error || '请先在设置中启动本机执行环境')
+      throw new MobileRequestNotSentError(this.current.error || '请先在设置中启动本机执行环境')
     const generation = this.current.generation
     return () => {
       throwIfAborted(signal)
@@ -291,13 +363,40 @@ export class LocalRuntime {
     assertCurrent()
     const response = await unwrapLocalRuntimeResponse<T>(result, assertCurrent)
     assertCurrent()
+    if (method === 'codex.app_server_request') return response
     return withLocalRuntimeFileReferences(response, deviceId)
   }
 
-  importFile(uri: string, name: string): Promise<{ path: string; size: number }> {
+  async installSkill(uri: string, skill: string): Promise<void> {
+    const guard = this.createRequestGuard(this.current.deviceId!)
+    await this.requireNative().importFileAsync({
+      accountScope: this.accountScope,
+      uri,
+      name: 'SKILL.md',
+      skill,
+    })
+    guard()
+  }
+
+  importFile(uri: string, name: string, signal?: AbortSignal): Promise<ImportedFile> {
+    throwIfAborted(signal)
+    throwIfAborted(this.lifetime.signal)
     if (this.current.state !== 'running' || this.current.accountScope !== this.accountScope)
       throw new Error('请先启动本机执行环境')
     return this.requireNative().importFileAsync({ accountScope: this.accountScope, uri, name })
+  }
+
+  discardImports(importIds: string[]): void {
+    this.requireNative().finishImports(this.accountScope, importIds, false)
+  }
+
+  finishImports(importIds: string[], generation: number, signal?: AbortSignal): void {
+    const cancelled = signal?.aborted || this.lifetime.signal.aborted
+    const keep =
+      !cancelled && this.current.generation === generation && this.current.state === 'running'
+    const accepted = this.requireNative().finishImports(this.accountScope, importIds, keep)
+    if (cancelled) throw mobileAbortError()
+    if (!keep || !accepted) throw new Error('导入期间本机执行环境已变化，请重新添加附件')
   }
 
   onStatus(listener: () => void): () => void {
@@ -385,6 +484,9 @@ export class LocalRuntime {
     this.lifetime.abort()
     this.subscriptions.forEach(subscription => subscription.remove())
     this.subscriptions.length = 0
+    this.accountSnapshot = undefined
+    this.pendingAccounts = undefined
+    this.accountListeners.clear()
     this.statusListeners.clear()
     this.eventListeners.clear()
     this.recoveryListeners.clear()
@@ -396,6 +498,8 @@ export class LocalRuntime {
       status = { ...UNAVAILABLE_LOCAL_RUNTIME, supported: status.supported }
     if (status.generation !== this.current.generation) {
       this.sequence = 0
+      this.pendingAccounts = undefined
+      this.accountSnapshot = undefined
       if (this.recoveryBuffer)
         this.recoveryBuffer = { generation: status.generation, events: new Map() }
     }

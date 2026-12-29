@@ -39,7 +39,7 @@ describe('unified human response', () => {
             runtime_task_id: 'two',
             question: id,
             status: 'pending',
-            created_at: '2026-10-30T00:00:00Z',
+            created_at: '2026-10-29T00:00:00Z',
           })),
         }),
         list: async () => ({ items: [] }),
@@ -107,14 +107,27 @@ describe('unified human response', () => {
     expect(context?.pendingProjectCount).toBe(2)
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
 
+    // A remote handoff can replace the selected Issue with a question in one update.
+    // Advance once, and keep the selection when the previous Issue reappears.
+    fireEvent.click(screen.getAllByTestId('interaction-list-item')[1])
+    update('two')
+    expect(screen.getByTestId('interaction-list-item')).toHaveAttribute('aria-pressed', 'true')
+    update()
     questionIds = ['first', 'second']
     await act(() => context!.refresh())
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
+    expect(
+      screen
+        .getAllByTestId('interaction-list-item')
+        .find(row => row.getAttribute('aria-pressed') === 'true')
+    ).toHaveTextContent('one')
     update('two')
     questionIds = ['second']
     await act(() => context!.refresh())
     update()
     expect(context!.pending.map(item => item.question)).toEqual(['second'])
+    // Newer ordinary Issues precede older questions from the same source.
+    expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('one')
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
     questionIds = []
     await act(() => context!.refresh())

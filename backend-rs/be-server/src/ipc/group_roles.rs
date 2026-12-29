@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{ApiError, ApiResult, AppState, Deserialize, Serialize, StatusCode};
+use super::{ApiError, ApiResult, Deserialize, Serialize, StatusCode};
+use crate::permissions::EntityResolvers;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use wegent_access::permissions::{
     GroupRoleEntry, ResolutionPurpose, effective_roles_in_groups,
     iter_user_groups_with_roles_for_names, raw_group_memberships, raw_group_memberships_for_names,
@@ -38,7 +41,9 @@ fn resolve(mut entries: Vec<GroupRoleEntry>, name: &str) -> GroupRoles {
 
 #[brz_http_server::post("/uds/groups/roles", group = ipc, access = public)]
 async fn group_roles(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     input: GroupRequest,
 ) -> ApiResult<GroupRoles> {
     if input.group_name.is_empty()
@@ -48,9 +53,9 @@ async fn group_roles(
         return Err(ApiError::bad_request("invalid group name"));
     }
     let entries = iter_user_groups_with_roles_for_names(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
+        mysql,
+        resolvers,
+        redis.as_ref(),
         input.user_id,
         std::slice::from_ref(&input.group_name),
     )
@@ -106,14 +111,14 @@ fn lookup_failed(error: impl std::fmt::Display) -> ApiError {
 
 #[brz_http_server::post("/uds/groups/memberships", group = ipc, access = public)]
 async fn memberships(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     input: MembershipRequest,
 ) -> ApiResult<Memberships> {
     let scope = input.scope;
-    let execution = scope
-        .execution
-        .then(|| state.entity_resolvers.for_execution());
-    let resolvers = execution.as_ref().unwrap_or(&state.entity_resolvers);
+    let execution = scope.execution.then(|| resolvers.for_execution());
+    let resolvers = execution.as_ref().unwrap_or(resolvers);
     let entries = if let Some(names) = input.group_names {
         if names
             .iter()
@@ -122,9 +127,9 @@ async fn memberships(
             return Err(ApiError::bad_request("invalid group name"));
         }
         raw_group_memberships_for_names(
-            &state.mysql,
+            mysql,
             resolvers,
-            state.redis.as_ref(),
+            redis.as_ref(),
             scope.user_id,
             &names,
             scope.purpose(),
@@ -132,9 +137,9 @@ async fn memberships(
         .await
     } else {
         raw_group_memberships(
-            &state.mysql,
+            mysql,
             resolvers,
-            state.redis.as_ref(),
+            redis.as_ref(),
             scope.user_id,
             scope.purpose(),
         )
@@ -171,20 +176,19 @@ struct Matches {
 
 #[brz_http_server::post("/uds/entities/matches", group = ipc, access = public)]
 async fn entity_matches(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
     input: MatchRequest,
 ) -> ApiResult<Matches> {
     let scope = input.scope;
-    let execution = scope
-        .execution
-        .then(|| state.entity_resolvers.for_execution());
-    let resolvers = execution.as_ref().unwrap_or(&state.entity_resolvers);
+    let execution = scope.execution.then(|| resolvers.for_execution());
+    let resolvers = execution.as_ref().unwrap_or(resolvers);
     if !resolvers.contains(&input.entity_type) {
         return Ok(Matches { matched: None });
     }
     let matched = resolvers
         .match_bindings(
-            state.redis.as_ref(),
+            redis.as_ref(),
             scope.user_id,
             &input.entity_type,
             &input.entity_ids,

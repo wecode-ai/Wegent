@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 interface Resource<T> {
   data?: T
+  failure?: unknown
   generation: number
   status: 'ready' | 'loading' | 'failed'
 }
@@ -38,8 +39,8 @@ export function useConnectorResource<T>(
       data => {
         if (current()) setResource({ data, status: 'ready', generation: request })
       },
-      () => {
-        if (current()) setResource(previous => ({ ...previous, status: 'failed' }))
+      failure => {
+        if (current()) setResource(previous => ({ ...previous, status: 'failed', failure }))
       }
     )
     return () => controller.abort()

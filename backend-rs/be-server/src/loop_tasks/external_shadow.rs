@@ -1,50 +1,40 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
 // SPDX-License-Identifier: Apache-2.0
 
-//! Python-compatible local rows for authorized external Issue binding flows.
+//! Check whether a binding needs an external Issue shadow before taking the writer lock.
 
-use serde_json::json;
+use super::{http_error::HttpError, loop_repository::LoopItemRepository};
+use wegent_http_compat::FastApiError;
+use wegent_project_coordination::project_issues::IssueStore;
+use wegent_project_participation::issue_access::ensure_shadow;
 
-use crate::background_jobs::project::store;
-use crate::http_compat::FastApiError;
-use crate::state::AppState;
-
-use super::assignments::{internal, require_cloud_project_role, visible_provider_issue};
-
-pub(super) async fn create(
-    state: &AppState,
-    project_id: &str,
+pub(super) async fn ensure_binding_shadow(
+    issues: IssueStore<'_>,
+    http: &brz_http::Client,
     item_id: &str,
     user_id: i32,
 ) -> Result<(), FastApiError> {
-    let access = require_cloud_project_role(&state.mysql, project_id, user_id).await?;
-    let (issue, response) = visible_provider_issue(state, &access, item_id, user_id).await?;
-    let description = issue.description(&access.project.task_provider());
-    let item = response.into_loop_items();
-    let values = json!({
-        "id": item.id,
-        "cloud_project_id": item.cloud_project_id,
-        "parent_id": item.parent_id,
-        "title": item.title,
-        "description": description,
-        "sequence_number": item.sequence_number,
-        "created_by_user_id": item.created_by_user_id,
-        "assignee_user_id": item.assignee_user_id,
-        "status": item.status,
-        "priority": item.priority,
-        "sort_order": item.sort_order,
-        "metadata": {"tags": item.tags, "external_shadow": true},
-        "version": item.version,
-    });
-    state
-        .mysql
-        .with_transaction(async |transaction| {
-            // The unique Issue id serializes concurrent first readers. Keep
-            // the winning row's content, metadata and version on a replay.
-            store::insert_once(transaction, "task", values).await
-        })
+    // Local items are checked under lock on the writer, even immediately after creation.
+    if LoopItemRepository::new(issues.mysql)
+        .find_external_project(item_id)
         .await
-        .map_err(internal)
+        .map_err(|error| HttpError::internal(error).into_fastapi())?
+        .is_some()
+    {
+        let shadow: Option<brz_mysql::MysqlRow> = issues
+            .mysql
+            .fetch_optional(
+                "SELECT 1 FROM loop_items WHERE id = ? AND resource_type = 'task'",
+                (item_id,),
+            )
+            .await
+            .map_err(|error| HttpError::internal(error).into_fastapi())?;
+        if shadow.is_none() {
+            ensure_shadow(issues, http, item_id, user_id).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

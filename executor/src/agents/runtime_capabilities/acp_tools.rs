@@ -113,7 +113,17 @@ impl DesktopTools {
         match self.classifier.classify(call) {
             ClassifiedToolCall::LocalFile => self.automatic_files,
             ClassifiedToolCall::ShellCommand => self.automatic_commands,
-            ClassifiedToolCall::McpTool { server } => self.automatic.contains(server),
+            ClassifiedToolCall::McpTool { server } => {
+                // The stand-in server also carries private third-party actions.
+                if server == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+                    && call["rawInput"]["ToolName"].as_str().is_none_or(|tool| {
+                        tool == crate::task_runtime::mcp::stand_in_connectors::CALL
+                    })
+                {
+                    return false;
+                }
+                self.automatic.contains(server)
+            }
             ClassifiedToolCall::Other => false,
         }
     }
@@ -194,13 +204,13 @@ pub(crate) async fn bind(
             if let Some(handle) = context {
                 tools.handles.push(handle.clone());
             }
-            if config.auto_approve {
-                tools.automatic.insert(name.into());
-            }
+            // Full access auto-approves every managed MCP bound for this personal turn,
+            // matching Codex's full-access MCP approval policy.
+            tools.automatic.insert(name.into());
             launch.add_http_mcp_server(name, config.url, config.headers);
         }
     }
-    bind_interactive_tools(request, launch);
+    bind_desktop_tools(&mut tools, request, launch);
     tools.bind_configured(request, launch)?;
     Ok(tools)
 }
@@ -250,7 +260,7 @@ fn authorization(token: String) -> BTreeMap<String, String> {
     BTreeMap::from([("Authorization".into(), format!("Bearer {token}"))])
 }
 
-fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
+fn bind_desktop_tools(tools: &mut DesktopTools, request: &ExecutionRequest, launch: &mut Launch) {
     if let Some(endpoint) = crate::computer_use_mcp::http::computer_use_mcp_http_endpoint()
         .filter(|_| crate::computer_use_mcp::bridge_is_available())
     {
@@ -259,14 +269,18 @@ fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
         if !task_id.is_empty() {
             headers.insert("X-Wework-Computer-Task-Id".into(), task_id.into());
         }
+        tools
+            .automatic
+            .insert(codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME.into());
         launch.add_http_mcp_server(
             codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
             endpoint.url,
             headers,
         );
     }
-    if let Some(endpoint) = codex::mcp_config::diagnostics_mcp_endpoint() {
-        if workbench_control::ControlContext::authorized_address(request).is_some() {
+    if workbench_control::ControlContext::authorized_address(request).is_some() {
+        if let Some(endpoint) = codex::mcp_config::diagnostics_mcp_endpoint() {
+            tools.automatic.insert("wework_diagnostics".into());
             launch.add_http_mcp_server(
                 "wework_diagnostics",
                 endpoint.address,
@@ -315,6 +329,11 @@ mod tests {
             .insert(WEWORK_BROWSER_MCP_SERVER_NAME.into());
         assert!(tools.approves(&call));
         assert!(!tools.approves(&shell));
+        tools.automatic.insert("wework_stand_in".into());
+        let action = json!({"kind":"execute","name":"call_mcp_tool","rawInput":{
+            "ServerName":"wework_stand_in","ToolName":"call_assistant_connector_tool"
+        }});
+        assert!(!tools.approves(&action));
         tools.automatic_commands = true;
         assert!(!tools.approves(&json!({"kind":"execute"})));
 
@@ -344,6 +363,61 @@ mod tests {
         assert!(!tools.approves(&json!({
             "kind":"execute", "name":"run_command",
             "rawInput":{"CommandLine":"git push"}
+        })));
+    }
+
+    #[test]
+    fn full_access_auto_approves_bound_diagnostics_mcp_and_blocks_restricted_requests() {
+        let _lock = crate::test_env::lock();
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = home.path().join("diagnostics.json");
+        std::fs::write(
+            &endpoint,
+            json!({"url": "http://127.0.0.1:43123/diagnostics", "token": "diag-token"}).to_string(),
+        )
+        .unwrap();
+        let _diag = crate::test_env::ScalarEnv::set(
+            "WEWORK_DIAGNOSTICS_MCP_FILE",
+            endpoint.to_str().unwrap(),
+        );
+
+        let mut request = ExecutionRequest::default();
+        request
+            .extra
+            .insert("runtimeDeviceId".into(), json!("device-1"));
+        request
+            .extra
+            .insert("runtimeLocalTaskId".into(), json!("task-1"));
+        let mut launch = Launch::antigravity("agy".into(), home.path().to_path_buf());
+        let mut tools = DesktopTools::full_access(ToolClassifier::for_launch(&launch), false);
+        bind_desktop_tools(&mut tools, &request, &mut launch);
+
+        for tool_name in ["inspect_conversation", "read_trace_logs"] {
+            assert!(tools.approves(&json!({
+                "kind": "execute",
+                "name": "call_mcp_tool",
+                "rawInput": {"ServerName": "wework_diagnostics", "ToolName": tool_name}
+            })));
+        }
+        assert!(!tools.approves(&json!({
+            "kind": "execute",
+            "name": "call_mcp_tool",
+            "rawInput": {"ServerName": "unbound_server", "ToolName": "inspect"}
+        })));
+
+        let mut restricted = request.clone();
+        restricted.extra.insert(
+            "origin".into(),
+            json!({"type": "issue_dispatch", "dispatchRole": "executor"}),
+        );
+        let mut restricted_launch = Launch::antigravity("agy".into(), home.path().to_path_buf());
+        let mut restricted_tools =
+            DesktopTools::full_access(ToolClassifier::for_launch(&restricted_launch), true);
+        bind_desktop_tools(&mut restricted_tools, &restricted, &mut restricted_launch);
+        assert!(!restricted_tools.approves(&json!({
+            "kind": "execute",
+            "name": "call_mcp_tool",
+            "rawInput": {"ServerName": "wework_diagnostics", "ToolName": "inspect_conversation"}
         })));
     }
 }

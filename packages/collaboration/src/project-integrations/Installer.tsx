@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { Button } from '../markdown/Button'
+import { ModelReferenceField } from '../controls/ModelReferenceField'
 import { SelectField } from '../controls/SelectField'
 import { actionTargets, postSettings } from './browserPost'
 import { TextField } from '../controls/TextField'
@@ -191,13 +192,14 @@ export function Installer({ draft, target, zh, saved, cancel, edit }: Props) {
             <div className="grid min-w-0 content-start gap-1.5">
               <p className="text-sm font-medium">{zh ? '分析模型' : 'Runtime model'}</p>
               {draft.models.length ? (
-                <SelectField
+                <ModelReferenceField
+                  locale={zh ? 'zh-CN' : 'en'}
                   testId="integration-model"
                   accessibleLabel={zh ? '分析模型' : 'Model'}
                   value={binding.model ?? ''}
                   placeholder={zh ? '选择模型' : 'Choose a model'}
                   disabled={!!phase}
-                  options={draft.models.map(item => ({ value: item.id, label: item.label }))}
+                  options={draft.models}
                   onChange={model =>
                     change({
                       model,

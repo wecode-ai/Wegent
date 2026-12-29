@@ -2,7 +2,11 @@ Wegent Piece Runtime uses the pinned @activepieces/piece-* bundles from
 https://github.com/activepieces/activepieces/tree/0.95.0/packages/pieces
 (core/math-helper and the community packages listed in package-lock.json).
 The npm registry URLs, versions and integrity digests are locked there.
-The following is the Activepieces license from this source revision.
+The local marketplace directory contains public labels and projected action
+and authentication metadata from the Activepieces community packages. Each
+entry records its npm name, version and archive integrity. It contains no
+executable packages. The following is the Activepieces license from this
+source revision.
 
 Copyright (c) 2020-2024 Activepieces Inc.
 

@@ -2,17 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { spawn } from 'node:child_process'
-import { timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { pieceInfo, toolFor, toolsFor } from './catalog.mjs'
 import { releasePath } from './library.mjs'
+import { authorized, busy, readInput, respond } from './protocol.mjs'
 import { identifier } from './release-policy.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
-const maxRequest = 64 * 1024
 const maxResult = 540 * 1024
+// A combined listing may contain two libraries of 128 localized summaries.
+const maxListing = 960 * 1024
 const failures = new Map([
   ['invalid_arguments', 422],
   ['invalid_request', 400],
@@ -25,11 +26,6 @@ const failures = new Map([
   ['not_found', 404],
   ['library_unavailable', 503],
 ])
-
-function authorized(header, key) {
-  const supplied = Buffer.from(header ?? '')
-  return supplied.length === key.length && timingSafeEqual(supplied, key)
-}
 
 function credentials(header, info) {
   if (!header) return info?.fields.length ? null : { auth: {} }
@@ -50,39 +46,27 @@ function credentials(header, info) {
   return { auth }
 }
 
-async function readInput(req) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length
-    if (size > maxRequest) return null
-    chunks.push(chunk)
-  }
-  const value = size ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
-}
-
-function workerArgs(directory, { digest, listing }) {
-  const path = releasePath(directory, digest)
+function workerArgs(directories, { digest, listing }) {
+  const paths = directories.map(dir => releasePath(dir, digest)).filter(Boolean)
   const scripts = ['worker', 'library', 'load', 'policies', 'release-policy', 'transport']
-  const files = path || listing ? scripts.map(name => root + name + '.mjs') : [root]
-  if (listing) files.push(directory)
-  if (path) files.push(path + '.json', path + '.cjs')
+  const files = paths.length || listing ? scripts.map(name => root + name + '.mjs') : [root]
+  if (listing) files.push(...directories)
+  for (const path of paths) files.push(path + '.json', path + '.cjs')
   return [
     '--permission',
     ...files.map(file => '--allow-fs-read=' + file),
     '--max-old-space-size=128',
     'worker.mjs',
-    ...(path || listing ? [directory] : []),
+    ...(paths.length || listing ? directories : []),
   ]
 }
 
 // A slot remains occupied until the OS reports that the child and its pipes closed.
 // No project, session, vendor credential or mutable module state survives a call.
-function run(input, directory, { signal, timeout }) {
+function run(input, directories, { signal, timeout }) {
   const payload = JSON.stringify(input)
   return new Promise(resolve => {
-    const child = spawn(process.execPath, workerArgs(directory, input), {
+    const child = spawn(process.execPath, workerArgs(directories, input), {
       cwd: root,
       env: { NODE_ENV: 'production' },
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -103,7 +87,7 @@ function run(input, directory, { signal, timeout }) {
     child.stdin.on('error', () => stop('runtime_failure'))
     child.stdout.on('data', chunk => {
       size += chunk.length
-      if (size > maxResult) return stop('result_too_large')
+      if (size > (input.listing ? maxListing : maxResult)) return stop('result_too_large')
       chunks.push(chunk)
     })
     child.on('close', code => {
@@ -124,29 +108,18 @@ function run(input, directory, { signal, timeout }) {
   })
 }
 
-function respond(res, status, body) {
-  if (res.destroyed) return
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-  res.end(Buffer.isBuffer(body) ? body : JSON.stringify(body))
-}
-
-function busy(res) {
-  res.setHeader('Retry-After', '1')
-  return respond(res, 429, { error: 'busy' })
-}
-
 // Discovery never borrows an invocation slot. Share one serialized response
 // per in-flight read only, so the next request sees a publish or withdrawal.
-function discoveryPool(directory, limit) {
-  if (directory && (!isAbsolute(directory) || directory.includes('*')))
+function discoveryPool(directories, readable, limit) {
+  if (directories.some(directory => !isAbsolute(directory) || directory.includes('*')))
     throw new Error('Invalid PIECE_LIBRARY_DIR')
   const pending = new Map()
   return async (res, digest) => {
-    if (!directory) return respond(res, 200, [])
+    if (!directories.length) return respond(res, 200, [])
     if (!pending.has(digest)) {
       if (pending.size >= limit) return busy(res)
       const input = digest ? { digest } : { listing: true }
-      const read = run(input, directory, { timeout: 6000 })
+      const read = run(input, digest ? readable : directories, { timeout: 6000 })
         .then(answer =>
           answer.ok
             ? { status: 200, body: Buffer.from(JSON.stringify(answer.result)) }
@@ -177,7 +150,7 @@ function target(req, libraryDir) {
   }
 }
 
-async function dispatch(req, res, input, libraryDir) {
+async function dispatch(req, res, input, directories) {
   const controller = new AbortController()
   res.once('close', () => controller.abort())
   try {
@@ -187,7 +160,7 @@ async function dispatch(req, res, input, libraryDir) {
     input.arguments = await readInput(req)
     if (!input.arguments) return respond(res, 400, { error: 'invalid_request' })
     if (controller.signal.aborted) return
-    const answer = await run(input, libraryDir, { signal: controller.signal, timeout: 20000 })
+    const answer = await run(input, directories, { signal: controller.signal, timeout: 20000 })
     if (answer.ok) return respond(res, 200, answer.result)
     return respond(res, failures.get(answer.error), { error: answer.error })
   } catch (error) {
@@ -196,13 +169,19 @@ async function dispatch(req, res, input, libraryDir) {
   }
 }
 
-export function createRuntime({ key, concurrency = 4, libraryDir }) {
+export function createRuntime({ key, concurrency = 4, libraryDir, marketplaceDir }) {
   if (!/^[!-~]{32,256}$/.test(key ?? '')) throw new Error('Invalid PIECE_RUNTIME_KEY')
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 128) {
     throw new Error('Invalid PIECE_RUNTIME_CONCURRENCY')
   }
   const token = Buffer.from(key)
-  const discover = discoveryPool(libraryDir, Math.min(4, concurrency))
+  const directories = [...new Set([libraryDir, marketplaceDir].filter(Boolean))]
+  // A private publication is addressable only by its exact digest.
+  // Never list it or charge it against administrative release capacity.
+  const readable = marketplaceDir
+    ? [...directories, join(marketplaceDir, '.personal')]
+    : directories
+  const discover = discoveryPool(directories, readable, Math.min(4, concurrency))
   let active = 0
   const server = createServer(
     { maxHeaderSize: 32768, requestTimeout: 10000, headersTimeout: 5000 },
@@ -212,16 +191,19 @@ export function createRuntime({ key, concurrency = 4, libraryDir }) {
         return respond(res, 404, { error: 'not_found' })
       }
       if (req.method === 'GET' && req.url === '/v1/releases') return discover(res)
-      const input = target(req, libraryDir)
+      const input = target(req, directories[0])
       if (!input) return respond(res, 404, { error: 'not_found' })
       if (req.method === 'GET') {
         if (input.digest) return discover(res, input.digest)
         return respond(res, 200, { ...pieceInfo(input.piece), tools: toolsFor(input.piece) })
       }
-      if (active >= concurrency) return busy(res)
+      // Reserve one interactive slot when capacity permits. A single slot is shared.
+      const background = req.headers['x-wegent-observation'] === '1'
+      const limit = background ? Math.max(1, concurrency - 1) : concurrency
+      if (active >= limit) return busy(res)
       active++
       try {
-        await dispatch(req, res, input, libraryDir)
+        await dispatch(req, res, input, readable)
       } finally {
         active--
       }
@@ -237,6 +219,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     key: process.env.PIECE_RUNTIME_KEY,
     concurrency: Number(process.env.PIECE_RUNTIME_CONCURRENCY ?? 4),
     libraryDir: process.env.PIECE_LIBRARY_DIR,
+    marketplaceDir: process.env.PIECE_MARKETPLACE_DIR,
   })
   server.listen(Number(process.env.PORT ?? 8210), process.env.HOST ?? '127.0.0.1')
   process.once('SIGTERM', () => server.close())

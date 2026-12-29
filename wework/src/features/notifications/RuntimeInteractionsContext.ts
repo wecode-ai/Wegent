@@ -64,6 +64,15 @@ export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue
 export const ProjectAssignmentCountContext = createContext<
   ReturnType<typeof usePendingProjectIssues>['assignmentCount'] | null
 >(null)
+export const PendingQueueContext = createContext<{
+  count: number
+  questionCount: number
+  projectCount: number | null
+  projectsSupported: boolean
+  pendingById: ReadonlyMap<string, RuntimeInteraction>
+  request?: RuntimeInteraction
+  project?: ReturnType<typeof usePendingProjectIssues>['first']
+} | null>(null)
 export const PendingInteractionCountContext = createContext(0)
 export const PendingCommandApprovalContext =
   createContext<RuntimeInteractionsValue['pendingCommandApproval']>(undefined)

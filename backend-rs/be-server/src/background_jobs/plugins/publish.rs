@@ -4,13 +4,15 @@
 //! Publication preserves review policy, immutable versions and administrator copy.
 
 use super::{Upstream, storage::Storage};
-use crate::AppState;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+
 use anyhow::{Result, bail};
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
 use brz_redis::Redis;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 use wegent_plugin_package::{self as package, Package};
 
 #[derive(FromMysqlRow)]
@@ -42,11 +44,16 @@ fn invalid(error: impl std::fmt::Display) -> MysqlError {
     }
 }
 
-pub async fn store(state: &Arc<AppState>, upstream: &Upstream, parsed: &Package) -> Result<()> {
+pub async fn store(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    upstream: &Upstream,
+    parsed: &Package,
+) -> Result<()> {
     let storage = Storage::new()?;
     let digest = format!("{:x}", Sha256::digest(&parsed.bytes));
     let mut created = None;
-    let outcome=state.mysql.with_transaction(async|tx|{
+    let outcome=mysql.with_transaction(async|tx|{
         let current:Option<Upstream>=tx.fetch_optional(format!("SELECT {} FROM plugin_upstreams WHERE id=? AND sync_enabled=1 FOR UPDATE",super::COLUMNS),(upstream.id,)).await?;
         let current=current.ok_or(MysqlError::RowNotFound)?;
         if current.upstream_url!=upstream.upstream_url||current.remote_plugin_id!=upstream.remote_plugin_id||current.plugin_id!=upstream.plugin_id{return Err(invalid("Upstream configuration changed during download"))}
@@ -84,7 +91,7 @@ pub async fn store(state: &Arc<AppState>, upstream: &Upstream, parsed: &Package)
     }).await;
     match outcome {
         Ok(Some((id, version))) => {
-            if let Err(_error) = notify(state, upstream.plugin_id, id, &version).await {
+            if let Err(_error) = notify(mysql, redis, upstream.plugin_id, id, &version).await {
                 tracing::warn!(
                     plugin_id = upstream.plugin_id,
                     release_id = id,
@@ -184,15 +191,21 @@ struct Install {
     user_id: i64,
     json: Json<Value>,
 }
-async fn notify(state: &AppState, plugin: i64, release: i64, version: &str) -> Result<()> {
-    let current:Option<(i64,)>=state.mysql.fetch_optional("SELECT r.id FROM plugin_releases r JOIN plugins p ON p.id=r.plugin_id WHERE p.id=? AND r.id=? AND p.latest_release_id=r.id AND r.status='ready' AND r.scan_status='passed'",(plugin,release)).await?;
+async fn notify(
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    plugin: i64,
+    release: i64,
+    version: &str,
+) -> Result<()> {
+    let current:Option<(i64,)>=mysql.fetch_optional("SELECT r.id FROM plugin_releases r JOIN plugins p ON p.id=r.plugin_id WHERE p.id=? AND r.id=? AND p.latest_release_id=r.id AND r.status='ready' AND r.scan_status='passed'",(plugin,release)).await?;
     if current.is_none() {
         return Ok(());
     }
-    let Some(redis) = &state.redis else {
+    let Some(redis) = optional_redis else {
         bail!("Plugin release notification requires Redis")
     };
-    let rows:Vec<Install>=state.mysql.fetch_all("SELECT user_id,json FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=1",()).await?;
+    let rows:Vec<Install>=mysql.fetch_all("SELECT user_id,json FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=1",()).await?;
     let users = rows
         .into_iter()
         .filter(|row| {

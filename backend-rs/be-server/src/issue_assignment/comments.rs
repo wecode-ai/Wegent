@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::config::AuthConfig;
+use crate::user_reader::UserByIdReader;
 use brz_http::RequestHttp;
 use brz_http_server::Response;
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlTransaction};
+use brz_redis::RedisService;
 use serde_json::json;
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{Completion, run};
 use wegent_identity::flexible_auth::FlexibleUser;
 use wegent_project_coordination::{
@@ -23,8 +28,12 @@ pub(super) fn created(value: Value) -> Result<Response, FastApiError> {
 }
 
 #[brz_http_server::post("/api/v1/loop-items/:item_id/comments")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn post_comment(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth_config: &AuthConfig,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     #[inject(attachment_http)] http: RequestHttp<'_>,
     item_id: &str,
     #[auth] actor: FlexibleUser,
@@ -36,12 +45,27 @@ async fn post_comment(
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Comment body is required")
         })?;
-    let (_, comment) = add(state, &http, &actor.0, item_id, content, None).await?;
+    let (_, comment) = add(
+        mysql,
+        redis.as_ref(),
+        auth_config,
+        user_reader,
+        &http,
+        &actor.0,
+        item_id,
+        content,
+        None,
+    )
+    .await?;
     created(comment)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn add(
-    state: &Arc<AppState>,
+    mut mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    auth_config: &AuthConfig,
+    user_reader: &Arc<dyn UserByIdReader>,
     http: &RequestHttp<'_>,
     user: &UserRow,
     id: &str,
@@ -49,7 +73,7 @@ async fn add(
     target: Option<i64>,
 ) -> Result<(Option<LoopItemResponse>, Value), FastApiError> {
     let mismatch = || FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found");
-    if let Some(project) = find_external_project_on(&mut &state.mysql, id)
+    if let Some(project) = find_external_project_on(&mut mysql, id)
         .await
         .map_err(assignment_write_error)?
     {
@@ -57,9 +81,9 @@ async fn add(
             return Err(mismatch());
         }
         let reads = ExternalIssueReads {
-            mysql: &state.mysql,
+            mysql,
             attachment_http: http,
-            jwt_key: &state.auth.jwt_key,
+            jwt_key: &auth_config.jwt_key,
         };
         let issue = external_item(&reads, &project, id, user, true).await?;
         if !issue.can_view_detail {
@@ -68,10 +92,10 @@ async fn add(
         if !issue.permissions.comment {
             return Err(HttpError::insufficient_permission().into_fastapi());
         }
-        let comment = post_external_comment(http, &state.auth.jwt_key, &project, id, body).await?;
+        let comment = post_external_comment(http, &auth_config.jwt_key, &project, id, body).await?;
         return Ok((Some(issue), comment));
     }
-    let (saved,comment,recipients)=run(&state.mysql,async |tx|{
+    let (saved,comment,recipients)=run(mysql,async |tx|{
         let mut item=repository::item_on(&mut &mut *tx,id,true).await.map_err(assignment_write_error)?.ok_or_else(HttpError::todo_not_found)?;
         let project=&item.entity.cloud_project_id;
         if target.is_some_and(|p|project!=&p.to_string()){return Err(mismatch());}
@@ -93,10 +117,12 @@ async fn add(
         Ok(Completion::Commit((target.map(|_|(item.entity,access)),response,recipients)))
     },FastApiError::internal).await?;
     if let Some(recipients) = recipients {
-        queue_item_changes(state.redis.clone(), id, recipients, "badges");
+        queue_item_changes(redis.cloned(), id, recipients, "badges");
     }
     let issue = match saved {
-        Some((item, access)) => Some(project_response(state, &item, user, &access).await?),
+        Some((item, access)) => {
+            Some(project_response(mysql, user_reader, &item, user, &access).await?)
+        }
         None => None,
     };
     Ok((issue, comment))

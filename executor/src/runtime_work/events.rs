@@ -116,6 +116,34 @@ pub(crate) fn emit_shell_response_event(
     event: &str,
     local_task_id: &str,
     request: &ExecutionRequest,
+    mut data: Value,
+) {
+    if event == "response.created" || is_terminal_response_event(event) {
+        crate::plugin_account_auth::broker::chat::project(
+            local_task_id,
+            &request.subtask_id,
+            event,
+            &mut data,
+        );
+    }
+    broadcast_shell_response_event(
+        event_tx,
+        device_id,
+        runtime,
+        event,
+        local_task_id,
+        request,
+        data,
+    );
+}
+
+pub(super) fn broadcast_shell_response_event(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    runtime: &str,
+    event: &str,
+    local_task_id: &str,
+    request: &ExecutionRequest,
     data: Value,
 ) {
     let data = if event == "response.incomplete" && data["response"]["status"] == "cancelled" {
@@ -357,6 +385,8 @@ struct EventEmitContext<'a> {
 #[derive(Default)]
 pub(crate) struct CodexNotificationEventMapper {
     active_output_item_id: Option<String>,
+    // Only an observed item start establishes the prefix before the first delta.
+    assistant_text_offsets: BTreeMap<String, BTreeMap<String, usize>>,
     agent_message_phases: CodexAgentMessagePhaseTracker,
     subagent_item_ids: BTreeSet<String>,
     subagent_parent_ids: BTreeMap<String, String>,
@@ -491,6 +521,7 @@ impl CodexNotificationEventMapper {
                     return;
                 }
                 self.agent_message_phases.observe_item(notification.params);
+                self.observe_assistant_text_start(&request.subtask_id, notification.params);
                 let emitted_tool = emit_tool_start(
                     event_tx,
                     device_id,
@@ -659,6 +690,12 @@ impl CodexNotificationEventMapper {
                 let output_item_id_fallback = can_reuse_active_output_id
                     .then(|| self.active_output_item_id.clone())
                     .flatten();
+                if let (Some(offsets), Some(id)) = (
+                    self.assistant_text_offsets.get_mut(&request.subtask_id),
+                    item_id.as_ref().or(output_item_id_fallback.as_ref()),
+                ) {
+                    offsets.remove(id);
+                }
                 log_agent_message_completion(
                     local_task_id,
                     &request.subtask_id,
@@ -764,6 +801,9 @@ impl CodexNotificationEventMapper {
                 let root_thread_id = self.root_thread_id.clone();
                 *self = Self::default();
                 self.root_thread_id = root_thread_id;
+            }
+            "turn/completed" if !self.is_subagent_delta(notification.params) => {
+                self.assistant_text_offsets.remove(&request.subtask_id);
             }
             "turn/started" | "turn/completed" | "thread/status/changed" => {}
             "thread/goal/updated" => {
@@ -1372,6 +1412,40 @@ impl CodexNotificationEventMapper {
         );
     }
 
+    fn observe_assistant_text_start(&mut self, subtask_id: &str, params: &Value) {
+        let item = params.get("item").unwrap_or(params);
+        if !is_assistant_text_item(item) {
+            return;
+        }
+        let Some(id) = notification_item_id(params) else {
+            return;
+        };
+        let offsets = self
+            .assistant_text_offsets
+            .entry(subtask_id.to_owned())
+            .or_default();
+        if let Some(text) = item["text"].as_str() {
+            offsets.insert(id, text.chars().count());
+        } else {
+            offsets.remove(&id);
+        }
+    }
+
+    fn advance_assistant_text(
+        &mut self,
+        subtask_id: &str,
+        item_id: &str,
+        delta: &str,
+    ) -> Option<usize> {
+        let offset = self
+            .assistant_text_offsets
+            .get_mut(subtask_id)?
+            .get_mut(item_id)?;
+        let previous = *offset;
+        *offset += delta.chars().count();
+        Some(previous)
+    }
+
     fn emit_text_chunk(
         &mut self,
         emit_context: &EventEmitContext<'_>,
@@ -1383,16 +1457,19 @@ impl CodexNotificationEventMapper {
         match map_text_chunk(method, params, resolved_phase, output_item_id_fallback) {
             Ok(Some(TextChunkMapping::OutputDelta { item_id, delta })) => {
                 self.active_output_item_id = Some(item_id.clone());
+                let offset =
+                    self.advance_assistant_text(&emit_context.request.subtask_id, &item_id, &delta);
+                let mut data = json!({"item_id": item_id, "delta": delta});
+                if let Some(offset) = offset {
+                    data["item_offset_chars"] = json!(offset);
+                }
                 emit_response_event(
                     emit_context.event_tx,
                     emit_context.device_id,
                     "response.output_text.delta",
                     emit_context.local_task_id,
                     emit_context.request,
-                    json!({
-                        "item_id": item_id,
-                        "delta": delta,
-                    }),
+                    data,
                 );
                 true
             }
@@ -1419,6 +1496,10 @@ impl CodexNotificationEventMapper {
                 item_id,
                 delta,
             })) => {
+                // The native item can be classified as final after it has started.
+                if let ("assistant_message", Some(id)) = (process_kind, item_id.as_deref()) {
+                    self.advance_assistant_text(&emit_context.request.subtask_id, id, &delta);
+                }
                 self.emit_process_text_delta(
                     emit_context,
                     method,
@@ -1435,11 +1516,6 @@ impl CodexNotificationEventMapper {
                 item_id,
                 text,
             })) => {
-                let item_id = item_id.or_else(|| {
-                    (process_kind == "assistant_message" && codex_phase_is_process(resolved_phase))
-                        .then(|| output_item_id_fallback.map(str::to_owned))
-                        .flatten()
-                });
                 let replaces_item_id = item_id
                     .as_deref()
                     .filter(|item_id| {
@@ -1696,6 +1772,14 @@ impl CodexNotificationEventMapper {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
+        if let Some(offsets) = self
+            .assistant_text_offsets
+            .get_mut(&context.request.subtask_id)
+        {
+            for id in &item_ids {
+                offsets.remove(id);
+            }
+        }
         emit_response_event(
             context.event_tx,
             context.device_id,
@@ -3743,7 +3827,74 @@ mod tests {
         assert_eq!(root["event"], "response.output_text.delta");
         assert_eq!(root["payload"]["data"]["item_id"], "msg-root");
         assert_eq!(root["payload"]["data"]["delta"], "root");
+        assert_eq!(root["payload"]["data"]["item_offset_chars"], 0);
         assert!(event_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn positions_codex_output_only_for_observed_items_until_completion_or_retry() {
+        let (tx, mut events) = broadcast::channel(32);
+        let tx = Some(tx);
+        let request = ExecutionRequest::default();
+        let mut mapper = CodexNotificationEventMapper::default();
+        let start = |id: &str, text: &str| {
+            json!({"method":"item/started","params":{"item":{
+                "type":"agentMessage","phase":"final_answer","id":id,"text":text
+            }}})
+        };
+        let delta = |id: &str, text: &str| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "itemId":id,"phase":"final_answer","delta":text
+            }})
+        };
+        for message in [
+            delta("late", "!"),
+            start("answer", "🙂 "),
+            delta("answer", "好🙂"),
+            start("other", ""),
+            delta("other", "!"),
+            delta("answer", "!"),
+            json!({"method":"error","params":{"willRetry":true,
+                "error":{"codexErrorInfo":"responseStreamDisconnected"}}}),
+            delta("answer", "!"),
+            delta("other", "!"),
+            start("answer", ""),
+            delta("answer", "!"),
+            json!({"method":"item/completed","params":{"item":{
+                "type":"agentMessage","phase":"final_answer","id":"answer","text":"!"
+            }}}),
+            delta("answer", "!"),
+            start("next", "Hello"),
+            json!({"method":"turn/started","params":{"turn":{"id":"new"}}}),
+            delta("next", "!"),
+        ] {
+            mapper.map(&tx, "device", "task", &request, message);
+        }
+        let mut offsets = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if event["event"] == "response.output_text.delta" {
+                let data = &event["payload"]["data"];
+                assert!(data.get("offset").is_none() && data.get("block_offset").is_none());
+                offsets.push(
+                    data.get("item_offset_chars")
+                        .map(|value| value.as_u64().unwrap()),
+                );
+            }
+        }
+        assert_eq!(
+            offsets,
+            [
+                None,
+                Some(2),
+                Some(0),
+                Some(4),
+                None,
+                Some(1),
+                Some(0),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]

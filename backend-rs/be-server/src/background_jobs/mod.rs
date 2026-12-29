@@ -14,7 +14,7 @@ pub mod notifications;
 
 mod stale_executor;
 pub(crate) mod stalled_sweep;
-pub use stale_executor::cleanup_stale_task_executor;
+pub use stale_executor::{ExecutorCleanup, cleanup_stale_task_executor};
 pub(crate) mod robot;
 pub(crate) mod subscription;
 
@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 pub(crate) fn register_public_jobs(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<crate::AppState>,
+    state: &crate::AppState,
     runtime_observations: bool,
 ) -> anyhow::Result<()> {
     // The previous deployment enabled only robot_queue.refresh_ready in Rust.
@@ -40,14 +40,21 @@ pub(crate) fn register_public_jobs(
     // not also activate unrelated maintenance, deliveries or workbench actions.
     // Re-enable these registrations only after independent worker validation.
     // The standalone entrypoint registers its own jobs separately.
-    maintenance::register(registry, state.clone())?;
-    cleanup::register(registry, state.clone())?;
+    maintenance::register(
+        registry,
+        state.mysql.clone(),
+        state.redis.clone(),
+        state.background_jobs.clone(),
+        state.repository_tokens.clone(),
+        state.git_repositories.clone(),
+    )?;
+    cleanup::register(registry, state.completion_hooks().clone())?;
     memory_cleanup::register(
         registry,
-        state.clone(),
+        state.attachment_http.clone(),
         wegent_execution_request::memory_context::enabled(),
     )?;
-    let stalled = state.clone();
+    let stalled = state.completion_hooks().clone();
     registry.register("executor.stalled_sweep", move |_, _| {
         let state = stalled.clone();
         async move {
@@ -64,12 +71,23 @@ pub(crate) fn register_public_jobs(
         std::time::Duration::from_secs(seconds),
         true,
     )?;
-    device::register(registry, state.clone())?;
-    project::register(registry, state.clone())?;
-    robot::register(registry, state.clone())?;
-    subscription::register(registry, state.clone())?;
-    plugins::register(registry, state.clone())?;
-    video::register(registry, state.clone())?;
+    device::register(registry, state.completion_hooks().clone())?;
+    project::register(
+        registry,
+        state.automation(),
+        &state.shutdown,
+        &state.decision_http,
+        state.dispatch_resources().clone(),
+    )?;
+    robot::register(registry, &state.background_jobs, state.queue_scan().clone())?;
+    subscription::register(registry, state.dispatch_resources().clone())?;
+    plugins::register(
+        registry,
+        state.mysql.clone(),
+        state.redis.clone(),
+        state.background_jobs.clone(),
+    )?;
+    wegent_video_jobs::register(registry, state.dispatch_resources().video.clone())?;
     // Every gateway shares the observation routes. Only selected schedulers
     // and workers opt into the paired collection and delivery jobs.
     if runtime_observations {
@@ -84,22 +102,37 @@ pub(crate) fn register_public_jobs(
 #[allow(dead_code)]
 fn register_native_jobs(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<crate::AppState>,
+    state: &crate::AppState,
 ) -> anyhow::Result<()> {
-    maintenance::register_native(registry, state.clone())?;
-    cleanup::register_native(registry, state.clone())?;
-    device::register_native(registry, state.clone())?;
-    project::register_workbench(registry, state.clone())?;
+    maintenance::register_native(
+        registry,
+        state.mysql.clone(),
+        state.redis.clone(),
+        state.background_jobs.clone(),
+        state.attachment_http.clone(),
+    )?;
+    cleanup::register_native(registry, state.completion_hooks().clone())?;
+    device::register_native(
+        registry,
+        state.devices().clone(),
+        state.background_jobs.clone(),
+    )?;
+    project::register_workbench(registry, state.mysql.clone(), state.socketio_redis.clone())?;
     Ok(())
 }
 
 /// Only the standalone server runs managed Issues and external Agent delivery.
 pub fn register_standalone_jobs(
     registry: &mut BackgroundJobRegistry,
-    state: Arc<crate::AppState>,
+    state: &crate::AppState,
 ) -> anyhow::Result<()> {
-    robot::register_managed_issues(registry, state.clone())?;
-    crate::external_agents::register_jobs(registry, state)
+    robot::register_managed_issues(registry, state.dispatch_resources().clone())?;
+    crate::external_agents::register_jobs(
+        registry,
+        state.mysql.clone(),
+        state.redis.clone(),
+        state.auth.clone(),
+    )
 }
 
 #[tokio::test]
@@ -107,7 +140,7 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
     let mysql = crate::migrations::connect("mysql://root@127.0.0.1:1/unused?ssl-mode=disabled")?;
     let mut registry = BackgroundJobRegistry::default();
     let state = crate::app_test_support::app(mysql);
-    register_public_jobs(&mut registry, state.clone(), false)?;
+    register_public_jobs(&mut registry, &state, false)?;
     let mut names = registry.registered_names().collect::<Vec<_>>();
     names.sort_unstable();
     let mut expected = vec![
@@ -137,12 +170,12 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
     let shared_count = names.len();
     for enabled in [false, true] {
         let mut registry = BackgroundJobRegistry::default();
-        register_public_jobs(&mut registry, state.clone(), enabled)?;
+        register_public_jobs(&mut registry, &state, enabled)?;
         let shared = registry.registered_names().collect::<Vec<_>>();
         assert_eq!(shared.len(), shared_count + if enabled { 2 } else { 0 });
         assert_eq!(shared.contains(&"runtime_observation_collectors"), enabled);
         assert_eq!(shared.contains(&"runtime_observation_deliveries"), enabled);
-        register_standalone_jobs(&mut registry, state.clone())?;
+        register_standalone_jobs(&mut registry, &state)?;
         let standalone = registry.registered_names().collect::<Vec<_>>();
         assert_eq!(standalone.len(), shared_count + if enabled { 7 } else { 5 });
         assert!(standalone.contains(&"external_agent_delivery"));

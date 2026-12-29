@@ -86,6 +86,27 @@ pub(in crate::runtime_work::handler) fn coordination_is_current(
 }
 
 impl IssueRoleCheck {
+    pub(super) fn validate_role_assignment(
+        self,
+        actor: &RuntimeTaskLink,
+        issue: &Value,
+        request: &Value,
+    ) -> Result<(), AppIpcError> {
+        let origin = &actor.runtime_handle["origin"];
+        let grant = &request["intent"][ISSUE_GRANT]["coordination"];
+        if !grant.is_null() && !self.matches_coordination_scope(origin, &grant["scope"]) {
+            return Err(denied());
+        }
+        if !self.manual_project(origin)
+            && (!grant.is_null()
+                || request["preparedCoordination"].is_object()
+                || request["coordinatedResult"].is_object())
+        {
+            validate_coordination_assignment(actor, issue)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn matches_coordination(self, actor: &RuntimeTaskLink, request: &Value) -> bool {
         let scope = if let Some(action) = request.get("coordinatedResult") {
             if !action["receipt"].is_string() {
@@ -102,7 +123,10 @@ impl IssueRoleCheck {
             }
             &plan["scope"]
         };
-        let origin = &actor.runtime_handle["origin"];
+        self.matches_coordination_scope(&actor.runtime_handle["origin"], scope)
+    }
+
+    fn matches_coordination_scope(self, origin: &Value, scope: &Value) -> bool {
         if !self.manual_project(origin) {
             return issue_coordination_scope(origin).as_ref() == Some(scope);
         }
@@ -834,6 +858,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ci_grants_require_the_current_owner_or_a_self_assignment() {
+        let mut actor = RuntimeTaskLink::new_pending("parent".into(), "".into(), "Issue".into());
+        let wake = super::super::super::stand_in_execution::assignment_wake_command(
+            "parent",
+            &json!("issue-1"),
+        );
+        actor.runtime_handle = json!({
+            "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+                "runtimeTaskId":"parent","userId":7,"deviceId":"mac","standInId":"role",
+                "projectStore":"cloud","cloudProjectId":"project","loopItemId":"issue",
+                "trigger":"assignment","humanAssignmentId":"issue-1","assignedByOwner":true},
+            "executionRequest":{"runtime_command_id":wake, (ISSUE_COORDINATION_COMMAND):wake,
+                "standInAutomatic":true}
+        });
+        let mut issue = json!({"assignment_history":[{"by_user_id":7}]});
+        assert!(issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &issue
+        ));
+        issue["assignment_history"] = json!([{"by_user_id":7},{"by_user_id":8}]);
+        assert!(!issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &issue
+        ));
+        assert!(!issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &Value::Null
+        ));
+        actor.runtime_handle["executionRequest"] = json!({
+            "runtime_command_id":"direct", (ISSUE_COORDINATION_COMMAND):"direct"
+        });
+        assert!(issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some("direct"),
+            &issue
+        ));
+        assert!(!issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &issue
+        ));
+    }
+
+    #[test]
     fn coordination_retains_formal_assignment_across_mentions_but_rejects_reassignment() {
         let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"parent","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","trigger":"assignment","humanAssignmentId":"issue-1"});
         let scope = issue_coordination_scope(&origin).unwrap();
@@ -863,7 +934,24 @@ mod tests {
         actor.runtime_handle = json!({"origin":origin,"standInRoleConsumedResults":["consumed"]});
         let mut issue = json!({"assignee_user_id":7,"metadata":{"assignment_history":[{}]}});
         assert!(validate_coordination_assignment(&actor, &issue).is_ok());
+        let direct = json!({"intent":intent});
+        assert!(IssueRoleCheck::Delegation
+            .validate_role_assignment(&actor, &issue, &direct)
+            .is_ok());
+        let mut reassigned = actor.clone();
+        reassigned.runtime_handle["origin"]["coordinationAssignmentId"] = json!("issue-2");
         issue["metadata"]["assignment_history"] = json!([{}, {}]);
+        assert!(validate_coordination_assignment(&reassigned, &issue).is_ok());
+        assert!(IssueRoleCheck::Delegation
+            .validate_role_assignment(&reassigned, &issue, &direct)
+            .is_err());
+        assert!(IssueRoleCheck::OwnerContinuation
+            .validate_role_assignment(&reassigned, &issue, &direct)
+            .is_ok());
+        reassigned.runtime_handle["origin"]["loopItemId"] = json!("unrelated");
+        assert!(IssueRoleCheck::OwnerContinuation
+            .validate_role_assignment(&reassigned, &issue, &direct)
+            .is_err());
         assert!(validate_coordination_assignment(&actor, &issue).is_err());
         let mut row = json!({"coordinatedResult":{"scope":scope,"receipt":"result"}});
         row["coordinatedResult"]["scope"]["humanAssignmentId"] = json!("previous");

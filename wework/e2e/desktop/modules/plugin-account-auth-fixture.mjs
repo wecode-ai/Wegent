@@ -87,6 +87,9 @@ else:
     qr = Path.home() / "conversation-qr.png"
     qr.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII="))
     result = {"status": "ok" if approval.exists() else "waiting_scan", "qr_path": str(qr)}
+    phase = Path.home() / "conversation-qr-phase"
+    if action == "poll" and phase.exists():
+        result["status"] = phase.read_text()
 print(json.dumps(result))
 `
   )
@@ -597,9 +600,13 @@ async function createQrScopeFixture(root, home, secret) {
     `import { existsSync, writeFileSync, rmSync, watchFile, unwatchFile } from 'node:fs'
 const approved = ${JSON.stringify(join(home, 'scoped-qr-approved'))}
 const action = process.argv[2]
-if (action === 'start') console.log(JSON.stringify({ status: 'waiting_scan' }))
-else {
-  if (action === 'poll') writeFileSync(approved, process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? 'local')
+if (action === 'start' || (action === 'poll' && existsSync(approved + '.pending'))) {
+  console.log(JSON.stringify({ status: 'waiting_scan' }))
+} else {
+  if (action === 'poll') {
+    writeFileSync(approved, process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? 'local')
+    if (existsSync(approved + '.renew')) writeFileSync(approved + '.rotated', 'renewed')
+  }
   if (action === 'logout') rmSync(approved, { force: true })
   const status = existsSync(approved) || action === 'logout' ? 'ok' : 'need_login'
   const gate = approved + '.hold'
@@ -622,7 +629,8 @@ else {
     `import sys
 from pathlib import Path
 import provider
-from wegent_plugin_auth import AccountAuthAdapter, AuthError
+from wegent_plugin_auth import AccountAuthAdapter, AuthError, require_login
+password = ${JSON.stringify(secret)}
 def export():
     if not (Path.home() / "scoped-qr-approved").exists():
         raise AuthError("plugin_auth_source_missing", stage="export", credential_effect="none")
@@ -630,9 +638,18 @@ def export():
     if (Path.home() / "scoped-qr-export-rejected").exists():
         raise AuthError("plugin_auth_provider_unavailable", stage="export", credential_effect="none")
     (Path.home() / "scoped-qr-exported").write_text("exported")
-    return {"username":"qr@example.test","password":${JSON.stringify(secret)}}
+    rotated = (Path.home() / "scoped-qr-approved.rotated").exists()
+    return {"username":"qr@example.test","password":password + ("-updated" if rotated else "")}
+def execute(credential, arguments):
+    first = Path.home() / "scoped-qr-approved.first"
+    if arguments[0] == "retry-read" and first.exists():
+        first.unlink()
+        require_login(reason_code="synthetic_first_refusal")
+    if arguments[0] == "renew-read" and credential["password"] == password:
+        require_login(reason_code="synthetic_session_expired", message="private-provider-detail")
+    return provider.execute(credential, arguments)
 adapter = AccountAuthAdapter(connector_slug="scoped-qr", credential_type="password", export=export,
-    account_id=lambda value:value["username"], execute=provider.execute, allowed_commands=("read",))
+    account_id=lambda value:value["username"], execute=execute, allowed_commands=("read","renew-read","retry-read"))
 raise SystemExit(adapter.main(sys.argv[1:]))
 `
   )

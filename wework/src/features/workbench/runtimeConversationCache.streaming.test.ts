@@ -104,16 +104,22 @@ test('coalesces native block bursts while preserving bounded item order and term
   const unsubscribe = subscribeRuntimeConversation(address, action => {
     notifications.push(action?.type)
   })
+  const replies: string[] = []
+  const thinking: string[] = []
   for (let index = 0; index < 520; index += 1) {
+    const id = `progress-${index}`
+    const isReply = index % 2 === 0
+    if (isReply) replies.push(id)
+    else thinking.push(id)
     // A native burst spans multiple paint frames; it must not render on each one.
     if (index > 0 && index % 100 === 0) vi.advanceTimersByTime(16)
     applyRuntimeConversationAction(address, {
       type: 'block_created',
       subtaskId: 'burst-turn',
       block: {
-        id: `progress-${index}`,
+        id,
         subtaskId: 'burst-turn',
-        type: 'text',
+        type: isReply ? 'text' : 'thinking',
         content: `progress ${index}`,
         status: 'streaming',
         createdAt: index,
@@ -122,14 +128,16 @@ test('coalesces native block bursts while preserving bounded item order and term
     applyRuntimeConversationAction(address, {
       type: 'block_updated',
       subtaskId: 'burst-turn',
-      blockId: `progress-${index}`,
+      blockId: id,
       updates: { status: 'done' },
     })
   }
   expect(notifications).toEqual([])
-  // Completed blocks use the existing 256-item visible-cache bound.
-  expect(getRuntimeConversationTurns(address)[0].items.map(item => item.id)).toEqual(
-    Array.from({ length: 520 }, (_, index) => `progress-${index}`).slice(-256)
+  // Only process output is capped. Preserve the original interleaving of retained items.
+  const retained = getRuntimeConversationTurns(address)[0].items.map(item => item.id)
+  const expected = new Set([...replies, ...thinking.slice(-256)])
+  expect(retained).toEqual(
+    Array.from({ length: 520 }, (_, index) => `progress-${index}`).filter(id => expected.has(id))
   )
   vi.advanceTimersByTime(19)
   expect(notifications).toEqual([])

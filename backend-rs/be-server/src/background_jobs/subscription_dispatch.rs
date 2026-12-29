@@ -1,22 +1,23 @@
 //! Dispatch continues after the scheduler acknowledges task creation.
 use super::{context::ContextData, execution::mark_running, state};
 use crate::{
-    AppState,
     responses::create::{
         self,
         request::BuildExecutionRequestInput,
         resolution::{KindRow, TeamBots},
         session::ChatSessionSetup,
     },
+    responses::dispatch::DispatchResources,
 };
 use anyhow::{Result, ensure};
+use brz_mysql::MysqlTransaction;
 use serde_json::Value;
 use std::sync::Arc;
 use wegent_protocol::dispatch::ExecutionRequest;
 use wegent_task_store::task_store_subscription_reads::session_start_message_id;
 
 #[path = "subscription_dispatch/objects.rs"]
-mod objects;
+pub(super) mod objects;
 
 const REPLAY_PREFIX: &str = "Conversation history (JSON, for context):\n[";
 const REPLAY_SUFFIX: &str = "]\n\nCurrent request:\n";
@@ -24,42 +25,17 @@ const REPLAY_WRAPPER_BYTES: usize = REPLAY_PREFIX.len() + REPLAY_SUFFIX.len();
 const MIN_MESSAGE_BYTES: usize = br#"{"role":"user","content":"a"}"#.len();
 
 pub(super) async fn submit(
-    app: &Arc<AppState>,
-    data: ContextData,
-    setup: ChatSessionSetup,
-    bots: TeamBots,
-    bot: KindRow,
-) -> Result<()> {
-    let app = Arc::clone(app);
-    let id = data.execution.id;
-    tokio::spawn(async move {
-        if let Err(error) = dispatch(&app, data, setup, bots, bot).await {
-            let message = format!("Execution failed: {error}");
-            if let Err(error) = state::transition(
-                &app.mysql,
-                app.redis.as_ref(),
-                id,
-                "FAILED",
-                None,
-                Some(&message),
-            )
-            .await
-            {
-                tracing::error!(execution_id=id,%error,"failed to persist subscription dispatch failure");
-            }
-        }
-    });
-    Ok(())
-}
-
-async fn dispatch(
-    app: &AppState,
+    app: &Arc<DispatchResources>,
     mut data: ContextData,
     setup: ChatSessionSetup,
     bots: TeamBots,
     bot: KindRow,
 ) -> Result<()> {
-    let Some(objects) = objects::load(app, &data, &setup).await? else {
+    // Hold the delivery lease through preparation and the durable handoff.
+    // Only the long-running managed stream continues after acknowledgement.
+    let Some(objects) =
+        objects::load(&app.requests.mysql, &app.requests.task_store, &data, &setup).await?
+    else {
         return Ok(());
     };
     let session_start = session_start_message_id(&setup.task_json);
@@ -79,11 +55,11 @@ async fn dispatch(
     };
     let mut request = wegent_execution_preparation::subscription::scope(
         history,
-        app.mysql.clone(),
+        app.requests.mysql.clone(),
         data.subscription.user_id,
         objects.role.clone(),
         create::request::build_subscription_execution_request(
-            app,
+            &app.requests,
             &BuildExecutionRequestInput {
                 user_id: data.subscription.user_id,
                 task_owner_user_id: data.subscription.user_id,
@@ -115,9 +91,9 @@ async fn dispatch(
                 // A resumed session carries its Task's effective `project_id`;
                 // a freshly created subscription Task has none.
                 task_project_id: objects.project_id,
-                executor_name: &objects.executor_name,
-                executor_namespace: &objects.executor_namespace,
-                executor_deleted: objects.executor_deleted,
+                executor_name: &objects.binding.executor_name,
+                executor_namespace: &objects.binding.executor_namespace,
+                executor_deleted: objects.binding.executor_deleted,
                 new_session: session_start == Some(setup.user_message_id),
                 allow_new_session_fallback: session_start.is_some(),
                 knowledge_base_refs: &[],
@@ -154,7 +130,13 @@ async fn dispatch(
         if let Some(dialogue) = data.cold_dialogue.take() {
             apply_previous_dialogue(&mut request.prompt, dialogue.into_iter().map(Ok), budget)?;
         } else if setup.memory_history.is_none() {
-            let rows = super::context::reload_history(app, &data, &setup).await?;
+            let rows = super::context::reload_history(
+                &app.requests.mysql,
+                &app.requests.task_store,
+                &data,
+                &setup,
+            )
+            .await?;
             apply_previous_dialogue(
                 &mut request.prompt,
                 super::history::recent_dialogue(&rows),
@@ -168,14 +150,22 @@ async fn dispatch(
             )?;
         }
     }
-    let device = objects.task["spec"]["device_id"]
-        .as_str()
-        .filter(|id| !id.is_empty());
-    create::recover_executor_if_needed(app, &mut request, device, false).await?;
+    let device = objects.device();
+    objects.recover_executor(app, &mut request).await?;
+    // Recheck after compilation and remote preparation, without holding locks across either.
+    if !app
+        .requests
+        .mysql
+        .with_transaction(async |tx| dispatchable(tx, &data, &setup).await)
+        .await?
+    {
+        return Ok(());
+    }
     if let Some(device) = device {
+        let (task_id, subtask_id) = (request.task_id, request.subtask_id);
         if let Err(error) = create::seam::dispatch_chat_turn(
             app,
-            &mut request,
+            request,
             &request_id,
             None,
             Some(device),
@@ -183,29 +173,43 @@ async fn dispatch(
         )
         .await
         {
-            use crate::internal_callback::{completion, tables};
+            use crate::internal_callback::completion;
             let message = error.detail_message().unwrap_or("Device dispatch failed");
-            let Some(redis) = app.redis.as_ref() else {
+            let Some(redis) = app.requests.redis.as_ref() else {
                 anyhow::bail!("{message}");
             };
-            let ctx = completion::Completion {
-                app: Some(app),
-                mysql: &app.mysql,
-                redis,
-                tables: tables(app),
-                executor_manager: &app.executor_manager,
-            };
-            completion::reject_dispatch(&ctx, request.task_id, request.subtask_id, message).await?;
+            let ctx = app.hooks.completion(redis);
+            completion::reject_dispatch(&ctx, task_id, subtask_id, message).await?;
         }
     } else {
         mark_running(
-            app,
+            &app.requests.mysql,
+            app.requests.redis.as_ref(),
+            &app.requests.task_store,
             setup.task_id,
             setup.assistant_subtask_id,
             data.subscription.user_id,
         )
         .await?;
-        super::super::project::managed::dispatch(app, &request).await?
+        let app = Arc::clone(app);
+        let id = data.execution.id;
+        tokio::spawn(async move {
+            if let Err(error) = super::super::project::managed::dispatch(&app, &request).await {
+                let message = format!("Execution failed: {error}");
+                if let Err(error) = state::transition(
+                    &app.requests.mysql,
+                    app.requests.redis.as_ref(),
+                    id,
+                    "FAILED",
+                    None,
+                    Some(&message),
+                )
+                .await
+                {
+                    tracing::error!(execution_id=id,%error,"failed to persist subscription dispatch failure");
+                }
+            }
+        });
     }
     Ok(())
 }
@@ -325,4 +329,27 @@ mod tests {
         assert!(expanded.ends_with("unchanged trigger"));
         assert!(expanded.len() <= budget + "unchanged trigger".len());
     }
+}
+
+async fn dispatchable(
+    tx: &mut impl MysqlTransaction,
+    data: &ContextData,
+    setup: &ChatSessionSetup,
+) -> brz_mysql::MysqlResult<bool> {
+    let execution = &data.execution;
+    let current: Option<(i64,)> = tx
+        .fetch_optional(
+            "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
+             AND user_id=? AND task_id=? AND version=? \
+             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
+            (
+                execution.id,
+                data.subscription.id,
+                data.subscription.user_id,
+                setup.task_id,
+                execution.version,
+            ),
+        )
+        .await?;
+    Ok(current.is_some())
 }

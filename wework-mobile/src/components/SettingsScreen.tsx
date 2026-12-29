@@ -1,7 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
+  FlatList,
   Platform,
   Pressable,
   ScrollView,
@@ -9,127 +10,43 @@ import {
   Switch,
   View,
 } from 'react-native'
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
-import { Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
+import {
+  Action,
+  Glass,
+  styles as localStyles,
+  Page as SettingsPage,
+  Group as SettingsGroup,
+  Segment,
+  Hint,
+  useLocalColors,
+  Divider,
+} from './LocalSettingsUI'
+import type { DeviceInfo } from '@/types/runtime'
+import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import type { LocalRuntime, LocalRuntimeProfile, LocalRuntimeStatus } from '@/services/localRuntime'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
 import { phoneLocalModels, type PhoneLocalModel } from '@/services/phoneLocalModels'
-import { usePhoneModelProviders } from '@/hooks/usePhoneModelProviders'
 import { AuthorizationScreen } from './AuthorizationScreen'
+import { BackendAccountConnectedView } from './BackendAccountConnectedView'
 import { LocalRuntimeSettings } from './LocalRuntimeSettings'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useReplyPredictionPreference } from '@/hooks/useReplyPredictionPreference'
 import { DiagnosticsSettings } from './DiagnosticsSettings'
 import { TelemetryPrivacySettings } from './TelemetryPrivacySettings'
 
-export function SettingsPage({
-  title,
-  onBack,
-  children,
-  close = false,
-  keyboard = false,
-}: {
-  title: string
-  onBack: () => void
-  children: ReactNode
-  close?: boolean
-  keyboard?: boolean
-}) {
-  const theme = useTheme()
-  const insets = useSafeAreaInsets()
-  const Container = keyboard ? KeyboardAwareScrollView : ScrollView
-  return (
-    <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
-      <Container
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[
-          styles.content,
-          { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 24 },
-        ]}
-        testID={keyboard ? 'settings-form-scroll' : 'settings-page-scroll'}
-      >
-        <View style={[styles.header, close && styles.closeHeader]}>
-          {!close && (
-            <SettingsIcon
-              name="chevron-back"
-              label="返回"
-              onPress={onBack}
-              testID="settings-back"
-            />
-          )}
-          {!close && (
-            <Text variant="titleMedium" style={styles.title}>
-              {title}
-            </Text>
-          )}
-          {close ? (
-            <SettingsIcon
-              name="close"
-              label="关闭设置"
-              onPress={onBack}
-              testID="close-settings"
-              filled
-            />
-          ) : (
-            <View style={styles.icon} />
-          )}
-        </View>
-        {children}
-      </Container>
-    </View>
-  )
-}
+export { SettingsPage, SettingsGroup }
 
-function SettingsIcon({
-  name,
-  label,
-  onPress,
-  testID,
-  filled = false,
-}: {
-  name: React.ComponentProps<typeof Ionicons>['name']
-  label: string
-  onPress: () => void
-  testID: string
-  filled?: boolean
-}) {
-  const theme = useTheme()
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      testID={testID}
-      onPress={onPress}
-      style={[styles.icon, filled && { backgroundColor: theme.colors.surfaceVariant }]}
-    >
-      <Ionicons name={name} size={filled ? 27 : 24} color={theme.colors.onSurface} />
-    </Pressable>
-  )
-}
-
-export function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
-  const theme = useTheme()
-  return (
-    <View style={styles.section}>
-      <Text
-        variant="titleSmall"
-        style={[styles.sectionTitle, { color: theme.colors.onSurfaceVariant }]}
-      >
-        {title}
-      </Text>
-      <View style={[styles.group, { backgroundColor: theme.colors.surfaceVariant }]}>
-        {children}
-      </View>
-    </View>
-  )
-}
+type SettingsIconName = React.ComponentProps<typeof Ionicons>['name']
 
 export function SettingsRow({
   label,
   detail,
+  tint,
+  subtitle,
   icon,
   onPress,
   testID,
@@ -138,36 +55,67 @@ export function SettingsRow({
 }: {
   label: string
   detail?: string
-  icon: React.ComponentProps<typeof Ionicons>['name']
+  tint?: string
+  subtitle?: string
+  icon: SettingsIconName
   onPress: () => void
   testID: string
   separator?: boolean
   disabled?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <View>
-      {separator && (
-        <View style={[styles.separator, { backgroundColor: theme.colors.outlineVariant }]} />
-      )}
+      {separator && <View style={[styles.separator, { backgroundColor: tokens.separator }]} />}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={onPress}
         testID={testID}
-        style={[styles.row, disabled && { opacity: 0.45 }]}
+        style={({ pressed }) => [
+          styles.row,
+          disabled && { opacity: 0.45 },
+          pressed && { backgroundColor: tokens.rowHighlight },
+        ]}
       >
-        <Ionicons name={icon} size={23} color={theme.colors.onSurface} />
-        <Text variant="bodyLarge" style={styles.rowLabel}>
-          {label}
-        </Text>
+        {tint ? (
+          <View style={[styles.tile, { backgroundColor: tint }]}>
+            <Ionicons name={icon} size={19} color="#fff" />
+          </View>
+        ) : (
+          <Ionicons
+            name={icon}
+            size={21}
+            color={icon === 'add' ? tokens.accentInk : theme.colors.onSurface}
+          />
+        )}
+        <View style={styles.rowLabel}>
+          <Text
+            variant="bodyLarge"
+            style={icon === 'add' ? { color: tokens.accentInk } : undefined}
+          >
+            {label}
+          </Text>
+          {subtitle && (
+            <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+              {subtitle}
+            </Text>
+          )}
+        </View>
         {detail && (
-          <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+          <Text
+            variant="bodyMedium"
+            numberOfLines={1}
+            style={{ color: theme.colors.onSurfaceVariant, maxWidth: '47%' }}
+          >
             {detail}
           </Text>
         )}
-        <Ionicons name="chevron-forward" size={17} color={theme.colors.onSurfaceVariant} />
+        {icon !== 'add' && (
+          <Ionicons name="chevron-forward" size={16} color={theme.colors.onSurfaceVariant} />
+        )}
       </Pressable>
     </View>
   )
@@ -179,31 +127,39 @@ export function SettingsAction({
   testID,
   disabled = false,
   secondary = false,
+  destructive = false,
 }: {
   children: ReactNode
   onPress: () => void
   testID: string
   disabled?: boolean
   secondary?: boolean
+  destructive?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <Pressable
       accessibilityRole="button"
       testID={testID}
+      accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
       style={[
         styles.action,
         {
           opacity: disabled ? 0.45 : 1,
-          backgroundColor: secondary ? theme.colors.surfaceVariant : theme.colors.onSurface,
+          backgroundColor: secondary || destructive ? tokens.cardSurface : tokens.primaryFill,
+          borderColor: secondary || destructive ? tokens.cardBorder : tokens.primaryFill,
         },
       ]}
     >
       <Text
         variant="labelLarge"
-        style={{ color: secondary ? theme.colors.onSurface : theme.colors.surface }}
+        style={{
+          color: destructive ? tokens.danger : secondary ? tokens.accentInk : tokens.primaryInk,
+          fontWeight: '600',
+        }}
       >
         {children}
       </Text>
@@ -248,7 +204,7 @@ function ReplyPredictionSettings() {
         <View style={styles.rowLabel}>
           <Text variant="bodyLarge">预测下一条回复</Text>
           <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-            使用当前会话的模型和额度生成建议。按空格或轻点「采纳」后，可编辑再发送。
+            使用当前模型的额度生成建议，采纳后可编辑。
           </Text>
         </View>
         <Switch
@@ -270,94 +226,98 @@ function ReplyPredictionSettings() {
   )
 }
 
-export function SettingsScreen({
-  auth,
-  status,
-  localError,
-  onClose,
-  onModels,
-  onExecution,
-  onBackend,
-  onPrivacy,
-}: {
+const settingsTabs = ['phone', 'remote', 'general'] as const
+const tabNames = { phone: '这台手机', remote: '远程连接', general: '通用' }
+const connectionLabels = { online: '在线', offline: '离线', busy: '忙碌' }
+const executionLabels = {
+  running: '运行中',
+  starting: '启动中',
+  stopping: '停止中',
+  failed: '启动失败',
+  stopped: '未启动',
+}
+
+type SettingsProps = {
   auth: WegentAuthState
   status: LocalRuntimeStatus
   localError: unknown
+  devices: DeviceInfo[]
+  cloudConnected: boolean
   onClose: () => void
   onModels: () => void
+  onLocalSettings: (section: 'skills' | 'environment' | 'mcp') => void
   onExecution: () => void
   onBackend: () => void
   onPrivacy: () => void
-}) {
+}
+
+export function SettingsScreen(props: SettingsProps) {
+  const [tab, select] = useState<(typeof settingsTabs)[number]>('phone')
   const theme = useTheme()
-  const { models, error } = usePhoneModels()
-  const providers = usePhoneModelProviders()
-  const modelCount =
-    models.length +
-    (providers.snapshot?.providers.reduce((total, provider) => total + provider.models.length, 0) ??
-      0)
+  const tokens = mobileTokens(theme.dark)
+  const insets = useSafeAreaInsets()
   return (
-    <SettingsPage title="设置" onBack={onClose} close>
-      <View style={styles.profile}>
-        <Ionicons
-          accessible
-          accessibilityLabel="个人头像"
-          name="person-circle"
-          size={72}
-          color={theme.colors.onSurfaceVariant}
-        />
-        {auth.user?.full_name && <Text variant="bodyMedium">{auth.user.full_name}</Text>}
-      </View>
-      <View style={[styles.intro, { backgroundColor: theme.colors.surfaceVariant }]}>
-        <View style={styles.introCopy}>
-          <Text variant="titleMedium">使用你的模型</Text>
-          <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-            登录 OpenAI 或添加模型服务
+    <View
+      style={[
+        styles.screen,
+        {
+          backgroundColor: tokens.canvasMist,
+          paddingTop: Platform.OS === 'ios' ? 10 : insets.top + 8,
+        },
+      ]}
+    >
+      <View style={styles.homeHeader}>
+        {Platform.OS === 'ios' && (
+          <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+        )}
+        <View style={styles.titleRow}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.largeTitle, { color: theme.colors.onBackground }]}
+          >
+            设置
           </Text>
+          <Glass>
+            <Action id="close-settings" label="完成" onPress={props.onClose} />
+          </Glass>
         </View>
-        <SettingsAction onPress={onModels} testID="settings-configure-models">
-          配置
-        </SettingsAction>
+        <Segment
+          id="settings-tab"
+          items={settingsTabs}
+          labels={tabNames}
+          value={tab}
+          onChange={select}
+        />
       </View>
-      <SettingsGroup title="模型与执行">
-        <SettingsRow
-          icon="options-outline"
-          label="模型与账号"
-          detail={modelCount ? `${modelCount} 个模型` : undefined}
-          onPress={onModels}
-          testID="settings-models"
-        />
-        <SettingsRow
-          icon="phone-portrait-outline"
-          label="本机执行"
-          separator
-          detail={
-            status.state === 'running'
-              ? '已就绪'
-              : status.state === 'starting'
-                ? '准备中'
-                : status.supported
-                  ? '未启动'
-                  : '暂不支持'
-          }
-          onPress={onExecution}
-          testID="settings-local-execution"
-        />
-      </SettingsGroup>
+      {tab === 'remote' ? (
+        <RemoteSettings {...props} />
+      ) : (
+        <ScrollView
+          testID="settings-page-scroll"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[localStyles.content, { paddingBottom: insets.bottom + 24 }]}
+        >
+          {tab === 'phone' ? (
+            <PhoneSettings {...props} />
+          ) : (
+            <GeneralSettings onPrivacy={props.onPrivacy} />
+          )}
+        </ScrollView>
+      )}
+    </View>
+  )
+}
+
+function GeneralSettings({ onPrivacy }: Pick<SettingsProps, 'onPrivacy'>) {
+  return (
+    <>
       <ReplyPredictionSettings />
-      <SettingsGroup title="账号">
-        <SettingsRow
-          icon="cloud-outline"
-          label={auth.user ? 'Wegent 账号' : '登录 Wegent'}
-          detail={auth.user?.user_name}
-          onPress={onBackend}
-          testID="settings-backend"
-        />
-      </SettingsGroup>
       <SettingsGroup title="隐私">
         <TelemetryPrivacySettings />
         <SettingsRow
           icon="shield-checkmark-outline"
+          tint="#3478db"
           label="隐私政策"
           onPress={onPrivacy}
           testID="settings-privacy-policy"
@@ -366,17 +326,168 @@ export function SettingsScreen({
       <SettingsGroup title="诊断">
         <DiagnosticsSettings />
       </SettingsGroup>
-      {providers.error != null && (
-        <ErrorNotice
-          error={providers.error}
-          onRetry={providers.retry}
-          testID="settings-providers-error"
+    </>
+  )
+}
+
+function PhoneSettings({
+  status,
+  localError,
+  onExecution,
+  onModels,
+  onLocalSettings,
+}: SettingsProps) {
+  return (
+    <>
+      <SettingsGroup title="模型与执行">
+        <View testID="settings-configure-models">
+          <SettingsRow
+            icon="sparkles"
+            tint="#5174eb"
+            label="AI 服务商"
+            detail="OpenAI 与自定义"
+            onPress={onModels}
+            testID="settings-models"
+          />
+        </View>
+        <SettingsRow
+          icon="phone-portrait-outline"
+          tint="#239e76"
+          label="本机执行"
+          separator
+          detail={status.supported ? executionLabels[status.state] : '暂不支持'}
+          onPress={onExecution}
+          testID="settings-local-execution"
         />
+      </SettingsGroup>
+      {localError != null && (
+        <ErrorNotice error={localError} title="本机设置需要处理" testID="settings-error" />
       )}
-      {(error != null || localError != null) && (
-        <ErrorNotice error={error ?? localError} title="本机设置需要处理" testID="settings-error" />
+      {status.supported && (
+        <SettingsGroup title="工具">
+          <SettingsRow
+            icon="key-outline"
+            tint="#e79521"
+            label="环境变量"
+            onPress={() => onLocalSettings('environment')}
+            testID="settings-environment"
+          />
+          <SettingsRow
+            separator
+            icon="cube-outline"
+            tint="#8656d8"
+            label="技能"
+            onPress={() => onLocalSettings('skills')}
+            testID="settings-skills"
+          />
+          <SettingsRow
+            separator
+            icon="extension-puzzle-outline"
+            tint="#1688b6"
+            label="MCP 集成"
+            onPress={() => onLocalSettings('mcp')}
+            testID="settings-mcp"
+          />
+        </SettingsGroup>
       )}
-    </SettingsPage>
+    </>
+  )
+}
+
+const RemoteDeviceRow = memo(function RemoteDeviceRow({
+  device,
+  last,
+  first,
+}: {
+  device: DeviceInfo
+  last: boolean
+  first: boolean
+}) {
+  const c = useLocalColors()
+  return (
+    <View
+      style={{
+        backgroundColor: c.card,
+        borderTopLeftRadius: first ? 20 : 0,
+        borderTopRightRadius: first ? 20 : 0,
+        borderBottomLeftRadius: last ? 20 : 0,
+        borderBottomRightRadius: last ? 20 : 0,
+      }}
+    >
+      {!first && <Divider />}
+      <View style={styles.row}>
+        <Ionicons
+          name={device.device_type === 'cloud' ? 'cloud-outline' : 'desktop-outline'}
+          color={c.onSurface}
+          size={21}
+        />
+        <Text style={styles.rowLabel} variant="bodyLarge">
+          {device.name}
+        </Text>
+        <Text variant="bodyMedium" style={{ color: c.muted }}>
+          {connectionLabels[device.status]}
+        </Text>
+      </View>
+    </View>
+  )
+})
+
+function RemoteSettings({ auth, cloudConnected, devices, onBackend }: SettingsProps) {
+  const c = useLocalColors()
+  const insets = useSafeAreaInsets()
+  const user = auth.user
+  const visible = Boolean(user && cloudConnected)
+  const remote = useMemo(
+    () => (visible ? devices.filter(d => !isPhoneLocalDeviceId(d.device_id)) : []),
+    [devices, visible]
+  )
+  return (
+    <FlatList
+      data={remote}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      contentContainerStyle={{
+        paddingHorizontal: 16,
+        paddingTop: 14,
+        paddingBottom: insets.bottom + 24,
+      }}
+      keyExtractor={d => d.device_id}
+      ListHeaderComponent={
+        <View style={{ gap: 20, paddingBottom: 9 }}>
+          <SettingsGroup title="Wegent 账号">
+            <SettingsRow
+              testID="settings-backend"
+              icon="cloud-outline"
+              tint="#3478db"
+              label={user?.full_name || user?.user_name || '登录 Wegent'}
+              detail={user ? (visible ? '已连接' : '未连接') : undefined}
+              onPress={onBackend}
+            />
+          </SettingsGroup>
+          {visible && (
+            <Text variant="titleSmall" style={{ color: c.muted, marginLeft: 18 }}>
+              远程设备
+            </Text>
+          )}
+        </View>
+      }
+      renderItem={({ item, index }) => (
+        <RemoteDeviceRow device={item} first={index === 0} last={index === remote.length - 1} />
+      )}
+      ListFooterComponent={
+        <View style={{ paddingTop: 10 }}>
+          <Hint>
+            {!user
+              ? '登录后，可在手机上继续电脑和云设备上的会话。'
+              : !visible
+                ? '连接恢复后会在这里显示远程设备。'
+                : remote.length
+                  ? '可在会话列表中切换设备或刷新设备列表。'
+                  : '暂无远程设备。请在电脑端开启远程任务访问。'}
+          </Hint>
+        </View>
+      }
+    />
   )
 }
 
@@ -401,6 +512,7 @@ export function LocalExecutionScreen({
   onSelectProfile: (scope: string) => Promise<void>
   selectingProfile: boolean
 }) {
+  const c = useLocalColors()
   const select = (scope: string) => {
     const apply = () => onSelectProfile(scope)
     if (!runtime) {
@@ -419,13 +531,7 @@ export function LocalExecutionScreen({
         <ErrorNotice error={error} onRetry={onRetry} testID="local-startup-error" />
       )}
       {runtime ? (
-        <LocalRuntimeSettings
-          runtime={runtime}
-          status={status}
-          visible
-          onChanged={onChanged}
-          section="execution"
-        />
+        <LocalRuntimeSettings runtime={runtime} status={status} onChanged={onChanged} />
       ) : error ? (
         <ErrorNotice error={error} onRetry={onRetry} testID="local-profile-error" />
       ) : (
@@ -433,20 +539,38 @@ export function LocalExecutionScreen({
       )}
       {profiles.length > 1 && (
         <SettingsGroup title="保留的本机环境">
-          <Text style={styles.accountDetails}>
-            选择要继续使用的环境。环境之间不会合并文件或会话。
-          </Text>
-          {profiles.map((profile, index) => (
-            <SettingsAction
-              key={profile.accountScope}
-              testID={`local-profile-${profile.accountScope}`}
-              secondary
-              disabled={selectingProfile || runtime?.accountScope === profile.accountScope}
-              onPress={() => select(profile.accountScope)}
-            >
-              {`环境 ${index + 1} · ${profile.accountScope.slice(0, 8)} · ${new Date(profile.modifiedAt).toLocaleString()}${runtime?.accountScope === profile.accountScope ? ' · 当前' : ''}`}
-            </SettingsAction>
-          ))}
+          {profiles.map((profile, index) => {
+            const current = runtime?.accountScope === profile.accountScope
+            return (
+              <View key={profile.accountScope}>
+                {index > 0 && <Divider />}
+                <Pressable
+                  testID={'local-profile-' + profile.accountScope}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: current, disabled: selectingProfile || current }}
+                  disabled={selectingProfile || current}
+                  onPress={() => select(profile.accountScope)}
+                  style={styles.row}
+                >
+                  <Ionicons
+                    name={current ? 'checkmark-circle' : 'ellipse-outline'}
+                    color={current ? c.green : c.muted}
+                    size={22}
+                  />
+                  <View style={styles.rowLabel}>
+                    <Text variant="bodyLarge">
+                      环境 {index + 1}
+                      {current ? ' · 当前' : ''}
+                    </Text>
+                    <Text style={{ color: c.muted }} variant="bodySmall">
+                      {profile.accountScope.slice(0, 8)} ·{' '}
+                      {new Date(profile.modifiedAt).toLocaleString()}
+                    </Text>
+                  </View>
+                </Pressable>
+              </View>
+            )
+          })}
         </SettingsGroup>
       )}
     </SettingsPage>
@@ -461,6 +585,7 @@ export function BackendLoginScreen({
   onClose: () => void
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const [error, setError] = useState<unknown>(null)
   const mounted = useRef(true)
@@ -471,53 +596,54 @@ export function BackendLoginScreen({
     }
   }, [])
   useEffect(() => () => auth.cancelLogin(), [auth.cancelLogin])
-  if (auth.user && auth.config)
+
+  const topHeaderOffset = Platform.OS === 'ios' ? 10 : insets.top + 8
+
+  if (auth.user && auth.config) {
     return (
-      <SettingsPage title="Wegent 账号" onBack={onClose}>
-        <SettingsGroup title="已连接">
-          <View style={styles.accountDetails}>
-            <Text variant="titleMedium">{auth.user.full_name || auth.user.user_name}</Text>
-            <Text selectable variant="bodyMedium">
-              {auth.config.backendUrl}
-            </Text>
-          </View>
-        </SettingsGroup>
-        <SettingsAction
-          testID="disconnect-backend"
-          secondary
-          onPress={() => {
-            void auth
-              .logout()
-              .then(() => {
-                if (mounted.current) onClose()
-              })
-              .catch(cause => setError(cause))
-          }}
-        >
-          退出 Wegent 登录
-        </SettingsAction>
-        {error != null && <ErrorNotice error={error} testID="backend-logout-error" />}
-      </SettingsPage>
+      <BackendAccountConnectedView
+        backendUrl={auth.config.backendUrl}
+        error={error}
+        fullName={auth.user.full_name}
+        onBack={onClose}
+        onDisconnect={() => {
+          void auth
+            .logout()
+            .then(() => {
+              if (mounted.current) onClose()
+            })
+            .catch(cause => setError(cause))
+        }}
+        userName={auth.user.user_name}
+      />
     )
+  }
+
   return (
-    <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.canvasMist }]}>
       <AuthorizationScreen
         {...auth}
         backendUrl={auth.backendUrl}
         onBackendUrlChange={auth.setBackendUrl}
         onAuthorize={auth.login}
       />
-      <View style={[styles.loginClose, { top: insets.top + 8 }]}>
-        <SettingsIcon
-          name="close"
-          label="关闭登录"
-          onPress={() => {
-            auth.cancelLogin()
-            onClose()
-          }}
-          testID="backend-login-close"
-          filled
-        />
+      <View pointerEvents="box-none" style={[styles.loginHeaderOverlay, { top: topHeaderOffset }]}>
+        {Platform.OS === 'ios' ? (
+          <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+        ) : null}
+        <View style={styles.loginBackRow}>
+          <Glass>
+            <Action
+              icon="chevron-back"
+              label="关闭登录"
+              onPress={() => {
+                auth.cancelLogin()
+                onClose()
+              }}
+              id="backend-login-close"
+            />
+          </Glass>
+        </View>
       </View>
     </View>
   )
@@ -526,55 +652,54 @@ export function BackendLoginScreen({
 export const settingsStyles = StyleSheet.create({
   groupContent: { paddingHorizontal: 20, paddingBottom: 16, gap: 8 },
   groupText: { paddingHorizontal: 20, paddingVertical: 16 },
-  field: { gap: 8 },
   form: { gap: 20 },
   hint: { opacity: 0.65 },
 })
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { flexGrow: 1, paddingHorizontal: 20, gap: 20 },
-  header: { minHeight: 48, flexDirection: 'row', alignItems: 'center' },
-  closeHeader: { justifyContent: 'flex-end' },
-  title: { flex: 1, textAlign: 'center' },
-  icon: {
-    minWidth: 48,
-    minHeight: 48,
-    borderRadius: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
+  homeHeader: { gap: 10, paddingHorizontal: 16, paddingBottom: 10 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  grabber: { width: 36, height: 4, borderRadius: 2, alignSelf: 'center' },
+  largeTitle: {
+    fontSize: 34,
+    lineHeight: 40,
+    fontWeight: '700',
+    letterSpacing: -0.8,
+    paddingHorizontal: 4,
+    marginBottom: -2,
+    includeFontPadding: false,
   },
-  profile: { minHeight: 124, alignItems: 'center', justifyContent: 'center', gap: 8 },
-  intro: {
-    borderRadius: 28,
-    padding: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginBottom: 12,
-  },
-  introCopy: { flex: 1, minWidth: 0, gap: 5 },
-  section: { gap: 10 },
-  sectionTitle: { marginHorizontal: 20 },
-  group: { borderRadius: 26, overflow: 'hidden' },
+  tile: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    minHeight: 62,
-    paddingHorizontal: 20,
-    paddingVertical: 16,
+    gap: 12,
+    minHeight: 54,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
   },
-  rowLabel: { flex: 1 },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: 56, marginRight: 20 },
+  rowLabel: { flex: 1, gap: 3 },
+  separator: { height: StyleSheet.hairlineWidth, marginLeft: 58, marginRight: 16 },
   action: {
     borderRadius: 24,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 20,
     paddingVertical: 14,
     minHeight: 48,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  accountDetails: { padding: 20, gap: 10 },
-  loginClose: { position: 'absolute', right: 20 },
+  loginHeaderOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    paddingHorizontal: 16,
+  },
+  loginBackRow: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
 })

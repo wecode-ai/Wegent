@@ -61,6 +61,7 @@ function connectionRelease(item: PluginMarketplaceItem) {
 }
 
 export function usePluginWorkspaceInstallation({
+  remote,
   selectedMarketplacePlugin,
   selectedMarketplacePluginDetail,
   localPluginApi,
@@ -102,6 +103,7 @@ export function usePluginWorkspaceInstallation({
   | 'rollbackInstalledPluginAfterAuthFailure'
   | 'ensureLocalConnectorsAfterInstall'
 > & {
+  remote: boolean
   requestConfirmation(message: string): Promise<boolean>
   syncPersonalPluginInBackground: PersonalPluginCloudInstall
 }) {
@@ -216,7 +218,9 @@ export function usePluginWorkspaceInstallation({
       id: `install-device-disconnected-${itemId}`,
       kind: 'error',
       message: t(
-        'workbench.plugins_install_device_disconnected',
+        remote
+          ? 'workbench.plugins_install_local_disconnected'
+          : 'workbench.plugins_install_device_disconnected',
         '当前设备未连接到云端，暂时无法安装插件。请恢复连接后重试。'
       ),
       actionLabel: t('workbench.plugins_open_connection_settings', '连接设置'),
@@ -751,16 +755,18 @@ export function usePluginWorkspaceInstallation({
                     defaultValue: `${item.displayName || item.name} 已保存，当前设备同步失败，可稍后重试安装`,
                   }
                 )
-              : authorizationPending
-                ? t(
-                    'workbench.plugins_install_authorization_pending',
-                    '{{name}} 已安装，可在插件详情中完成授权',
-                    { name: item.displayName || item.name }
-                  )
-                : t('workbench.plugins_install_success_title', '{{name}} 已安装', {
-                    name: item.displayName || item.name,
-                    defaultValue: `${item.displayName || item.name} 已安装`,
-                  }),
+              : remote && !installFromLocal
+                ? t('workbench.plugin_view_added', { name: item.displayName || item.name })
+                : authorizationPending
+                  ? t(
+                      'workbench.plugins_install_authorization_pending',
+                      '{{name}} 已安装，可在插件详情中完成授权',
+                      { name: item.displayName || item.name }
+                    )
+                  : t('workbench.plugins_install_success_title', '{{name}} 已安装', {
+                      name: item.displayName || item.name,
+                      defaultValue: `${item.displayName || item.name} 已安装`,
+                    }),
         })
         committedPersonalSource = null
         if (installFromLocal) syncPersonalPluginInBackground?.(plugin)

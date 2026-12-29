@@ -5,6 +5,7 @@ export const conversationMessages: Record<
   Record<string, string>
 > = {
   "zh-CN": {
+    "conversation.connector_auth_completed": "已授权，继续任务",
     "conversation.connection_event_received": "已收到连接事件，继续处理",
     "conversation.tool_activity.approval_pending": "等待审批",
     "conversation.tool_activity.approval_declined": "操作已拒绝",
@@ -209,6 +210,7 @@ export const conversationMessages: Record<
     "conversation.plan_card.expand": "全屏查看计划",
     "conversation.plan_card.generating": "正在生成",
     "conversation.plan_card.title": "计划",
+    'conversation.authorization_requested': '此步骤需要账号授权。',
     "conversation.process_text.running": "正在处理",
     "conversation.request_user_input.approval_allow_execpolicy":
       "允许此命令规则",
@@ -271,13 +273,16 @@ export const conversationMessages: Record<
       "当前会话的附件服务不可用，请重试。",
     "conversation.subagent.active_count": "进行中 · {{count}}",
     "conversation.subagent.activity": "子代理活动",
+    "conversation.subagent.turn": "第 {{number}} 轮",
+    "conversation.subagent.choose_member": "选择子代理",
+    "conversation.subagent.leader": "主代理",
+    "conversation.subagent.graph_node": "{{name}} · {{status}} · 由{{leader}}分派",
     "conversation.subagent.progress": "{{count}} 个运行中",
     "conversation.subagent.completed_count": "{{count}} 个子代理已完成",
     "conversation.subagent.failed_count": "{{count}} 个失败",
     "conversation.subagent.interrupted_count": "{{count}} 个中断",
     "conversation.subagent.agent": "子代理",
     "conversation.subagent.back": "返回主对话",
-    "conversation.subagent.back_to_list": "返回子代理列表",
     "conversation.subagent.done_count": "已完成 · {{count}}",
     "conversation.subagent.group_failed": "执行失败",
     "conversation.subagent.group_finished": "已完成",
@@ -418,6 +423,7 @@ export const conversationMessages: Record<
     "conversation.file_changes.review_failed": "加载文件变更失败",
   },
   en: {
+    "conversation.connector_auth_completed": "Authorized. Resuming task.",
     "conversation.connection_event_received":
       "Connection event received; continuing",
     "conversation.tool_activity.command_done": "Ran {{name}}",
@@ -639,6 +645,7 @@ export const conversationMessages: Record<
     "conversation.plan_card.expand": "Open plan full screen",
     "conversation.plan_card.generating": "Generating",
     "conversation.plan_card.title": "Plan",
+    'conversation.authorization_requested': 'This step requires account authorization.',
     "conversation.process_text.running": "Working",
     "conversation.request_user_input.approval_allow_execpolicy":
       "Allow this command rule",
@@ -704,6 +711,10 @@ export const conversationMessages: Record<
       "Attachment services are unavailable for this conversation. Try again.",
     "conversation.subagent.active_count": "Active · {{count}}",
     "conversation.subagent.activity": "Subagent activity",
+    "conversation.subagent.turn": "Turn {{number}}",
+    "conversation.subagent.choose_member": "Choose a subagent",
+    "conversation.subagent.leader": "Lead agent",
+    "conversation.subagent.graph_node": "{{name}} · {{status}} · Assigned by {{leader}}",
     "conversation.subagent.progress": "{{count}} running",
     "conversation.subagent.completed_count_one": "{{count}} subagent completed",
     "conversation.subagent.completed_count_other": "{{count}} subagents completed",
@@ -711,7 +722,6 @@ export const conversationMessages: Record<
     "conversation.subagent.interrupted_count": "{{count}} interrupted",
     "conversation.subagent.agent": "Subagent",
     "conversation.subagent.back": "Back to main conversation",
-    "conversation.subagent.back_to_list": "Back to subagents",
     "conversation.subagent.done_count": "Done · {{count}}",
     "conversation.subagent.group_failed": "failed",
     "conversation.subagent.group_finished": "finished",

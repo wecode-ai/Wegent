@@ -809,7 +809,7 @@ function CollaborationPlatformAppContent({
     />
   )
   const main = (
-    <main ref={host.mainRef} className="collaboration-platform-main">
+    <main className="collaboration-platform-main">
       {standInRetry && (
         <div
           role="alert"

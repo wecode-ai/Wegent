@@ -3,7 +3,7 @@
 
 //! The manual path uses the same durable run and scheduler as scheduled dispatch.
 use super::{
-    AppState, AutomationGateway, scheduler,
+    AutomationGateway, scheduler,
     store::{self, COLUMNS, LIVE, Node, parse_iso_datetime},
 };
 use crate::{
@@ -13,10 +13,14 @@ use crate::{
     transaction_outcome::{self, Completion},
 };
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_backend_persistence::transaction_view::TransactionView;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 fn failed(e: impl std::fmt::Display) -> FastApiError {
     tracing::error!(%e,"project automation operation failed");
@@ -112,25 +116,26 @@ impl Run {
     }
 }
 
-async fn read_run(state: &AppState, rule: &Node, id: &str) -> Result<Value, FastApiError> {
-    let row:Run=state.mysql.fetch_optional(format!("SELECT {FIELDS} FROM loop_items WHERE resource_type='automation_run' AND id=? AND parent_id=? AND cloud_project_id=? AND {LIVE}"),(id,rule.id.as_str(),rule.cloud_project_id.as_str())).await.map_err(failed)?.ok_or_else(missing_run)?;
+async fn read_run(mysql: &MysqlService, rule: &Node, id: &str) -> Result<Value, FastApiError> {
+    let row:Run=mysql.fetch_optional(format!("SELECT {FIELDS} FROM loop_items WHERE resource_type='automation_run' AND id=? AND parent_id=? AND cloud_project_id=? AND {LIVE}"),(id,rule.id.as_str(),rule.cloud_project_id.as_str())).await.map_err(failed)?.ok_or_else(missing_run)?;
     Ok(row.view(&rule.metadata.0))
 }
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/automations/:automation_id/runs")]
 async fn list_runs(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     project_id: &str,
     automation_id: &str,
     #[auth] user: SessionUser,
 ) -> Result<Vec<Value>, FastApiError> {
-    require(&state.mysql, project_id, user.id, "Viewer").await?;
-    let (Json(rule),):(Json<Value>,)=state.mysql.fetch_optional(format!("SELECT COALESCE(metadata,JSON_OBJECT()) FROM loop_items WHERE id=? AND resource_type='automation_rule' AND cloud_project_id=? AND {LIVE}"),(automation_id,project_id)).await.map_err(failed)?.ok_or_else(missing_rule)?;
+    require(mysql, project_id, user.id, "Viewer").await?;
+    let (Json(rule),):(Json<Value>,)=mysql.fetch_optional(format!("SELECT COALESCE(metadata,JSON_OBJECT()) FROM loop_items WHERE id=? AND resource_type='automation_rule' AND cloud_project_id=? AND {LIVE}"),(automation_id,project_id)).await.map_err(failed)?.ok_or_else(missing_rule)?;
     let sql = format!(
         "SELECT * FROM (SELECT {FIELDS},sort_order,metadata->>'$.workflow_parent_run_id' AS workflow_parent FROM loop_items WHERE resource_type='automation_run' AND parent_id=? AND cloud_project_id=? AND {LIVE} ORDER BY created_at DESC,sort_order DESC,id DESC LIMIT 200) recent WHERE COALESCE(workflow_parent,'') IN ('','null') ORDER BY created_at DESC,sort_order DESC,id DESC LIMIT 100"
     );
-    let mut rows: Vec<Run> = state
-        .mysql
+    let mut rows: Vec<Run> = mysql
         .fetch_all(sql.clone(), (automation_id, project_id))
         .await
         .map_err(failed)?;
@@ -144,9 +149,8 @@ async fn list_runs(
         })
         .map(|r| r.id.as_str())
         .collect::<Vec<_>>();
-    if repair(state, &ids).await? {
-        rows = state
-            .mysql
+    if repair(mysql, redis.as_ref(), issue_im_recipient.as_deref(), &ids).await? {
+        rows = mysql
             .fetch_all(sql, (automation_id, project_id))
             .await
             .map_err(failed)?;
@@ -164,13 +168,13 @@ async fn lock_rule(
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/automations/:automation_id/run")]
 async fn run_now(
-    #[inject(state)] state: &AppState,
+    #[inject(automation)] automation: &AutomationGateway,
     project_id: &str,
     automation_id: &str,
     #[auth] user: SessionUser,
 ) -> Result<Value, FastApiError> {
-    let (rule,run)=transaction_outcome::run(&state.mysql,async |tx|{
-        require(&TransactionView::new(tx,&state.mysql),project_id,user.id,"Developer").await?;
+    let (rule,run)=transaction_outcome::run(&automation.queue.mysql,async |tx|{
+        require(&TransactionView::new(tx,&automation.queue.mysql),project_id,user.id,"Developer").await?;
         let rule=lock_rule(tx,project_id,automation_id).await?;
         let meta=&rule.metadata.0;
         if needs_revision(meta){
@@ -182,10 +186,10 @@ async fn run_now(
         let run=store::locked(tx,"automation_run",&id).await.map_err(failed)?.ok_or_else(missing_run)?;
         Ok(Completion::Commit((rule,run)))
     },FastApiError::internal).await?;
-    scheduler::dispatch_run(&AutomationGateway::new(state).scheduler(), &rule, &run)
+    scheduler::dispatch_run(&automation.scheduler(), &rule, &run)
         .await
         .map_err(failed)?;
-    read_run(state, &rule, &run.id).await
+    read_run(&automation.queue.mysql, &rule, &run.id).await
 }
 
 use crate::background_jobs::robot;
@@ -200,7 +204,12 @@ fn needs_revision(meta: &Value) -> bool {
         ) && meta["event_config"]["require_head_match"] == true)
 }
 
-async fn repair(state: &AppState, ids: &[&str]) -> Result<bool, FastApiError> {
+async fn repair(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    ids: &[&str],
+) -> Result<bool, FastApiError> {
     if ids.is_empty() {
         return Ok(false);
     }
@@ -209,53 +218,66 @@ async fn repair(state: &AppState, ids: &[&str]) -> Result<bool, FastApiError> {
     let sql=format!("SELECT e.automation_run_id FROM loop_item_executions e JOIN
       (SELECT MAX(id) AS last_id FROM loop_item_executions WHERE automation_run_id IN ({placeholders}) AND {owner}
        GROUP BY automation_run_id) latest ON latest.last_id=e.id WHERE e.status IN ('completed','failed','cancelled')");
-    let rows: Vec<(String,)> = state
-        .mysql
+    let rows: Vec<(String,)> = mysql
         .fetch_all(sql, ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())
         .await
         .map_err(failed)?;
-    Ok(robot::projection::repair_terminal(state, rows)
-        .await
-        .map_err(failed)?
-        > 0)
+    Ok(
+        robot::projection::repair_terminal(mysql, redis, issue_im_recipient, rows)
+            .await
+            .map_err(failed)?
+            > 0,
+    )
 }
 
 async fn authorized_run(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     project: &str,
     user: i32,
     id: &str,
 ) -> Result<(Node, bool), FastApiError> {
-    require(&state.mysql, project, user, "Developer").await?;
-    let run = store::get(&state.mysql, "automation_run", id)
+    require(mysql, project, user, "Developer").await?;
+    let run = store::get(mysql, "automation_run", id)
         .await
         .map_err(failed)?
         .filter(|r| r.cloud_project_id == project)
         .ok_or_else(missing_run)?;
-    let rule:Node=state.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND cloud_project_id=? AND resource_type='automation_rule' AND {LIVE}"),(run.parent_id,project)).await.map_err(failed)?.ok_or_else(missing_rule)?;
+    let rule:Node=mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND cloud_project_id=? AND resource_type='automation_rule' AND {LIVE}"),(run.parent_id,project)).await.map_err(failed)?.ok_or_else(missing_rule)?;
     let repaired = if matches!(
         run.status.as_str(),
         "failed" | "succeeded" | "cancelled" | "skipped"
     ) {
         false
     } else {
-        repair(state, &[id]).await?
+        repair(mysql, redis, issue_im_recipient, &[id]).await?
     };
     Ok((rule, repaired))
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/automation-runs/:run_id/cancel")]
 async fn cancel_run(
-    #[inject(state)] state: &AppState,
+    #[inject(task_mutations)] mutations: &wegent_task_mutations::TaskMutationsState,
+    #[inject(issue_im_recipient)] recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
+    #[inject(internal_chat)] internal_chat: &crate::config::InternalChatConfig,
     project_id: &str,
     run_id: &str,
     #[auth] user: SessionUser,
 ) -> Result<Value, FastApiError> {
-    let (rule, repaired) = authorized_run(state, project_id, user.id, run_id).await?;
+    let (rule, repaired) = authorized_run(
+        &mutations.views.mysql,
+        mutations.views.redis.as_ref(),
+        recipient.as_deref(),
+        project_id,
+        user.id,
+        run_id,
+    )
+    .await?;
     if repaired {
-        return read_run(state, &rule, run_id).await;
+        return read_run(&mutations.views.mysql, &rule, run_id).await;
     }
-    let (execution,task)=transaction_outcome::run(&state.mysql,async |tx|{
+    let (execution,task)=transaction_outcome::run(&mutations.views.mysql,async |tx|{
         let run=store::locked(tx,"automation_run",run_id).await.map_err(failed)?.filter(|r|r.cloud_project_id==project_id && r.parent_id==rule.id).ok_or_else(missing_run)?;
         if !matches!(run.status.as_str(),"pending"|"queued"|"waiting_runtime"|"waiting_device"|"running"){return Err(conflict("Automation run cannot be cancelled"))}
         let execution:Option<Execution>=tx.fetch_optional(format!("SELECT {EXECUTION_COLUMNS} FROM loop_item_executions WHERE automation_run_id=? AND cloud_project_id=? AND status IN ('waiting_runtime','pending_approval','queued','claimed','running','cancel_requested') ORDER BY id DESC LIMIT 1"),(run_id,project_id)).await.map_err(failed)?;
@@ -266,13 +288,20 @@ async fn cancel_run(
         Ok(Completion::Commit((execution,task)))
     },FastApiError::internal).await?;
     if let Some(row) = execution {
-        let current = robot::cancel(state, &row, "Automation run cancelled by user")
-            .await
-            .map_err(failed)?
-            .unwrap_or(row);
+        let current = robot::cancel(
+            &mutations.views.mysql,
+            mutations.views.redis.as_ref(),
+            recipient.as_deref(),
+            &row,
+            wegent_project_coordination::project_execution::stop_reason::RUN_CANCELLED,
+        )
+        .await
+        .map_err(failed)?
+        .unwrap_or(row);
         if current.status == "cancel_requested"
             && !robot::cancel_binding(
-                state,
+                &mutations.views.attachment_http,
+                internal_chat,
                 current.executor_owner_user_id,
                 &current.execution_device_id,
                 &current.runtime_device_id,
@@ -287,22 +316,30 @@ async fn cancel_run(
             ));
         }
     } else if let Some((id, owner)) = task {
-        wegent_task_mutations::cancel_task(&crate::task_view_state::mutations(state), owner, id)
+        wegent_task_mutations::cancel_task(mutations, owner, id)
             .await
             .map_err(|_| conflict("Managed automation execution could not be cancelled"))?;
     }
-    read_run(state, &rule, run_id).await
+    read_run(&mutations.views.mysql, &rule, run_id).await
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/automation-runs/:run_id/retry")]
 async fn retry_run(
-    #[inject(state)] state: &AppState,
+    #[inject(automation)] automation: &AutomationGateway,
     project_id: &str,
     run_id: &str,
     #[auth] user: SessionUser,
 ) -> Result<Value, FastApiError> {
-    let (authorized, _) = authorized_run(state, project_id, user.id, run_id).await?;
-    let (rule,run,receipt)=transaction_outcome::run(&state.mysql,async |tx|{
+    let (authorized, _) = authorized_run(
+        &automation.queue.mysql,
+        automation.queue.redis.as_ref(),
+        automation.queue.recipient.as_deref(),
+        project_id,
+        user.id,
+        run_id,
+    )
+    .await?;
+    let (rule,run,receipt)=transaction_outcome::run(&automation.queue.mysql,async |tx|{
         let rule=lock_rule(tx,project_id,&authorized.id).await?;
         let mut run=store::locked(tx,"automation_run",run_id).await.map_err(failed)?.filter(|r|r.cloud_project_id==project_id && r.parent_id==rule.id).ok_or_else(missing_run)?;
         if run.status!="failed"{return Err(conflict("Only a failed automation run can be retried"))}
@@ -321,13 +358,16 @@ async fn retry_run(
         Ok(Completion::Commit((rule,run,receipt)))
     },FastApiError::internal).await?;
     if let Some(id) = receipt {
-        crate::cloud_projects::issue_creation::delivery::submit_event(state, id);
+        crate::cloud_projects::issue_creation::delivery::submit_event(
+            &automation.events.sender,
+            id,
+        );
     } else {
-        scheduler::dispatch_run(&AutomationGateway::new(state).scheduler(), &rule, &run)
+        scheduler::dispatch_run(&automation.scheduler(), &rule, &run)
             .await
             .map_err(failed)?;
     }
-    read_run(state, &rule, run_id).await
+    read_run(&automation.queue.mysql, &rule, run_id).await
 }
 
 async fn requeue(

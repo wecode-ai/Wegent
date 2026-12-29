@@ -131,8 +131,7 @@ export function captureOwnedProcessSnapshot(
     maxBuffer: 16 * 1024 * 1024,
     env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
   })
-  const records = new Map()
-  const children = new Map()
+  const rows = []
   for (const line of output.split(/\r?\n/).filter(line => line.trim())) {
     const row = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/)
     const startedAt = row ? Date.parse(row[5]) : NaN
@@ -146,6 +145,15 @@ export function captureOwnedProcessSnapshot(
       source: 'native',
     }
     if (['Z', 'X', 'x'].includes(row[4][0])) record.exited = true
+    rows.push(record)
+  }
+  return ownedProcessTree(applicationIdentity, rows, capturedAt, platform, readLinux)
+}
+
+export function ownedProcessTree(applicationIdentity, rows, capturedAt, platform, readLinux) {
+  const records = new Map()
+  const children = new Map()
+  for (const record of rows) {
     if (records.has(record.pid))
       throw new Error('Native process enumeration contains duplicate identities')
     records.set(record.pid, record)
@@ -173,7 +181,11 @@ export function captureOwnedProcessSnapshot(
       }
     }
     processes.push(record)
-    pending.push(...(children.get(pid) ?? []))
+    for (const child of children.get(pid) ?? []) {
+      // Windows keeps a dead parent's numeric PID even after it is reused.
+      if (platform === 'win32' && records.get(child).startedAt < record.startedAt) continue
+      pending.push(child)
+    }
     if (pending.length > records.size)
       throw new Error('Native process enumeration contains an ownership cycle')
   }

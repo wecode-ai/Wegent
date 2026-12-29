@@ -418,7 +418,18 @@ where
     let declaration = lookup_action_tool(provider_id, &payload["source"], alias, &action_id)?;
 
     let account_id = validate_optional_account_id(&payload)?;
-    let (args, _temp_files) = build_action_arguments(&declaration, &payload)?;
+    let build_declaration = declaration.clone();
+    let build_payload = payload.clone();
+    let (args, _temp_files) = tokio::task::spawn_blocking(move || {
+        build_action_arguments(&build_declaration, &build_payload)
+    })
+    .await
+    .map_err(|_| {
+        AppIpcError::new(
+            "connection_cli_unavailable",
+            "Action argument preparation task failed",
+        )
+    })??;
 
     let (root, key, installed_id) =
         super::connection_cli::resolve_cli_dependency(&payload, account).await?;
@@ -477,6 +488,7 @@ pub(crate) enum OutboxReservation {
     DuplicateSent(OutboxEntry),
 }
 
+#[derive(Clone)]
 pub(crate) struct ActionOutbox {
     root: PathBuf,
 }
@@ -746,6 +758,94 @@ impl ActionOutbox {
                 "Cannot roll back action outbox reservation",
             )),
         }
+    }
+
+    pub(crate) async fn reserve_sending_async(
+        &self,
+        key: String,
+    ) -> Result<OutboxReservation, AppIpcError> {
+        self.reserve_sending_async_with_hooks(key, || {}, || {})
+            .await
+    }
+
+    async fn reserve_sending_async_with_hooks<B, A>(
+        &self,
+        key: String,
+        before_send: B,
+        after_send: A,
+    ) -> Result<OutboxReservation, AppIpcError>
+    where
+        B: FnOnce() + Send + 'static,
+        A: FnOnce() + Send + 'static,
+    {
+        let (result_tx, result_rx) =
+            tokio::sync::oneshot::channel::<Result<OutboxReservation, AppIpcError>>();
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel::<()>();
+        let outbox = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if matches!(
+                ack_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            ) {
+                return;
+            }
+            let reserved = outbox.reserve_sending(&key);
+            before_send();
+            let created = matches!(reserved, Ok(OutboxReservation::Reserved));
+            if result_tx.send(reserved).is_err() {
+                if created {
+                    let _ = outbox.rollback_sending(&key);
+                }
+                return;
+            }
+            if created {
+                after_send();
+                if ack_rx.recv().is_err() {
+                    let _ = outbox.rollback_sending(&key);
+                }
+            }
+        });
+        let result = result_rx.await.map_err(|_| {
+            AppIpcError::new(
+                "email_send_unknown",
+                "Action outbox reservation task failed; refusing to retry automatically",
+            )
+        })?;
+        if matches!(result, Ok(OutboxReservation::Reserved)) {
+            let _ = ack_tx.send(());
+        }
+        result
+    }
+
+    pub(crate) async fn commit_sent_async(
+        &self,
+        key: String,
+        message_id: String,
+        in_reply_to: Option<String>,
+    ) -> Result<(), AppIpcError> {
+        let outbox = self.clone();
+        tokio::task::spawn_blocking(move || {
+            outbox.commit_sent(&key, &message_id, in_reply_to.as_deref())
+        })
+        .await
+        .map_err(|_| {
+            AppIpcError::new(
+                "email_send_unknown",
+                "Action outbox commit task failed; refusing to retry automatically",
+            )
+        })?
+    }
+
+    pub(crate) async fn rollback_sending_async(&self, key: String) -> Result<(), AppIpcError> {
+        let outbox = self.clone();
+        tokio::task::spawn_blocking(move || outbox.rollback_sending(&key))
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "email_send_unknown",
+                    "Action outbox rollback task failed; refusing to retry automatically",
+                )
+            })?
     }
 }
 
@@ -1032,5 +1132,346 @@ mod tests {
             "connection_action_token_replayed",
             "Action token has already been used"
         )));
+    }
+
+    #[test]
+    fn key_for_email_preserves_raw_fields_and_opaque_message_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+
+        let message_a = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("alice@example.com"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("message-1"),
+            work_id: "work-1",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        });
+        let message_b = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("alice@example.com"),
+            source_id: &json!("INBOX"),
+            message_id: &json!(" message-1 "),
+            work_id: "work-1",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        });
+        assert_ne!(
+            message_a, message_b,
+            "opaque provider message IDs with distinct whitespace must not collide"
+        );
+
+        let padded_input = EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!(" alice@example.com "),
+            source_id: &json!("INBOX"),
+            message_id: &json!("message-2"),
+            work_id: "work-1",
+            to: &json!(" bob@example.com "),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        };
+        let legacy_raw_key = format!(
+            "{:x}",
+            Sha256::digest(
+                json!([
+                    7,
+                    "@example/mail/inbox",
+                    " alice@example.com ",
+                    "INBOX",
+                    "message-2",
+                    "work-1",
+                    " bob@example.com ",
+                    "Re: hi",
+                    "body",
+                    true
+                ])
+                .to_string()
+                .as_bytes()
+            )
+        );
+        let computed_key = ActionOutbox::key_for_email(&padded_input);
+        assert_eq!(computed_key, legacy_raw_key);
+
+        assert_eq!(
+            outbox.reserve_sending(&legacy_raw_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        outbox
+            .commit_sent(&legacy_raw_key, "<sent-raw@example.com>", None)
+            .unwrap();
+        match outbox.reserve_sending(&computed_key).unwrap() {
+            OutboxReservation::DuplicateSent(entry) => {
+                assert_eq!(entry.message_id.as_deref(), Some("<sent-raw@example.com>"));
+            }
+            OutboxReservation::Reserved => panic!("pre-upgrade raw key receipt must match"),
+        }
+    }
+
+    #[tokio::test]
+    async fn async_outbox_methods_offload_reserve_rollback_commit_and_duplicate() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+        let key = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-async"),
+            work_id: "work-async",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: async"),
+            text: &json!("body"),
+            reply: true,
+        });
+
+        assert_eq!(
+            outbox.reserve_sending_async(key.clone()).await.unwrap(),
+            OutboxReservation::Reserved
+        );
+        assert_eq!(
+            outbox
+                .reserve_sending_async(key.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "email_send_unknown"
+        );
+        outbox.rollback_sending_async(key.clone()).await.unwrap();
+        assert_eq!(
+            outbox.reserve_sending_async(key.clone()).await.unwrap(),
+            OutboxReservation::Reserved
+        );
+        outbox
+            .commit_sent_async(
+                key.clone(),
+                "<sent-async@example.com>".to_owned(),
+                Some("<orig-async@example.com>".to_owned()),
+            )
+            .await
+            .unwrap();
+        outbox.rollback_sending_async(key.clone()).await.unwrap();
+        match outbox.reserve_sending_async(key).await.unwrap() {
+            OutboxReservation::DuplicateSent(entry) => {
+                assert_eq!(entry.status, "sent");
+                assert_eq!(
+                    entry.message_id.as_deref(),
+                    Some("<sent-async@example.com>")
+                );
+                assert_eq!(
+                    entry.in_reply_to.as_deref(),
+                    Some("<orig-async@example.com>")
+                );
+            }
+            OutboxReservation::Reserved => panic!("expected duplicate sent"),
+        }
+    }
+
+    fn poll_once<F: std::future::Future>(fut: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        fut.poll(&mut cx)
+    }
+
+    #[tokio::test]
+    async fn reserve_sending_async_rolls_back_on_cancel_without_touching_existing_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+
+        // Case 1: cancelled while blocking reservation is in flight before result_tx.send.
+        let key_before_cas = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-before-cas"),
+            work_id: "work-cancel",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: cancel"),
+            text: &json!("body"),
+            reply: true,
+        });
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key_before_cas.clone(),
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+                || {},
+            ));
+            assert!(poll_once(fut.as_mut()).is_pending());
+            entered_rx.recv().unwrap();
+        }
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match outbox.reserve_sending_async(key_before_cas.clone()).await {
+                Ok(OutboxReservation::Reserved) => break,
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => panic!("expected rolled-back reservation to become available: {other:?}"),
+            }
+        }
+        outbox.rollback_sending_async(key_before_cas).await.unwrap();
+
+        // Case 2: cancelled after result_tx.send(Ok(Reserved)) but before the future is polled again.
+        let key_after_cas = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-after-cas"),
+            work_id: "work-cancel",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: cancel"),
+            text: &json!("body"),
+            reply: true,
+        });
+        let (allow_send_tx, allow_send_rx) = std::sync::mpsc::channel();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key_after_cas.clone(),
+                move || {
+                    let _ = allow_send_rx.recv();
+                },
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+            ));
+            // First poll schedules `spawn_blocking` and parks on `result_rx` while `before_send`
+            // guarantees `result_tx.send` cannot complete during the initial poll.
+            assert!(poll_once(fut.as_mut()).is_pending());
+            allow_send_tx.send(()).unwrap();
+            // Wait until `reserve_sending` persisted `sending` and sent `Ok(Reserved)`.
+            // Leaving this block drops `fut` (and `ack_tx`) without polling again.
+            entered_rx.recv().unwrap();
+        }
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match outbox.reserve_sending_async(key_after_cas.clone()).await {
+                Ok(OutboxReservation::Reserved) => break,
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => {
+                    panic!("expected inline rollback to clear reservation: {other:?}")
+                }
+            }
+        }
+        outbox.rollback_sending_async(key_after_cas).await.unwrap();
+
+        // Case 3: cancelling a competing attempt must never roll back a pre-existing sending entry.
+        let key_existing = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-existing"),
+            work_id: "work-cancel",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: cancel"),
+            text: &json!("body"),
+            reply: true,
+        });
+        assert_eq!(
+            outbox
+                .reserve_sending_async(key_existing.clone())
+                .await
+                .unwrap(),
+            OutboxReservation::Reserved
+        );
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key_existing.clone(),
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+                || {},
+            ));
+            assert!(poll_once(fut.as_mut()).is_pending());
+            entered_rx.recv().unwrap();
+        }
+        let _ = release_tx.send(());
+        assert_eq!(
+            outbox
+                .reserve_sending_async(key_existing)
+                .await
+                .unwrap_err()
+                .code,
+            "email_send_unknown"
+        );
+    }
+
+    #[test]
+    fn reserve_sending_async_rolls_back_before_runtime_shutdown_completes() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+        let key = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-cancel-shutdown"),
+            work_id: "work-shutdown",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: shutdown"),
+            text: &json!("body"),
+            reply: true,
+        });
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (allow_send_tx, allow_send_rx) = std::sync::mpsc::channel();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        runtime.block_on(async {
+            let mut fut = std::pin::pin!(outbox.reserve_sending_async_with_hooks(
+                key.clone(),
+                move || {
+                    let _ = allow_send_rx.recv();
+                },
+                move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                },
+            ));
+            // First poll schedules `spawn_blocking` and parks on `result_rx`; `before_send`
+            // guarantees `result_tx.send` cannot complete during this initial poll.
+            assert!(poll_once(fut.as_mut()).is_pending());
+            allow_send_tx.send(()).unwrap();
+            // Wait until `reserve_sending` persisted `sending` and sent `Ok(Reserved)`.
+            // Leaving this block drops `fut` (and `ack_tx`) without polling again.
+            entered_rx.recv().unwrap();
+        });
+        let _ = release_tx.send(());
+        drop(runtime);
+
+        // Runtime shutdown waited for the in-flight blocking worker to roll back inline
+        // without queueing a separate rollback task, so retry immediately succeeds.
+        assert_eq!(
+            outbox.reserve_sending(&key).unwrap(),
+            OutboxReservation::Reserved
+        );
     }
 }

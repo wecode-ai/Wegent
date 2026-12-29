@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::background_jobs::project::AutomationGateway;
 use crate::cloud_projects::issue_creation::{Creator, create_board_item};
+use crate::task_store::TaskStore;
+use crate::user_reader::UserByIdReader;
+use brz_mysql::MysqlService;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use wegent_backend_persistence::{
     request_sql::{RequestSql, RouteKey},
     sql_support::StatementArg,
@@ -31,8 +36,12 @@ fn missing(reason: &str) -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, reason)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn import(
-    state: &Arc<AppState>,
+    automation: &AutomationGateway,
+    user_reader: &Arc<dyn UserByIdReader>,
+    issue_notices: &crate::cloud_projects::issue_creation::delivery::Queue,
+    task_store: &Arc<dyn TaskStore>,
     http: &RequestHttp<'_>,
     project: i64,
     user: UserRow,
@@ -53,24 +62,25 @@ async fn import(
     {
         return Err(invalid());
     }
-    let access = require_cloud_project_role(&state.mysql, &project.to_string(), user.id).await?;
+    let queue = &automation.queue;
+    let access = require_cloud_project_role(&queue.mysql, &project.to_string(), user.id).await?;
     if !members::has_permission(&access.role, "Viewer") {
         return Err(HttpError::insufficient_permission().into_fastapi());
     }
-    let task = state
-        .task_store
+    let task = task_store
         .get_active_task_any_owner(task_id)
         .await
         .map_err(assignment_write_error)?
         .ok_or_else(|| missing("Source task not found"))?;
-    if !crate::prompt_drafts::is_member(state, &task, task_id, i64::from(user.id)).await? {
+    if !crate::prompt_drafts::is_member(&queue.mysql, &task, task_id, i64::from(user.id)).await? {
         return Err(FastApiError::forbidden("Access denied"));
     }
     let name: String = task
         .get_required("tasks_name")
         .map_err(assignment_write_error)?;
     let body = snapshot(
-        state,
+        &queue.mysql,
+        task_store,
         &name,
         task_id,
         request.subtask_ids.unwrap_or_default(),
@@ -87,7 +97,9 @@ async fn import(
                 }
             });
             let issue = create_board_item(
-                state,
+                automation,
+                user_reader,
+                issue_notices,
                 http,
                 project,
                 Creator::User(Arc::new(user)),
@@ -97,20 +109,32 @@ async fn import(
             created(json!({"issue":issue,"comment":null}))
         }
         Target::ExistingIssue { issue_id } => {
-            let (issue, comment) = add(state, http, &user, &issue_id, &body, Some(project)).await?;
+            let (issue, comment) = add(
+                &queue.mysql,
+                queue.redis.as_ref(),
+                &queue.auth,
+                user_reader,
+                http,
+                &user,
+                &issue_id,
+                &body,
+                Some(project),
+            )
+            .await?;
             created(json!({"issue":issue,"comment":comment}))
         }
     }
 }
 
 async fn snapshot(
-    state: &AppState,
+    mut mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     name: &str,
     task: i64,
     selected: BTreeSet<i64>,
     note: Option<String>,
 ) -> Result<String, FastApiError> {
-    let table = state.task_store.table_templates().subtasks;
+    let table = task_store.table_templates().subtasks;
     let filter = if selected.is_empty() {
         String::new()
     } else {
@@ -126,7 +150,7 @@ async fn snapshot(
     let query = format!(
         "SELECT id,role,CASE WHEN role='USER' THEN prompt ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(result,'$.value')),''),prompt) END AS content,created_at FROM {table} WHERE task_id=? {filter} ORDER BY created_at,id"
     );
-    let rows = (&state.mysql)
+    let rows = mysql
         .fetch_all_rows(
             RouteKey::Task(task as u64),
             &query,
@@ -150,7 +174,7 @@ async fn snapshot(
         ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
     );
     let mut attachments = HashMap::<i64, Vec<String>>::new();
-    for row in (&state.mysql)
+    for row in mysql
         .fetch_all_rows(RouteKey::Task(task as u64), &sql, vec![])
         .await
         .map_err(assignment_write_error)?
@@ -205,15 +229,22 @@ async fn snapshot(
     Ok(parts.join("\n\n"))
 }
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/message-imports")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn import_cloud_projects(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(automation)] automation: &AutomationGateway,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(issue_notices)] issue_notices: &crate::cloud_projects::issue_creation::delivery::Queue,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     #[inject(attachment_http)] http: RequestHttp<'_>,
     project_id: i64,
     #[auth] actor: FlexibleUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
     import(
-        state,
+        automation,
+        user_reader,
+        issue_notices,
+        task_store,
         &http,
         project_id,
         actor.0,
@@ -222,15 +253,22 @@ async fn import_cloud_projects(
     .await
 }
 #[brz_http_server::post("/api/v1/projects/:project_id/message-imports")]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn import_projects(
-    #[inject(state)] state: &Arc<AppState>,
+    #[inject(automation)] automation: &AutomationGateway,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
+    #[inject(issue_notices)] issue_notices: &crate::cloud_projects::issue_creation::delivery::Queue,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
     #[inject(attachment_http)] http: RequestHttp<'_>,
     project_id: i64,
     #[auth] actor: FlexibleUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
     import(
-        state,
+        automation,
+        user_reader,
+        issue_notices,
+        task_store,
         &http,
         project_id,
         actor.0,

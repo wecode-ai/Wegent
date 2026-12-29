@@ -28,7 +28,7 @@ pub(super) async fn verify_terminal_callbacks(writer: &MysqlService) -> anyhow::
     std::sync::Arc::get_mut(&mut app).unwrap().redis = Some(redis);
 
     verify_device_dispatch_persists_failure_without_redis(writer).await?;
-    crate::background_jobs::subscription::stop::verify_recovery(&app).await?;
+    crate::background_jobs::subscription::stop::verify_recovery(app.dispatch_resources()).await?;
     verify_subscription_cancel_lifecycle(writer, &app).await?;
     verify_cancel_access_and_device_routing(writer, &app).await?;
     verify_live_chat_cancel_preserves_registration(writer, &app).await?;
@@ -105,7 +105,7 @@ async fn verify_device_dispatch_persists_failure_without_redis(
         ..Default::default()
     };
     let failure = crate::responses::create::seam::dispatch_responses_device(
-        &app,
+        app.dispatch_resources(),
         &mut request,
         "offline-test-device",
         false,
@@ -128,7 +128,7 @@ async fn dispatch_to_offline_device(app: &crate::state::AppState, retry_index_wr
         ..Default::default()
     };
     let error = crate::responses::create::seam::dispatch_responses_device(
-        app,
+        app.dispatch_resources(),
         &mut request,
         "offline-test-device",
         retry_index_write,
@@ -240,11 +240,6 @@ async fn verify_device_dispatch_terminal_race(
     Arc::get_mut(&mut lagging_app)
         .expect("unique lagging app")
         .redis = app.redis.clone();
-    lagging_app
-        .completion_app
-        .set(Arc::downgrade(&lagging_app))
-        .ok();
-
     let replica_task = lagging_app
         .task_store
         .get_task(12)
@@ -322,7 +317,7 @@ async fn verify_online_device_cannot_dispatch_a_terminal_turn(
         ..Default::default()
     };
     let error = crate::responses::create::seam::dispatch_responses_device(
-        app,
+        app.dispatch_resources(),
         &mut request,
         DEVICE_ROUTE,
         false,
@@ -381,7 +376,8 @@ async fn verify_device_dispatch_retries_failed_terminal_read(
         "a failed writer read must not publish a synthetic failure"
     );
 
-    crate::internal_callback::recovery::retry_device_dispatch(app, 12, 43).await?;
+    crate::internal_callback::recovery::retry_device_dispatch(app.dispatch_resources(), 12, 43)
+        .await?;
     let message = tokio::time::timeout(Duration::from_secs(2), subscription.next_message())
         .await??
         .expect("terminal recovery replays the committed callback");
@@ -393,7 +389,8 @@ async fn verify_device_dispatch_retries_failed_terminal_read(
         ("COMPLETED".into(), "COMPLETED".into())
     );
 
-    crate::internal_callback::recovery::retry_device_dispatch(app, 12, 43).await?;
+    crate::internal_callback::recovery::retry_device_dispatch(app.dispatch_resources(), 12, 43)
+        .await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(200), subscription.next_message())
             .await
@@ -519,7 +516,7 @@ async fn terminal_callback(
         _ => unreachable!(),
     };
     crate::internal_callback::handle_callback(
-        app,
+        app.dispatch_resources(),
         serde_json::json!({
             "task_id": 12,
             "subtask_id": 43,
@@ -561,7 +558,7 @@ async fn verify_cancel_callback_order(
             .await?;
         crate::internal_callback::session::add_text_content(redis, 42, "older partial").await?;
         crate::internal_callback::handle_callback(
-            app,
+            app.dispatch_resources(),
             serde_json::json!({
                 "task_id": 12, "subtask_id": 42, "event_type": "response.incomplete", "data": {}
             }),
@@ -723,7 +720,14 @@ async fn cancel_as(
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
     let token = format!("header.{payload}.signature");
     let session = crate::socketio::chat_session::ChatSession::new(&identity, Some(&token), None);
-    crate::socketio::chat_control::cancel(app, &runtime, &session, "test-socket", data).await?;
+    crate::socketio::chat_control::cancel(
+        app.dispatch_resources(),
+        &runtime,
+        &session,
+        "test-socket",
+        data,
+    )
+    .await?;
     Ok(())
 }
 

@@ -11,13 +11,20 @@ use super::{
     routing,
     store::{self, Node, iso},
 };
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use brz_mysql::MysqlService;
+use std::sync::Arc;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
 
 use crate::loop_tasks::{
     assignment_index::refresh_active_index,
     assignments::uncancelled_events,
     loop_repository::{CommentRow, locked_assignment_comments_query},
 };
-use crate::state::AppState;
+
 use anyhow::{Context, Result};
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use chrono::Utc;
@@ -43,8 +50,10 @@ fn apply_session_selection(context: &mut Value, config: &Value, environment: &st
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn agent_admission(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     issue: &Node,
     agent: &Node,
     assigner: i64,
@@ -53,7 +62,8 @@ pub(crate) async fn agent_admission(
     session: Option<(&str, &Value)>,
 ) -> Result<Admission> {
     admit_agent(
-        state,
+        lookup,
+        erp,
         issue,
         agent,
         assigner,
@@ -135,8 +145,10 @@ fn member_selection(intent: &Value, config: &Value, agent_id: &str) -> Value {
     result
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn admit_agent(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     issue: &Node,
     agent: &Node,
     assigner: i64,
@@ -144,7 +156,7 @@ pub(crate) async fn admit_agent(
     instruction: &str,
     selection: Selection<'_>,
 ) -> Result<Admission> {
-    authority::require(&state.mysql, &issue.cloud_project_id, assigner).await?;
+    authority::require(lookup.mysql, &issue.cloud_project_id, assigner).await?;
     let source = context["runtime_source"]
         .as_str()
         .unwrap_or("agent_default")
@@ -164,7 +176,7 @@ pub(crate) async fn admit_agent(
         } else {
             assigner
         });
-    let config = agents::compile(state, agent, subject).await?;
+    let config = agents::compile(lookup, erp.as_ref(), agent, subject).await?;
     let (session, automatic) = selection.apply(&mut context, &config, &agent.id);
     if let Some((environment, model)) = session {
         apply_session_selection(&mut context, &config, environment, model);
@@ -175,7 +187,7 @@ pub(crate) async fn admit_agent(
         context["runtime_profile_id"].as_str()
     };
     let profile = if let Some(profile_id) = profile_id {
-        store::get(&state.mysql, "runtime_profile", profile_id)
+        store::get(lookup.mysql, "runtime_profile", profile_id)
             .await?
             .filter(|profile| profile.status == "active")
     } else {
@@ -230,7 +242,7 @@ pub(crate) async fn admit_agent(
     let environment = if runtime == "wegent" {
         "wegent".into()
     } else if !device.is_empty() && !config["execution_policy"].is_object() {
-        profile::environment(&state.mysql, owner, &device).await?
+        profile::environment(lookup.mysql, owner, &device).await?
     } else {
         config["execution_environment"]
             .as_str()
@@ -241,7 +253,7 @@ pub(crate) async fn admit_agent(
     let mut configured_model = model.as_str().unwrap_or("").to_owned();
     if runtime != "wegent" && config["execution_policy"].is_object() {
         let (route, _) = routing::resolve(
-            state,
+            lookup,
             &config,
             &agent.id,
             &issue.cloud_project_id,
@@ -278,7 +290,7 @@ pub(crate) async fn admit_agent(
         requires_approval: config["execution_mode"] == "manual_approval",
         waiting_runtime: waiting,
     };
-    queue::prepare(state, issue, &mut admission).await?;
+    queue::prepare(lookup.mysql, issue, &mut admission).await?;
     Ok(admission)
 }
 
@@ -354,8 +366,11 @@ pub(super) fn changed_since_creation(run: &Node, issue: &Node) -> bool {
     creation_snapshot(run).is_some_and(|snapshot| assignment_changed(snapshot, issue))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn sync_external_assignment(
-    state: &AppState,
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    issue_page_cache: &IssuePageCache,
     project: &Node,
     run: &Node,
     issue: &Node,
@@ -371,7 +386,10 @@ pub(super) async fn sync_external_assignment(
     ) {
         if changed
             || !issues::assign_external(
-                &state.project_issues(),
+                &wegent_project_coordination::project_issues::IssueStore {
+                    mysql,
+                    credential_key: &auth_config.jwt_key,
+                },
                 project,
                 issue,
                 kind,
@@ -380,19 +398,20 @@ pub(super) async fn sync_external_assignment(
             )
             .await?
         {
-            state
-                .mysql
+            mysql
                 .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
                 .await?;
             return Ok(false);
         }
-        state.issue_page_cache.invalidate_project(&project.id);
+        issue_page_cache.invalidate_project(&project.id);
     }
     Ok(true)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn assign(
-    state: &AppState,
+    queue: &QueueContext,
+    issue_page_cache: &IssuePageCache,
     project: &Node,
     rule: &Node,
     run: &Node,
@@ -402,19 +421,28 @@ pub(super) async fn assign(
 ) -> Result<()> {
     let owner = rule.created_by_user_id;
     let automation = automation_actor(&context);
-    authority::require(&state.mysql, &project.id, owner).await?;
-    let issue = issues::load(&state.project_issues(), project, &run.task_id, owner).await?;
-    authority::require_issue(&state.mysql, project, &issue, owner).await?;
+    authority::require(&queue.mysql, &project.id, owner).await?;
+    let issue = issues::load(
+        &wegent_project_coordination::project_issues::IssueStore {
+            mysql: &queue.mysql,
+            credential_key: &queue.auth.jwt_key,
+        },
+        project,
+        &run.task_id,
+        owner,
+    )
+    .await?;
+    authority::require_issue(&queue.mysql, project, &issue, owner).await?;
     let (kind, id, name, admission, wake_user) = match target {
         AssignmentTarget::Human(user) => {
-            authority::require(&state.mysql, &project.id, user)
+            authority::require(&queue.mysql, &project.id, user)
                 .await
                 .context("Assignee is not a member of this Project")?;
             #[derive(FromMysqlRow)]
             struct User {
                 user_name: String,
             }
-            let row: User = state
+            let row: User = queue
                 .mysql
                 .fetch_one(
                     "SELECT user_name FROM users WHERE id=? AND is_active=true",
@@ -424,7 +452,7 @@ pub(super) async fn assign(
             ("human", user.to_string(), row.user_name, None, 0)
         }
         AssignmentTarget::Team(team_id) => {
-            let team = authority::team(&state.mysql, &project.id, team_id).await?;
+            let team = authority::team(&queue.mysql, &project.id, team_id).await?;
             let mut admission = Admission {
                 owner,
                 assigner: owner,
@@ -438,12 +466,12 @@ pub(super) async fn assign(
                 requires_approval: false,
                 waiting_runtime: false,
             };
-            queue::prepare(state, &issue, &mut admission).await?;
+            queue::prepare(&queue.mysql, &issue, &mut admission).await?;
             ("team", team_id.to_string(), team.name, Some(admission), 0)
         }
         AssignmentTarget::Agent(agent) => {
             let agent =
-                authority::agent(&state.mysql, &project.id, &agent.id, owner, false).await?;
+                authority::agent(&queue.mysql, &project.id, &agent.id, owner, false).await?;
             if context.get("workspace_binding").is_none() {
                 context["runtime_source"] = json!("agent_default");
                 context["runtime_profile_id"] = Value::Null;
@@ -453,8 +481,17 @@ pub(super) async fn assign(
                     agent.created_by_user_id
                 });
             }
-            let admission =
-                agent_admission(state, &issue, &agent, owner, context, instruction, None).await?;
+            let admission = agent_admission(
+                queue.resource_lookup(),
+                &queue.erp,
+                &issue,
+                &agent,
+                owner,
+                context,
+                instruction,
+                None,
+            )
+            .await?;
             let name = if agent.title.is_empty() {
                 agent.name.clone()
             } else {
@@ -470,7 +507,9 @@ pub(super) async fn assign(
         }
     };
     if !sync_external_assignment(
-        state,
+        &queue.mysql,
+        &queue.auth,
+        issue_page_cache,
         project,
         run,
         &issue,
@@ -488,7 +527,7 @@ pub(super) async fn assign(
     } else {
         "automation"
     };
-    let result=state.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
+    let result=queue.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
         let Some((mut issue, attempt)) = lock_for_dispatch_on(tx,run,rule).await? else {
             return Ok(None);
         };
@@ -510,8 +549,8 @@ pub(super) async fn assign(
         tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=COALESCE(NULLIF(?,0),DEFAULT(assignee_team_id)),assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
         issue.status=status;issue.metadata=Json(metadata);issue.assignee_user_id=user;issue.assignee_team_id=team;issue.assignee_agent_id=agent.to_owned();
         let execution=if (created || attempt == queue::Attempt::Retry)&&issue.status!="completed" {if let Some(admission)=admission.as_ref(){
-            let execution=queue::enqueue_on(tx,state,&issue,run,admission).await?;
-            match notifications::execution_on(tx,&state.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
+            let execution=queue::enqueue_on(tx,&queue.mysql,&issue,run,admission).await?;
+            match notifications::execution_on(tx,&queue.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
             Some(execution)
         }else{None}}else{None};
         let queued = execution.as_ref().filter(|row| row.status == "queued").map(|row| row.id);
@@ -546,14 +585,20 @@ pub(super) async fn assign(
         return Ok(());
     };
     if let Some(execution_id) = queued {
-        super::super::robot::wake_after_enqueue(state, execution_id).await;
+        super::super::robot::wake_after_enqueue(queue, execution_id).await;
     }
     for pending in notifications {
-        notifications::deliver(state, pending).await;
+        notifications::deliver(
+            &queue.mysql,
+            queue.redis.as_ref(),
+            queue.recipient.as_deref(),
+            pending,
+        )
+        .await;
     }
     if wake_user != 0
         && kind == "agent"
-        && let Some(redis) = state.redis.as_ref()
+        && let Some(redis) = queue.redis.as_ref()
     {
         use brz_redis::Redis;
         let hint = crate::socketio_emit::emit_message(

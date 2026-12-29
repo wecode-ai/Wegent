@@ -63,6 +63,18 @@ function optionalBoolean(value: unknown): boolean {
   if (typeof value !== 'boolean') throw new Error('Invalid plugin catalog partial state')
   return value
 }
+function authorSource(value: unknown) {
+  const source = catalogRecord(value)
+  if (typeof source.installed !== 'boolean' || typeof source.enabled !== 'boolean')
+    throw new Error('Invalid plugin author state')
+  return {
+    source_path: catalogString(source.source_path),
+    runtime_path: text(source.runtime_path) ?? undefined,
+    installed: source.installed,
+    enabled: source.enabled,
+    version: text(source.version) ?? undefined,
+  }
+}
 function pluginInterface(value: unknown): PluginInterface | null {
   if (value == null) return null
   const record = catalogRecord(value)
@@ -174,6 +186,13 @@ export function decodeRuntimeComposerSnapshot(
       storePath: catalogString(store.storePath),
       plugins: catalogArray(store.plugins).map(item => {
         const plugin = catalogRecord(item)
+        const recovery = text(plugin.runtimeRecoveryError)?.trim()
+        const cloudPluginId = plugin.cloudPluginId
+        if (
+          cloudPluginId != null &&
+          (typeof cloudPluginId !== 'number' || !Number.isSafeInteger(cloudPluginId))
+        )
+          throw new Error('Invalid cloud plugin ID')
         const installedPluginId = plugin.installedPluginId
         if (
           installedPluginId != null &&
@@ -184,8 +203,15 @@ export function decodeRuntimeComposerSnapshot(
           name: catalogString(plugin.name),
           packageId: catalogString(plugin.packageId),
           marketplace: catalogString(plugin.marketplace),
-          pluginPath: catalogString(plugin.pluginPath),
+          pluginPath: recovery && plugin.pluginPath === '' ? '' : catalogString(plugin.pluginPath),
+          runtimeRecoveryError: recovery,
+          ...(plugin.materialization === 'author_source' &&
+            plugin.authorSource != null && {
+              materialization: 'author_source' as const,
+              authorSource: authorSource(plugin.authorSource),
+            }),
           enabled: enabled(plugin.enabled),
+          cloudPluginId: cloudPluginId as number | null | undefined,
           installedPluginId: installedPluginId as number | null | undefined,
           displayName: text(plugin.displayName),
           description: text(plugin.description),

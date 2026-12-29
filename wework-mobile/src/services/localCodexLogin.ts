@@ -49,6 +49,15 @@ export class LocalCodexLogin {
   }
   private starting = false
   private revision = 0
+  private refreshed = 0
+
+  needsRefresh(completed: number) {
+    return completed > this.refreshed
+  }
+
+  didRefresh(completed: number) {
+    this.refreshed = Math.max(this.refreshed, completed)
+  }
   private readonly early = new Map<string, LoginCompletion>()
   private readonly earlyExits = new Set<number>()
   private readonly listeners = new Set<() => void>()

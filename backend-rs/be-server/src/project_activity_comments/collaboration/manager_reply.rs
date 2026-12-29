@@ -73,7 +73,8 @@ async fn current_turn(
     };
     let round: Option<(String,)> = tx
         .fetch_optional(
-            "SELECT metadata->>'$.coordination_round_id' FROM project_chat_messages
+            "SELECT CAST(metadata->>'$.coordination_round_id' AS CHAR CHARACTER SET utf8mb4)
+         FROM project_chat_messages
          WHERE message_id=? AND project_id=? AND task_id=? AND agent_id=?
          AND metadata->>'$.dispatch_id'=? AND metadata->>'$.activity_type'='manager_assignment'",
             (

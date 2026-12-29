@@ -5,7 +5,8 @@
 //! Runtime V2 intent. Runtime remains the owner of claims and termination.
 
 use super::{authority, profile, routing, store::Node};
-use crate::state::AppState;
+use brz_mysql::MysqlService;
+
 use anyhow::{Context, Result, bail};
 use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
@@ -46,7 +47,7 @@ async fn previous_attempt(
             .collect();
         let latest = |condition: &str| {
             format!(
-                "(SELECT id,attempt_no FROM loop_item_executions FORCE INDEX (idx_exec_scope_status) \
+                "(SELECT id,attempt_no FROM loop_item_executions \
                  WHERE execution_scope=? AND status {condition} ORDER BY id DESC LIMIT 1 FOR UPDATE)"
             )
         };
@@ -104,8 +105,12 @@ pub(super) async fn attempt_on(
     Ok(Attempt::Retry)
 }
 
-pub(crate) async fn prepare(state: &AppState, issue: &Node, input: &mut Admission) -> Result<()> {
-    prepare_on(&mut &state.mysql, issue, input).await
+pub(crate) async fn prepare(
+    mut mysql: &MysqlService,
+    issue: &Node,
+    input: &mut Admission,
+) -> Result<()> {
+    prepare_on(&mut mysql, issue, input).await
 }
 
 pub(crate) async fn prepare_on(
@@ -180,7 +185,7 @@ pub(crate) async fn prepare_on(
 
 pub(crate) async fn enqueue_on(
     tx: &mut impl MysqlTransaction,
-    state: &AppState,
+    mysql: &MysqlService,
     issue: &Node,
     run: &Node,
     input: &Admission,
@@ -213,7 +218,7 @@ pub(crate) async fn enqueue_on(
         && input.runtime_selection["executor_kind"] != "collaboration_group_dispatch"
         && input.context["dispatch_protocol_version"] != 2
     {
-        let request = profile::build(&state.mysql, issue, execution.id, input)
+        let request = profile::build(mysql, issue, execution.id, input)
             .await
             .map_err(|error| brz_mysql::MysqlError::InvalidQuery {
                 reason: error.to_string(),

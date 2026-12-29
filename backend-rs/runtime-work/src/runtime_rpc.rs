@@ -435,7 +435,7 @@ pub(super) async fn call_routed(
     {
         Some(
             wegent_identity::task_token::create_personal_runtime_token(
-                app.auth, user_id, user_name,
+                app.auth, user_id, user_name, expires_at,
             )
             .map_err(|_| CallFailure::Internal)?,
         )

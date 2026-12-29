@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::project_activity_comments as comments;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 
 /// Keep the message and operation receipt in the caller's transaction.
 /// Push only after both have committed.
@@ -13,27 +15,24 @@ pub(crate) struct BoardComment {
 }
 
 impl BoardComment {
-    pub(crate) async fn publish(self, state: &AppState) {
-        crate::issue_notification::deliver(state, self.notifications);
+    pub(crate) async fn publish(
+        self,
+        mysql: &MysqlService,
+        redis: Option<&RedisService>,
+        socketio_redis: Option<&RedisService>,
+    ) {
+        crate::issue_notification::deliver(mysql, redis, socketio_redis, self.notifications);
         if let Some(recipients) = self.recipients {
-            comments::queue_item_changes(
-                state.redis.clone(),
-                &self.item_id,
-                recipients,
-                "project_chat",
-            );
+            comments::queue_item_changes(redis.cloned(), &self.item_id, recipients, "project_chat");
         }
-        publish_created_message(
-            state.socketio_redis.as_ref().or(state.redis.as_ref()),
-            &self.view,
-        )
-        .await;
+        publish_created_message(socketio_redis.or(redis), &self.view).await;
     }
 }
 
 pub(crate) async fn stage_board_comment(
     tx: &mut brz_mysql::MysqlTransactionService,
-    state: &AppState,
+    auth: &AuthConfig,
+    attachment_http: &brz_http::Client,
     user: &UserRow,
     project: i64,
     item_id: &str,
@@ -49,14 +48,14 @@ pub(crate) async fn stage_board_comment(
         .as_deref()
         .ok_or_else(FastApiError::internal)?;
     let ctx = brz_http_server::Context::current();
-    let http = state.attachment_http.with_context(&ctx);
+    let http = attachment_http.with_context(&ctx);
     let scope = CommentScope {
         project_id: &project.to_string(),
         project_number: project,
         item_id,
     };
     let (view, notifications, recipients) =
-        match write_on(tx, (state, &http), &scope, user, &input, client_id)
+        match write_on(tx, (auth, &http), &scope, user, &input, client_id)
             .await
             .map_err(comments::internal_error)??
         {
@@ -97,8 +96,13 @@ pub(crate) async fn stage_board_comment(
     ))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn board_comment(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    socketio_redis: Option<&RedisService>,
+    auth: &AuthConfig,
+    attachment_http: &brz_http::Client,
     user: &UserRow,
     project: i64,
     item_id: &str,
@@ -107,9 +111,12 @@ pub(crate) async fn board_comment(
     let mut input = comments::decode_body(body)?;
     input.validate()?;
     let ctx = brz_http_server::Context::current();
-    let http = state.attachment_http.with_context(&ctx);
+    let http = attachment_http.with_context(&ctx);
     publish(
-        state,
+        mysql,
+        redis,
+        socketio_redis,
+        auth,
         &http,
         &project.to_string(),
         item_id,

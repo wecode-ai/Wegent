@@ -451,7 +451,7 @@ mod tests {
         let redis = NoRedis;
         let manager = manager();
         let ctx = Completion {
-            app: None,
+            hooks: None,
             mysql: &capture,
             redis: &redis,
             tables: tables(),
@@ -697,7 +697,7 @@ mod tests {
         let redis = NoRedis;
         let manager = manager();
         let ctx = Completion {
-            app: None,
+            hooks: None,
             mysql: &capture,
             redis: &redis,
             tables: tables(),

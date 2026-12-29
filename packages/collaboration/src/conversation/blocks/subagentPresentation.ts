@@ -13,10 +13,14 @@ export function getSubagentConversationId(block: SubagentBlock) {
   return block.agentThreadId ?? block.agentId ?? block.id
 }
 
-export function getSubagentName(block: SubagentBlock, t: Translate): string {
+export function getSubagentName(
+  block: SubagentBlock,
+  t: Translate,
+  layout: 'inline' | 'overview' = 'inline'
+): string {
   return (
     block.title ||
-    block.description?.trim() ||
+    (layout === 'inline' && block.description?.trim()) ||
     block.agentType ||
     (block.agentId ? shortAgentId(block.agentId) : t('subagent.agent'))
   )
@@ -38,17 +42,6 @@ export function getSubagentState(block: SubagentBlock) {
   if (block.status === 'error') return 'failed'
   if (block.status === 'done') return 'done'
   return 'working'
-}
-
-export function groupSubagentsByState(blocks: SubagentBlock[]) {
-  const groups: Record<ReturnType<typeof getSubagentState>, SubagentBlock[]> = {
-    working: [],
-    failed: [],
-    interrupted: [],
-    done: [],
-  }
-  for (const block of blocks) groups[getSubagentState(block)].push(block)
-  return Object.entries(groups) as [keyof typeof groups, SubagentBlock[]][]
 }
 
 export function getSubagentStatus(block: SubagentBlock, t: Translate): string {

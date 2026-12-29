@@ -817,6 +817,7 @@ jobs:
             echo "E2E_ADMIN_PASSWORD=$e2e_admin_password"
             echo "PIECE_RUNTIME_KEY=$piece_runtime_key"
             echo "PIECE_RUNTIME_URL=http://127.0.0.1:18210"
+            echo "PIECE_INSTALLER_URL=http://127.0.0.1:18211"
             echo "GIT_TOKEN_AES_KEY=$git_token_aes_key"
             echo "GIT_TOKEN_AES_IV=$git_token_aes_iv"
           } >> "$GITHUB_ENV"
@@ -1073,7 +1074,7 @@ jobs:
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           RUST_LOG: info,brz_http_gateway::proxy=debug,brz_http_server::hyper::runtime=debug
         run: |
-          # Only the Playwright shard exercising these profiles starts the local Piece runtime.
+          # Only the Playwright shard exercising these profiles starts the runtime and installer.
           export WEGENT_PIECE_PROFILES_FILE="$RUNNER_TEMP/connector-profiles.json"
           cat > "$WEGENT_PIECE_PROFILES_FILE" <<'PROFILES'
           [

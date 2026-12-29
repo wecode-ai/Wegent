@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
 import {
@@ -634,21 +635,15 @@ export async function createDesktopScenario({
       for (const mode of ['create', 'edit']) {
         // Retain the native providers, then hide the interactions Activity.
         // A tab-owned singleton handler would be cleared on that transition.
-        for (const tab of ['task', 'board']) {
-          const selector = `[data-testid="workspace-tab-select-fixed-${tab}"]`
-          await control.command('clickWhenEnabled', selector)
-          await control.command('waitFor', `${selector}[aria-selected="true"]`)
-        }
+        await selectDesktopView(control, 'task', uiTimeoutMs)
+        await selectDesktopView(control, 'board', uiTimeoutMs)
         await control.command('clickWhenEnabled', '[data-testid="workspace-tab-add"]')
         await control.command(
           'clickWhenEnabled',
           '[data-testid="workspace-tab-add-pending-interactions"]'
         )
         await control.command('waitFor', scoped('[data-testid="runtime-interactions-page"]'))
-        await control.command(
-          'clickWhenEnabled',
-          '[data-testid="workspace-tab-select-fixed-board"]'
-        )
+        await selectDesktopView(control, 'board', uiTimeoutMs)
         await control.command('waitFor', scoped('[data-testid="cloud-todo-detail"]'))
         await verifyLocalIssueAssigneeRecovery(control, {
           contentSelector: CONTENT,

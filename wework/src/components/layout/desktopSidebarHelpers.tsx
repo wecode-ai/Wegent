@@ -1,5 +1,3 @@
-import type { KeyboardEvent } from 'react'
-
 import { type ActionMenuItem } from '@/components/common/ActionMenu'
 
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -17,7 +15,7 @@ import {
 } from '@/lib/device-capabilities'
 
 import { getProjectDeviceId } from '@/lib/workbench-device'
-import { getSidebarDeviceIndex } from './sidebarProjectGroups'
+import { getSidebarDeviceIndex } from './sidebarDeviceGroups'
 import { standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 
 import type {
@@ -145,9 +143,6 @@ export function standaloneRuntimeProjectWork(
   }
 }
 
-export const SIDEBAR_HEADER_ICON_BUTTON_CLASS =
-  'text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] active:bg-[rgb(var(--color-sidebar-active))]'
-
 export const SIDEBAR_DEVICE_COLORS = [
   '#5B7CFA',
   '#3FA67A',
@@ -184,13 +179,6 @@ export function pruneProjectIdSet(values: Set<number>, projects: ProjectWithTask
   if (projects.length === 0) return values
   const projectIds = new Set(projects.map(project => project.id))
   return new Set([...values].filter(projectId => projectIds.has(projectId)))
-}
-
-export function handleSidebarRowKeyDown(event: KeyboardEvent<HTMLDivElement>, onOpen: () => void) {
-  if (event.key !== 'Enter' && event.key !== ' ') return
-
-  event.preventDefault()
-  onOpen()
 }
 
 export { getProjectDeviceId }

@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::background_jobs::robot::QueueContext;
+use crate::socketio_rpc::SocketIoRpc;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use brz_mysql::{MysqlError, MysqlTransaction};
 use serde_json::{Map, Value, json};
@@ -11,10 +16,12 @@ use super::project_chat_messages::{self as messages, InsertMessage, MessageRow};
 use crate::background_jobs::project::{authority, groups, queue, store};
 use crate::background_jobs::robot::{self, model};
 use crate::project_activity_comments::ReplyRoute;
-use crate::state::AppState;
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn enqueue_root(
-    state: &AppState,
+    state: &QueueContext,
+    task_store: &Arc<dyn TaskStore>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     user_id: i64,
     project_id: &str,
     task_id: &str,
@@ -174,7 +181,7 @@ pub(super) async fn enqueue_root(
                 } else if let Some((id, _)) = member.as_ref() {
                     load_execution(tx, trigger, *id).await?
                 } else {
-                    bound_execution(state, tx, trigger, &bound).await?
+                    bound_execution(&state.mysql, task_store, tx, trigger, &bound).await?
                 };
                 let Some(execution) = execution else {
                     return Ok(Err(execution_failed()));
@@ -268,7 +275,7 @@ pub(super) async fn enqueue_root(
             }
             let mut checked = original.clone();
             checked.assigner_user_id = assigner;
-            if !robot::authority::authorized_on(state, &mut &mut *tx, &checked, Some(&issue))
+            if !robot::authority::authorized_on(state.resource_lookup(), tx, &checked, &issue)
                 .await.map_err(database_error)?
             {
                 return Ok(Err(ack_error("SCOPE_FORBIDDEN", "Comment execution authorization is revoked")));
@@ -276,7 +283,7 @@ pub(super) async fn enqueue_root(
             // A manager answer needs a signed queue turn even if the asking
             // turn is still streaming. A steer alone cannot resume dispatch.
             if group && human_request_id.is_none() && !matches!(route, ReplyRoute::Manager(_)) {
-                let guidance = guide_active_comment(state, tx, trigger, bound, original, &attachments).await?;
+                let guidance = guide_active_comment(state, socketio_rpc, tx, trigger, bound, original, &attachments).await?;
                 match guidance {
                     Ok(Some(id)) => {
                         if let ReplyRoute::Member(pending) = route {
@@ -380,7 +387,7 @@ pub(super) async fn enqueue_root(
         return Ok((Vec::new(), false));
     };
     if let Some(id) = resumed {
-        crate::external_agents::publish(state, id).await;
+        crate::external_agents::publish(&state.mysql, state.redis.as_ref(), id).await;
     }
     if new_response && row.metadata()["externalInvocation"] == true {
         use crate::external_agents::socket::{NAMESPACE, WORK_AVAILABLE, room};
@@ -394,7 +401,7 @@ pub(super) async fn enqueue_root(
         )
         .await;
         crate::socketio::device_lifecycle::publish_room_event(
-            state,
+            state.redis.as_ref(),
             WORK_AVAILABLE,
             &json!({}),
             NAMESPACE,
@@ -427,7 +434,8 @@ async fn mark_comment_only(tx: &mut impl MysqlTransaction, id: i64) -> Result<()
 }
 
 async fn guide_active_comment(
-    state: &AppState,
+    state: &QueueContext,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     tx: &mut impl MysqlTransaction,
     trigger: &MessageRow,
     bound: &MessageRow,
@@ -453,7 +461,7 @@ async fn guide_active_comment(
         return Ok(Ok(None));
     }
     let result = wegent_runtime_work::call_owned_runtime(
-        &crate::runtime_work::request_services(state), execution.executor_owner_user_id, &bound.runtime_device_id,
+        &crate::runtime_work::request_services(&state.mysql, state.redis.as_ref(), &state.auth, socketio_rpc, state.socketio_redis.as_ref()), execution.executor_owner_user_id, &bound.runtime_device_id,
         "runtime.tasks.guidance",
         json!({
             "taskId": bound.runtime_task_id,
@@ -671,7 +679,8 @@ fn claim_human_reply(
 }
 
 async fn bound_execution(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     tx: &mut brz_mysql::MysqlTransactionService,
     trigger: &MessageRow,
     bound: &MessageRow,
@@ -700,7 +709,9 @@ async fn bound_execution(
         return Ok(Some(execution));
     }
     if execution.execution_environment == "wegent" {
-        return if robot::managed::source_matches(state, &execution, &bound.metadata()).await? {
+        return if robot::managed::source_matches(mysql, task_store, &execution, &bound.metadata())
+            .await?
+        {
             Ok(Some(execution))
         } else {
             Ok(None)

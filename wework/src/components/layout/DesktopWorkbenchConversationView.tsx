@@ -564,6 +564,8 @@ function DesktopWorkbenchConversationSurface({
                       <TemporaryConnectionApprovals
                         api={services.temporaryConnectionApprovalApi}
                         address={currentRuntimeTask}
+                        creating={paneSession.status.isCreatingTask}
+                        task={runtimeTaskSummary}
                         waiting={paneSession.status.isWaitingForAssistantIndicator}
                         latestMessage={paneMessages.at(-1)}
                       />
@@ -806,7 +808,8 @@ function DesktopWorkbenchConversationSurface({
             </div>
           ) : rightPanelExpanded ? null : (
             <DesktopEmptyTaskLauncher
-              searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+              visible={paneVisible && workbenchVisible}
+              searchEnabled
               searchShortcutsActive={paneActive}
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}

@@ -2302,9 +2302,15 @@ export function createDesktopScenario({
           // Surface wall time and thread CPU together without changing the wall-time gate.
           for (const { status, task, timing } of singleTaskTrace?.result?.turnTasks ?? []) {
             if (!task || task.dur < limits.maxTurnUpdateLongTaskMs * 1000) continue
+            const stall = singleTaskTrace.result.turnStalls?.find(
+              row => row.taskStartUs === task.ts
+            )
             console.warn('[renderer-profile] Long turn update', {
               status,
               ...timing,
+              longestBefore: stall?.longestBefore,
+              longestAfter: stall?.longestAfter,
+              longestGc: stall?.longestGc,
             })
           }
         }

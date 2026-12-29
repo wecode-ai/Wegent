@@ -5,7 +5,7 @@ import type {
   SharedIssueAssignmentHistoryEntry,
   SharedIssueStatusHistoryEntry,
 } from '../types'
-import type { IssueActivityThreadModel } from './IssueActivityThread'
+import type { IssueActivityThreadModel } from './issueThreads'
 import { compareIssueTimestamps, issueThreadActivityTimestamp } from './issueTimestamp'
 
 export function issueActivityTimeline({
@@ -25,7 +25,7 @@ export function issueActivityTimeline({
 }) {
   const comments = cards.map((card, index) => ({
     kind: 'comment' as const,
-    at: issueThreadActivityTimestamp(card),
+    at: card.discussionAt ?? issueThreadActivityTimestamp(card),
     index,
     card,
   }))
@@ -52,6 +52,11 @@ export function issueActivityTimeline({
   ].sort((left, right) => {
     const delta = compareIssueTimestamps(left.at, right.at)
     const order = { created: 0, status: 1, assignment: 2, comment: 3 }
+    if (!delta && left.kind === 'comment' && right.kind === 'comment') {
+      return (
+        left.card.root.sequenceNumber - right.card.root.sequenceNumber || left.index - right.index
+      )
+    }
     return delta || order[left.kind] - order[right.kind] || left.index - right.index
   })
 }
@@ -165,7 +170,10 @@ export function collapsedIssueActivity(
   expanded: boolean,
   anchorMessageIds?: string | readonly string[] | null
 ): IssueActivityRow[] {
-  const row = (activity: IssueActivity): IssueActivityRow => ({ kind: 'activity', activity })
+  const row = (activity: IssueActivity): IssueActivityRow => ({
+    kind: 'activity',
+    activity,
+  })
   if (expanded || activities.length <= 20) return activities.map(row)
   const rangeIndex = getActivityRangeIndex(activities)
   const middleStart = 2

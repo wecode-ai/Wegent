@@ -12,8 +12,8 @@ mod workspace;
 use diagnostics::{compilation_model_error, compilation_mysql_error};
 use model::selected_model;
 
-pub(super) async fn build_request_with_runtime(
-    state: &RequestServices<'_>,
+pub(super) async fn build(
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
@@ -21,6 +21,7 @@ pub(super) async fn build_request_with_runtime(
     overrides: ExecutionOverrides<'_>,
 ) -> Result<ExecutionRequest, FastApiError> {
     let ExecutionOverrides {
+        device_caller,
         runtime_model,
         created_git_repository,
         include_coordinate_members,
@@ -37,7 +38,7 @@ pub(super) async fn build_request_with_runtime(
         && (is_subscription || crate::subscription_window::is_subscription(input.task_json));
     let history_limit = if is_subscription {
         crate::subscription_window::resolve_on(
-            &mut &*state.mysql,
+            &mut &state.mysql,
             input.task_json,
             input.user_id,
             None,
@@ -53,7 +54,7 @@ pub(super) async fn build_request_with_runtime(
         None
     } else {
         preflight::generation_context(
-            state.mysql,
+            &state.mysql,
             state.task_store.as_ref(),
             input.task_id,
             input.user_subtask_id,
@@ -76,7 +77,7 @@ pub(super) async fn build_request_with_runtime(
     } else if input.subtask_bot_resolved {
         None
     } else {
-        crate::subtask_bot::bot_by_id(state.mysql, input.bot_ids.first().copied())
+        crate::subtask_bot::bot_by_id(&state.mysql, input.bot_ids.first().copied())
             .await
             .map_err(dependency)?
     };
@@ -103,12 +104,12 @@ pub(super) async fn build_request_with_runtime(
     // `_build_workspace` runs before `_get_model_config`, so its Workspace and
     // Project reads are part of the source contract even when the model
     // lookup fails.
-    let device = state.device_caller.is_some();
+    let device = device_caller.is_some();
     let preflight::WorkspaceReads {
         workspace_resource,
         project_config,
     } = preflight::workspace(
-        state.mysql,
+        &state.mysql,
         state.task_store.as_ref(),
         input.task_json,
         input.task_project_id,
@@ -187,9 +188,16 @@ pub(super) async fn build_request_with_runtime(
         };
         // `get_model_config_for_bot` owns the flat Chat Shell config: one
         // `_resolve_model_for_bot` call.
-        let config = match selected_model(state, input, &model_name, &bot_spec, override_model_name)
-            .await
-            .map_err(|error| compilation_model_error(input, "resolve_model", error))?
+        let config = match selected_model(
+            state,
+            device,
+            input,
+            &model_name,
+            &bot_spec,
+            override_model_name,
+        )
+        .await
+        .map_err(|error| compilation_model_error(input, "resolve_model", error))?
         {
             Some(model) => {
                 let spec = model.json.0.get("spec").cloned().unwrap_or(Value::Null);
@@ -291,16 +299,16 @@ pub(super) async fn build_request_with_runtime(
     // The ghost chain reads through the deployment's cached kind reader.
     let ghost_ref = bot_spec.get("ghostRef");
     let kinds_cache = wegent_capabilities::task_skills::kinds::KindCacheStore::new(
-        state.mysql,
+        &state.mysql,
         state.redis.as_ref(),
-        state.erp,
-        state.entity_resolvers,
+        state.erp.as_ref(),
+        &state.entity_resolvers,
     );
     let mut ghost_cache = wegent_capabilities::task_skills::kinds::KindCacheStore::new(
-        state.mysql,
+        &state.mysql,
         state.kind_cache_redis.as_ref(),
-        state.erp,
-        state.entity_resolvers,
+        state.erp.as_ref(),
+        &state.entity_resolvers,
     );
     ghost_cache.use_kind_cache = state.kind_cache_redis.is_some();
     let chain = load_ghost_chain(
@@ -343,13 +351,13 @@ pub(super) async fn build_request_with_runtime(
             .then_some(input.team.namespace.as_str()),
     };
     let skill_access = SkillAccess {
-        mysql: state.mysql,
+        mysql: &state.mysql,
         redis: state.redis.as_ref(),
-        erp: state.erp,
-        resolvers: state.entity_resolvers,
+        erp: state.erp.as_ref(),
+        resolvers: &state.entity_resolvers,
     };
     // `_apply_user_mcp_oauth_header` (`request_builder.py:2029-2036`).
-    let tokens = wegent_mcp_providers::user_mcp_oauth::token_service(input.user_id, state.mysql);
+    let tokens = wegent_mcp_providers::user_mcp_oauth::token_service(input.user_id, &state.mysql);
     // `_inject_conditional_provider_skills` (`request_builder.py:2626`): the
     // prompt's provider keywords preload runtime Skills as `{"name",
     // "namespace": "default", "is_public": true}` after the caller's explicit
@@ -381,7 +389,7 @@ pub(super) async fn build_request_with_runtime(
     );
     if !connections.project_group {
         let binding_refs = crate::skills::list_user_default_skill_refs(
-            state.mysql,
+            &state.mysql,
             input.user_id,
             &user_default_target_id,
             &binding_context,
@@ -392,7 +400,7 @@ pub(super) async fn build_request_with_runtime(
         crate::skills::route_binding_refs(binding_refs, &mut requested_skills, &mut available_refs);
     }
     let skill_build = get_bot_skills(
-        state.mysql,
+        &state.mysql,
         &merged,
         capability_mode,
         input.user_id,
@@ -405,7 +413,7 @@ pub(super) async fn build_request_with_runtime(
         &requested_skills,
         &available_refs,
     );
-    let mut skills = if let Some(caller) = state.device_caller {
+    let mut skills = if let Some(caller) = device_caller {
         if !caller.is_active || caller.id != input.user_id || caller.user_name != input.user_name {
             return Err(FastApiError::internal());
         }
@@ -459,10 +467,17 @@ pub(super) async fn build_request_with_runtime(
         .as_deref()
         .filter(|_| !inline_agent_config_ready(&agent_config, force_override, override_model_name))
     {
-        selected_model(state, input, model_name, &bot_spec, override_model_name)
-            .await
-            .map_err(|error| compilation_model_error(input, "resolve_bot_model", error))?
-            .map(|model| model.json.0.get("spec").cloned().unwrap_or(Value::Null))
+        selected_model(
+            state,
+            device,
+            input,
+            model_name,
+            &bot_spec,
+            override_model_name,
+        )
+        .await
+        .map_err(|error| compilation_model_error(input, "resolve_bot_model", error))?
+        .map(|model| model.json.0.get("spec").cloned().unwrap_or(Value::Null))
     } else {
         None
     };
@@ -481,7 +496,7 @@ pub(super) async fn build_request_with_runtime(
     // (owner, kind = 'Ghost', name, namespace) instead of reusing the chain the
     // skills resolved, then appends the team member prompt.
     let bot_system_prompt = crate::ghost::bot_system_prompt(
-        state.mysql,
+        &state.mysql,
         input.team.user_id,
         ghost_ref
             .and_then(|reference| reference.get("namespace"))
@@ -585,7 +600,7 @@ pub(super) async fn build_request_with_runtime(
     bot_configs.append(&mut member_configs);
     // Tokens.
     let auth_token = create_scoped_task_token(
-        state.auth,
+        &state.auth,
         input.task_id,
         input.assistant_subtask_id,
         input.user_id,
@@ -597,7 +612,7 @@ pub(super) async fn build_request_with_runtime(
         String::new()
     } else {
         create_skill_identity_token(
-            state.auth,
+            &state.auth,
             input.user_id,
             input.user_name,
             input.task_id,
@@ -663,7 +678,7 @@ pub(super) async fn build_request_with_runtime(
         is_subscription,
     };
     let (inherited_sessions, legacy_session_bindings) =
-        crate::session_context::build(state.mysql, &session_input)
+        crate::session_context::build(&state.mysql, &session_input)
             .await
             .map_err(|error| compilation_mysql_error(input, "build_session_context", &error))?;
     let legacy_session_fallback = !input.new_session
@@ -700,7 +715,7 @@ pub(super) async fn build_request_with_runtime(
     let subscription_runtime = if is_subscription && !connections.project_group && !generation_tool
     {
         crate::runtime_config::load_runtime_config(
-            state.mysql,
+            &state.mysql,
             &model_config,
             input.user_id,
             input.user_preferences,
@@ -724,7 +739,7 @@ pub(super) async fn build_request_with_runtime(
         // Knowledge (default KBs + inherited selected-knowledge refs). The current
         // subtask's contexts are the explicit-ref input (`unified.py:306`).
         let current_contexts =
-            contexts::current_contexts_by_subtask(state.mysql, input.user_subtask_id)
+            contexts::current_contexts_by_subtask(&state.mysql, input.user_subtask_id)
                 .await
                 .map_err(dependency)?;
         let knowledge = resolve_knowledge(
@@ -741,7 +756,7 @@ pub(super) async fn build_request_with_runtime(
         // is built from the user subtask's attachment contexts at this position,
         // one read per call like the source.
         let attachment_contexts =
-            contexts::attachments_by_subtask(state.mysql, input.user_subtask_id)
+            contexts::attachments_by_subtask(&state.mysql, input.user_subtask_id)
                 .await
                 .map_err(dependency)?;
         (knowledge, attachment_contexts)
@@ -851,7 +866,7 @@ pub(super) async fn build_request_with_runtime(
         // the subtask Bot again and re-resolves its Ghost chain, so the late
         // resolution reads live capabilities instead of the initial `merged`.
         crate::skills::resolve_request_preload_skills(
-            state.mysql,
+            &state.mysql,
             &mut request,
             &crate::skills::late_bot_reads(
                 &kinds_cache,
@@ -876,14 +891,14 @@ pub(super) async fn build_request_with_runtime(
             .filter_map(|skill| skill.as_str().or_else(|| skill["name"].as_str()))
             .chain(knowledge.provider_skills.iter().map(String::as_str))
             .collect();
-        if let Some(user) = state.device_caller
+        if let Some(user) = device_caller
             && has_local_device
             && input.web_runtime_guidance
             && matches!(shell_type.as_str(), "Codex" | "ClaudeCode")
             && crate::connectors::allows_ambient_connectors(&request, &shell_type)
         {
             crate::connectors::device::attach(
-                state.mysql,
+                &state.mysql,
                 &mut request,
                 user,
                 input.message,
@@ -892,7 +907,7 @@ pub(super) async fn build_request_with_runtime(
             .await?;
         } else {
             crate::connectors::attach(
-                state.mysql,
+                &state.mysql,
                 &mut request,
                 input.message,
                 &requested_connector_skills,
@@ -976,7 +991,7 @@ pub(super) async fn build_request_with_runtime(
         crate::runtime_config::attach_runtime_config(&mut request.model_config, &status);
     } else if !generation_tool && !is_subscription && !connections.project_group {
         crate::runtime_config::apply_user_runtime_config(
-            state.mysql,
+            &state.mysql,
             &mut request.model_config,
             input.user_id,
             input.user_preferences,
@@ -984,21 +999,4 @@ pub(super) async fn build_request_with_runtime(
         .await?;
     }
     Ok(request)
-}
-
-// Source appends connector grants after the configured and skill servers.
-// Resolve grants first so superseded personal skills cannot leak into the list.
-fn compile_leader_servers(request: &mut ExecutionRequest, configured: usize, shell: &str) {
-    let slot = &mut request.bot[0]["mcp_servers"];
-    let mut servers = slot.as_array_mut().map(std::mem::take).unwrap_or_default();
-    crate::skills::append_coding_mcp_before_connectors(
-        &mut servers,
-        &crate::skills::BotSkills {
-            skills: request.skill_configs.clone(),
-            ..Default::default()
-        },
-        shell,
-        configured,
-    );
-    *slot = Value::Array(servers);
 }

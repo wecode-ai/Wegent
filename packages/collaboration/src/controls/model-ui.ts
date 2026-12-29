@@ -1,5 +1,6 @@
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
 } from "@wegent/chat-core/runtime-permission";
 import { normalizeModelOptionValue } from "@wegent/chat-core/local-runtime-model";
@@ -820,7 +821,13 @@ export function normalizeModelOptions(
     permissionMode === "workspace-write" ||
     permissionMode === "full-access"
   ) {
-    normalized.permissionMode = permissionMode;
+    const supportedPermissionModes = restrictedRuntimePermissionModes(model);
+    if (
+      !supportedPermissionModes ||
+      supportedPermissionModes.includes(permissionMode)
+    ) {
+      normalized.permissionMode = permissionMode;
+    }
   }
   if (options[RUNTIME_COMMAND_APPROVAL_OPTION] !== undefined) {
     normalized[RUNTIME_COMMAND_APPROVAL_OPTION] =
@@ -892,7 +899,7 @@ function compareCodexPickerModels(
   );
 }
 
-export function groupModelsByFamily(models: UnifiedModel[]) {
+export function groupModelsByFamily(models: UnifiedModel[], includeHidden = false) {
   const groups = new Map<
     string,
     { models: UnifiedModel[]; familyLabel?: string }
@@ -900,7 +907,7 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
   for (const model of models) {
     const metadata = getModelUiMetadata(model);
     const family = metadata.family;
-    if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
+    if (!includeHidden && HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
     if (group) {
       group.models.push(model);

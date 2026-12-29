@@ -26,6 +26,7 @@ type StandInComposerProps = {
   onSave(prompt: string, draft: WorkspaceStandInSettings): Promise<void | boolean>
   disabled: boolean
   submitDisabled: boolean
+  children?: (model: ModelSelectorProps['selectedModel']) => ReactNode
   deviceControl?: ReactNode
   runtimeWork?: RuntimeWorkListResponse | null
   devices: DeviceInfo[]
@@ -40,7 +41,12 @@ type StandInComposerProps = {
 /** Configuration uses the ordinary composer without starting a conversation. */
 export function StandInComposer(props: StandInComposerProps) {
   const configuration = useStandInComposerDraft(props.draft, props.services, props.showPrompt)
-  return <StandInComposerFields {...props} {...configuration} />
+  return (
+    <>
+      <StandInComposerFields {...props} {...configuration} />
+      {props.children?.(configuration.models.selectedModel)}
+    </>
+  )
 }
 
 /** Allows a draft owner to share the same resolved model with its external save action. */

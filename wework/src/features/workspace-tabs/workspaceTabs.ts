@@ -88,8 +88,7 @@ export function workspaceTabTitle(
 ): string {
   const searchIndex = contentRoute.indexOf('?')
   const pathname = searchIndex >= 0 ? contentRoute.slice(0, searchIndex) : contentRoute
-  if (kind !== 'auxiliary') return labels[kind]
-  return labels.auxiliaryRoutes[pathname] ?? labels.auxiliary
+  return labels.auxiliaryRoutes[pathname] ?? labels[kind]
 }
 
 export function createWorkspaceTab(

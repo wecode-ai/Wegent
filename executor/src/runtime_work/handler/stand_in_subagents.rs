@@ -619,8 +619,12 @@ mod tests {
 
     #[test]
     fn late_native_subagent_resumes_only_the_original_stand_in_turn() {
-        let mut route =
-            RuntimeThreadEventRoute::new("task".into(), ExecutionRequest::default(), false, 1);
+        let mut route = RuntimeThreadEventRoute::new(
+            "task".into(),
+            super::super::notifications::notification_route_request(ExecutionRequest::default()),
+            false,
+            1,
+        );
         let owner = json!({"id": "original-owner", "revision": 1});
         route.request.extra.insert(
             super::super::stand_in_proposal_continuations::OWNER.into(),

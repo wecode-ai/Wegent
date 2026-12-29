@@ -1,4 +1,4 @@
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { invokeCurrentWindow } from '@/desktop/currentWindow'
 
 export const WEWORK_MAIN_WINDOW_FOCUS_CHANGED_EVENT = 'wework-main-window-focus-changed'
 
@@ -36,7 +36,7 @@ function ensureListenerInstalled() {
     publishFocused(focused, 'native-event')
   })
   const revision = focusRevision
-  void invokeDesktopHost<{ focused?: boolean }>('window.getState')
+  void invokeCurrentWindow<{ focused?: boolean }>('window.getState')
     .then(state => {
       if (
         initialized &&

@@ -333,6 +333,25 @@ describe('createHttpClient', () => {
     await expect(control).resolves.toEqual({ tasks: [] })
   })
 
+  test('a rejected credential submission cannot echo a secret into diagnostics', async () => {
+    const marker = 'private-field-in-reflected-response'
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: marker }), { status: 409 })
+      )
+      const client = createHttpClient({ baseUrl: '/api', sensitive: true })
+      await expect(client.put('/credentials', { value: marker })).rejects.toMatchObject({
+        status: 409,
+        message: 'HTTP 409',
+        detail: undefined,
+      })
+      expect(JSON.stringify(warning.mock.calls)).not.toContain(marker)
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
   test('adds auth token and parses json responses', async () => {
     localStorage.setItem('auth_token', 'token-1')
     fetchMock.mockResolvedValueOnce({

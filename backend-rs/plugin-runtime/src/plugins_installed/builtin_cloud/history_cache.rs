@@ -1,7 +1,7 @@
 //! Complete candidate IDs, fenced by the names shared with released writers.
 use super::super::periodic_policy::ADVANCE_DESIRED;
 use super::*;
-use crate::sql_support::StatementArg;
+use crate::sql_support::{ID_BATCH, StatementArg};
 
 pub(super) mod refresh;
 pub(super) use refresh::refresh;
@@ -137,14 +137,22 @@ async fn rows<Q: MysqlExecutor>(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let marks = vec!["?"; ids.len()].join(",");
-    let args = ids
-        .iter()
-        .copied()
-        .map(Int)
-        .chain(std::iter::once(Int(user_id)))
-        .collect::<Vec<_>>();
-    query.fetch_all(format!("SELECT {} FROM kinds FORCE INDEX(PRIMARY) WHERE id IN ({marks}) AND user_id=? AND kind='InstalledPlugin' AND namespace='default' ORDER BY id", KIND_COLUMNS.replace("kinds.is_active AS kinds_is_active", "COALESCE(kinds.is_active,false) AS kinds_is_active")), args).await
+    query
+        .fetch_all(rows_statement(), (brz_mysql::Json(ids), user_id))
+        .await
+}
+
+// Drive lookups from cached IDs so a warm read never walks the account history.
+pub(super) fn rows_statement() -> String {
+    let columns = KIND_COLUMNS.replace(
+        "kinds.is_active AS kinds_is_active",
+        "COALESCE(kinds.is_active,false) AS kinds_is_active",
+    );
+    format!(
+        "SELECT {columns} FROM {ID_BATCH}
+        STRAIGHT_JOIN kinds ON kinds.id=targets.target_id
+        WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' ORDER BY kinds.id"
+    )
 }
 
 /// A cold cache is explicitly unavailable; a request never scans account history.

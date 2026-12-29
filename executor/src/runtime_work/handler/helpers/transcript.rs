@@ -371,7 +371,7 @@ fn transcript_message_turn_id(message: &Value) -> Option<String> {
 }
 
 fn preparation_failure_message(link: &RuntimeTaskLink) -> Option<Value> {
-    if link.runtime != "codex" || link.status != "failed" || link.running {
+    if link.status != "failed" || link.running {
         return None;
     }
     let diagnostic = &link.runtime_handle["startupFailure"];
@@ -454,6 +454,12 @@ fn merge_preparation_failure_turn(turns: &mut Vec<Value>, turn_id: &str, mut dia
                     .cloned(),
             );
             diagnostic["items"] = Value::Array(merged);
+        }
+        if diagnostic.get("messageIndex").is_some_and(Value::is_null) {
+            if let Some(existing_index) = turn.get("messageIndex").filter(|value| !value.is_null())
+            {
+                diagnostic["messageIndex"] = existing_index.clone();
+            }
         }
         if let (Some(turn), Some(diagnostic)) = (turn.as_object_mut(), diagnostic.as_object()) {
             turn.extend(diagnostic.clone());

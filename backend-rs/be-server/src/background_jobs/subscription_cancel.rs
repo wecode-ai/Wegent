@@ -4,11 +4,15 @@
 
 //! Cancel the previous turn before dispatching a bound subscription.
 use super::super::stop::Stop;
-use super::{AppState, context, model};
+use super::{context, model};
 use crate::transaction_outcome::{self, Completion};
+use crate::{background_jobs::BackgroundJobsClient, task_store::TaskStore};
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_task_store::{
     projection::task_column,
@@ -75,8 +79,24 @@ async fn task_update(table: &str, task: i64, mut value: Value) -> Result<Option<
     )))
 }
 
-pub(crate) async fn cancel_task(app: &AppState, task: i64, user: i64) -> Result<bool> {
-    cancel_scoped_task(app, task, user, CancellationScope::Task).await
+pub(crate) async fn cancel_task(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    jobs: &BackgroundJobsClient,
+    task: i64,
+    user: i64,
+) -> Result<bool> {
+    cancel_scoped_task(
+        mysql,
+        redis,
+        task_store,
+        jobs,
+        task,
+        user,
+        CancellationScope::Task,
+    )
+    .await
 }
 
 pub(super) enum CancellationScope<'a> {
@@ -86,15 +106,18 @@ pub(super) enum CancellationScope<'a> {
 }
 
 pub(super) async fn cancel_scoped_task(
-    app: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    jobs: &BackgroundJobsClient,
     task: i64,
     user: i64,
     scope: CancellationScope<'_>,
 ) -> Result<bool> {
     // A legacy task can have migrated to its owner's shard while its subtasks
     // remain in the base table. Resolve the pair independently of the caller.
-    let tables = app.task_store.message_edit_tables(task).await?;
-    let subtask_table = app.task_store.cleanup_subtask_table(task);
+    let tables = task_store.message_edit_tables(task).await?;
+    let subtask_table = task_store.cleanup_subtask_table(task);
     let table = subtask_table.as_str();
     let filter = format!("{table}.task_id = {task} AND {table}.status IN ('PENDING', 'RUNNING')");
     let ownership = match tables.ownership {
@@ -105,14 +128,14 @@ pub(super) async fn cancel_scoped_task(
             let sql = owner_matches_task_id_labeled_statement(&tables.tasks)
                 .replacen('?', &task.to_string(), 1)
                 .replacen('?', &user.to_string(), 1);
-            let owner: Option<MysqlRow> = app.mysql.fetch_optional(sql, ()).await?;
+            let owner: Option<MysqlRow> = mysql.fetch_optional(sql, ()).await?;
             if owner.is_none() {
                 return Ok(false);
             }
             String::new()
         }
     };
-    let cancellation = transaction_outcome::run(&app.mysql, async |tx| {
+    let cancellation = transaction_outcome::run(mysql, async |tx| {
         let Some(row): Option<MysqlRow> = tx
             .fetch_optional(task_for_update_first_statement(&tables.tasks), (task,))
             .await?
@@ -161,7 +184,7 @@ pub(super) async fn cancel_scoped_task(
             tx.execute(sql, ()).await?;
         }
         if let Some(stop) = &stop {
-            stop.schedule(app).await?;
+            stop.schedule(jobs).await?;
         }
         Ok(Completion::Commit(Some(stop)))
     }, || anyhow::anyhow!("subscription task cancellation failed")).await?;
@@ -169,7 +192,7 @@ pub(super) async fn cancel_scoped_task(
         return Ok(false);
     };
     if let Some(stop) = running
-        && let Err(error) = stop.send(app).await
+        && let Err(error) = stop.send(redis).await
     {
         tracing::warn!(%error, task, "subscription cancellation queued for redelivery");
     }

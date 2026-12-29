@@ -1,9 +1,11 @@
+import { subscribePluginDeviceSync } from '@/features/plugins/pluginDeviceAutoSync'
 import { Inventory, PluginIdentity } from './Inventory'
 import { pluginName } from './deviceManagement'
 import { createDeviceInventory, type DeviceAccess } from './deviceInventorySource'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { ActiveDeviceResources } from './deviceAccountSource'
+import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import {
   isCloudManagedInstalledPlugin,
@@ -25,29 +27,44 @@ export function DeviceInventory({
   services: WorkbenchServices
   device: DeviceInfo
   access: DeviceAccess
-  section: 'plugins' | 'skills'
+  section: 'plugins' | 'skills' | 'sync'
 }) {
   const { t } = useTranslation('common')
   const { apiBaseUrl, token } = useOptionalCloudConnection()
   const cacheKey = pluginMarketplaceCacheKey(apiBaseUrl, token)
   const deviceId = device.device_id
+  const active = useContext(ActiveDeviceResources)
+  const shared = active?.deviceId === deviceId ? active.inventory : undefined
   const source = useMemo(
-    () => createDeviceInventory(services, deviceId, access, cacheKey, key => t(key)),
-    [services, deviceId, access, cacheKey, t]
+    () => shared ?? createDeviceInventory(services, deviceId, access, cacheKey, key => t(key)),
+    [shared, services, deviceId, access, cacheKey, t]
   )
-  const busy = useSyncExternalStore(source.observe, source.busy)
+  const busy = useSyncExternalStore(
+    shared ? subscribePluginDeviceSync : source.observe,
+    source.busy
+  )
   if (section === 'skills') return <DeviceSkills source={source} />
-  return <DevicePlugins source={source} device={device} access={access} busy={busy} />
+  return (
+    <DevicePlugins
+      sync={section === 'sync'}
+      source={source}
+      device={device}
+      access={access}
+      busy={busy}
+    />
+  )
 }
 
 type Source = ReturnType<typeof createDeviceInventory>
 
 function DevicePlugins({
+  sync,
   source,
   device,
   access,
   busy,
 }: {
+  sync: boolean
   source: Source
   device: DeviceInfo
   access: DeviceAccess
@@ -70,8 +87,18 @@ function DevicePlugins({
       setChanging(null)
     }
   }
+  const account = (
+    <AccountPlugins
+      initiallyExpanded={sync}
+      device={device}
+      access={access}
+      busy={busy}
+      beginWrite={source.beginWrite}
+    />
+  )
   return (
     <div className="space-y-4">
+      {sync && account}
       {peer ? (
         <p className="text-sm text-text-secondary">{t('workbench.device_management_peer')}</p>
       ) : null}
@@ -131,7 +158,7 @@ function DevicePlugins({
           )
         }}
       />
-      <AccountPlugins device={device} access={access} busy={busy} beginWrite={source.beginWrite} />
+      {!sync && account}
     </div>
   )
 }

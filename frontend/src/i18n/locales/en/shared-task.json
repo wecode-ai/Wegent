@@ -4,7 +4,6 @@
   "login": "Login",
   "read_only_view": "Read-only view",
   "login_prompt": "Login to copy this task to your workspace and continue the conversation.",
-  "continue_prompt": "Click the button above to copy this task to your workspace and continue the conversation.",
   "want_to_continue": "Want to continue this conversation?",
   "copy_and_chat": "Copy this task to your workspace and keep chatting",
   "shared_task": "Shared Task",

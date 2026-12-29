@@ -367,89 +367,40 @@ async fn local_install(
     );
     let op_name = format!("@operation:{instance}:{operation}");
 
-    // The operation lease serializes one device operation id across devices.
-    let lease =
-        PluginWriteLease::acquire_names(state.redis.as_ref(), user_id, vec![op_name.clone()])
-            .await
-            .map_err(http_error)?;
-
-    let mysql = state.mysql.clone();
-    let redis = state.redis.clone();
-    let resolvers = state.entity_resolvers.clone();
-    let mut abandoned = Vec::new();
-    let source_device_id = params.source_device_id.clone();
-    let op_name_for_tx = op_name.clone();
-    let instance = instance.to_string();
-    let operation = operation.to_string();
-    let request_hash_for_tx = request_hash.clone();
-
-    let outcome = mysql
-        .with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| {
-                let mut query = &mut *tx;
-                match resolve_operation(
-                    &mut query,
-                    user_id,
-                    &op_name_for_tx,
-                    Some(&lease),
-                    &instance,
-                    &operation,
-                    &request_hash_for_tx,
-                )
-                .await?
-                {
-                    LocalResolution::Replayed(plugin) => Ok(plugin),
-                    LocalResolution::Fresh(state_doc) => {
-                        fresh_install(
-                            tx,
-                            redis.as_ref(),
-                            &resolvers,
-                            user_id,
-                            marketplace_id,
-                            params,
-                            &mut abandoned,
-                            &instance,
-                            &operation,
-                            intent_order,
-                            &request_hash_for_tx,
-                            &state_doc,
-                        )
-                        .await
-                    }
-                }
-            },
-        )
-        .await;
-    lease.release().await;
-
-    let plugin = match outcome {
-        Ok(Some(plugin)) => plugin,
-        Ok(None) => return Err(FastApiError::unhandled()),
-        Err(error) => {
-            // Only an unaccepted operation may be archived by the device.
-            let intent = local_mutation::LocalIntentRequest {
-                user: user_id,
-                name: &op_name,
-                instance: &instance,
-                operation: &operation,
-                hash: &request_hash,
-                target: marketplace_id,
-                order: intent_order,
-            };
-            return Err(intent.rejection(state, map_local_error(error)).await);
-        }
+    let intent = local_mutation::LocalIntentRequest {
+        user: user_id,
+        name: &op_name,
+        instance,
+        operation,
+        hash: &request_hash,
+        target: marketplace_id,
+        order: intent_order,
+    };
+    // Local receipts can advance the account revision during installation.
+    // Re-read the intent and catalog in a fresh transaction after rollback.
+    let (plugin, abandoned) = match super::plugin_sync_protocol::retry_account_write(|| {
+        local_install_attempt(state, params, &intent)
+    })
+    .await
+    {
+        Ok((Some(plugin), abandoned)) => (plugin, abandoned),
+        Ok((None, _)) => return Err(FastApiError::unhandled()),
+        Err(error) => return Err(intent.rejection(state, map_local_error(error)).await),
     };
 
     wegent_storage::plugin_package::Storage::discard_staging(abandoned);
-    super::marketplace_broadcast::schedule(state, user_id, &plugin, source_device_id)?;
+    super::marketplace_broadcast::schedule(
+        state,
+        user_id,
+        &plugin,
+        params.source_device_id.clone(),
+    )?;
     let mut response = HttpResponse::new(json!({"plugin": plugin, "sync": Value::Null}));
     response = response
         .header(HEADER_DELIVERY_MODE, LOCAL_DELIVERY_MODE)
         .expect("static header");
     response = response
-        .header(HEADER_OPERATION_ID, operation.as_str())
+        .header(HEADER_OPERATION_ID, operation)
         .expect("operation id is an ASCII identifier");
     response = response
         .header(HEADER_INTENT_ORDER, &intent_order.to_string())
@@ -457,32 +408,76 @@ async fn local_install(
     Ok(response)
 }
 
+async fn local_install_attempt(
+    state: &PluginState,
+    params: &InstallParams,
+    intent: &local_mutation::LocalIntentRequest<'_>,
+) -> MysqlResult<(Option<Value>, Vec<String>)> {
+    let lease = PluginWriteLease::acquire_names(
+        state.redis.as_ref(),
+        intent.user,
+        vec![intent.name.to_owned()],
+    )
+    .await?;
+    let mut abandoned = Vec::new();
+    let outcome = state
+        .mysql
+        .with_transaction_options(
+            MysqlTransactionOptions::default()
+                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+            async |tx| match resolve_operation(
+                &mut &mut *tx,
+                intent.user,
+                intent.name,
+                Some(&lease),
+                intent.instance,
+                intent.operation,
+                intent.hash,
+            )
+            .await?
+            {
+                LocalResolution::Replayed(plugin) => Ok(plugin),
+                LocalResolution::Fresh(state_doc) => {
+                    fresh_install(
+                        tx,
+                        state.redis.as_ref(),
+                        &state.entity_resolvers,
+                        params,
+                        &mut abandoned,
+                        intent,
+                        &state_doc,
+                    )
+                    .await
+                }
+            },
+        )
+        .await;
+    lease.release().await;
+    outcome.map(|plugin| (plugin, abandoned))
+}
+
 /// `mutate_local_plugin`'s new-operation path for `action="install"`.
 /// Fence stale intents before checking local sync or contacting the catalog.
-#[allow(clippy::too_many_arguments)]
 async fn fresh_install<R>(
     tx: &mut brz_mysql::MysqlTransactionService,
     redis: Option<&R>,
     resolvers: &crate::permissions::EntityResolvers<R>,
-    user_id: i64,
-    marketplace_id: i64,
     params: &InstallParams,
     abandoned: &mut Vec<String>,
-    instance: &str,
-    operation: &str,
-    intent_order: i64,
-    request_hash: &str,
+    intent: &local_mutation::LocalIntentRequest<'_>,
     state_doc: &PluginSyncState,
 ) -> MysqlResult<Option<Value>>
 where
     R: brz_redis::Redis,
 {
+    let user_id = intent.user;
+    let marketplace_id = intent.target;
     guard_existing_intent(
         &mut &mut *tx,
         user_id,
-        instance,
+        intent.instance,
         marketplace_id,
-        intent_order,
+        intent.order,
     )
     .await?;
     if !super::local_sync::enabled() {
@@ -506,10 +501,10 @@ where
     let item = remember_install(
         &mut document,
         &installed,
-        instance,
-        operation,
-        intent_order,
-        request_hash,
+        intent.instance,
+        intent.operation,
+        intent.order,
+        intent.hash,
     )?;
     super::periodic_policy::advance(&mut document)?;
     super::plugin_sync_protocol::write_sync_state_document(

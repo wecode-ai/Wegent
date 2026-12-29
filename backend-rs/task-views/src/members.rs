@@ -5,6 +5,7 @@
 mod group;
 mod invite;
 mod mutations;
+mod self_service;
 
 use crate::{
     TaskViewsState, task_detail_api::assembly::iso_timestamp, task_share_api::handler::is_member,
@@ -184,6 +185,8 @@ mod tests {
             ("/api/tasks/:task_id/members/:user_id", 1),
             ("/api/tasks/:task_id/convert-to-group-chat", 32),
             ("/api/tasks/invite/info", 2),
+            ("/api/tasks/:task_id/invite-link", 32),
+            ("/api/tasks/:task_id/leave", 32),
             ("/api/tasks/invite/join", 32),
         ] {
             let registered =

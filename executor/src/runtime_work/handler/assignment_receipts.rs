@@ -306,7 +306,7 @@ impl RuntimeWorkRpcHandler {
             }))).await {
                 Ok(response) if response.status().is_success() || response.status() == reqwest::StatusCode::CONFLICT => {
                     self.log_stand_in_receipt(&receipt, "completed", json!({"status":response.status().as_u16()}));
-                    store.complete_assignment_receipt(&id).map_err(settings_error)?;
+                    store.complete_assignment_receipt(&id, &receipt).map_err(settings_error)?;
                 }
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -330,6 +330,9 @@ fn receipt_failure_reason(body: Option<&Value>) -> &'static str {
         Some("A recipient-owned task binding is required") => "personal_binding_required",
         Some("Only the recipient can acknowledge an assignment") => "recipient_mismatch",
         Some("Assignment is no longer active") => "assignment_inactive",
+        Some("Cloud project not found") => "cloud_project_unavailable",
+        Some("Project not found") => "project_unavailable",
+        Some("Issue not found") => "issue_unavailable",
         _ => "unknown",
     }
 }
@@ -348,6 +351,7 @@ fn defer_receipt(
     store
         .defer_assignment_receipt(
             id,
+            receipt,
             attempts.saturating_add(1),
             &(now + chrono::Duration::seconds(delay)).to_rfc3339(),
         )
@@ -682,7 +686,8 @@ mod tests {
         };
         let handler = make_handler(8);
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let receipt = json!({"assignmentId":"one","issueId":"issue","taskId":"task","userId":7,"deviceId":"mac","backendUrl":url});
+        let mut receipt = json!({"assignmentId":"one","issueId":"issue","taskId":"task","userId":7,"deviceId":"mac","backendUrl":url,
+            "dispatch":{"state":"running","observedAt":"2026-12-27T00:00:01Z"}});
         store.queue_assignment_receipt(&receipt).unwrap();
         handler.flush_assignment_receipts().await.unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 0);
@@ -697,6 +702,8 @@ mod tests {
         assert_eq!(store.pending_assignment_receipts().unwrap().len(), 1);
         drop(handler);
         let restarted = make_handler(7);
+        receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:02Z");
+        store.queue_assignment_receipt(&receipt).unwrap();
         status.store(200, Ordering::SeqCst);
         restarted.flush_assignment_receipts().await.unwrap();
         assert_eq!(

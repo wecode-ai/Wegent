@@ -14,6 +14,11 @@
 //! cancellation flag. Other shells send the cancellation to executor-manager.
 //!
 
+use crate::executor_manager::ExecutorManager;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,10 +28,10 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::json_compat::python_json_value;
+use crate::responses::dispatch::DispatchResources;
 use crate::socketio::chat_session::ChatSession;
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::{EXECUTOR_NAMESPACE, SocketRuntime};
-use crate::state::AppState;
 use crate::task_store::{subtask_column_index, task_update_timestamp};
 
 use super::chat_support::{access_denied, error_ack, expired, internal_error};
@@ -42,7 +47,7 @@ const CANCELLING_STUCK_TIMEOUT_SECONDS: i64 = 1800;
 
 /// `on_chat_cancel`.
 pub(crate) async fn cancel(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     runtime: &Arc<SocketRuntime>,
     session: &ChatSession,
     socket_id: &str,
@@ -53,14 +58,14 @@ pub(crate) async fn cancel(
             "Invalid payload: subtask_id: Input should be a valid integer",
         )));
     };
-    if let Some(pending) = expired(session, state, runtime, socket_id) {
+    if let Some(pending) = expired(session, state.requests.redis.as_ref(), runtime, socket_id) {
         return Ok(Reply::payload(pending.await));
     }
     let user_id = session.user_id();
     if user_id == 0 {
         return Ok(Reply::payload(error_ack("Not authenticated")));
     }
-    let info = match subtask_for_cancel(state, subtask_id).await? {
+    let info = match subtask_for_cancel(&state.requests.task_store, subtask_id).await? {
         Some(info) => info,
         None => return Ok(Reply::payload(error_ack("Subtask not found"))),
     };
@@ -75,7 +80,15 @@ pub(crate) async fn cancel(
         .get("shell_type")
         .and_then(Value::as_str)
         .unwrap_or("Chat");
-    if let Some(ack) = access_denied(state, session, info.task_id, "chat:cancel").await? {
+    if let Some(ack) = access_denied(
+        &state.requests.mysql,
+        &state.requests.task_store,
+        session,
+        info.task_id,
+        "chat:cancel",
+    )
+    .await?
+    {
         return Ok(Reply::payload(ack));
     }
     let expected = match data.get("execution_attempt_id") {
@@ -83,12 +96,26 @@ pub(crate) async fn cancel(
         Some(Value::String(id)) if !id.is_empty() && id.trim() == id => Some(id.as_str()),
         _ => return Ok(Reply::payload(error_ack("Invalid execution_attempt_id"))),
     };
-    let Some(attempt) = mark_attempt_cancelling(state, info.task_id, subtask_id, expected).await?
+    let Some(attempt) = mark_attempt_cancelling(
+        &state.requests.mysql,
+        &state.requests.task_store,
+        info.task_id,
+        subtask_id,
+        expected,
+    )
+    .await?
     else {
         return Ok(Reply::payload(error_ack("Subtask is no longer running")));
     };
     let delivered = deliver_cancel(
-        state, runtime, user_id, &info, subtask_id, shell_type, &attempt,
+        state.requests.redis.as_ref(),
+        &state.hooks.mutations.executor_manager,
+        runtime,
+        user_id,
+        &info,
+        subtask_id,
+        shell_type,
+        &attempt,
     )
     .await?;
     if device_id.is_none() && shell_type == "Chat" {
@@ -96,7 +123,15 @@ pub(crate) async fn cancel(
             .get("partial_content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if wait_for_chat_cancellation(state, info.task_id, subtask_id).await {
+        if wait_for_chat_cancellation(
+            &state.requests.mysql,
+            state.requests.redis.as_ref(),
+            &state.requests.task_store,
+            info.task_id,
+            subtask_id,
+        )
+        .await
+        {
             tracing::info!(
                 task_id = info.task_id,
                 subtask_id,
@@ -112,9 +147,14 @@ pub(crate) async fn cancel(
             &attempt,
         )
         .await?;
-        if crate::chat_guidance::expire_pending_guidance(state, info.task_id, subtask_id, true)
-            .await
-            .is_err()
+        if crate::chat_guidance::expire_pending_guidance(
+            state.requests.redis.as_ref(),
+            info.task_id,
+            subtask_id,
+            true,
+        )
+        .await
+        .is_err()
         {
             tracing::warn!(
                 task_id = info.task_id,
@@ -124,8 +164,11 @@ pub(crate) async fn cancel(
         }
         // The missing consumer cannot run the SSE finally branch, so close its
         // cancel lifecycle explicitly after the local terminal transition.
-        wegent_execution_runtime::stream_state::unregister_stream(state.redis.as_ref(), subtask_id)
-            .await;
+        wegent_execution_runtime::stream_state::unregister_stream(
+            state.requests.redis.as_ref(),
+            subtask_id,
+        )
+        .await;
         tracing::info!(
             task_id = info.task_id,
             subtask_id,
@@ -136,7 +179,7 @@ pub(crate) async fn cancel(
     // A non-Chat executor can lose its runtime before the turn is dispatched.
     // Keep the recovery fallback for that path while Chat waits for its SSE
     // consumer above.
-    if !stream_alive(state, info.task_id, subtask_id).await? {
+    if !stream_alive(state.requests.redis.as_ref(), info.task_id, subtask_id).await? {
         process_local_cancellation(state, info.task_id, subtask_id, "", &attempt).await?;
         tracing::info!(
             task_id = info.task_id,
@@ -155,13 +198,13 @@ pub(crate) async fn cancel(
 
 /// Delivery failure alone does not prove that an executor stopped streaming.
 async fn stream_alive(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     task_id: i64,
     subtask_id: i64,
 ) -> Result<bool, ClientError> {
     use brz_redis::Redis as _;
 
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return Err(internal_error());
     };
     let raw = redis
@@ -189,7 +232,7 @@ async fn stream_alive(
 /// This preserves partial streamed content, cleans streaming state, and emits
 /// the same terminal frames as a runtime cancellation callback.
 async fn process_local_cancellation(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     task_id: i64,
     subtask_id: i64,
     client_partial_content: &str,
@@ -197,7 +240,7 @@ async fn process_local_cancellation(
 ) -> Result<(), ClientError> {
     // Server-side streaming state can be newer than the client's rendered
     // snapshot, especially when the consumer dies after flushing deltas.
-    let accumulated_content = match state.redis.as_ref() {
+    let accumulated_content = match state.requests.redis.as_ref() {
         Some(redis) => {
             crate::internal_callback::session::get_accumulated_content(redis, subtask_id).await
         }
@@ -225,10 +268,16 @@ async fn process_local_cancellation(
 
 /// Wait briefly for the active consumer to observe the cancel flag and commit
 /// a terminal status. Stale streaming metadata cannot block local recovery.
-async fn wait_for_chat_cancellation(state: &AppState, task_id: i64, subtask_id: i64) -> bool {
+async fn wait_for_chat_cancellation(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    task_id: i64,
+    subtask_id: i64,
+) -> bool {
     let deadline = tokio::time::Instant::now() + CHAT_CANCEL_GRACE;
     loop {
-        if cancellation_settled(state, task_id, subtask_id).await {
+        if cancellation_settled(mysql, redis, task_store, task_id, subtask_id).await {
             return true;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -242,15 +291,20 @@ async fn wait_for_chat_cancellation(state: &AppState, task_id: i64, subtask_id: 
 /// The live streaming consumer removes its cancel flag when it exits. A
 /// terminal subtask status means this consumer or a callback committed the
 /// outcome, so there is no local work left to do.
-async fn cancellation_settled(state: &AppState, task_id: i64, subtask_id: i64) -> bool {
-    if let Some(redis) = state.redis.as_ref()
+async fn cancellation_settled(
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    task_id: i64,
+    subtask_id: i64,
+) -> bool {
+    if let Some(redis) = optional_redis
         && is_cancelled(redis, &cancel_key(subtask_id)).await
     {
         return false;
     }
-    let tables = crate::internal_callback::tables(state);
-    state
-        .mysql
+    let tables = crate::internal_callback::tables(task_store);
+    mysql
         .route(crate::task_routing::ByTaskId(task_id as u64))
         .fetch_optional::<_, _, brz_mysql::MysqlRow>(
             format!(
@@ -285,11 +339,10 @@ impl CancelInfo {
 /// `get_basic_by_id`, including the legacy-id migration probe; the typed row
 /// carries `executor_name` for the device cancel route.
 async fn subtask_for_cancel(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     subtask_id: i64,
 ) -> Result<Option<CancelInfo>, ClientError> {
-    let row = state
-        .task_store
+    let row = task_store
         .streaming_subtask_by_id(subtask_id)
         .await
         .map_err(|error| {
@@ -306,25 +359,28 @@ async fn subtask_for_cancel(
 /// Record cancellation under the same parent lock used by terminal callbacks.
 #[cfg(test)]
 pub(crate) async fn mark_cancelling(
-    state: &AppState,
+    state: &crate::AppState,
     task_id: i64,
     subtask_id: i64,
 ) -> Result<bool, ClientError> {
-    Ok(mark_attempt_cancelling(state, task_id, subtask_id, None)
-        .await?
-        .is_some())
+    Ok(
+        mark_attempt_cancelling(&state.mysql, &state.task_store, task_id, subtask_id, None)
+            .await?
+            .is_some(),
+    )
 }
 
 async fn mark_attempt_cancelling(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
     expected: Option<&str>,
 ) -> Result<Option<String>, ClientError> {
     use crate::internal_callback::completion::dispatchable_task_status;
 
-    let tables = crate::internal_callback::tables(state);
-    state.mysql.route(crate::task_routing::ByTaskId(task_id as u64))
+    let tables = crate::internal_callback::tables(task_store);
+    mysql.route(crate::task_routing::ByTaskId(task_id as u64))
         .with_transaction(async |tx| {
             let Some(mut payload) = lock_cancel_task(tx, tables.tasks, task_id).await? else {
                 return Ok(None);
@@ -390,8 +446,10 @@ async fn lock_cancel_task(
 }
 
 /// `ExecutionDispatcher.cancel` for the migrated routing branches.
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn deliver_cancel(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
+    executor_manager: &ExecutorManager,
     runtime: &Arc<SocketRuntime>,
     user_id: i64,
     info: &CancelInfo,
@@ -405,11 +463,18 @@ async fn deliver_cancel(
         if let Err(error) = runtime.emitters().task_cancel(&room, &payload).await {
             tracing::warn!(%error, "task:cancel local delivery failed");
         }
-        publish_room_event(state, "task:cancel", &payload, EXECUTOR_NAMESPACE, &room).await;
+        publish_room_event(
+            optional_redis,
+            "task:cancel",
+            &payload,
+            EXECUTOR_NAMESPACE,
+            &room,
+        )
+        .await;
         return Ok(true);
     }
     if shell_type == "Chat" {
-        let Some(redis) = state.redis.as_ref() else {
+        let Some(redis) = optional_redis else {
             return Ok(false);
         };
         return match request_cancellation(redis, subtask_id).await {
@@ -420,8 +485,7 @@ async fn deliver_cancel(
             }
         };
     }
-    match state
-        .executor_manager
+    match executor_manager
         .cancel_subtask(info.task_id, subtask_id, info.executor_name.as_deref())
         .await
     {
@@ -435,7 +499,8 @@ async fn deliver_cancel(
 
 /// `on_chat_guide`.
 pub(crate) async fn guide(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
     runtime: &Arc<SocketRuntime>,
     session: &ChatSession,
     socket_id: &str,
@@ -444,18 +509,18 @@ pub(crate) async fn guide(
     let Some(payload) = GuidePayload::parse(&data) else {
         return Ok(Reply::payload(guide_ack(None, Some("Invalid payload"))));
     };
-    if let Some(pending) = expired(session, state, runtime, socket_id) {
+    if let Some(pending) = expired(session, lookup.redis, runtime, socket_id) {
         return Ok(Reply::payload(pending.await));
     }
     let user_id = session.user_id();
     if user_id == 0 {
         return Ok(Reply::payload(guide_ack(None, Some("Not authenticated"))));
     }
-    let status = match guide_authorize(state, session, &payload).await? {
+    let status = match guide_authorize(lookup, task_store, session, &payload).await? {
         Ok(status) => status,
         Err(ack) => return Ok(Reply::payload(ack)),
     };
-    let (item, inserted) = match enqueue_guidance(state, user_id, &payload, &status).await {
+    let (item, inserted) = match enqueue_guidance(lookup.redis, user_id, &payload, &status).await {
         Ok(GuidanceAdmission::Accepted { item, inserted }) => (item, inserted),
         Ok(GuidanceAdmission::Rejected { cancelled }) => {
             return Ok(Reply::payload(json!({
@@ -470,7 +535,7 @@ pub(crate) async fn guide(
         }
     };
     if inserted {
-        emit_guidance_queued(state, runtime, payload.task_id, &item).await;
+        emit_guidance_queued(lookup.redis, runtime, payload.task_id, &item).await;
     }
     let guidance_id = item
         .get("guidance_id")
@@ -526,14 +591,22 @@ fn guide_ack(guidance_id: Option<String>, error: Option<&str>) -> Value {
 
 /// `on_chat_guide`'s task/team/subtask guards.
 async fn guide_authorize(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
     session: &ChatSession,
     payload: &GuidePayload,
 ) -> Result<Result<String, Value>, ClientError> {
     // `on_chat_guide`'s own access branch (`chat_namespace.py:419-420`) answers
     // with `ChatGuideAck(error="Task not found or access denied")`, unlike the
     // shared `{"error": "Access denied"}` used by the other chat events.
-    match super::chat_task_join::can_access_task(state, session.user_id(), payload.task_id).await {
+    match super::chat_task_join::can_access_task(
+        lookup.mysql,
+        task_store,
+        session.user_id(),
+        payload.task_id,
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => {
             return Ok(Err(guide_ack(
@@ -547,7 +620,7 @@ async fn guide_authorize(
         }
     }
     let Some(team) =
-        crate::responses::create::resolution::team_by_id(&state.mysql, payload.team_id)
+        crate::responses::create::resolution::team_by_id(lookup.mysql, payload.team_id)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "chat:guide team read failed");
@@ -556,7 +629,7 @@ async fn guide_authorize(
     else {
         return Ok(Err(guide_ack(None, Some("Team not found"))));
     };
-    let shell_type = team_first_bot_shell_type(state, &team)
+    let shell_type = team_first_bot_shell_type(lookup, &team)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "chat:guide shell resolution failed");
@@ -568,8 +641,7 @@ async fn guide_authorize(
             Some("Guidance is only supported for Chat Shell tasks"),
         )));
     }
-    let subtask = state
-        .task_store
+    let subtask = task_store
         .get_subtask(payload.subtask_id)
         .await
         .map_err(|error| {
@@ -590,7 +662,7 @@ async fn guide_authorize(
 
 /// `get_team_first_bot_shell_type`.
 async fn team_first_bot_shell_type(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     team: &crate::responses::create::resolution::KindRow,
 ) -> Result<String, brz_mysql::MysqlError> {
     let members = team
@@ -617,7 +689,7 @@ async fn team_first_bot_shell_type(
          AND kinds.namespace = ? AND kinds.user_id = ? AND kinds.is_active IS true \n LIMIT 1",
         crate::responses::create::resolution::KIND_COLUMNS
     );
-    let bot: Option<crate::responses::create::resolution::KindRow> = state
+    let bot: Option<crate::responses::create::resolution::KindRow> = lookup
         .mysql
         .fetch_optional(statement, (bot_name, bot_namespace, team.user_id))
         .await?;
@@ -634,9 +706,9 @@ async fn team_first_bot_shell_type(
         .and_then(Value::as_str)
         .unwrap_or("default");
     let shell = crate::responses::create::shell::resolve_shell(
-        &state.mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
+        lookup.mysql,
+        lookup.entity_resolvers,
+        lookup.redis,
         team.user_id,
         shell_name,
         shell_namespace,
@@ -662,12 +734,12 @@ enum GuidanceAdmission {
 }
 
 async fn enqueue_guidance(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     user_id: i64,
     payload: &GuidePayload,
     status: &str,
 ) -> Result<GuidanceAdmission, String> {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return Err("Redis unavailable".to_string());
     };
     let guidance_id = payload
@@ -726,7 +798,7 @@ async fn enqueue_guidance(
 
 /// `self.emit(CHAT_GUIDANCE_QUEUED, item_data, room=f"task:{task_id}")`.
 async fn emit_guidance_queued(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     task_id: i64,
     item: &Value,
@@ -736,7 +808,7 @@ async fn emit_guidance_queued(
         tracing::warn!(%error, "chat:guidance_queued local delivery failed");
     }
     publish_room_event(
-        state,
+        redis,
         "chat:guidance_queued",
         item,
         crate::socketio::runtime::CHAT_NAMESPACE,

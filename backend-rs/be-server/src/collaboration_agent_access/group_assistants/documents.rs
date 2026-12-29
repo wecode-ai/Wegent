@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, DateTime, FastApiError, References, Targets, Utc, invalid, json};
+use super::{DateTime, FastApiError, References, Targets, Utc, invalid, json};
+use crate::permissions::ResourceLookup;
 use crate::{cloud_projects::internal_error, knowledge_documents_content::access};
 use chrono::{Datelike, NaiveDateTime, TimeDelta};
 use wegent_project_coordination::project_store::{database_timestamp, utc_timestamp};
@@ -25,7 +26,7 @@ fn database_bound(value: DateTime<Utc>) -> Result<NaiveDateTime, FastApiError> {
 }
 
 pub(super) async fn references(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     actor: i32,
     targets: &Targets<'_>,
     base: i32,
@@ -35,14 +36,14 @@ pub(super) async fn references(
     let start = database_bound(start)?;
     let end = database_bound(end)?;
     let unavailable = || FastApiError::not_found("Knowledge base unavailable");
-    let kb = access::knowledge_base_record(&state.mysql, base.into())
+    let kb = access::knowledge_base_record(lookup.mysql, base.into())
         .await
         .map_err(internal_error)?
         .ok_or_else(unavailable)?;
     if !access::scoped_knowledge_base_access(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        lookup.entity_resolvers,
         &kb,
         actor.into(),
     )
@@ -51,13 +52,13 @@ pub(super) async fn references(
     {
         return Err(unavailable());
     }
-    let rows: Vec<(i64, i32, String, NaiveDateTime, i32)> = state
+    let rows: Vec<(i64, i32, String, NaiveDateTime, i32)> = lookup
         .mysql
         .fetch_all(
             format!(
                 "SELECT id,user_id,name,created_at,
              IF(status='enabled' AND origin='user' AND source_type IN ('file','text'),1,0)
-             FROM knowledge_documents FORCE INDEX (ix_knowledge_documents_kind_active_created)
+             FROM knowledge_documents
              WHERE kind_id=? AND is_active=TRUE AND created_at>=? AND created_at<?
              ORDER BY created_at DESC,id DESC LIMIT {}",
                 WINDOW + 1

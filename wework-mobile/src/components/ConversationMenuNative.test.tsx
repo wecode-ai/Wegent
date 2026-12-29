@@ -172,7 +172,7 @@ describe('native conversation menus', () => {
     expect(renderer.root.findByType('SwiftUIContextMenu' as never)).toBeDefined()
     expect(renderer.root.findByType('SwiftUIHost' as never).props.style).toEqual({
       width: '100%',
-      minHeight: 48,
+      minHeight: 36,
     })
     expect(renderer.root.findByType('ConversationRow' as never).props.onLongPress).toBeUndefined()
     await act(() => renderer.root.findAllByType('SwiftUIButton' as never)[0]!.props.onPress())
@@ -191,6 +191,10 @@ describe('native conversation menus', () => {
     })
     const row = () => renderer.root.findByType('ConversationRow' as never)
     const menu = () => renderer.root.findByType('ComposeMenu' as never)
+    expect(renderer.root.findByType('ComposeHost' as never).props.style).toEqual({
+      width: '100%',
+      minHeight: 36,
+    })
     await act(() => row().props.onPress())
     expect(navigate).toHaveBeenCalledOnce()
     expect(menu().props.expanded).toBe(false)

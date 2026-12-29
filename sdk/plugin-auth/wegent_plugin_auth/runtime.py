@@ -34,6 +34,7 @@ def native_execution_scope():
 
 PUBLIC_ERRORS = PUBLIC_AUTH_CODES | frozenset(
     {
+        "connector_auth_required",
         "plugin_auth_device_not_granted",
         "plugin_auth_refresh_in_progress",
         "plugin_auth_reconnect_required",

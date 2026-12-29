@@ -123,7 +123,6 @@ export function ProjectItem({
   onRenameProject,
   onOpenRuntimeTask,
   onMarkRuntimeTaskRead,
-  onRenameRuntimeTask,
   onArchiveRuntimeTask,
   projectArchives,
   onArchiveProjectConversations,
@@ -147,7 +146,6 @@ export function ProjectItem({
   | 'onSetRuntimeTaskPinned'
   | 'onOpenRuntimeTask'
   | 'onMarkRuntimeTaskRead'
-  | 'onRenameRuntimeTask'
   | 'onArchiveRuntimeTask'
   | 'onArchiveProjectConversations'
   | 'onOpenLocalHarnessSession'
@@ -445,7 +443,7 @@ export function ProjectItem({
   }
 
   return (
-    <div data-testid="project-item" className="space-y-0.5">
+    <div data-testid="project-item">
       <SidebarHoverCard
         testId={`project-hover-card-${project.id}`}
         interactive
@@ -488,7 +486,7 @@ export function ProjectItem({
             event.stopPropagation()
             setProjectMenuPosition({ left: event.clientX, top: event.clientY })
           }}
-          className="group/project relative flex h-[30px] min-w-0 items-center gap-1 rounded-[10px] pl-2.5 pr-1 text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]"
+          className="sidebar-row group/project relative flex min-w-0 items-center gap-1 rounded-[10px] pl-2 pr-1 text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]"
         >
           <ControlButton
             variant="unstyled"
@@ -500,17 +498,17 @@ export function ProjectItem({
             }}
             aria-expanded={expanded}
             className={cn(
-              'flex min-w-0 flex-1 items-center gap-2.5 text-left',
+              'flex h-full min-w-0 flex-1 items-center text-left',
               showProjectDeviceStatus && !groupedByDevice
                 ? 'pr-[132px]'
                 : showProjectDeviceStatus && projectDeviceState.status !== 'online'
                   ? 'pr-[96px]'
-                  : 'pr-[58px]'
+                  : 'pr-16'
             )}
           >
             <span
               data-testid={`project-drag-activator-${project.id}`}
-              className="flex min-w-0 max-w-full items-center gap-2.5"
+              className="workbench-icon-label max-w-full"
             >
               <ProjectFolderAnchorIcon
                 project={project}
@@ -541,7 +539,7 @@ export function ProjectItem({
                   })
                 }}
               />
-              <span className="flex min-w-0 items-center gap-1.5">
+              <span className="flex min-w-0 items-center gap-1">
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
@@ -585,7 +583,7 @@ export function ProjectItem({
               className="pointer-events-auto absolute right-2 top-1/2 max-w-[124px] -translate-y-1/2 justify-end text-right transition-opacity group-hover/project:opacity-0 group-focus-within/project:opacity-0"
             />
           )}
-          <div className="pointer-events-none absolute right-1 top-1/2 z-[70] flex w-[58px] shrink-0 -translate-y-1/2 items-center justify-end opacity-0 transition-opacity group-hover/project:pointer-events-auto group-hover/project:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+          <div className="sidebar-actions pointer-events-none absolute right-0 top-1/2 z-[70] -translate-y-1/2 opacity-0 transition-opacity group-hover/project:pointer-events-auto group-hover/project:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
             <ActionMenu
               ariaLabel={t('workbench.project_actions', '项目操作')}
               testId={`project-menu-${project.id}`}
@@ -671,7 +669,9 @@ export function ProjectItem({
                     ]
                   : EMPTY_PROJECT_ACTIONS
               }
-              triggerClassName="flex h-7 w-7 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]"
+              density="dense"
+              unstyledTrigger
+              triggerClassName="sidebar-icon-action"
             />
             <Tooltip
               label={newProjectChatTitle}
@@ -687,7 +687,7 @@ export function ProjectItem({
                   if (!canStartProjectChat) return
                   onStartNewProjectChat(project.id)
                 }}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-[rgb(var(--color-sidebar-text-secondary))]"
+                className="sidebar-icon-action disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-[rgb(var(--color-sidebar-text-secondary))]"
                 aria-label={newProjectChatTitle}
               >
                 <MessageSquarePlus className="h-4 w-4" />
@@ -735,14 +735,13 @@ export function ProjectItem({
               selected={false}
               unread={unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))}
               marked={task.pinned}
-              indentClassName="pl-9"
+              indentClassName="pl-8"
               statusInIndent
               showDeviceMarker={showDeviceMarker}
               onOpenRuntimeTask={onOpenRuntimeTask}
               onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
               stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
               onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-              onRenameRuntimeTask={onRenameRuntimeTask}
               onArchiveRuntimeTask={onArchiveRuntimeTask}
             />
           ))}
@@ -753,185 +752,174 @@ export function ProjectItem({
         aria-hidden={!expanded}
         className={cn(!expanded && 'hidden')}
       >
-        <div>
-          <div className="space-y-0.5">
-            {runtimeTaskItems.length === 0 && localHarnessSessions.length === 0 ? (
-              <div
-                data-testid={`project-local-tasks-empty-${project.id}`}
-                className="ml-9 rounded-md px-2 py-1.5 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
-              >
-                {allRuntimeTaskItems.some(({ task }) => !task.pinned)
-                  ? t('workbench.read_conversations_collapsed', '已读会话已收起')
-                  : t('workbench.no_chats', '暂无会话')}
-              </div>
-            ) : (
-              <>
-                <SidebarSortableList
-                  testId={`project-runtime-task-sortable-${project.id}`}
-                  accessibleLabel={project.name + ' · ' + t('workbench.chats')}
-                  className="space-y-0.5"
-                  items={visibleDelegationGroups}
-                  getId={group => group.key}
-                  getLabel={group => group.parent.task.title}
-                  getExternalDragData={({ parent: { workspace, task } }) => ({
-                    paneKey: getWorkbenchPaneKey({
-                      currentRuntimeTask: {
-                        deviceId: workspace.deviceId,
-                        taskId: task.taskId,
-                      },
-                      currentProject: null,
-                    }),
-                    title: task.title,
-                  })}
-                  canDrag={({ parent: { task } }) =>
-                    Boolean(
-                      getRuntimeTaskThreadId(task) &&
-                      runtimeProjectWork?.project.key &&
-                      onReorderRuntimeProjectTasks
-                    )
-                  }
-                  onMove={async (moved, before) => {
-                    const projectKey = runtimeProjectWork?.project.key
-                    const deviceId =
-                      runtimeProjectWork?.project.stateDeviceId || moved.parent.workspace.deviceId
-                    const movedThreadId = getRuntimeTaskThreadId(moved.parent.task)
-                    if (!projectKey || !movedThreadId || !onReorderRuntimeProjectTasks) {
-                      throw new Error('Runtime task ordering is unavailable')
-                    }
-                    const firstHiddenTask = delegationGroups.at(visibleDelegationGroups.length)
-                      ?.parent.task
-                    const beforeThreadId =
-                      (before ? getRuntimeTaskThreadId(before.parent.task) : null) ||
-                      (firstHiddenTask ? getRuntimeTaskThreadId(firstHiddenTask) : null)
-                    await onReorderRuntimeProjectTasks({
-                      deviceId,
-                      projectKey,
-                      threadId: movedThreadId,
-                      beforeThreadId,
-                      insertAtEnd: beforeThreadId === null,
-                    })
-                  }}
-                  renderItem={group =>
-                    group.children.length > 0 &&
-                    onToggleDelegationParent &&
-                    onActivateDelegationParent &&
-                    onActivateDelegationChild ? (
-                      <SidebarDelegatedTaskGroup
-                        group={group}
-                        expanded={expandedDelegationKeys?.has(group.key) ?? false}
-                        onToggleExpand={onToggleDelegationParent}
-                        onActivateParent={onActivateDelegationParent}
-                        onActivateChild={onActivateDelegationChild}
-                        nowMs={nowMs}
-                        devices={devices}
-                        projectName={runtimeProjectWork?.project.name ?? project.name}
-                        currentRuntimeTask={currentRuntimeTask}
-                        splitGroupMemberships={splitGroupMemberships}
-                        unreadTaskKeys={unreadTaskKeys}
-                        showDeviceMarker={showDeviceMarker}
-                        stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
-                        parentIndentClassName="pl-2.5"
-                        parentFallbackIndentClassName="pl-9"
-                        childrenIndentOffsetClassName="ml-2"
-                        statusInIndent
-                        onOpenRuntimeTask={onOpenRuntimeTask}
-                        onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                        onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                        onRenameRuntimeTask={onRenameRuntimeTask}
-                        onArchiveRuntimeTask={onArchiveRuntimeTask}
-                      />
-                    ) : (
-                      <RuntimeTaskRow
-                        nowMs={nowMs}
-                        workspace={group.parent.workspace}
-                        devices={devices}
-                        task={group.parent.task}
-                        projectName={runtimeProjectWork?.project.name ?? project.name}
-                        selected={
-                          getRuntimeTaskSplitGroup(
-                            splitGroupMemberships,
-                            group.parent.workspace,
-                            group.parent.task
-                          )?.active ||
-                          isRuntimeTaskSelected(
-                            currentRuntimeTask,
-                            group.parent.workspace,
-                            group.parent.task
-                          )
-                        }
-                        splitGroup={getRuntimeTaskSplitGroup(
-                          splitGroupMemberships,
-                          group.parent.workspace,
-                          group.parent.task
-                        )}
-                        unread={unreadTaskKeys.has(
-                          getRuntimeTaskReminderItemKey(group.parent.workspace, group.parent.task)
-                        )}
-                        marked={group.parent.task.pinned}
-                        indentClassName="pl-9"
-                        statusInIndent
-                        showDeviceMarker={showDeviceMarker}
-                        onOpenRuntimeTask={onOpenRuntimeTask}
-                        onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                        stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
-                        onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                        onRenameRuntimeTask={onRenameRuntimeTask}
-                        onArchiveRuntimeTask={onArchiveRuntimeTask}
-                      />
-                    )
-                  }
-                />
-                {localHarnessSessions.map(session => (
-                  <LocalHarnessSessionRow
-                    key={session.sessionId}
-                    session={session}
-                    selected={activeLocalHarnessSessionId === session.sessionId}
-                    indentClassName="pl-9"
-                    onOpen={onOpenLocalHarnessSession}
-                    onClose={onCloseLocalHarnessSession}
-                  />
-                ))}
-                {(hasHiddenRuntimeTasks || canCollapseRuntimeTasks) && (
-                  <div className="ml-9 flex h-8 items-center gap-2">
-                    {hasHiddenRuntimeTasks && (
-                      <ControlButton
-                        variant="unstyled"
-                        type="button"
-                        data-testid={`project-runtime-tasks-expand-${project.id}`}
-                        onClick={() =>
-                          setRuntimeTaskVisibleLimit(currentLimit =>
-                            getNextRuntimeSidebarTaskVisibleLimit(
-                              currentLimit,
-                              delegationParentItems.length
-                            )
-                          )
-                        }
-                        aria-controls={`project-local-tasks-panel-${project.id}`}
-                        className="flex h-[30px] items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
-                      >
-                        {t('workbench.show_more', '显示更多')}
-                      </ControlButton>
-                    )}
-                    {canCollapseRuntimeTasks && (
-                      <ControlButton
-                        variant="unstyled"
-                        type="button"
-                        data-testid={`project-runtime-tasks-collapse-${project.id}`}
-                        onClick={() =>
-                          setRuntimeTaskVisibleLimit(RUNTIME_PROJECT_TASK_PREVIEW_LIMIT)
-                        }
-                        aria-controls={`project-local-tasks-panel-${project.id}`}
-                        className="flex h-[30px] items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
-                      >
-                        {t('workbench.show_less', '收起')}
-                      </ControlButton>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
+        {runtimeTaskItems.length === 0 && localHarnessSessions.length === 0 ? (
+          <div
+            data-testid={`project-local-tasks-empty-${project.id}`}
+            className="sidebar-row flex items-center rounded-md pl-8 pr-2 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
+          >
+            {allRuntimeTaskItems.some(({ task }) => !task.pinned)
+              ? t('workbench.read_conversations_collapsed', '已读会话已收起')
+              : t('workbench.no_chats', '暂无会话')}
           </div>
-        </div>
+        ) : (
+          <>
+            <SidebarSortableList
+              testId={`project-runtime-task-sortable-${project.id}`}
+              accessibleLabel={project.name + ' · ' + t('workbench.chats')}
+              items={visibleDelegationGroups}
+              getId={group => group.key}
+              getLabel={group => group.parent.task.title}
+              getExternalDragData={({ parent: { workspace, task } }) => ({
+                paneKey: getWorkbenchPaneKey({
+                  currentRuntimeTask: {
+                    deviceId: workspace.deviceId,
+                    taskId: task.taskId,
+                  },
+                  currentProject: null,
+                }),
+                title: task.title,
+              })}
+              canDrag={({ parent: { task } }) =>
+                Boolean(
+                  getRuntimeTaskThreadId(task) &&
+                  runtimeProjectWork?.project.key &&
+                  onReorderRuntimeProjectTasks
+                )
+              }
+              onMove={async (moved, before) => {
+                const projectKey = runtimeProjectWork?.project.key
+                const deviceId =
+                  runtimeProjectWork?.project.stateDeviceId || moved.parent.workspace.deviceId
+                const movedThreadId = getRuntimeTaskThreadId(moved.parent.task)
+                if (!projectKey || !movedThreadId || !onReorderRuntimeProjectTasks) {
+                  throw new Error('Runtime task ordering is unavailable')
+                }
+                const firstHiddenTask = delegationGroups.at(visibleDelegationGroups.length)?.parent
+                  .task
+                const beforeThreadId =
+                  (before ? getRuntimeTaskThreadId(before.parent.task) : null) ||
+                  (firstHiddenTask ? getRuntimeTaskThreadId(firstHiddenTask) : null)
+                await onReorderRuntimeProjectTasks({
+                  deviceId,
+                  projectKey,
+                  threadId: movedThreadId,
+                  beforeThreadId,
+                  insertAtEnd: beforeThreadId === null,
+                })
+              }}
+              renderItem={group =>
+                group.children.length > 0 &&
+                onToggleDelegationParent &&
+                onActivateDelegationParent &&
+                onActivateDelegationChild ? (
+                  <SidebarDelegatedTaskGroup
+                    group={group}
+                    expanded={expandedDelegationKeys?.has(group.key) ?? false}
+                    onToggleExpand={onToggleDelegationParent}
+                    onActivateParent={onActivateDelegationParent}
+                    onActivateChild={onActivateDelegationChild}
+                    nowMs={nowMs}
+                    devices={devices}
+                    projectName={runtimeProjectWork?.project.name ?? project.name}
+                    currentRuntimeTask={currentRuntimeTask}
+                    splitGroupMemberships={splitGroupMemberships}
+                    unreadTaskKeys={unreadTaskKeys}
+                    showDeviceMarker={showDeviceMarker}
+                    stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
+                    plainRowIndentClassName="pl-8"
+                    statusInIndent
+                    onOpenRuntimeTask={onOpenRuntimeTask}
+                    onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+                    onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
+                    onArchiveRuntimeTask={onArchiveRuntimeTask}
+                  />
+                ) : (
+                  <RuntimeTaskRow
+                    nowMs={nowMs}
+                    workspace={group.parent.workspace}
+                    devices={devices}
+                    task={group.parent.task}
+                    projectName={runtimeProjectWork?.project.name ?? project.name}
+                    selected={
+                      getRuntimeTaskSplitGroup(
+                        splitGroupMemberships,
+                        group.parent.workspace,
+                        group.parent.task
+                      )?.active ||
+                      isRuntimeTaskSelected(
+                        currentRuntimeTask,
+                        group.parent.workspace,
+                        group.parent.task
+                      )
+                    }
+                    splitGroup={getRuntimeTaskSplitGroup(
+                      splitGroupMemberships,
+                      group.parent.workspace,
+                      group.parent.task
+                    )}
+                    unread={unreadTaskKeys.has(
+                      getRuntimeTaskReminderItemKey(group.parent.workspace, group.parent.task)
+                    )}
+                    marked={group.parent.task.pinned}
+                    indentClassName="pl-8"
+                    statusInIndent
+                    showDeviceMarker={showDeviceMarker}
+                    onOpenRuntimeTask={onOpenRuntimeTask}
+                    onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+                    stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
+                    onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
+                    onArchiveRuntimeTask={onArchiveRuntimeTask}
+                  />
+                )
+              }
+            />
+            {localHarnessSessions.map(session => (
+              <LocalHarnessSessionRow
+                key={session.sessionId}
+                session={session}
+                selected={activeLocalHarnessSessionId === session.sessionId}
+                indentClassName="pl-8"
+                onOpen={onOpenLocalHarnessSession}
+                onClose={onCloseLocalHarnessSession}
+              />
+            ))}
+            {(hasHiddenRuntimeTasks || canCollapseRuntimeTasks) && (
+              <div className="sidebar-row ml-6 flex items-center gap-2">
+                {hasHiddenRuntimeTasks && (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid={`project-runtime-tasks-expand-${project.id}`}
+                    onClick={() =>
+                      setRuntimeTaskVisibleLimit(currentLimit =>
+                        getNextRuntimeSidebarTaskVisibleLimit(
+                          currentLimit,
+                          delegationParentItems.length
+                        )
+                      )
+                    }
+                    aria-controls={`project-local-tasks-panel-${project.id}`}
+                    className="flex h-full items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
+                  >
+                    {t('workbench.show_more', '显示更多')}
+                  </ControlButton>
+                )}
+                {canCollapseRuntimeTasks && (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid={`project-runtime-tasks-collapse-${project.id}`}
+                    onClick={() => setRuntimeTaskVisibleLimit(RUNTIME_PROJECT_TASK_PREVIEW_LIMIT)}
+                    aria-controls={`project-local-tasks-panel-${project.id}`}
+                    className="flex h-full items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
+                  >
+                    {t('workbench.show_less', '收起')}
+                  </ControlButton>
+                )}
+              </div>
+            )}
+          </>
+        )}
       </div>
       {archivePhase === 'confirm' && (
         <ArchiveConversationsConfirmDialog

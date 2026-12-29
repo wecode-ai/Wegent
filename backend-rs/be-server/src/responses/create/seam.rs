@@ -9,7 +9,11 @@
 //! Route the prepared turn to its executor, video worker, or SSE runtime.
 //! Synchronous SSE requests render their result from the persisted turn.
 mod background;
+use crate::config::AuthConfig;
+use crate::task_store::TaskStore;
+use crate::task_view_state::CompletionHooks;
 pub(crate) use background::{dispatch_background_turn, dispatch_scheduled_executor};
+use std::sync::Arc;
 mod chat;
 mod device;
 mod video;
@@ -31,7 +35,7 @@ use serde_json::Value;
 
 use crate::http_compat::FastApiError;
 use crate::internal_callback::completion;
-use crate::state::AppState;
+use crate::responses::dispatch::DispatchResources;
 
 use super::dispatch::ExecutionRequest;
 use super::executor_client::{DEFAULT_EXECUTOR_MANAGER_URL, EXECUTOR_MANAGER_URL_ENV};
@@ -172,7 +176,7 @@ fn create_branch(streaming_target: bool, stream: bool, background: bool) -> Crea
 /// `_create_non_streaming_response_unified` / `_create_streaming_response_
 /// unified`: build, route, dispatch, and render the create response.
 pub async fn dispatch_create(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     input: &DispatchInput<'_>,
 ) -> Result<HttpResponse<BodyStream>, FastApiError> {
     // The caller captured `created_at` at the source's point (after setup,
@@ -180,7 +184,7 @@ pub async fn dispatch_create(
     // timestamp never includes their work.
     let created_at = input.created_at;
     let mut request = match build_execution_request(
-        state,
+        &state.requests,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
             task_owner_user_id: input.user_id,
@@ -229,7 +233,7 @@ pub async fn dispatch_create(
             // terminal FAILED result before every raise
             // (`openapi_responses.py:788-853`, `:1085-1219`).
             persist_build_failure(
-                state,
+                &state.hooks,
                 input.setup.task_id,
                 input.setup.assistant_subtask_id,
                 build_failure_message(&error),
@@ -275,8 +279,8 @@ pub async fn dispatch_create(
         && target.mode != routing::CommunicationMode::Websocket
     {
         recover_before_dispatch(state, &mut request, None).await?;
-        if let Err(error) = mark_subtask_running(state, &request).await {
-            persist_dispatch_start_failure(state, &request, &error).await;
+        if let Err(error) = mark_subtask_running(&state.hooks, &request).await {
+            persist_dispatch_start_failure(&state.hooks, &request, &error).await;
             return Err(error);
         }
     }
@@ -305,17 +309,17 @@ pub async fn dispatch_create(
                 .is_some_and(super::package_runtime::is_target)
             {
                 recover_before_dispatch(state, &mut request, None).await?;
-                if let Err(error) = mark_subtask_running(state, &request).await {
-                    persist_dispatch_start_failure(state, &request, &error).await;
+                if let Err(error) = mark_subtask_running(&state.hooks, &request).await {
+                    persist_dispatch_start_failure(&state.hooks, &request, &error).await;
                     return Err(error);
                 }
             }
             let events = super::streaming_bridge::stream_callback(
                 state,
-                &request,
+                request,
                 bridge_input(response),
                 input.device_id.as_deref(),
-            )?;
+            );
             return Ok(sse_stream_response(events));
         }
         // Non-streaming: fire-and-forget the executor dispatch and return
@@ -326,12 +330,11 @@ pub async fn dispatch_create(
             video::enqueue(state, request).await?;
         } else if let Some(url) = target.url.as_deref() {
             if target.mode == routing::CommunicationMode::Inprocess {
-                background::enqueue_chat_shell(state, Some(url), request.clone(), input.request_id)
-                    .await?;
+                background::enqueue_chat_shell(state, Some(url), request, input.request_id).await?;
             } else {
                 // The non-streaming OpenAPI path creates no Task of its own,
                 // so its START carries no `task:created` frame.
-                enqueue_executor_dispatch(state, url, &request, None);
+                enqueue_executor_dispatch(state, url, Box::new(request), None);
             }
         }
         // `openapi_responses.py:936-942`: the source also queries the task's
@@ -339,7 +342,8 @@ pub async fn dispatch_create(
         // A just-created subtask carries `result = null`, so the `queued`
         // output stays empty, but the read is request behavior.
         let output = current_assistant_output(
-            state,
+            &state.requests.auth,
+            &state.requests.task_store,
             input.setup.task_id,
             input.user_id,
             input.setup.assistant_subtask_id,
@@ -358,7 +362,7 @@ pub async fn dispatch_create(
             .as_deref()
             .is_some_and(super::package_runtime::is_target)
         {
-            super::sse_sync::claim_embedded_dispatch(state, &request)
+            super::sse_sync::claim_embedded_dispatch(&state.requests.mysql, &state.requests.task_store, &request)
                 .await
                 .map_err(|error| {
                     if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE {
@@ -382,7 +386,8 @@ pub async fn dispatch_create(
         // just-created subtask carries `result = null`, so the output is empty,
         // but the read and its filtered turn are still request behavior.
         let output = current_assistant_output(
-            state,
+            &state.requests.auth,
+            &state.requests.task_store,
             input.setup.task_id,
             input.user_id,
             input.setup.assistant_subtask_id,
@@ -403,7 +408,7 @@ pub async fn dispatch_create(
             "LLM request failed: Chat Shell SSE dispatch requires a target URL",
         ));
     };
-    let consumer = super::sse_sync::ConsumerContext::from_app(state);
+    let consumer = super::sse_sync::ConsumerContext::from_dispatch(state);
     let collected = super::sse_sync::collect(
         &consumer,
         url,
@@ -413,6 +418,12 @@ pub async fn dispatch_create(
     )
     .await
     .map_err(|message| {
+        tracing::warn!(
+            request_id = crate::http_compat::log_safe_request_id(input.request_id),
+            task_id = request.task_id,
+            subtask_id = request.subtask_id,
+            "responses synchronous Chat Shell stream failed"
+        );
         FastApiError::detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("LLM request failed: {message}"),
@@ -422,7 +433,8 @@ pub async fn dispatch_create(
     // `_query_subtasks` + `_filter_current_assistant_turn`: only the assistant
     // subtask this request created contributes output items.
     let output = current_assistant_output(
-        state,
+        &state.requests.auth,
+        &state.requests.task_store,
         input.setup.task_id,
         input.user_id,
         input.setup.assistant_subtask_id,
@@ -444,7 +456,8 @@ pub async fn dispatch_create(
 /// request created. Only that subtask contributes output items
 /// (`build_response_output`).
 async fn current_assistant_output(
-    state: &AppState,
+    auth_config: &AuthConfig,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     user_id: i64,
     assistant_subtask_id: i64,
@@ -452,7 +465,7 @@ async fn current_assistant_output(
     content: &str,
 ) -> Result<Vec<Value>, FastApiError> {
     let subtasks = super::super::responses_repository::list_subtasks_for_user_ordered_labeled(
-        state.task_store.as_ref(),
+        task_store.as_ref(),
         task_id,
         i32::try_from(user_id).unwrap_or(i32::MAX),
     )
@@ -467,7 +480,7 @@ async fn current_assistant_output(
         .collect();
     let output = super::super::output_builder::build_response_output(
         &active,
-        &state.auth,
+        auth_config,
         Some(super::super::output_builder::ActiveAssistant {
             subtask_id: assistant_subtask_id,
             status,
@@ -497,22 +510,16 @@ pub(super) fn build_failure_message(error: &FastApiError) -> &str {
 /// streaming state up. The callback pipeline runs the same collect + persist
 /// work (`internal_callback/pipeline.rs`), so reuse those helpers.
 pub(super) async fn persist_build_failure(
-    state: &AppState,
+    hooks: &CompletionHooks,
     task_id: i64,
     subtask_id: i64,
     message: &str,
     error_code: Option<&str>,
 ) {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = hooks.mutations.views.redis.as_ref() else {
         return;
     };
-    let ctx = completion::Completion {
-        app: Some(state),
-        mysql: &state.mysql,
-        redis,
-        tables: crate::internal_callback::tables(state),
-        executor_manager: &state.executor_manager,
-    };
+    let ctx = hooks.completion(redis);
     let result = completion::collect_completed_result(
         &ctx.storage(),
         task_id,
@@ -545,13 +552,13 @@ pub(super) async fn persist_build_failure(
 }
 
 async fn persist_dispatch_start_failure(
-    state: &AppState,
+    hooks: &CompletionHooks,
     request: &ExecutionRequest,
     error: &FastApiError,
 ) {
     if error.status().is_server_error() {
         persist_build_failure(
-            state,
+            hooks,
             request.task_id,
             request.subtask_id,
             build_failure_message(error),
@@ -563,31 +570,30 @@ async fn persist_dispatch_start_failure(
 
 /// Require the assistant subtask to be RUNNING on the writer before dispatch.
 pub(crate) async fn mark_subtask_running(
-    state: &AppState,
+    hooks: &CompletionHooks,
     request: &ExecutionRequest,
 ) -> Result<(), FastApiError> {
     let (task_id, subtask_id) = (request.task_id, request.subtask_id);
-    let tables = crate::internal_callback::tables(state);
-    let (task_table, _) = completion::resolve_tables(Some(state), tables, task_id)
+    let shell = routing::shell_type(request);
+    let views = &hooks.mutations.views;
+    let running = if let Some(redis) = views.redis.as_ref() {
+        let ctx = hooks.completion(redis);
+        completion::mark_subtask_running(&ctx.storage(), task_id, subtask_id, Some(shell.as_str()))
+            .await
+    } else {
+        let tables = crate::internal_callback::tables(&views.task_store);
+        let (task_table, _) = completion::resolve_tables(
+            Some(views.task_store.as_ref()),
+            tables,
+            task_id,
+        )
         .await
         .map_err(|error| {
             tracing::error!(%error, task_id, subtask_id, "task running table resolution failed");
             FastApiError::internal()
         })?;
-    let shell = routing::shell_type(request);
-    let running = if let Some(redis) = state.redis.as_ref() {
-        let ctx = completion::Completion {
-            app: Some(state),
-            mysql: &state.mysql,
-            redis,
-            tables,
-            executor_manager: &state.executor_manager,
-        };
-        completion::mark_subtask_running(&ctx.storage(), task_id, subtask_id, Some(shell.as_str()))
-            .await
-    } else {
         completion::commit_subtask_running(
-            &state.mysql,
+            &views.mysql,
             tables,
             &task_table,
             task_id,
@@ -612,14 +618,14 @@ pub(crate) async fn mark_subtask_running(
 
 /// Submit the dispatch after the response stream subscribes to its callbacks.
 pub(super) async fn dispatch_executor_after_subscribe(
-    state: &AppState,
-    request: &mut ExecutionRequest,
+    state: &Arc<DispatchResources>,
+    request: Box<ExecutionRequest>,
     target_url: Option<&str>,
     request_id: &str,
 ) -> Result<(), FastApiError> {
     if let Some(url) = target_url {
         if super::package_runtime::is_target(url) {
-            background::enqueue_chat_shell(state, Some(url), request.clone(), request_id).await?;
+            background::enqueue_chat_shell(state, Some(url), *request, request_id).await?;
         } else {
             // The OpenAPI streaming path creates no Task of its own, so its
             // START carries no `task:created` frame.
@@ -630,17 +636,24 @@ pub(super) async fn dispatch_executor_after_subscribe(
 }
 
 pub(crate) async fn recover_before_dispatch(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     request: &mut ExecutionRequest,
     device_id: Option<&str>,
 ) -> Result<bool, FastApiError> {
-    let error =
-        match super::recover_executor::recover_executor_if_needed(state, request, device_id, false)
-            .await
-        {
-            Ok(recovered) => return Ok(recovered),
-            Err(error) => error,
-        };
+    let error = match super::recover_executor::recover_executor_if_needed(
+        &state.requests.mysql,
+        &state.requests.task_store,
+        &state.hooks.mutations.views.attachment_http,
+        &state.hooks.mutations.executor_manager,
+        request,
+        device_id,
+        false,
+    )
+    .await
+    {
+        Ok(recovered) => return Ok(recovered),
+        Err(error) => error,
+    };
     let message = error.to_string();
     tracing::warn!(
         task_id = request.task_id,
@@ -649,7 +662,7 @@ pub(crate) async fn recover_before_dispatch(
         "executor recovery failed"
     );
     crate::responses::dispatch::finalize_executor_failure(
-        &crate::responses::dispatch::ConsumerState::from_app(state),
+        &crate::responses::dispatch::ConsumerState::from_dispatch(state),
         request.task_id,
         request.subtask_id,
         request.user_id,
@@ -672,15 +685,15 @@ pub(crate) async fn recover_before_dispatch(
 /// dispatch on the startup-owned supervisor. The callback streaming branch
 /// issues it only after its channel subscription exists.
 pub(super) fn enqueue_executor_dispatch(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     target_url: &str,
-    request: &ExecutionRequest,
+    request: Box<ExecutionRequest>,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
 ) {
-    state.responses_dispatch.submit(chat::executor_job(
+    state.hooks.responses_dispatch.submit(chat::executor_job(
         state,
         target_url,
-        request.clone(),
+        request,
         created_task,
     ));
 }
@@ -731,8 +744,8 @@ pub(super) fn sse_stream_response(stream: BodyStream) -> HttpResponse<BodyStream
 /// chat-shell target runs in forwarding mode and an executor target keeps the
 /// fire-and-forget POST plus its `chat:start` acknowledgement.
 pub(crate) async fn dispatch_chat_turn(
-    state: &AppState,
-    request: &mut ExecutionRequest,
+    state: &Arc<DispatchResources>,
+    mut request: ExecutionRequest,
     request_id: &str,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_id: Option<&str>,
@@ -741,36 +754,46 @@ pub(crate) async fn dispatch_chat_turn(
     // Subscription dispatch verified its assistant before entering this seam.
     let device_id = device_id.filter(|id| !id.is_empty());
     if device_id.is_some() && !request.is_subscription {
-        super::recover_executor::verify_device_chat_binding(state, request)
+        super::recover_executor::verify_device_chat_binding(&state.requests.mysql, &state.requests.task_store, &request)
             .await
             .map_err(|error| {
                 tracing::error!(%error, task_id = request.task_id, "device assistant validation failed");
                 FastApiError::internal()
             })?;
     }
-    let resolved_device = resolve_device_route_id(state, request, device_id, owner_user_id).await?;
-    let shell = routing::shell_type(request);
-    let target = chat_target(request, &shell, resolved_device.as_deref());
+    let resolved_device =
+        resolve_device_route_id(&state.requests.mysql, &request, device_id, owner_user_id).await?;
+    let shell = routing::shell_type(&request);
+    let target = chat_target(&request, &shell, resolved_device.as_deref());
     if target.mode == routing::CommunicationMode::HttpCallback {
         let Some(url) = target.url.as_deref() else {
             return Err(FastApiError::internal());
         };
-        enqueue_executor_dispatch(state, url, request, created_task);
+        enqueue_executor_dispatch(state, url, Box::new(request), created_task);
         return Ok(());
     }
     if device_id.is_none() {
-        recover_before_dispatch(state, request, None).await?;
+        recover_before_dispatch(state, &mut request, None).await?;
     }
     if target.mode == routing::CommunicationMode::Websocket {
         let Some(route) = resolved_device.as_deref() else {
             tracing::error!(task_id = request.task_id, "device dispatch has no route");
             return Err(FastApiError::internal());
         };
-        return dispatch_device_turn(state, request, created_task, route, owner_user_id).await;
+        return dispatch_device_turn(
+            &state.requests.mysql,
+            state.requests.redis.as_ref(),
+            &state.requests.task_store,
+            &request,
+            created_task,
+            route,
+            owner_user_id,
+        )
+        .await;
     }
-    mark_subtask_running(state, request).await?;
+    mark_subtask_running(&state.hooks, &request).await?;
     if target.mode == routing::CommunicationMode::Polling {
-        return crate::background_jobs::video::dispatch(state, request)
+        return crate::background_jobs::video::dispatch(state, &request)
             .await
             .map_err(|error| {
                 tracing::error!(%error, task_id = request.task_id, "chat:send polling dispatch failed");
@@ -788,10 +811,10 @@ pub(crate) async fn dispatch_chat_turn(
     };
     if routing::supports_streaming(&target) || target.mode == routing::CommunicationMode::Inprocess
     {
-        state.responses_dispatch.submit(chat_shell_job(
+        state.hooks.responses_dispatch.submit(chat_shell_job(
             state,
             url,
-            request.clone(),
+            request,
             request_id,
             &shell,
             created_task,
@@ -900,7 +923,7 @@ mod tests {
         // before routing or dispatch starts.
         let source = include_str!("seam.rs");
         let persist = source
-            .find("            persist_build_failure(\n                state,")
+            .find("            persist_build_failure(\n                &state.hooks,")
             .expect("build-failure persistence");
         let raise = source
             .find("            return Err(error);")

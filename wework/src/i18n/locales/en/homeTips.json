@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "Open Plugins → Manage plugins → Manage by device, choose a device, then open App sign-in to check the account used there."
+      "text": "Select a device at the top of the plugin marketplace. Open Account plugin sync to check installations or App sign-in to see which accounts the device uses."
     },
     {
       "id": "issue",
@@ -285,7 +285,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "Choose + → Needs your input in the top tab bar to see AI questions and project issues waiting for you."
+      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Select the item below the switcher to open its context."
     },
     {
       "id": "browserLogin",
@@ -763,6 +763,11 @@
       "text": "To remove your comment from an issue discussion, click Delete below it and confirm. Replies stay visible, but deletion is permanent."
     },
     {
+      "id": "avatar-motion",
+      "module": "settings",
+      "text": "Open Theme packs next to Subagent avatars in Appearance. Select Download animated template, then use Import ZIP in the same menu to preview it. After importing, select Citrus Cats Motion to see working cats type."
+    },
+    {
       "id": "theme",
       "module": "settings",
       "text": "Under Appearance → Theme, select System so Wework follows your computer’s light and dark modes."
@@ -1180,7 +1185,7 @@
     {
       "id": "nameAssistant",
       "module": "assistants",
-      "text": "In My assistants, try “Ask my Weekly Report assistant for this week’s update.” Track progress and read the summary in the same chat."
+      "text": "In Assistants → Delegate work, select the default assistant and send “Ask my Weekly Report assistant for this week’s update.” Track progress and read the summary in the same chat."
     },
     {
       "id": "branch",
@@ -1255,7 +1260,7 @@
     {
       "id": "groupProjectsByDevice",
       "module": "sidebar",
-      "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
+      "text": "Use + beside a device under Tasks to start a standalone task there. If you turn off Group by device under …, use + beside Tasks to choose the device."
     },
     {
       "id": "issueTeamQuestion",
@@ -1271,6 +1276,36 @@
       "id": "focusedTaskWindow",
       "module": "sidebar",
       "text": "Double-click a conversation in the sidebar to open a focused window. Click Full workspace in its title bar to show the sidebar and tabs."
+    },
+    {
+      "id": "appConnectionCredentials",
+      "module": "settings",
+      "text": "In Settings → Integrations → External systems → App connections, add credentials for an app your administrator published. After it syncs, name the app and task in a new chat."
+    },
+    {
+      "id": "imagePreviewZoom",
+      "module": "chat",
+      "text": "Open an image in a chat, use the mouse wheel to zoom, then drag to see details. Choose Fit in the zoom menu to see the whole image."
+    },
+    {
+      "id": "assistantConnectorMarketplace",
+      "module": "assistants",
+      "text": "Under Manage assistant → Connections → Connector marketplace, find an app, select tools and install it. Add credentials if prompted, then ask the assistant what to look up in a private chat."
+    },
+    {
+      "id": "assistantCommandApproval",
+      "module": "assistants",
+      "text": "In Manage assistant → Execution environment → Default task permissions, choose Full access to select human or AI review. If you confirm automatic execution, external events can also trigger commands without review."
+    },
+    {
+      "id": "copySidebarTaskInfo",
+      "module": "sidebar",
+      "text": "Hover over a task in the left sidebar. When the preview shows a device name, copy the full ID from the separate ID row if it differs from the name, or copy the name if they match."
+    },
+    {
+      "id": "pluginChatAuthorization",
+      "module": "plugins",
+      "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
     }
   ]
 }

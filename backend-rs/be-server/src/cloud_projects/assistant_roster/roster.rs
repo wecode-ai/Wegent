@@ -1,14 +1,16 @@
+use crate::user_reader::UserByIdReader;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::auth::SessionUser;
 use crate::background_jobs::project::store;
 use crate::cloud_projects::members::has_permission;
 use crate::cloud_projects::role_for_priority;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 use super::{
     ProjectAssistantRosterEntry, authorize_project, endpoint_kind, roster_id, roster_read_error,
@@ -29,15 +31,15 @@ const OWNER_SETTINGS: &str = "SELECT id, user_id, COALESCE(status,'') AS status,
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/assistant-roster")]
 async fn list_project_assistant_roster(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     project_id: &str,
     #[auth] user: SessionUser,
 ) -> Result<Vec<ProjectAssistantRosterEntry>, FastApiError> {
-    let project = authorize_project(&state.mysql, project_id, user.id, "Viewer").await?;
+    let project = authorize_project(mysql, project_id, user.id, "Viewer").await?;
     if !role_for_priority(project.priority).is_some_and(|role| has_permission(role, "Developer")) {
         return Ok(Vec::new());
     }
-    roster_entries(state, &project.project.id, &user).await
+    roster_entries(mysql, &project.project.id, &user).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,7 +111,8 @@ fn valid_endpoint_identity(endpoint_ref: &str, user_id: i64, role_id: &str) -> b
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/assistant-roster")]
 async fn upsert_project_assistant_roster(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(user_reader)] user_reader: &Arc<dyn UserByIdReader>,
     project_id: &str,
     #[auth] user: SessionUser,
     body: Value,
@@ -127,7 +130,7 @@ async fn upsert_project_assistant_roster(
         .filter(|tag| !tag.is_empty())
         .collect();
     validate_input(&input)?;
-    let caller = authorize_project(&state.mysql, project_id, user.id, "Developer").await?;
+    let caller = authorize_project(mysql, project_id, user.id, "Developer").await?;
     if input.user_id != i64::from(user.id) {
         return Err(FastApiError::forbidden(
             "Only the member can authorize their own assistant",
@@ -137,7 +140,7 @@ async fn upsert_project_assistant_roster(
         && let Some(agent_id) = wegent_agent_id(&input.endpoint_ref)
     {
         crate::background_jobs::project::authority::agent(
-            &state.mysql,
+            mysql,
             &caller.project.id,
             agent_id,
             input.user_id,
@@ -159,8 +162,7 @@ async fn upsert_project_assistant_roster(
     let metadata = roster_metadata(&input);
     let autonomy_policy = metadata["autonomy_policy"].clone();
     let status = if input.enabled { "active" } else { "disabled" };
-    let version = state
-        .mysql
+    let version = mysql
         .with_transaction(async |tx| {
             if input.enabled && matches!(endpoint_kind(&input.endpoint_ref), Some("local_wework" | "cloud_device")) {
                 crate::stand_in_account::lock_account_owner(tx, input.user_id).await?;
@@ -210,8 +212,7 @@ async fn upsert_project_assistant_roster(
         })
         .await
         .map_err(roster_write_error)?;
-    let user_name = state
-        .user_reader
+    let user_name = user_reader
         .get_entity_by_id(input.user_id)
         .await
         .map_err(|_| FastApiError::internal())?
@@ -241,12 +242,11 @@ async fn upsert_project_assistant_roster(
     })
 }
 async fn roster_entries(
-    state: &AppState,
+    mysql: &MysqlService,
     project_id: &str,
     owner: &SessionUser,
 ) -> Result<Vec<ProjectAssistantRosterEntry>, FastApiError> {
-    let rows: Vec<RosterRow> = state
-        .mysql
+    let rows: Vec<RosterRow> = mysql
         .fetch_all(
             format!("{OWNER_SETTINGS} AND {} ORDER BY id", store::LIVE),
             (project_id, owner.id),
@@ -264,7 +264,7 @@ async fn roster_entries(
         if entry.enabled && entry.endpoint_kind == "wegent_agent" {
             let authorized = match wegent_agent_id(&entry.endpoint_ref) {
                 Some(agent_id) => crate::background_jobs::project::authority::agent(
-                    &state.mysql,
+                    mysql,
                     project_id,
                     agent_id,
                     i64::from(owner.id),

@@ -609,14 +609,8 @@ pub(super) fn push_reasoning_block(
     }
 }
 
-pub(super) fn plan_block(
-    item: &Value,
-    fallback_timestamp: i64,
-    turn_status: &str,
-    options: TranscriptBuildOptions,
-) -> Value {
-    // Native Plan items omit status; their owning turn supplies the streaming boundary.
-    let status = string_field(item, "status")
+fn text_item_status(item: &Value) -> Option<&'static str> {
+    string_field(item, "status")
         .map(normalized_phase_or_status)
         .map(|status| {
             if matches!(
@@ -628,7 +622,16 @@ pub(super) fn plan_block(
                 "done"
             }
         })
-        .unwrap_or(turn_status);
+}
+
+pub(super) fn plan_block(
+    item: &Value,
+    fallback_timestamp: i64,
+    turn_status: &str,
+    options: TranscriptBuildOptions,
+) -> Value {
+    // Native Plan items omit status; their owning turn supplies the streaming boundary.
+    let status = text_item_status(item).unwrap_or(turn_status);
     let mut block = json!({
         "id": format!("plan-{}", item_id(item, "plan")),
         "type": "plan",
@@ -646,18 +649,24 @@ pub(super) fn plan_block(
 pub(super) fn collect_assistant_message(
     item: &Value,
     fallback_timestamp: i64,
+    turn_status: &str,
     fold_commentary: bool,
     unphased_process: bool,
     assistant: &mut AssistantTurnAccumulation,
     options: TranscriptBuildOptions,
 ) {
     if let Some(content) = extract_text(item) {
-        match assistant_message_phase(item, fold_commentary, unphased_process) {
+        let phase = assistant_message_phase_name(item);
+        match assistant_message_phase(item, phase.as_deref(), fold_commentary, unphased_process) {
             AssistantMessagePhase::Process => {
+                let (_, block_type) =
+                    crate::runtime_work::notification_mapping::agent_process_kind(phase.as_deref());
                 assistant.blocks.push(process_text_block(
                     item,
+                    block_type,
                     content,
                     fallback_timestamp,
+                    turn_status,
                     options,
                 ));
             }
@@ -665,9 +674,7 @@ pub(super) fn collect_assistant_message(
                 let native_final = item["id"]
                     .as_str()
                     .filter(|id| !id.trim().is_empty())
-                    .filter(|_| {
-                        assistant_message_phase_name(item).as_deref() == Some("finalanswer")
-                    });
+                    .filter(|_| phase.as_deref() == Some("finalanswer"));
                 if let Some(part) = assistant
                     .assistant_parts
                     .iter_mut()
@@ -720,10 +727,11 @@ enum AssistantMessagePhase {
 
 fn assistant_message_phase(
     item: &Value,
+    phase: Option<&str>,
     fold_commentary: bool,
     unphased_process: bool,
 ) -> AssistantMessagePhase {
-    match assistant_message_phase_name(item).as_deref() {
+    match phase {
         Some("analysis") => AssistantMessagePhase::Process,
         Some("commentary") if fold_commentary => AssistantMessagePhase::Process,
         None if unphased_process
@@ -746,15 +754,25 @@ pub(super) fn normalized_phase_or_status(value: String) -> String {
 
 fn process_text_block(
     item: &Value,
+    block_type: &str,
     content: String,
     fallback_timestamp: i64,
+    turn_status: &str,
     options: TranscriptBuildOptions,
 ) -> Value {
+    // A running turn can contain both persisted commentary and a live text prefix.
+    let streaming = turn_status == "streaming"
+        && item["lifecycleCompleted"] != true
+        && item_completed_at(item).is_none()
+        && match text_item_status(item) {
+            Some(status) => status == "streaming",
+            None => item["lifecycleCompleted"] == false,
+        };
     let mut block = json!({
         "id": item_id(item, "text"),
-        "type": "text",
+        "type": block_type,
         "content": content,
-        "status": "done",
+        "status": if streaming { "streaming" } else { "done" },
         "timestamp": item_timestamp(item).unwrap_or(fallback_timestamp),
     });
     if options.truncate_content {

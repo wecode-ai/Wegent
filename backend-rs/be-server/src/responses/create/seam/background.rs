@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AppState, ExecutionRequest, FastApiError, StatusCode, persist_build_failure};
+use super::{DispatchResources, ExecutionRequest, FastApiError, StatusCode, persist_build_failure};
 use crate::responses::dispatch::{ChatShellJob, ConsumerState, DefaultDispatchJob};
+use std::sync::Arc;
 
 pub(super) async fn enqueue_chat_shell(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     target_url: Option<&str>,
     request: ExecutionRequest,
     request_id: &str,
@@ -13,7 +14,14 @@ pub(super) async fn enqueue_chat_shell(
     let (task_id, subtask_id) = (request.task_id, request.subtask_id);
     let Some(url) = target_url else {
         let message = "Chat Shell dispatch requires a target URL";
-        persist_build_failure(state, task_id, subtask_id, message, Some("dispatch_error")).await;
+        persist_build_failure(
+            &state.hooks,
+            task_id,
+            subtask_id,
+            message,
+            Some("dispatch_error"),
+        )
+        .await;
         return Err(FastApiError::detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             message,
@@ -22,7 +30,7 @@ pub(super) async fn enqueue_chat_shell(
     let job = DefaultDispatchJob::ChatShell(Box::new(ChatShellJob {
         task_id,
         subtask_id,
-        consumer: ConsumerState::from_app(state),
+        consumer: ConsumerState::from_dispatch(state),
         target_url: url.to_owned(),
         request,
         request_id: request_id.to_owned(),
@@ -41,14 +49,21 @@ pub(super) async fn enqueue_chat_shell(
 }
 
 pub(super) async fn enqueue(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     job: DefaultDispatchJob,
     task_id: i64,
     subtask_id: i64,
     message: &str,
 ) -> Result<(), FastApiError> {
-    if !state.responses_dispatch.submit(job) {
-        persist_build_failure(state, task_id, subtask_id, message, Some("dispatch_error")).await;
+    if !state.hooks.responses_dispatch.submit(job) {
+        persist_build_failure(
+            &state.hooks,
+            task_id,
+            subtask_id,
+            message,
+            Some("dispatch_error"),
+        )
+        .await;
         return Err(FastApiError::detail(
             StatusCode::SERVICE_UNAVAILABLE,
             message,
@@ -60,7 +75,7 @@ pub(super) async fn enqueue(
 /// Admit a prepared non-device turn without emitting Socket.IO frames.
 /// The supervisor drains SSE to persistence or hands off to the executor.
 pub(crate) async fn dispatch_background_turn(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     mut request: ExecutionRequest,
 ) -> Result<(), FastApiError> {
     use super::routing::{self, CommunicationMode};
@@ -69,7 +84,7 @@ pub(crate) async fn dispatch_background_turn(
     if target.mode == CommunicationMode::HttpCallback {
         let url = target.url.as_deref().ok_or_else(FastApiError::internal)?;
         // Executor recovery and the running transition are handled by the job.
-        let mut job = super::chat::executor_job(state, url, request, None);
+        let mut job = super::chat::executor_job(state, url, Box::new(request), None);
         if let DefaultDispatchJob::Executor { start, .. } = &mut job {
             *start = None;
         }
@@ -83,8 +98,8 @@ pub(crate) async fn dispatch_background_turn(
         .await;
     }
     super::recover_before_dispatch(state, &mut request, None).await?;
-    if let Err(error) = super::mark_subtask_running(state, &request).await {
-        super::persist_dispatch_start_failure(state, &request, &error).await;
+    if let Err(error) = super::mark_subtask_running(&state.hooks, &request).await {
+        super::persist_dispatch_start_failure(&state.hooks, &request, &error).await;
         return Err(error);
     }
     if target.mode == CommunicationMode::Polling {
@@ -100,7 +115,7 @@ pub(crate) async fn dispatch_background_turn(
 
 /// Enqueue an executor turn with its websocket start event after admission.
 pub(crate) async fn dispatch_scheduled_executor(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     prepared: Result<ExecutionRequest, FastApiError>,
     task_id: i64,
     subtask_id: i64,
@@ -115,7 +130,12 @@ pub(crate) async fn dispatch_scheduled_executor(
             ));
         }
         let url = target.url.as_deref().ok_or_else(FastApiError::internal)?;
-        Ok(super::chat::executor_job(state, url, request, None))
+        Ok(super::chat::executor_job(
+            state,
+            url,
+            Box::new(request),
+            None,
+        ))
     });
     match job {
         Ok(job) => {
@@ -130,7 +150,7 @@ pub(crate) async fn dispatch_scheduled_executor(
         }
         Err(error) => {
             persist_build_failure(
-                state,
+                &state.hooks,
                 task_id,
                 subtask_id,
                 "Could not prepare executor dispatch",

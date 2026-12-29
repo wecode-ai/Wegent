@@ -322,11 +322,10 @@ async function selectClaudeRuntime(control, modelLabel, timeoutMs) {
     { timeoutMs, visible: true }
   )
   await control.command(
-    'clickDescendantInElementWithText',
+    'clickElementWithText',
     '[data-testid^="workbench-harness-model-option-claude_code-"]',
     {
       text: modelLabel,
-      target: 'span',
       timeoutMs,
       visible: true,
     }

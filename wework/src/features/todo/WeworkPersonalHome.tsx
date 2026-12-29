@@ -1,5 +1,4 @@
 import { IndependentIssueDialog } from './IndependentIssueDialog'
-import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,
@@ -234,10 +233,6 @@ export function WeworkPersonalHome({
         )
       : undefined
   const sidebarAriaWidth = sidebarWidth ?? defaultSidebarAriaWidth
-  const tabsViewport = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    revealWorkspaceTab(tabsViewport.current)
-  }, [activeTab, issueTabs.length])
   useLayoutEffect(() => {
     const root = viewport.current
     const panel = sidebar.current
@@ -559,7 +554,6 @@ export function WeworkPersonalHome({
             render={<div className="contents" />}
           >
             <TabsList
-              ref={tabsViewport}
               aria-label={t('personalHome.workspaceTabs')}
               data-testid="personal-home-tabs"
               className="flex h-12 min-h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border px-3 lg:h-10 lg:min-h-10"

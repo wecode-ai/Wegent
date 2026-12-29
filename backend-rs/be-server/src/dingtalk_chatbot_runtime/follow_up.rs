@@ -14,17 +14,16 @@ use wegent_channel_streaming::dingtalk_card_identity::{
 use wegent_channel_streaming::dingtalk_card_inbox::{
     CardActionInbox, CardActionRecord, CardActionState,
 };
-use wegent_channel_streaming::dingtalk_chatbot::ChatbotUserMapper;
 
 use crate::dingtalk_card_action::{
     CardActionOutcome, LegacyCardActionServices, PrimaryCardAccounts, prepare_claimed,
 };
 use crate::dingtalk_legacy_card_turn::LegacyCardTurn;
 
-use super::{CardStaffMapper, NativeDingTalkChat, execution, store};
+use super::{NativeDingTalkChat, StaffMapper, execution, store};
 
-pub(super) async fn recover<M: ChatbotUserMapper + CardStaffMapper + Send + 'static>(
-    runtime: &NativeDingTalkChat<M>,
+pub(super) async fn recover(
+    runtime: &NativeDingTalkChat,
     channel_id: i64,
     inbox: &CardActionInbox,
     event_id: &str,
@@ -38,11 +37,18 @@ pub(super) async fn recover<M: ChatbotUserMapper + CardStaffMapper + Send + 'sta
             if store::awaiting_ack(&runtime.primary_mysql, channel_id, event_id).await? {
                 return Ok(None);
             }
-            let resolvers = runtime.state.entity_resolvers.for_execution();
+            let resolvers = runtime
+                .state
+                .runtime
+                .requests
+                .entity_resolvers
+                .for_execution();
             let directory = runtime
                 .state
+                .runtime
+                .requests
                 .entity_resolvers
-                .execution_directory(runtime.state.erp.as_ref());
+                .execution_directory(runtime.state.runtime.requests.erp.as_ref());
             let kinds = KindCacheStore::new(
                 &runtime.primary_mysql,
                 Some(&runtime.redis),
@@ -51,14 +57,14 @@ pub(super) async fn recover<M: ChatbotUserMapper + CardStaffMapper + Send + 'sta
             );
             let accounts = Accounts {
                 primary: PrimaryCardAccounts(&runtime.primary_mysql),
-                mapper: runtime.mapper.as_ref(),
+                mapper: &runtime.mapper,
             };
             let services = LegacyCardActionServices {
                 mysql: &runtime.primary_mysql,
-                tasks: runtime.state.task_store.as_ref(),
+                tasks: runtime.state.runtime.requests.task_store.as_ref(),
                 kinds: &kinds,
                 accounts: &accounts,
-                state: &runtime.state,
+                state: &runtime.state.runtime,
                 redis: &runtime.redis,
             };
             match prepare_claimed(&services, inbox, channel_id, event_id).await? {
@@ -90,8 +96,8 @@ pub(super) async fn recover<M: ChatbotUserMapper + CardStaffMapper + Send + 'sta
     Ok(())
 }
 
-async fn stage<M: ChatbotUserMapper + CardStaffMapper + Send + 'static>(
-    runtime: &NativeDingTalkChat<M>,
+async fn stage(
+    runtime: &NativeDingTalkChat,
     inbox: &CardActionInbox,
     turn: &LegacyCardTurn,
     record: &CardActionRecord,
@@ -101,6 +107,8 @@ async fn stage<M: ChatbotUserMapper + CardStaffMapper + Send + 'static>(
     let mut mysql = &runtime.primary_mysql;
     let assistant = runtime
         .state
+        .runtime
+        .requests
         .task_store
         .refresh_subtask_on(&mut mysql, turn.task_id, turn.assistant_subtask_id)
         .await?
@@ -133,14 +141,14 @@ async fn stage<M: ChatbotUserMapper + CardStaffMapper + Send + 'static>(
     store::stage_follow_up(&runtime.primary_mysql, inbox, &plan).await
 }
 
-struct Accounts<'a, M> {
+struct Accounts<'a> {
     primary: PrimaryCardAccounts<'a>,
-    mapper: &'a M,
+    mapper: &'a StaffMapper,
 }
 
-impl<M: CardStaffMapper> CardAccountDirectory for Accounts<'_, M> {
+impl CardAccountDirectory for Accounts<'_> {
     async fn map_staff(&self, actor: &VerifiedCardActor<'_>) -> Result<Option<MappedStaff>> {
-        self.mapper.map_card_staff(actor).await
+        self.mapper.lookup(actor.staff_id()).await
     }
 
     async fn by_id(&self, user_id: i64) -> Result<Option<CardAccount>> {

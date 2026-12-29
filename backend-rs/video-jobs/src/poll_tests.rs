@@ -67,7 +67,7 @@ async fn worker_shutdown_during_polling_keeps_the_cursor_and_failure_budget() {
                     &context,
                     "wegent:lock:video:poll:42",
                     Duration::from_secs(5),
-                    async move {
+                    || async move {
                         started.notify_one();
                         std::future::pending::<Result<Completion>>().await
                     },

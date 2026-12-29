@@ -1,3 +1,7 @@
+import {
+  isRuntimeTaskQueued,
+  RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+} from '@wegent/chat-core/runtime-sidebar'
 import { getRuntimeProviderLabel, taskAddressRuntimeField } from '@/providers'
 import type { RuntimeTaskSummary, RuntimeDeviceWorkspace, RuntimeTaskAddress } from '@/types/api'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
@@ -12,8 +16,11 @@ export interface RuntimeSidebarTaskItem {
   pinned?: boolean
 }
 
-export const RUNTIME_PROJECT_TASK_PREVIEW_LIMIT = 5
-export const RUNTIME_PROJECT_TASK_EXPAND_STEP = 10
+export {
+  getNextRuntimeSidebarTaskVisibleLimit,
+  isRuntimeTaskQueued,
+  RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+} from '@wegent/chat-core/runtime-sidebar'
 
 export function shortenSidebarHomePath(path: string): string {
   return path.replace(/^\/Users\/[^/]+(?=\/|$)/u, '~')
@@ -29,10 +36,6 @@ export function getRuntimeTaskActivityTime(task: RuntimeTaskSummary): number {
   const numeric = typeof value === 'number' ? value : Number(value)
   const timestamp = Number.isFinite(numeric) ? numeric : new Date(value).getTime()
   return Number.isNaN(timestamp) ? 0 : timestamp
-}
-
-export function isRuntimeTaskQueued(task: RuntimeTaskSummary): boolean {
-  return task.status?.trim().toLowerCase() === 'queued'
 }
 
 const sortTimes = new WeakMap<RuntimeTaskSummary, { value: string | number; time: number }>()
@@ -124,14 +127,6 @@ function sortQueuedTasksWithinRecencyOrder<T>(
     queueOffsets.set(key, offset + 1)
     return queues.get(key)?.[offset] ?? item
   })
-}
-
-export function sortRuntimeTasks(tasks: RuntimeTaskSummary[] = []) {
-  return sortQueuedTasksWithinRecencyOrder(
-    tasks,
-    task => task,
-    () => 'local'
-  )
 }
 
 export function getRuntimeTaskRuntimeLabel(runtime: string) {
@@ -274,13 +269,6 @@ export function getVisibleRuntimeSidebarTaskItems(
     visibleUnpinnedItems.push(item)
   }
   return [...pinnedItems, ...visibleUnpinnedItems]
-}
-
-export function getNextRuntimeSidebarTaskVisibleLimit(currentLimit: number, totalCount: number) {
-  return Math.min(
-    Math.max(RUNTIME_PROJECT_TASK_PREVIEW_LIMIT, currentLimit) + RUNTIME_PROJECT_TASK_EXPAND_STEP,
-    totalCount
-  )
 }
 
 export function hasHiddenRuntimeSidebarTaskItems(

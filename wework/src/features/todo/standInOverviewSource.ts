@@ -23,6 +23,7 @@ interface OverviewObservation {
   initialProfileId?: string
   entryRequestKey?: number
   entryRoute: string
+  assigning?: boolean
   primaryDeviceId?: string
   devices?: DeviceInfo[]
   onBindPrimaryDevice?(deviceId: string): Promise<void>
@@ -239,6 +240,7 @@ export function createStandInOverviewSource(initial: {
     const [pathname, search] = route.split('?')
     if (pathname !== '/stand-in') return
     if (!search) {
+      if (owner.assigning) return
       owner.requestLeave(() => {
         if (!ownsScope(owner)) return
         const current = observation!

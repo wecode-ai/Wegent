@@ -8,13 +8,16 @@ mod classification;
 pub(crate) mod triage;
 
 use super::{
-    AppState, Completion, Input, NativeIssue, Value,
+    Completion, Input, NativeIssue, Value,
     automation::{self, Feedback, Selection},
     creation_status, issue_statuses, json, repository, role_at_least, transaction_outcome,
 };
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
 use anyhow::{Result, anyhow};
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService};
 use classification::Classification;
+use std::sync::Arc;
 use wegent_project_coordination::{
     cloud_projects::project_permission_statement,
     feedback_handoff::{Destination, accepts_board, accepts_candidates, approved},
@@ -38,7 +41,9 @@ fn skip(status: FeedbackHandoff) -> Outcome {
 }
 
 pub(crate) async fn handoff_feedback(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue_events: &crate::cloud_projects::issue_creation::delivery::Queue<String>,
     event: &AutomationEvent,
     rule: &str,
     revision: &str,
@@ -53,15 +58,15 @@ pub(crate) async fn handoff_feedback(
         return Ok(FeedbackHandoff::Unclassified);
     };
     let (result, next) = transaction_outcome::run_with_options(
-        &state.mysql,
+        lookup.mysql,
         automation_write_options(),
-        async |tx| deliver(state, tx, event, rule, revision, &classification).await,
+        async |tx| deliver(lookup, erp, tx, event, rule, revision, &classification).await,
         || anyhow!("Feedback delivery transaction failed"),
     )
     .await?;
     // Dispatch only after both the candidate and its durable receipt committed.
     if let Some(id) = next {
-        super::delivery::submit_event(state, id);
+        super::delivery::submit_event(issue_events, id);
     }
     Ok(result)
 }
@@ -79,7 +84,8 @@ async fn current_rule(
 }
 
 async fn deliver(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     tx: &mut MysqlTransactionService,
     event: &AutomationEvent,
     rule: &str,
@@ -116,11 +122,23 @@ async fn deliver(
         project: &event.project_id,
         issue: &event.subject_id,
     };
-    deliver_candidate(state, tx, source, rule, actor, destination, classification).await
+    deliver_candidate(
+        lookup,
+        erp,
+        tx,
+        source,
+        rule,
+        actor,
+        destination,
+        classification,
+    )
+    .await
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn deliver_candidate(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     tx: &mut MysqlTransactionService,
     source: Source<'_>,
     source_rule: &str,
@@ -166,7 +184,7 @@ async fn deliver_candidate(
     if automation::already_enqueued(tx, &receipt).await? {
         return Ok(skip(FeedbackHandoff::Delivered));
     }
-    create_candidate(state, tx, &input, context, destination, receipt).await
+    create_candidate(lookup, erp, tx, &input, context, destination, receipt).await
 }
 
 fn receipt_id(source: Source<'_>, destination: &str) -> String {
@@ -259,7 +277,8 @@ async fn source_authorized(
 }
 
 async fn create_candidate(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     tx: &mut MysqlTransactionService,
     input: &Input,
     mut context: Access,
@@ -277,10 +296,10 @@ async fn create_candidate(
         input,
         security: context.security,
     };
-    let Ok((issue, schema, _)) = draft.insert(state, tx, status, bucket).await? else {
+    let Ok((issue, schema, _)) = draft.insert(lookup, erp, tx, status, bucket).await? else {
         return Ok(skip(FeedbackHandoff::Unavailable));
     };
-    repository::record_assignment(
+    let (_, item) = repository::record_assignment(
         tx,
         &schema,
         &destination.project_id,
@@ -290,7 +309,6 @@ async fn create_candidate(
         "default",
     )
     .await?;
-    let item = crate::issue_assignment::refresh_on(&mut &mut *tx, &issue.id).await?;
     let selection = Selection {
         id: destination.automation_id,
         subscription_id: None,

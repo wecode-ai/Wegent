@@ -16,6 +16,7 @@ brz-json.workspace = true
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
+futures-util = { workspace = true, features = ["std"] }
 getrandom.workspace = true
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }

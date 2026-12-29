@@ -4,6 +4,8 @@
 //! Private deployment policy. Only an activated, unchanged manifest may use
 //! the private runtime. User grants are additionally bound to an activation.
 mod admin;
+mod assistant;
+pub(crate) mod assistant_store;
 mod catalog;
 mod live_oauth;
 mod releases;
@@ -24,7 +26,7 @@ use crate::{apps_installed::service::ConnectorApp, config, http_compat::FastApiE
 const PREFIX: &str = "piece-v1:";
 const CONFIG_ERROR: &str = "Private connector deployment configuration is unavailable";
 
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CredentialField {
     pub key: String,
@@ -74,6 +76,17 @@ fn valid_digest(digest: &str) -> bool {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct AssistantBinding {
+    id: String,
+    version: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    changes: BTreeMap<String, assistant::Change>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    titles: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     slug: String,
     piece: String,
@@ -90,6 +103,8 @@ pub(crate) struct Profile {
     oauth: Option<OAuthClient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release: Option<ReleaseRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assistant: Option<AssistantBinding>,
     #[serde(skip)]
     revision: String,
     #[serde(skip)]
@@ -107,9 +122,12 @@ impl std::fmt::Debug for Profile {
 
 impl Profile {
     pub(crate) fn action_path(&self, action: &str) -> Option<String> {
-        self.release
+        let version = self
+            .release
             .as_ref()
-            .map(|reference| format!("/{}/{action}", reference.version))
+            .map(|r| &r.version)
+            .or_else(|| self.assistant.as_ref().map(|a| &a.version))?;
+        Some(format!("/{version}/{action}"))
     }
 
     fn auth_type(&self) -> &'static str {
@@ -123,6 +141,23 @@ impl Profile {
     }
 
     fn prepare(&mut self, base: &str) -> Result<(), ()> {
+        if let Some(binding) = &self.assistant
+            && (!assistant::valid_id(&binding.id)
+                || !crate::personal_credentials::assistant_slug(&self.slug)
+                || !catalog::valid_version(&binding.version)
+                || self
+                    .release
+                    .as_ref()
+                    .is_some_and(|r| r.version != binding.version)
+                || binding
+                    .changes
+                    .iter()
+                    .any(|(tool, change)| !self.tools.contains(tool) || !change.valid())
+                || self.oauth.is_some()
+                || !self.allowed_roles.is_empty())
+        {
+            return Err(());
+        }
         if !identifier(&self.slug)
             || !self.slug.starts_with("ap-")
             || !identifier(&self.piece)
@@ -297,7 +332,13 @@ impl Deployment {
             }
             let valid = serde_json::from_value::<Profile>(entry)
                 .ok()
-                .filter(|p| p.release.is_none())
+                .filter(|p| {
+                    p.release.is_none()
+                        && p.assistant.is_none()
+                        && !crate::personal_credentials::assistant_slug(
+                            &p.slug.to_ascii_lowercase(),
+                        )
+                })
                 .and_then(|mut profile| {
                     profile.prepare(base).ok()?;
                     Some(profile)
@@ -329,7 +370,9 @@ pub(crate) fn managed(app: &ConnectorApp) -> bool {
 }
 
 pub(crate) fn reserved(slug: &str) -> bool {
-    deployment().is_ok_and(|service| service.reserved.contains(&slug.to_ascii_lowercase()))
+    let canonical = slug.to_ascii_lowercase();
+    crate::personal_credentials::assistant_slug(&canonical)
+        || deployment().is_ok_and(|service| service.reserved.contains(&canonical))
 }
 
 fn active_profile(slug: &str, epoch: &str) -> Option<&'static Profile> {
@@ -340,14 +383,22 @@ fn active_profile(slug: &str, epoch: &str) -> Option<&'static Profile> {
 
 /// Imported profiles travel with the application row. Never trust a persisted
 /// endpoint or resolve a deployment secret from a database field.
-pub(crate) fn snapshot(value: &brz_json::OpaqueJson) -> Option<Arc<Profile>> {
+pub(crate) fn snapshot(value: &brz_json::OpaqueJson, kind: &str) -> Option<Arc<Profile>> {
     let service = deployment().ok()?;
     let mut profile = value.project::<Profile>()?;
-    if service.base.is_empty() || profile.release.is_none() {
+    let private = kind == "AssistantConnectorApp";
+    if service.base.is_empty()
+        || private != profile.assistant.is_some()
+        || (!private && profile.release.is_none())
+    {
         return None;
     }
     profile.prepare(&service.base).ok()?;
     Some(Arc::new(profile))
+}
+
+pub(crate) fn assistant_id(app: &ConnectorApp) -> Option<&str> {
+    Some(&app.imported.as_ref()?.assistant.as_ref()?.id)
 }
 
 pub(crate) fn binding(app: &ConnectorApp) -> Option<&Profile> {
@@ -382,10 +433,15 @@ pub(crate) fn runtime_client() -> Result<brz_http::Client, ()> {
     use brz_http::reqwest::{redirect, retry};
     use std::time::Duration;
     static CLIENT: LazyLock<Result<brz_http::Client, ()>> = LazyLock::new(|| {
+        // A runtime response can include the full upstream action latency.
+        let deadline = Duration::from_secs(30);
         brz_http::Client::builder()
             .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(30))
-            .pool_idle_timeout(Duration::from_secs(30))
+            .read_timeout(deadline)
+            .timeout(deadline)
+            // Stay below the 5s keep-alive advertised by the Node runtime and installer.
+            // Racing a socket close can fail a tool call that we must not replay.
+            .pool_idle_timeout(Duration::from_secs(4))
             .pool_max_idle_per_host(16)
             .configure(|client| {
                 client
@@ -410,6 +466,33 @@ pub(crate) fn runtime_key(app: &ConnectorApp, name: &str) -> Option<&'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn runtime_waits_for_an_upstream_action_before_the_first_byte() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/action", listener.local_addr().unwrap());
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            // Simulate provider latency beyond the HTTP library's default 400 ms read limit.
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let client = runtime_client().unwrap();
+        let request = client.get(url).unwrap().send();
+        let ((), response) = tokio::join!(server, request);
+        assert!(response.unwrap().status().is_success());
+    }
 
     #[test]
     fn invalid_or_ambiguous_profiles_cannot_disable_an_unrelated_app() {

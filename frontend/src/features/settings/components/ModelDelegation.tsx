@@ -134,7 +134,9 @@ function Panel({ admin, changes = 0 }: { admin: boolean; changes?: number }) {
             <strong>{grant.name}</strong> · {grant.developer}
             <p className="mt-1 text-text-secondary">{t('delegation.scopes')}</p>
             <p className="text-text-muted">
-              {t('delegation.until', { date: new Date(grant.expires).toLocaleString() })}
+              {grant.expires
+                ? t('delegation.until', { date: new Date(grant.expires).toLocaleString() })
+                : t('delegation.indefinite')}
             </p>
           </div>
           <div className="flex gap-2">
@@ -206,6 +208,9 @@ function Panel({ admin, changes = 0 }: { admin: boolean; changes?: number }) {
               {t(`delegation.${item.status}`)}
             </span>
             <p className="mt-2 text-text-secondary">{item.purpose}</p>
+            {item.client_kind_id !== 0 && (
+              <p>{t(item.long_lived ? 'oauth_clients.long' : 'oauth_clients.short')}</p>
+            )}
           </div>
           {admin && (item.status === 'pending' || item.status === 'approved') && (
             <div className="flex gap-2">

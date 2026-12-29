@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
-import { notifyConnectorAuthorizationChanged } from '@/api/cloud/connectorApps'
+import {
+  CONNECTOR_TOOLS_READY_EVENT,
+  type ConnectorToolsReady,
+  notifyConnectorAuthorizationChanged,
+} from '@/api/cloud/connectorApps'
 import { createLocalExecutorCloudService } from './localExecutorCloudService'
 
 const mocks = vi.hoisted(() => ({
@@ -135,6 +139,36 @@ describe('localExecutorCloudService restart recovery', () => {
       ).toHaveLength(1)
     } finally {
       service.dispose()
+    }
+  })
+
+  test('publishes scoped readiness after an automatic retry with no tool changes', async () => {
+    const deadline = { expiresAtMs: Date.now() + 900_000, expiresInSeconds: 900 }
+    mocks.synchronizeConnectorApps.mockImplementation(async ({ slug, onConfigured }) => {
+      if (!slug) onConfigured(deadline)
+      return { changed: false, callableSlugs: slug ? [slug] : [] }
+    })
+    const service = createLocalExecutorCloudService()
+    const recovered: string[] = []
+    const observe = (event: Event) => {
+      const ready = (event as CustomEvent<ConnectorToolsReady>).detail
+      if (ready.has('tickets')) recovered.push('tickets')
+    }
+    window.addEventListener(CONNECTOR_TOOLS_READY_EVENT, observe)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      mocks.synchronizeConnectorApps.mockRejectedValueOnce(new Error('temporarily offline'))
+      await expect(notifyConnectorAuthorizationChanged('tickets')).resolves.toBe(false)
+      await expect(notifyConnectorAuthorizationChanged('calendar')).resolves.toBe(true)
+      expect(recovered).toEqual([])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(recovered).toEqual(['tickets'])
+    } finally {
+      service.dispose()
+      window.removeEventListener(CONNECTOR_TOOLS_READY_EVENT, observe)
+      log.mockRestore()
     }
   })
 

@@ -51,18 +51,19 @@ export function createModelSelectorPopover() {
     if (input?.disabled) return
     update({ ...state, open: true, closeReason: 'dismiss' })
   }
+  function close(reason: ModelSelectorCloseReason = 'dismiss') {
+    update({
+      ...state,
+      open: false,
+      closeReason: reason,
+      mobileQuery: '',
+      desktopView: 'initial',
+    })
+  }
   return {
     getSnapshot: () => state,
     open,
-    close(reason: ModelSelectorCloseReason = 'dismiss') {
-      update({
-        ...state,
-        open: false,
-        closeReason: reason,
-        mobileQuery: '',
-        desktopView: 'initial',
-      })
-    },
+    close,
     setMobileQuery(value: string | ((current: string) => string)) {
       update({
         ...state,
@@ -76,7 +77,8 @@ export function createModelSelectorPopover() {
       const revision = ++observationRevision
       input = next
       listeners.add(listener)
-      reportFlyout()
+      if (next.disabled && state.open) close()
+      else reportFlyout()
       if (
         next.renderedOpen === state.open &&
         next.openSignal &&

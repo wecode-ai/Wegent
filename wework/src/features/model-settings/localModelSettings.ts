@@ -740,24 +740,6 @@ export function reconcileLocalModelCatalogRuntime(runtimeInstanceId?: string): v
   if (changed) writeStoredConfigs(next)
 }
 
-export function deleteLocalModelConfig(id: string): boolean {
-  const configs = readStoredConfigs()
-  const next = configs
-    .filter(config => config.id !== id)
-    .map(config => {
-      if (config.visionModelConfigId !== id) return config
-      const nextConfig = { ...config }
-      delete nextConfig.visionModelConfigId
-      return {
-        ...nextConfig,
-        updatedAt: nextLocalModelUpdatedAt(config),
-      }
-    })
-  if (next.length === configs.length) return false
-  writeStoredConfigs(next)
-  return true
-}
-
 export function clearLocalModelConfigs(): void {
   globalThis.localStorage?.removeItem(LOCAL_MODEL_SETTINGS_STORAGE_KEY)
   dispatchChanged([])

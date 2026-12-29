@@ -200,6 +200,7 @@ impl RuntimeWorkRpcHandler {
                 unfinished_response_id: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
+                running_commands: Arc::default(),
             },
         );
         if let Some(active) = active_items.get(local_task_id) {
@@ -270,14 +271,12 @@ impl RuntimeWorkRpcHandler {
         if messages.is_empty() {
             return;
         }
-        self.store.append_completed_codex_messages(
+        self.store.record_completed_codex_output(
             local_task_id,
-            |link| {
-                link.updated_at = link.updated_at.max(completed_at);
-                Some((active.thread_id, messages))
-            },
+            completed_at,
+            &active.thread_id,
+            messages,
             |_, _| {},
-            |_| (),
         );
         drop(active_items);
     }
@@ -341,14 +340,12 @@ impl RuntimeWorkRpcHandler {
         })
         .collect::<Vec<_>>();
         if !messages.is_empty() {
-            self.store.append_completed_codex_messages(
+            self.store.record_completed_codex_output(
                 local_task_id,
-                |link| {
-                    link.updated_at = link.updated_at.max(completed_at);
-                    Some((thread_id, messages))
-                },
+                completed_at,
+                &thread_id,
+                messages,
                 |incoming, cached| merge_completed_transcript_message(incoming, cached.clone()),
-                |_| (),
             );
         }
         if let Some(active_items) = active_items.as_mut() {
@@ -482,6 +479,7 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
+        transcript.running_commands.record_transcript_item(&item);
         if let Some(existing) = transcript.item_mut(&item_id) {
             let created_at = existing
                 .get("createdAt")

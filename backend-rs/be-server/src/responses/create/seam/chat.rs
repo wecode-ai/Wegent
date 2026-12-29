@@ -5,14 +5,15 @@
 //! Routing and dispatch admission for existing chat turns.
 
 use serde_json::json;
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::http_compat::FastApiError;
 use crate::internal_callback::emitter::CreatedTask;
+use crate::responses::dispatch::DispatchResources;
 use crate::responses::dispatch::{
     ChatShellJob, ConsumerState, DefaultDispatchJob, ExecutorDispatchBody, start_event,
 };
-use crate::state::AppState;
 
 use super::super::{dispatch::ExecutionRequest, executor_client, routing};
 
@@ -33,29 +34,30 @@ pub(super) fn chat_target(
 }
 
 pub(super) fn executor_job(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     target_url: &str,
-    request: ExecutionRequest,
+    request: Box<ExecutionRequest>,
     created_task: Option<CreatedTask>,
 ) -> DefaultDispatchJob {
     let start = state
+        .requests
         .redis
         .clone()
         .map(|redis| start_event(redis, &request, created_task));
     DefaultDispatchJob::Executor {
-        consumer: Box::new(ConsumerState::from_app(state)),
+        consumer: Box::new(ConsumerState::from_dispatch(state)),
         task_id: request.task_id,
         subtask_id: request.subtask_id,
         user_id: request.user_id,
         message_id: request.message_id,
         url: executor_client::executor_responses_url(target_url),
-        body: ExecutorDispatchBody::Recover(Box::new(request)),
+        body: ExecutorDispatchBody::Recover(request),
         start,
     }
 }
 
 pub(super) fn chat_shell_job(
-    state: &AppState,
+    state: &Arc<DispatchResources>,
     url: &str,
     request: ExecutionRequest,
     request_id: &str,
@@ -69,7 +71,7 @@ pub(super) fn chat_shell_job(
     DefaultDispatchJob::ChatShell(Box::new(ChatShellJob {
         task_id: request.task_id,
         subtask_id: request.subtask_id,
-        consumer: ConsumerState::from_app(state),
+        consumer: ConsumerState::from_dispatch(state),
         target_url: super::chat_execution_url(&request, url),
         request,
         request_id: request_id.to_owned(),
@@ -94,7 +96,7 @@ pub(crate) struct PreparedPipelineDispatch {
 
 impl PreparedPipelineDispatch {
     pub(crate) fn new(
-        state: &AppState,
+        state: &Arc<DispatchResources>,
         mut request: ExecutionRequest,
         device_id: Option<&str>,
         created_task: Option<CreatedTask>,
@@ -107,7 +109,7 @@ impl PreparedPipelineDispatch {
         if is_video && target.mode == routing::CommunicationMode::Polling {
             return Ok(Self {
                 job: DefaultDispatchJob::Video {
-                    app: state.completion_app.get().cloned().unwrap_or_default(),
+                    app: Arc::downgrade(state),
                     request: Box::new(request),
                 },
                 owner: PipelineAcceptance::ExecutorManager,
@@ -122,7 +124,7 @@ impl PreparedPipelineDispatch {
             // Every non-streaming target is manager-owned, matching the
             // pipeline's original routing decision.
             _ => (
-                executor_job(state, url, request, created_task),
+                executor_job(state, url, Box::new(request), created_task),
                 PipelineAcceptance::ExecutorManager,
             ),
         };

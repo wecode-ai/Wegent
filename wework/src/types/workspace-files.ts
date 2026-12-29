@@ -59,12 +59,8 @@ export interface WorkspaceTarget {
   workspaceSource?: 'local' | 'remote' | string | null
 }
 
-export interface WorkspaceFileOpenOptions {
-  lineStart?: number
-  lineEnd?: number
-  isDirectory?: boolean
-  traceId?: string
-}
+export type WorkspaceFileOpenOptions =
+  import('@wegent/collaboration/markdown').MarkdownFileOpenOptions
 
 export interface WorkspaceFileOpenRequest extends WorkspaceFileOpenOptions {
   id: number

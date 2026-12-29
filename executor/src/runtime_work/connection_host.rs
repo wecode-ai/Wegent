@@ -811,15 +811,21 @@ pub(crate) fn provider_supports_action(
     live_host().is_some_and(|host| host.providers.get(provider_id).is_some_and(matches_action))
 }
 
-pub(crate) fn has_outbound_actions(provider_id: &str) -> bool {
+/// Report whether `provider_id` declares outbound actions in currently loaded
+/// authoritative or live host declarations.
+///
+/// Returns `Some(true)` if the provider declares outbound actions, `Some(false)`
+/// only when the provider is positively known to be read-only (no actions), and
+/// `None` when the provider manifest is not currently loaded.
+pub(crate) fn outbound_action_capability(provider_id: &str) -> Option<bool> {
     let auth = current_authoritative();
     if let Some(meta) = auth.providers.get(provider_id) {
-        return !meta.actions.is_empty();
+        return Some(!meta.actions.is_empty());
     }
-    live_host().is_some_and(|host| {
+    live_host().and_then(|host| {
         host.providers
             .get(provider_id)
-            .is_some_and(|meta| !meta.actions.is_empty())
+            .map(|meta| !meta.actions.is_empty())
     })
 }
 

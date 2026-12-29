@@ -4,6 +4,8 @@
 
 //! `app/api/ws/terminal_namespace.py::TerminalNamespace._event_handlers`.
 
+use crate::socketio_rpc::SocketIoRpc;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use brz_socket_io::{ClientError, ConnectionContext, Reply};
@@ -12,7 +14,6 @@ use wegent_terminal::TerminalSession;
 
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::terminal_transport::SocketTerminalTransport;
-use crate::state::AppState;
 
 /// `on_terminal_attach`: authorize one terminal session and bind the browser
 /// socket to its executor.
@@ -21,11 +22,13 @@ async fn attach(
     #[payload] data: Value,
     #[session] session: &TerminalSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    let transport = SocketTerminalTransport::new(app, runtime);
-    wegent_terminal::attach(app.redis.as_ref(), &transport, session, context.id(), data).await
+    let transport = SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime);
+    wegent_terminal::attach(redis.as_ref(), &transport, session, context.id(), data).await
 }
 
 /// `on_terminal_ack`: relay a browser output acknowledgement.
@@ -34,10 +37,12 @@ async fn ack(
     #[payload] data: Value,
     #[session] session: &TerminalSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    let transport = SocketTerminalTransport::new(app, runtime);
+    let transport = SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime);
     wegent_terminal::ack(&transport, session, context.id(), data).await
 }
 
@@ -47,10 +52,12 @@ async fn input(
     #[payload] data: Value,
     #[session] session: &TerminalSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    let transport = SocketTerminalTransport::new(app, runtime);
+    let transport = SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime);
     wegent_terminal::input(&transport, session, context.id(), data).await
 }
 
@@ -60,10 +67,12 @@ async fn resize(
     #[payload] data: Value,
     #[session] session: &TerminalSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    let transport = SocketTerminalTransport::new(app, runtime);
+    let transport = SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime);
     wegent_terminal::resize(&transport, session, context.id(), data).await
 }
 
@@ -73,9 +82,11 @@ async fn close(
     #[payload] data: Value,
     #[session] session: &TerminalSession,
     #[context] context: &ConnectionContext,
-    #[inject(app)] app: &Arc<AppState>,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
+    #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<Reply<Value>, ClientError> {
-    let transport = SocketTerminalTransport::new(app, runtime);
-    wegent_terminal::close(app.redis.as_ref(), &transport, session, context.id(), data).await
+    let transport = SocketTerminalTransport::new(redis, socketio_rpc, socketio_redis, runtime);
+    wegent_terminal::close(redis.as_ref(), &transport, session, context.id(), data).await
 }

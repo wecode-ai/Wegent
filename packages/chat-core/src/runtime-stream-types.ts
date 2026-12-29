@@ -67,6 +67,7 @@ export interface ChatDonePayload {
 }
 
 export interface ChatErrorPayload {
+  connectorAuth?: unknown;
   task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   taskId?: string;
   subtaskId?: string;

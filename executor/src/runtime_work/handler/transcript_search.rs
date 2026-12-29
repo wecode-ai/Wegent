@@ -8,7 +8,7 @@ use crate::runtime_work::transcript_search_projection::search_ranges;
 #[cfg(test)]
 use crate::runtime_work::transcript_search_text::canonical_turn_search_regions;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions_with_mode, is_stand_in_activity, AsyncReplySearchProjection,
+    canonical_turn_search_regions_with_mode, is_host_activity_prompt, AsyncReplySearchProjection,
     SearchUserPresentations,
 };
 
@@ -143,7 +143,7 @@ fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations 
             }
             continue;
         }
-        if is_stand_in_activity(presentation) {
+        if is_host_activity_prompt(presentation) {
             result.activity_clients.insert(id.clone());
             if presentation["clientUserMessageId"].is_string() {
                 if let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) {
@@ -586,6 +586,20 @@ mod tests {
     }
 
     #[test]
+    fn search_skips_only_host_authorization_prompts() {
+        let messages = [
+            json!({"id":"prompt","role":"user","turnId":"auth","content":"needle",
+                "clientUserMessageId":"runtime-retry-continuation-auth-sample"}),
+            json!({"id":"answer","role":"assistant","turnId":"auth","content":"needle"}),
+            json!({"id":"manual","role":"user","turnId":"next","content":"needle"}),
+        ];
+        let result = search_cached_transcript(&messages, "needle", 250);
+        assert_eq!(result["totalMatches"], 2, "{result}");
+        assert_eq!(result["matches"][0]["itemId"], "answer");
+        assert_eq!(result["matches"][1]["itemId"], "manual");
+    }
+
+    #[test]
     fn search_skips_hidden_corrections_but_keeps_their_answers() {
         let link = RuntimeTaskLink {
             runtime_handle: json!({
@@ -900,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn outcome_only_search_matches_assistant_outcome_bubbles_and_drops_later_commentary() {
+    fn outcome_only_search_keeps_each_root_reply_and_excludes_nested_output() {
         let messages = vec![json!({
             "id": "assistant-turn-1",
             "turnId": "turn-1",
@@ -910,14 +924,15 @@ mod tests {
             "runtimeItems": [
                 {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Ack needle"}},
                 {"id": "tool-1", "type": "block", "block": {"id": "tool-1", "type": "tool", "toolName": "read", "status": "done", "content": "tool needle"}},
-                {"id": "hidden-commentary", "type": "block", "block": {"id": "hidden-commentary", "type": "text", "content": "Hidden commentary needle"}},
+                {"id": "child", "type": "block", "block": {"id": "child", "type": "text", "parent_tool_use_id": "tool-1", "content": "Nested needle"}},
+                {"id": "update", "type": "block", "block": {"id": "update", "type": "text", "content": "Update needle"}},
                 {"id": "reply-1", "type": "assistant_text", "content": "First needle"},
                 {"id": "reply-2", "type": "assistant_text", "content": "Second needle"}
             ]
         })];
 
         let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
-        assert_eq!(outcome["totalMatches"], 3, "{outcome}");
+        assert_eq!(outcome["totalMatches"], 4, "{outcome}");
         let items: Vec<_> = outcome["matches"]
             .as_array()
             .unwrap()
@@ -935,6 +950,7 @@ mod tests {
             items,
             vec![
                 ("ack".to_owned(), 0, 4, 10),
+                ("update".to_owned(), 0, 7, 13),
                 ("reply-1".to_owned(), 0, 6, 12),
                 ("reply-2".to_owned(), 0, 7, 13),
             ]

@@ -32,7 +32,12 @@ impl Recorder {
             return;
         };
         self.meter.parse();
-        let params = (self.ids.client, self.ids.grant, self.meter.tokens());
+        // Zero is a reported count. Only missing usage is stored as -1.
+        let params = (
+            self.ids.client,
+            self.ids.grant,
+            self.meter.tokens().unwrap_or(-1),
+        );
         let mysql = self.mysql;
         tokio::spawn(async move {
             let _permit = permit;

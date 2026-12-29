@@ -3,6 +3,14 @@
  */
 
 .collaboration-platform-sidebar.collaboration-platform-sidebar-full {
+  &:has(> .collaboration-navigation-content > .collaboration-workbench-header) {
+    padding-top: 0;
+  }
+
+  > .collaboration-navigation-content > .collaboration-workbench-header {
+    margin-inline: 0;
+  }
+
   .collaboration-platform-brand {
     padding: 0 8px 12px 14px;
     font-size: var(--text-lg);

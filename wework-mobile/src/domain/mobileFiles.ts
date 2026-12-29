@@ -1,3 +1,5 @@
+import { localAttachmentPath } from '../services/mobileRemoteFiles'
+export { localAttachmentPath } from '../services/mobileRemoteFiles'
 import {
   classifyMarkdownLink,
   getAuthenticatedAttachmentId,
@@ -6,21 +8,46 @@ import {
 import { resolveWorkspaceFilePath } from '../../../packages/chat-core/src/workspace-file-paths'
 import type { MobileWorkspaceFileTarget } from './mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
+import type { Attachment } from '@/types/runtime'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
-export function isPhoneLocalFile(request: MobileFileRequest): boolean {
+export function mobileFileDevice(request: MobileFileRequest): string | undefined {
   switch (request.kind) {
+    case 'issue-attachment':
     case 'local':
     case 'image':
-      return true
+      return undefined
     case 'workspace':
     case 'git-diff':
-      return isPhoneLocalDeviceId(request.target.deviceId)
+      return request.target.deviceId
     case 'diff':
-      return isPhoneLocalDeviceId(request.summary.device_id)
+      return request.summary.device_id
     case 'attachment':
-      return isPhoneLocalDeviceId(request.attachment.workspace_file?.device_id)
+      return request.attachment.workspace_file?.device_id ?? request.deviceId
   }
+}
+
+export function isPhoneLocalFile(request: MobileFileRequest): boolean {
+  return (
+    request.kind === 'local' ||
+    request.kind === 'image' ||
+    isPhoneLocalDeviceId(mobileFileDevice(request))
+  )
+}
+
+export function workspaceAttachmentRequest(
+  ref: NonNullable<Attachment['workspace_file']>,
+  deviceId: string,
+  owner?: MobileWorkspaceFileTarget | null
+): MobileFileRequest {
+  const target = {
+    ...(deviceId === owner?.deviceId && owner),
+    deviceId,
+    path: ref.workspace_path,
+  }
+  const path = resolveWorkspaceFilePath(target, ref.path)
+  if (!path) throw new Error('附件的设备文件路径无效')
+  return { kind: 'workspace', target, path }
 }
 
 export function mobileAttachmentRequest(
@@ -48,6 +75,8 @@ export function mobileAttachmentRequest(
 
 export function mobileFileKey(request: MobileFileRequest): string {
   switch (request.kind) {
+    case 'issue-attachment':
+      return JSON.stringify([request.kind, request.issueId, request.id])
     case 'workspace':
       return JSON.stringify([
         'workspace',
@@ -58,14 +87,24 @@ export function mobileFileKey(request: MobileFileRequest): string {
       ])
     case 'attachment': {
       const reference = request.attachment.workspace_file
+      const localPath = localAttachmentPath(request.attachment)
       return reference
         ? JSON.stringify([
             'workspace',
             reference.device_id,
             reference.workspace_path,
+            request.taskId,
             reference.path,
           ])
-        : JSON.stringify(['attachment', request.attachment.id])
+        : (!Number.isSafeInteger(request.attachment.id) || request.attachment.id <= 0) && localPath
+          ? JSON.stringify([
+              'attachment-local',
+              request.deviceId ?? '',
+              request.attachment.id,
+              request.taskId ?? '',
+              localPath,
+            ])
+          : JSON.stringify(['attachment', request.attachment.id])
     }
     case 'local':
       return JSON.stringify(['local', request.uri])
@@ -118,6 +157,7 @@ export function resolveMobileFileLink(
 }
 
 export function mobileFileName(request: MobileFileRequest): string {
+  if (request.kind === 'issue-attachment') return request.name
   if (request.kind === 'attachment') return request.attachment.filename
   if (request.kind === 'local' || request.kind === 'image') return request.name
   if (request.kind === 'diff' || request.kind === 'git-diff')
