@@ -306,7 +306,9 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
         <PendingPreview>
-          {sidebarCollapsed && <div ref={actions} className="flex shrink-0 items-center gap-1" />}
+          {sidebarCollapsed && (
+            <div ref={actions} className="flex shrink-0 items-center min-[420px]:gap-1" />
+          )}
         </PendingPreview>
       )}
     </div>

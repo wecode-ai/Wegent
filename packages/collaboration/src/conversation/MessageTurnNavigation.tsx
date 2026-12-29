@@ -590,6 +590,7 @@ function ConversationTurnNavigation({
                     index: marker.turnIndex + 1,
                     defaultValue: `跳转到第 ${marker.turnIndex + 1} 条发言`,
                   })}
+                  showTooltip={false}
                   aria-busy={isLoading}
                   className={cn(
                     'pointer-events-auto flex h-full w-full items-center justify-start rounded-md p-0 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/35',
