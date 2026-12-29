@@ -175,7 +175,7 @@ function DesktopWorkbenchConversationSurface({
     cloudProjectMentionCandidates,
     handleSelectCloudProject,
     openIssueExecutionSource,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
     issueExecutionReadOnly,
     mcpAppConversationServices,
     supervisor,
@@ -894,7 +894,7 @@ function DesktopWorkbenchConversationSurface({
                                   queuedMessages={paneQueuedMessages}
                                   guidanceMessages={paneGuidanceMessages}
                                   codeComments={paneSession.codeCommentContexts}
-                                  cloudMentionCandidates={visibleCloudMentionCandidates}
+                                  cloudMentionSource={cloudMentionSource}
                                   cloudProjectCandidates={cloudProjectMentionCandidates}
                                   cloudSpaceEnabled={
                                     experimentalFeaturesEnabled && Boolean(services?.deliveryApi)
@@ -1105,7 +1105,7 @@ function DesktopWorkbenchConversationSurface({
                       queuedMessages={paneQueuedMessages}
                       guidanceMessages={paneGuidanceMessages}
                       codeComments={paneSession.codeCommentContexts}
-                      cloudMentionCandidates={visibleCloudMentionCandidates}
+                      cloudMentionSource={cloudMentionSource}
                       cloudProjectCandidates={cloudProjectMentionCandidates}
                       cloudSpaceEnabled={
                         experimentalFeaturesEnabled && Boolean(services?.deliveryApi)

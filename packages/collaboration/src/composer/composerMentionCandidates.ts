@@ -1,3 +1,4 @@
+import type { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { LocalDeviceApp, LocalDeviceSkill } from '@wegent/chat-core/runtime-composer-catalog'
 import type { CollaborationTranslate } from '../i18n'
 import { displaySkillNameFromName, localSkillTestId } from './composerMentions'
@@ -69,6 +70,10 @@ export type ComposerAppMentionCandidate = Extract<ComposerMentionCandidate, { ki
 export type ComposerCloudMentionCandidate<Project = unknown> = Extract<
   ComposerMentionCandidate<Project>,
   { kind: 'cloud' }
+>
+export type ComposerCloudMentionSource<Project = unknown> = Pick<
+  ReturnType<typeof createAsyncResource<ComposerCloudMentionCandidate<Project>[]>>,
+  'getSnapshot' | 'subscribe' | 'reload'
 >
 export type ComposerConversationMentionCandidate<Conversation = unknown> = Extract<
   ComposerMentionCandidate<unknown, Conversation>,

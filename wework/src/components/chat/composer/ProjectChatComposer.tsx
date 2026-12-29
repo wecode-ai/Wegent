@@ -29,6 +29,7 @@ import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
 import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
 import type {
   ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
   ComposerConversationMentionCandidate,
 } from './composerMentionCandidates'
 import {
@@ -100,7 +101,7 @@ interface ProjectChatComposerProps {
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
@@ -204,7 +205,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       getConversationMentionCandidates,
       externalMentionCandidates,
       mentionScope,
@@ -438,7 +439,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onOpenSkillFile={onOpenSkillFile}
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
-              cloudMentionCandidates={cloudMentionCandidates}
+              cloudMentionSource={cloudMentionSource}
               getConversationMentionCandidates={getConversationMentionCandidates}
               externalMentionCandidates={externalMentionCandidates}
               mentionScope={mentionScope}

@@ -61,6 +61,7 @@ import { AttachmentBadges } from './AttachmentBadges'
 import { debugComposerEvent, textMetrics } from './composerDebug'
 import type {
   ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
   ComposerConversationMentionCandidate,
 } from './composerMentionCandidates'
 import { applyWorkspacePathTransfer } from './composerPathTransfer'
@@ -107,7 +108,7 @@ interface CompactChatComposerProps {
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   externalMentionCandidates?: import('./composerTextareaTypes').ComposerExternalMentionSource
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
@@ -172,7 +173,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       getConversationMentionCandidates,
       externalMentionCandidates,
       cloudProjectCandidates,
@@ -537,7 +538,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               onOpenSkillFile={onOpenSkillFile}
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
-              cloudMentionCandidates={cloudMentionCandidates}
+              cloudMentionSource={cloudMentionSource}
               getConversationMentionCandidates={getConversationMentionCandidates}
               externalMentionCandidates={externalMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
@@ -795,7 +796,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 onOpenSkillFile={onOpenSkillFile}
                 workspaceTarget={workspaceTarget}
                 workspaceFileApi={workspaceFileApi}
-                cloudMentionCandidates={cloudMentionCandidates}
+                cloudMentionSource={cloudMentionSource}
                 getConversationMentionCandidates={getConversationMentionCandidates}
                 externalMentionCandidates={externalMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}

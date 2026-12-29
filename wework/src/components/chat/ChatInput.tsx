@@ -91,7 +91,10 @@ import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
-import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
+import type {
+  ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
+} from './composer/composerMentionCandidates'
 import type {
   ComposerExternalMentionCandidate,
   ComposerExternalMentionSource,
@@ -279,7 +282,7 @@ export interface ChatInputProps {
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
@@ -434,7 +437,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onOpenSkillFile,
     workspaceTarget,
     workspaceFileApi,
-    cloudMentionCandidates,
+    cloudMentionSource,
     externalMentionCandidates,
     mentionScope,
     conversationMentionSource,
@@ -699,7 +702,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       externalMentionCandidates,
       mentionScope,
       getConversationMentionCandidates,
@@ -715,7 +718,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       externalMentionCandidates,
       mentionScope,
       getConversationMentionCandidates,

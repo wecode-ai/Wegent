@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type { CollaborationTranslate } from '../i18n'
 import type { LocalDeviceApp, LocalDeviceSkill } from '@wegent/chat-core/runtime-composer-catalog'
 import {
@@ -14,23 +15,30 @@ import {
   matchesMentionQuery,
   skillReference,
   type ComposerAppMentionCandidate,
-  type ComposerCloudMentionCandidate,
+  type ComposerCloudMentionSource,
   type ComposerConversationMentionCandidate,
   type ComposerSkillMentionCandidate,
 } from './composerMentionCandidates'
 import { localSkillTestId } from './composerMentions'
 
-const EMPTY_CONVERSATION_CANDIDATES: never[] = []
+const EMPTY_CANDIDATES: never[] = []
 
 export function useComposerMentionCandidates<Project = unknown, Conversation = unknown>(
   apps: LocalDeviceApp[],
   skills: LocalDeviceSkill[],
   query: string,
-  cloudCandidates: ComposerCloudMentionCandidate<Project>[] = [],
-  conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = EMPTY_CONVERSATION_CANDIDATES,
+  cloudSource: ComposerCloudMentionSource<Project> | undefined,
+  conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = EMPTY_CANDIDATES,
   t: CollaborationTranslate,
   compareApps?: (left: LocalDeviceApp, right: LocalDeviceApp) => number
 ) {
+  const cloud = query.trim() ? cloudSource : undefined
+  const snapshot = useSyncExternalStore(
+    cloud?.subscribe ?? subscribeIdleResource,
+    cloud?.getSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
+  const cloudCandidates = snapshot.data ?? EMPTY_CANDIDATES
   const appCandidates = useMemo<ComposerAppMentionCandidate[]>(() => {
     const orderedApps = [...apps].sort(
       compareApps ?? ((left, right) => displayAppName(left).localeCompare(displayAppName(right)))
@@ -100,5 +108,7 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
     skillCandidates,
     mentionCandidates,
     filteredMentionCandidates,
+    cloudLoading: Boolean(cloud) && (snapshot.status === 'idle' || snapshot.status === 'loading'),
+    cloudFailed: snapshot.status === 'error',
   }
 }

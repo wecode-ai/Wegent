@@ -112,7 +112,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   onOpenSkillFile,
   workspaceTarget,
   workspaceFileApi,
-  cloudMentionCandidates = [],
+  cloudMentionSource,
   getConversationMentionCandidates,
   getExecutionMentionCatalog,
   externalMentionCandidates = [],
@@ -240,23 +240,45 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     })
   const canPickNativeWorkspacePaths = Boolean(onPickWorkspacePaths && onPasteFiles)
 
-  const showConversationMentions = activeMenu?.kind === 'mention' && mentionScope === 'all'
-  const conversationMentionCandidates = useMemo(
-    () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
-    [getConversationMentionCandidates, showConversationMentions]
+  // The `@项目空间:keyword` scope syntax drills straight into the cloud project
+  // list without clicking the menu entry, matching the other mention flows.
+  const cloudProjectScopeLabels = useMemo(
+    () => [
+      t('workbench.mention_cloud_project_space', '项目空间'),
+      '项目空间',
+      'project space',
+      'project-space',
+    ],
+    [t]
   )
-  const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
-    useComposerMentionCandidates(
-      apps,
-      skills,
-      !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
-        ? activeMenu.trigger.query
-        : '',
-      cloudMentionCandidates,
-      conversationMentionCandidates,
-      t,
-      compareApps
-    )
+  const cloudProjectScopeKeyword =
+    activeMenu?.kind === 'mention'
+      ? parseCloudProjectScopeQuery(activeMenu.trigger.query, cloudProjectScopeLabels)
+      : null
+  const cloudProjectScopeActive = cloudSpaceEnabled && cloudProjectScopeKeyword !== null
+  const showReferences = activeMenu?.kind === 'mention' && mentionScope === 'all'
+  const conversationMentionCandidates = useMemo(
+    () => (showReferences ? getConversationMentionCandidates?.() : undefined),
+    [getConversationMentionCandidates, showReferences]
+  )
+  const {
+    appCandidates,
+    skillCandidates,
+    mentionCandidates,
+    filteredMentionCandidates,
+    cloudLoading,
+    cloudFailed,
+  } = useComposerMentionCandidates(
+    apps,
+    skills,
+    !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
+      ? activeMenu.trigger.query
+      : '',
+    showReferences && !cloudProjectScopeActive ? cloudMentionSource : undefined,
+    conversationMentionCandidates,
+    t,
+    compareApps
+  )
   const filteredSkillCandidates = useMemo(
     () =>
       filteredMentionCandidates.filter(
@@ -292,22 +314,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     workspaceFileApi
   )
 
-  // The `@项目空间:keyword` scope syntax drills straight into the cloud project
-  // list without clicking the menu entry, matching the other mention flows.
-  const cloudProjectScopeLabels = useMemo(
-    () => [
-      t('workbench.mention_cloud_project_space', '项目空间'),
-      '项目空间',
-      'project space',
-      'project-space',
-    ],
-    [t]
-  )
-  const cloudProjectScopeKeyword =
-    activeMenu?.kind === 'mention'
-      ? parseCloudProjectScopeQuery(activeMenu.trigger.query, cloudProjectScopeLabels)
-      : null
-  const cloudProjectScopeActive = cloudSpaceEnabled && cloudProjectScopeKeyword !== null
   const filteredCloudProjectCandidates = useMemo(
     () =>
       cloudProjectScopeActive
@@ -864,8 +870,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       mentionMenuRows[
         Math.min(autocompleteState.getSnapshot().selectedIndex, Math.max(activeOptionCount - 1, 0))
       ]
-    return row ? selectMentionMenuRow(row) : false
-  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState])
+    return row ? selectMentionMenuRow(row) : cloudLoading
+  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState, cloudLoading])
 
   const handleMentionRowClick = useCallback(
     (index: number) => {
@@ -1119,12 +1125,13 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
                   row => row.kind === 'execution' && ['back', 'use-device'].includes(row.option.id)
                 )
               }
-              loading={isMentionLoading || workspaceSearch.loading}
-              error={hasMentionLoadError || workspaceSearch.error}
+              loading={isMentionLoading || workspaceSearch.loading || cloudLoading}
+              error={hasMentionLoadError || workspaceSearch.error || cloudFailed}
               canBrowseFiles={canPickNativeWorkspacePaths}
               onRetry={() => {
-                workspaceSearch.retry()
-                loadLocalMentions({ force: true })
+                if (cloudFailed) void cloudMentionSource?.reload()
+                if (workspaceSearch.error) workspaceSearch.retry()
+                if (hasMentionLoadError) loadLocalMentions({ force: true })
               }}
               onHighlight={setSelectedIndex}
               onSelect={handleMentionRowClick}

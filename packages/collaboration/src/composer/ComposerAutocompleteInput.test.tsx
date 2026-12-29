@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { act, createRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -217,6 +218,41 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
     await click('conversation-reference-option-release-notes')
     expect(input.current?.getValue()).toContain(reference)
+  })
+  it('loads project references on demand and ignores late results after switching projects', async () => {
+    const candidate = (id: string) => ({
+      kind: 'cloud' as const,
+      key: id,
+      title: 'Release',
+      reference: `[$Release](cloud://projects/${id}/files/release)`,
+      testId: id,
+      enabled: true,
+      metaLabel: '云空间',
+      searchAliases: [],
+    })
+    const current = candidate('current')
+    let finish!: (items: (typeof current)[]) => void
+    const pending = new Promise<(typeof current)[]>(resolve => {
+      finish = resolve
+    })
+    const previous = createAsyncResource('previous', () => pending)
+    const onSubmit = vi.fn()
+    await mount({ cloudMentionSource: previous, onSubmit })
+    await type('Draft')
+    await type('@')
+    expect(previous.getSnapshot().status).toBe('idle')
+    await type('@release')
+    expect(previous.getSnapshot().status).toBe('loading')
+    await act(async () => {
+      element('editor').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await mount({ cloudMentionSource: createAsyncResource('current', async () => [current]) })
+    await act(async () => finish([candidate('previous')]))
+    expect(element('cloud-reference-option-previous')).toBeNull()
+    await click('cloud-reference-option-current')
+    expect(input.current?.getValue()).toContain(current.reference)
   })
   it('restores the parent query after browsing a device without changing the draft', async () => {
     const local = {

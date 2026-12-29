@@ -1,34 +1,46 @@
+import { useMemo } from 'react'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
 import type { CloudProject, CloudLoopItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { useTranslation } from '@/hooks/useTranslation'
 import { cloudLoopItemStatusLabel } from './workbenchCloudProjectContextModel'
-export function workbenchCloudMentionScope(
+
+export function useWorkbenchCloudMentionSource(
   project: CloudProject | null,
-  item: CloudLoopItem | null
+  item: CloudLoopItem | null,
+  api: WorkbenchServices['deliveryApi'],
+  t: ReturnType<typeof useTranslation>['t']
 ) {
-  return project
-    ? JSON.stringify([
-        project.project_store,
-        project.id,
-        project.current_user_id,
-        project.access_role,
-        item?.id,
-      ])
-    : null
+  const projectId = project?.id
+  const store = project?.project_store
+  const userId = project?.current_user_id
+  const role = project?.access_role
+  const itemId = item?.id
+  return useMemo(() => {
+    if (!api || projectId === undefined) return undefined
+    const scope = JSON.stringify([store, projectId, userId, role, itemId])
+    // These list APIs cannot cancel an in-flight read when the menu closes.
+    let pending: ReturnType<typeof loadWorkbenchCloudMentions> | undefined
+    return createAsyncResource(scope, () => {
+      pending ??= loadWorkbenchCloudMentions(projectId, itemId, api, t).finally(() => {
+        pending = undefined
+      })
+      return pending
+    })
+  }, [store, projectId, userId, role, itemId, api, t])
 }
 
-export async function loadWorkbenchCloudMentions(
-  project: CloudProject,
-  composerTodoItem: CloudLoopItem | null,
+async function loadWorkbenchCloudMentions(
+  projectId: CloudProject['id'],
+  itemId: CloudLoopItem['id'] | undefined,
   api: NonNullable<WorkbenchServices['deliveryApi']>,
   t: ReturnType<typeof useTranslation>['t']
 ) {
-  const projectId = project.id
   const [files, items, deliveries] = await Promise.all([
     api.listCloudFiles(projectId),
     api.listLoopItems(projectId),
-    composerTodoItem ? api.listDeliveries(composerTodoItem.id) : Promise.resolve({ items: [] }),
+    itemId !== undefined ? api.listDeliveries(itemId) : Promise.resolve({ items: [] }),
   ])
   const spaceLabel = t('workbench.mention_cloud_space', '云空间')
   const wholeSpace = t('workbench.mention_cloud_whole_space', '整个空间')
