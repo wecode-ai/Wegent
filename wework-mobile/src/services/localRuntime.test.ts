@@ -713,7 +713,11 @@ describe('phone-local PC protocol adapter', () => {
 
   it('uses trusted local IPC for both model sources, preserves permissions, and refreshes the gateway credential', async () => {
     const { api, native, setToken } = await setup()
-    await api.createConversation(create)
+    await api.createConversation({
+      ...create,
+      runtimeProjectKey: 'new-project',
+      runtimeWorkspaceRoots: [create.workspacePath],
+    })
     const first = native.requestAsync.mock.calls[0]![0] as {
       method: string
       params: Record<string, any>
@@ -721,6 +725,10 @@ describe('phone-local PC protocol adapter', () => {
     }
     expect(first.method).toBe('runtime.tasks.create')
     expect(first.userWork).toEqual({ taskId: 'task', title: 'Write' })
+    expect(first.params.executionRequest).toMatchObject({
+      runtime_project_key: 'new-project',
+      runtime_workspace_roots: [create.workspacePath],
+    })
     expect(first.params.executionRequest.model_config).toMatchObject({
       model_id: 'account-model',
       model_provider: 'openai',

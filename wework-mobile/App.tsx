@@ -359,7 +359,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     devices={runtime.devices}
                     onBrowseDirectories={handleBrowseProjectDirectories}
                     onCreate={async input => {
-                      const { name, ready } = await runtime.createProject(input)
+                      const { name, ready } = await runtime.createProject(input, () =>
+                        navigation.isFocused()
+                      )
                       if (!navigation.isFocused()) return
                       setProjectNotice(
                         ready

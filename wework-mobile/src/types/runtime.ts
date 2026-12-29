@@ -205,6 +205,8 @@ export interface RuntimeCreateRequest extends RuntimeAttachmentInput {
   schemaVersion: 2
   deviceId: string
   workspacePath?: string
+  runtimeProjectKey?: string
+  runtimeWorkspaceRoots?: string[]
   standaloneChatWorkspace?: boolean
   taskId: string
   runtime: 'codex'

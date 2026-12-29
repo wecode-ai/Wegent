@@ -90,6 +90,8 @@ export class LocalRuntimeApi {
       {
         taskId: data.taskId,
         workspacePath: data.workspacePath,
+        runtimeProjectKey: data.runtimeProjectKey,
+        runtimeWorkspaceRoots: data.runtimeWorkspaceRoots,
         title: data.title,
         message: data.message,
         clientUserMessageId: data.clientUserMessageId,
@@ -246,6 +248,8 @@ export class LocalRuntimeApi {
     input: {
       taskId: string
       workspacePath?: string | null
+      runtimeProjectKey?: string
+      runtimeWorkspaceRoots?: string[]
       title: string
       message: string
       clientUserMessageId: string

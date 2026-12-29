@@ -1579,6 +1579,44 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('binds the first task to the newly created project when two projects share a path', async () => {
+    await mount()
+    const deviceId = 'app-record-11'
+    const workspace = { ...workFor(deviceId).chats[0]!, tasks: [] }
+    state.api.upsertLocalProject = async input => ({ ...input, accepted: true })
+    mocks.randomUUID.mockReturnValueOnce('new-project')
+    mocks.listWork.mockResolvedValue({
+      ...emptyWork,
+      projects: ['existing-project', 'new-project'].map(key => ({
+        project: { key, name: key },
+        deviceWorkspaces: [{ ...workspace }],
+      })),
+    })
+    await act(async () => {
+      const created = await state.createProject(
+        { deviceId, workspacePath: workspace.workspacePath, name: 'new-project' },
+        () => true
+      )
+      expect(created.ready).toBe(true)
+    })
+    await act(async () => {
+      expect(await state.send('Inspect this project')).toBe(true)
+    })
+    expect(mocks.create.mock.calls[0]![0]).toMatchObject({
+      deviceId,
+      workspacePath: workspace.workspacePath,
+      runtimeProjectKey: 'new-project',
+      runtimeWorkspaceRoots: [workspace.workspacePath],
+    })
+    expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty('runtimeProjectName')
+    await act(() => state.startNewConversation(workspace))
+    await act(async () => {
+      expect(await state.send('Use the path alone')).toBe(true)
+    })
+    expect(mocks.create.mock.calls[1]![0]).not.toHaveProperty('runtimeProjectKey')
+    expect(mocks.create.mock.calls[1]![0]).not.toHaveProperty('runtimeWorkspaceRoots')
+  })
+
   it('does not infer worktree mode from a saved branch when working in the current workspace', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()

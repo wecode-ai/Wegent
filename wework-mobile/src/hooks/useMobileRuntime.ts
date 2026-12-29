@@ -106,7 +106,11 @@ export function useMobileRuntime(
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const [workspaceChoice, setSelectedWorkspace] = useState<RuntimeDeviceWorkspace | null>(null)
+  const [workspaceSelection, setWorkspaceSelection] = useState<{
+    workspace: RuntimeDeviceWorkspace
+    projectKey?: string
+  } | null>(null)
+  const workspaceChoice = workspaceSelection?.workspace ?? null
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
   // Temporary list selection on disconnect must not retarget a project draft.
   const workspaceOwner = currentAddress?.deviceId ?? selectedDeviceId
@@ -382,8 +386,8 @@ export function useMobileRuntime(
       workRef.current = nextWork ?? EMPTY_WORK
       setWork(workRef.current)
       if (nextWork) setLoading(false)
-      setSelectedWorkspace(current =>
-        preferredDeviceId && worktreeWorkspaceDeviceId(current) === preferredDeviceId
+      setWorkspaceSelection(current =>
+        preferredDeviceId && worktreeWorkspaceDeviceId(current?.workspace) === preferredDeviceId
           ? current
           : null
       )
@@ -407,7 +411,7 @@ export function useMobileRuntime(
     )
     workRef.current = nextWork
     setWork(nextWork)
-    setSelectedWorkspace(null)
+    setWorkspaceSelection(null)
     void persistCache().catch(cause =>
       recordMobileDiagnosticFailure('Failed to cache all-device scope', cause)
     )
@@ -523,7 +527,7 @@ export function useMobileRuntime(
         unsubscribeRef.current = null
         currentAddressRef.current = null
         setCurrentAddress(null)
-        setSelectedWorkspace(null)
+        setWorkspaceSelection(null)
         resetTranscript()
       }
       if (allDevicesSelectedRef.current) {
@@ -561,8 +565,8 @@ export function useMobileRuntime(
     previousBackendIdentity.current = backendIdentity
     if (!local?.ownsDevice(preferredDeviceIdRef.current ?? undefined))
       preferredDeviceIdRef.current = null
-    setSelectedWorkspace(current =>
-      local?.ownsDevice(worktreeWorkspaceDeviceId(current) ?? undefined) ? current : null
+    setWorkspaceSelection(current =>
+      local?.ownsDevice(worktreeWorkspaceDeviceId(current?.workspace) ?? undefined) ? current : null
     )
     clearRemoteFailures()
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
@@ -748,14 +752,14 @@ export function useMobileRuntime(
           candidate.deviceId === item.address.deviceId &&
           candidate.workspacePath === item.address.workspacePath
       )
-      setSelectedWorkspace(workspace ?? null)
+      setWorkspaceSelection(workspace ? { workspace } : null)
       await subscribeAndRead(item.address)
     },
     [activateTranscript, local, publishSelectedDevice, subscribeAndRead, work]
   )
 
   const startNewConversation = useCallback(
-    (workspace?: RuntimeDeviceWorkspace) => {
+    (workspace?: RuntimeDeviceWorkspace, projectKey?: string) => {
       selectionRevisionRef.current += 1
       unsubscribeRef.current?.()
       unsubscribeRef.current = null
@@ -773,7 +777,7 @@ export function useMobileRuntime(
       if (deviceId) {
         publishSelectedDevice(deviceId)
       }
-      setSelectedWorkspace(workspace ?? null)
+      setWorkspaceSelection(workspace ? { workspace, projectKey } : null)
     },
     [publishSelectedDevice, resetTranscript]
   )
@@ -908,6 +912,14 @@ export function useMobileRuntime(
           schemaVersion: 2,
           deviceId,
           ...(workspacePath ? { workspacePath } : {}),
+          // The new project has one root. Path lookup alone can add roots from a
+          // different project. Sending the name too would upsert stale metadata.
+          ...(selectedWorkspace && workspaceSelection?.projectKey
+            ? {
+                runtimeProjectKey: workspaceSelection.projectKey,
+                runtimeWorkspaceRoots: [selectedWorkspace.workspacePath],
+              }
+            : {}),
           ...(standaloneChatWorkspace ? { standaloneChatWorkspace: true } : {}),
           taskId,
           runtime: 'codex',
@@ -1027,6 +1039,7 @@ export function useMobileRuntime(
       modelSelection,
       deviceModels.deviceId,
       selectedWorkspace,
+      workspaceSelection,
       sending,
       subscribe,
       stream,
@@ -1070,12 +1083,13 @@ export function useMobileRuntime(
     api,
     reloadWork,
     onRemoved: project => {
-      setSelectedWorkspace(current =>
+      setWorkspaceSelection(current =>
         current &&
+        (!current.projectKey || current.projectKey === project.project.key) &&
         project.deviceWorkspaces.some(
           workspace =>
-            workspace.deviceId === current.deviceId &&
-            workspace.workspacePath === current.workspacePath
+            workspace.deviceId === current.workspace.deviceId &&
+            workspace.workspacePath === current.workspace.workspacePath
         )
           ? null
           : current
@@ -1087,6 +1101,7 @@ export function useMobileRuntime(
     api,
     devices: devicesRef,
     selectedDeviceIdRef,
+    selectionRevisionRef,
     workRef,
     publishSelectedDevice,
     reloadWork,
@@ -1203,7 +1218,7 @@ export function useMobileRuntime(
         (deviceId !== preferredDeviceIdRef.current || deviceId !== selectedDeviceIdRef.current)
       )
         publishSelectedDevice(deviceId)
-      setSelectedWorkspace(workspace)
+      setWorkspaceSelection(workspace ? { workspace } : null)
     },
     selectModel: deviceModels.selectModel,
     loadModels: deviceModels.loadModels,

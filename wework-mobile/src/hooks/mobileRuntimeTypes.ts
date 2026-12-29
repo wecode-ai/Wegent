@@ -94,11 +94,10 @@ export interface MobileRuntimeState {
   skipUserInput: (payload: RequestUserInputPayload) => Promise<boolean>
   uploadAttachment: (asset: RuntimeUploadAsset) => Promise<RuntimeAttachment>
   loadComposerApps: () => Promise<RuntimeComposerApp[]>
-  createProject: (input: {
-    deviceId: string
-    workspacePath: string
-    name: string
-  }) => Promise<{ name: string; ready: boolean }>
+  createProject: (
+    input: { deviceId: string; workspacePath: string; name: string },
+    isFocused: () => boolean
+  ) => Promise<{ name: string; ready: boolean }>
   setProjectPinned: (project: RuntimeProjectWork, pinned: boolean) => Promise<void>
   renameProject: (project: RuntimeProjectWork, name: string) => Promise<void>
   removeProject: (project: RuntimeProjectWork) => Promise<void>
