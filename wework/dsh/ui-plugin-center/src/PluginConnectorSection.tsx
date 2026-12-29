@@ -18,7 +18,7 @@ type Connector = NonNullable<InstalledPluginComponents['connectors']>[number]
 type Props = {
   connectors: Connector[]
   installed: boolean
-  authBySlug?: Record<string, PluginDetailAuthState>
+  authBySlug?: (slug: string) => PluginDetailAuthState | undefined
   busySlug?: string | null
   onManage?: (slug: string, action?: 'logout') => void
 }
@@ -58,11 +58,12 @@ function ConnectorSourceDialog({
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
   const connector =
     group.connectors.find(item => item.slug === selectedSlug) ??
-    group.connectors.find(item => authBySlug?.[item.slug] === 'connected') ??
+    group.connectors.find(item => authBySlug?.(item.slug) === 'connected') ??
     group.connectors[0]
   const slug = connector.slug
-  const connected = authBySlug?.[slug] === 'connected'
-  const progress = authBySlug?.[slug] === 'pending'
+  const state = authBySlug?.(slug)
+  const connected = state === 'connected'
+  const progress = state === 'pending'
   const managed = Boolean(connector.accountAuth)
 
   return (
@@ -99,7 +100,7 @@ function ConnectorSourceDialog({
           {group.connectors.map(item => (
             <SelectItem key={item.slug} value={String(item.slug)}>
               {item.displayName || item.slug}
-              {authBySlug?.[item.slug] === 'connected'
+              {authBySlug?.(item.slug) === 'connected'
                 ? ` · ${t('workbench.plugin_connector_connected')}`
                 : ''}
             </SelectItem>
@@ -183,8 +184,8 @@ export function PluginConnectorSection({
         {groups.map(group => {
           const connector = group.connectors[0]
           const grouped = Boolean(connector.authorizationGroup)
-          const connected = group.connectors.filter(item => authBySlug?.[item.slug] === 'connected')
-          const state = authBySlug?.[connector.slug]
+          const connected = group.connectors.filter(item => authBySlug?.(item.slug) === 'connected')
+          const state = authBySlug?.(connector.slug)
           const progress = state === 'pending'
           return (
             <div

@@ -37,7 +37,7 @@ export function workspaceView<P extends object>(
   }
 }
 
-/** Optional panels share workspace loading, error and retry behavior without entering the preload queue. */
+/** Optional panels share workspace loading, error and retry behavior. */
 export function lazyWorkspaceView<P extends object>(
   key: string,
   load: () => Promise<ComponentType<P>>,

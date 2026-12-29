@@ -1,7 +1,8 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { maintainBundledPluginMarketplace } from '@/desktop/localExecutor'
 import { isElectronRuntime } from '@/lib/runtime-environment'
-import { preloadWorkspaceViews } from '@/features/workspace-tabs/workspaceViewModules'
+import { preloadNativeWorkbench } from '@/features/workspace-tabs/workspaceViewModules'
+import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import {
   recordIdleTaskUserActivity,
   scheduleIdleTask,
@@ -48,7 +49,7 @@ export function createWorkbenchIdleMaintenance() {
       for (const event of USER_ACTIVITY_EVENTS)
         window.addEventListener(event, recordActivity, { passive: true, capture: true })
       startIdleTaskScheduler()
-      cancelPreload = preloadWorkspaceViews()
+      cancelPreload = scheduleDeferredLoad(() => void preloadNativeWorkbench(), {})
     },
     dispose() {
       if (disposed) return
