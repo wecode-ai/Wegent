@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createComposerCloudMentionSource } from './composerMentionCandidates'
 import { act, createRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -194,7 +194,17 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(element(id)).not.toBeNull()
     await act(async () => element(id).click())
   }
-  it('loads conversation references when the mention menu opens', async () => {
+  const cloudCandidate = (id: string) => ({
+    kind: 'cloud' as const,
+    key: id,
+    title: 'Release',
+    reference: `[$Release](cloud://projects/${id}/files/release)`,
+    testId: id,
+    enabled: true,
+    metaLabel: '云空间',
+    searchAliases: [],
+  })
+  it('keeps conversation results available while a project search fails and recovers', async () => {
     const reference = '[$Release notes](wework-conversation://release-notes)'
     const getConversationMentionCandidates = vi.fn(() => [
       {
@@ -208,7 +218,17 @@ describe('shared autocomplete controller in a browser host', () => {
         conversation: {},
       },
     ])
-    await mount({ getConversationMentionCandidates })
+    let fail!: (error: Error) => void
+    const pending = new Promise<never[]>((_, reject) => {
+      fail = reject
+    })
+    const load = vi.fn(async () => [cloudCandidate('issue')]).mockReturnValueOnce(pending)
+    const plan = cloudCandidate('plan')
+    const listFiles = vi.fn(async () => [plan])
+    const cloudMentionSource = createComposerCloudMentionSource('project', () => ({
+      lists: [load, listFiles],
+    }))
+    await mount({ getConversationMentionCandidates, cloudMentionSource })
     await type('Draft')
     expect(getConversationMentionCandidates).not.toHaveBeenCalled()
 
@@ -216,41 +236,62 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
     await type('@release')
     expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
-    await click('conversation-reference-option-release-notes')
+    const result = 'conversation-reference-option-release-notes'
+    expect(element(result)).not.toBeNull()
+    expect(element('cloud-reference-option-plan')).not.toBeNull()
+    expect(element('local-skill-autocomplete').textContent).toContain('正在搜索')
+    await act(async () => fail(new Error('offline')))
+    expect(element(result)).not.toBeNull()
+    expect(element('local-skill-load-error')?.textContent).toContain('部分搜索结果未能加载')
+    expect(element('local-skill-load-error')?.textContent).toContain('重试')
+    await act(async () => {
+      element('editor').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+      )
+    })
+    expect(element('cloud-reference-option-plan').getAttribute('aria-selected')).toBe('true')
+    await click('local-skill-load-error')
+    expect(cloudMentionSource.getSnapshot()).toMatchObject({ loading: false, failed: false })
+    expect(listFiles).toHaveBeenCalledOnce()
+    expect(element('cloud-reference-option-issue')).not.toBeNull()
+    expect(element('local-skill-load-error')).toBeNull()
+    expect(input.current?.getValue()).toBe('@release')
+    await act(async () => {
+      element('editor').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(input.current?.getValue()).toContain(plan.reference)
+    await type('@release')
+    await click(result)
     expect(input.current?.getValue()).toContain(reference)
   })
   it('loads project references on demand and ignores late results after switching projects', async () => {
-    const candidate = (id: string) => ({
-      kind: 'cloud' as const,
-      key: id,
-      title: 'Release',
-      reference: `[$Release](cloud://projects/${id}/files/release)`,
-      testId: id,
-      enabled: true,
-      metaLabel: '云空间',
-      searchAliases: [],
-    })
-    const current = candidate('current')
+    const current = cloudCandidate('current')
     let finish!: (items: (typeof current)[]) => void
     const pending = new Promise<(typeof current)[]>(resolve => {
       finish = resolve
     })
-    const previous = createAsyncResource('previous', () => pending)
+    const load = vi.fn(() => pending)
+    const previous = createComposerCloudMentionSource('previous', () => ({ lists: [load] }))
     const onSubmit = vi.fn()
     await mount({ cloudMentionSource: previous, canSend: true, onSubmit })
     await type('Draft')
     await type('@')
-    expect(previous.getSnapshot().status).toBe('idle')
+    expect(load).not.toHaveBeenCalled()
     await type('@release')
-    expect(previous.getSnapshot().status).toBe('loading')
+    expect(load).toHaveBeenCalledOnce()
+    expect(previous.getSnapshot().loading).toBe(true)
     await act(async () => {
       element('editor').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(onSubmit.mock.calls[0][0]).toBe('@release')
 
-    await mount({ cloudMentionSource: createAsyncResource('current', async () => [current]) })
-    await act(async () => finish([candidate('previous')]))
+    await mount({
+      cloudMentionSource: createComposerCloudMentionSource('current', () => ({
+        lists: [async () => [current]],
+      })),
+    })
+    await act(async () => finish([cloudCandidate('previous')]))
     expect(element('cloud-reference-option-previous')).toBeNull()
     await click('cloud-reference-option-current')
     expect(input.current?.getValue()).toContain(current.reference)

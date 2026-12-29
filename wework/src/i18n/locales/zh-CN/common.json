@@ -4487,6 +4487,7 @@
     "mention_add": "添加",
     "mention_loading": "正在搜索...",
     "mention_search_error": "搜索失败",
+    "mention_partial_error": "部分搜索结果未能加载",
     "mention_no_results": "没有匹配结果",
     "mention_device_projects": "设备项目",
     "mention_use_device": "使用这台设备",

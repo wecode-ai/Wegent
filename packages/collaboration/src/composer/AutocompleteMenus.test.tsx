@@ -4,6 +4,7 @@ import { setupTestRoot } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from 'vitest'
 import { Package } from 'lucide-react'
 import { ComposerMentionMenu, type MentionMenuRow } from './ComposerMentionMenu'
+import { indexMentionRows } from './composerMentionRows'
 import { SlashCommandMenu } from './SlashCommandMenu'
 import { SlashModelMenu } from './SlashModelMenu'
 import { ComposerAutocompletePopup } from './ComposerAutocompletePopup'
@@ -103,7 +104,7 @@ describe('shared autocomplete menus without desktop imports', () => {
         <ComposerMentionMenu
           translate={t}
           menuRef={createRef()}
-          rows={rows}
+          rows={indexMentionRows([rows])}
           selectedIndex={0}
           className=""
           mentionMode

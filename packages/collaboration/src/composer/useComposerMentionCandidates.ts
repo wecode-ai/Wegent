@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type { CollaborationTranslate } from '../i18n'
 import type { LocalDeviceApp, LocalDeviceSkill } from '@wegent/chat-core/runtime-composer-catalog'
 import {
@@ -15,6 +15,7 @@ import {
   matchesMentionQuery,
   skillReference,
   type ComposerAppMentionCandidate,
+  type ComposerCloudMentionCandidate,
   type ComposerCloudMentionSource,
   type ComposerConversationMentionCandidate,
   type ComposerSkillMentionCandidate,
@@ -22,6 +23,7 @@ import {
 import { localSkillTestId } from './composerMentions'
 
 const EMPTY_CANDIDATES: never[] = []
+const idleCloud = () => null
 
 export function useComposerMentionCandidates<Project = unknown, Conversation = unknown>(
   apps: LocalDeviceApp[],
@@ -35,10 +37,10 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
   const cloud = query.trim() ? cloudSource : undefined
   const snapshot = useSyncExternalStore(
     cloud?.subscribe ?? subscribeIdleResource,
-    cloud?.getSnapshot ?? getIdleResourceSnapshot,
-    getIdleResourceSnapshot
+    cloud?.getSnapshot ?? idleCloud,
+    idleCloud
   )
-  const cloudCandidates = snapshot.data ?? EMPTY_CANDIDATES
+  const groups = snapshot?.groups ?? EMPTY_CANDIDATES
   const appCandidates = useMemo<ComposerAppMentionCandidate[]>(() => {
     const orderedApps = [...apps].sort(
       compareApps ?? ((left, right) => displayAppName(left).localeCompare(displayAppName(right)))
@@ -83,32 +85,43 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
       }),
     [skills, t]
   )
-  const visibleConversationCandidates = useMemo(() => {
-    const filtered = conversationCandidates.filter(candidate =>
-      matchesMentionQuery(candidate, query)
-    )
-    return query.trim() ? filtered : filtered.slice(0, 5)
-  }, [conversationCandidates, query])
-  const mentionCandidates = useMemo(
-    () => [
-      ...visibleConversationCandidates,
-      ...cloudCandidates,
-      ...skillCandidates,
-      ...appCandidates,
-    ],
-    [appCandidates, cloudCandidates, skillCandidates, visibleConversationCandidates]
+  const conversations = useMemo(
+    () =>
+      query.trim()
+        ? conversationCandidates.filter(candidate => matchesMentionQuery(candidate, query))
+        : conversationCandidates.slice(0, 5),
+    [conversationCandidates, query]
   )
-  const filteredMentionCandidates = useMemo(
-    () => mentionCandidates.filter(candidate => matchesMentionQuery(candidate, query)),
-    [mentionCandidates, query]
+  const catalog = useMemo(
+    () =>
+      [...skillCandidates, ...appCandidates].filter(candidate =>
+        matchesMentionQuery(candidate, query)
+      ),
+    [appCandidates, skillCandidates, query]
   )
+  // A late list should not rescan every already displayed file or Issue.
+  const filterGroup = useMemo(() => {
+    type Group = ComposerCloudMentionCandidate<Project>[]
+    const matches = new WeakMap<Group, { kind: 'candidate'; candidate: Group[number] }[]>()
+    return (group: Group) => {
+      const cached = matches.get(group)
+      if (cached) return cached
+      const result = group
+        .filter(candidate => matchesMentionQuery(candidate, query))
+        .map(candidate => ({ kind: 'candidate' as const, candidate }))
+      matches.set(group, result)
+      return result
+    }
+  }, [query])
+  const cloudRows = useMemo(() => groups.map(filterGroup), [groups, filterGroup])
 
   return {
     appCandidates,
     skillCandidates,
-    mentionCandidates,
-    filteredMentionCandidates,
-    cloudLoading: Boolean(cloud) && (snapshot.status === 'idle' || snapshot.status === 'loading'),
-    cloudFailed: snapshot.status === 'error',
+    conversations,
+    cloudRows,
+    filteredSkillCandidates: catalog,
+    cloudLoading: snapshot?.loading ?? false,
+    cloudFailed: snapshot?.failed ?? false,
   }
 }

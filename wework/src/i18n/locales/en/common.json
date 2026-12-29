@@ -4497,6 +4497,7 @@
     "mention_add": "Add",
     "mention_loading": "Searching...",
     "mention_search_error": "Search failed",
+    "mention_partial_error": "Some search results couldn’t load",
     "mention_no_results": "No matches",
     "mention_device_projects": "Device projects",
     "mention_use_device": "Use this device",
