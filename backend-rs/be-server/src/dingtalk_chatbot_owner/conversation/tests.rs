@@ -167,3 +167,51 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     conversation.forget(&redis).await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires explicit disposable WEGENT_TEST_REDIS_ADDRESS"]
+async fn failed_reset_keeps_the_no_restore_fence_until_a_new_turn_succeeds() -> Result<()> {
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
+    anyhow::ensure!(address.ip().is_loopback());
+    let redis = RedisService::single(address.to_string()).await?;
+    let conversation = Conversation {
+        channel_id: 84241,
+        user_id: 79531,
+        conversation_id: Some("offline-dingtalk-conversation-reset-failure"),
+        sender_id: "dingtalk-user",
+        sender_staff_id: "staff-id",
+        sender_name: "Local sender",
+        is_group: false,
+    };
+    let session_key = conversation.session_key().context("session key")?;
+    let now = NaiveDateTime::parse_from_str("2026-11-23T18:00:01.234567", "%Y-%m-%dT%H:%M:%S%.f")?;
+    let task_id = 9_007_199_254_740_993;
+    conversation.remember(&redis, task_id, now, None).await?;
+
+    let session = private_session_key(&session_key);
+    redis
+        .set(session.as_str(), r#"{"session_key":"other"}"#)
+        .await?;
+    conversation.forget(&redis).await?;
+    let fence = conversation.no_restore_key(conversation.conversation_id.unwrap());
+    let mut ttl = brz_redis::cmd("TTL");
+    ttl.arg(fence.as_str());
+    let ttl: i64 = redis.command(ttl).await?;
+    assert_eq!(ttl, -1);
+    assert!(matches!(
+        conversation.candidate(&redis).await?,
+        Candidate::New
+    ));
+
+    redis.del(session.as_str()).await?;
+    conversation
+        .remember(&redis, task_id + 1, now, None)
+        .await?;
+    assert_eq!(redis.get::<_, String>(fence.as_str()).await?, None);
+    assert!(matches!(
+        conversation.candidate(&redis).await?,
+        Candidate::Cached(id) if id == task_id + 1
+    ));
+    conversation.forget(&redis).await?;
+    Ok(())
+}

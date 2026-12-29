@@ -20,11 +20,10 @@ use wegent_task_store::{projection::task_column, task_store::TaskStore};
 use crate::request_sql::RequestSql;
 
 const CONVERSATION_TTL: u64 = 7 * 24 * 60 * 60;
-const NO_RESTORE_TTL: u64 = 5 * 60;
 const UPDATE_LEASE_TTL: u64 = 60;
 
 const RESET_PRIVATE: &str = "
-redis.call('set', KEYS[3], ARGV[1], 'EX', ARGV[2])
+redis.call('set', KEYS[3], ARGV[1])
 return redis.call('del', KEYS[1], KEYS[2])
 ";
 
@@ -41,6 +40,11 @@ if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
 redis.call('del', KEYS[3])
 return 1
+";
+
+const CLEAR_NO_RESTORE: &str = "
+if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then return 0 end
+return redis.call('del', KEYS[2])
 ";
 
 // A Python-locked session must finish its read/modify/write first. Compare the
@@ -156,12 +160,26 @@ impl<'a> Conversation<'a> {
                 .save_session(redis, conversation_id, &session_key, update, now)
                 .await
         {
-            let options =
-                SetOptions::default().with_expiration(SetExpiration::Seconds(NO_RESTORE_TTL));
             let _ = redis
-                .set_with(self.no_restore_key(conversation_id), "true", options)
+                .set_with(
+                    self.no_restore_key(conversation_id),
+                    "true",
+                    SetOptions::default(),
+                )
                 .await;
             return Err(error);
+        }
+        if matches!(update, SessionUpdate::Remember(_)) && self.session_key().is_some() {
+            let _: i64 = redis
+                .eval(
+                    CLEAR_NO_RESTORE,
+                    [
+                        self.conversation_key(conversation_id).as_str(),
+                        self.no_restore_key(conversation_id).as_str(),
+                    ],
+                    (task_id.to_string(),),
+                )
+                .await?;
         }
         Ok(())
     }
@@ -256,11 +274,7 @@ impl<'a> Conversation<'a> {
         let fence = self.no_restore_key(conversation);
         let token = serde_json::to_string(&lock_token())?;
         let _: i64 = redis
-            .eval(
-                RESET_PRIVATE,
-                [&key, &lease, &fence],
-                (&token, NO_RESTORE_TTL),
-            )
+            .eval(RESET_PRIVATE, [&key, &lease, &fence], (&token,))
             .await?;
         if let Err(error) = self
             .save_session(
