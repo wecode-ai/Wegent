@@ -4,7 +4,7 @@
 
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   X,
@@ -126,92 +126,87 @@ export default function HistoryManageDialog({
   const [loadFailed, setLoadFailed] = useState(false)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
 
-  // Load saved filter types on mount
-  useEffect(() => {
-    setFilterTypes(getSavedFilterTypes())
-  }, [])
+  const activeFilters = useRef<HistoryFilterType[] | null>(null)
+  const requestId = useRef<symbol | null>(null)
 
-  // Convert filter types to API types
-  const getApiTypes = useCallback((filters: HistoryFilterType[]): string[] => {
-    return filters
-  }, [])
+  const loadTasks = useCallback(async (page: number) => {
+    const types = activeFilters.current
+    if (!types) return
+    const id = Symbol()
+    requestId.current = id
+    if (page === 1) {
+      setIsLoading(true)
+      setLoadFailed(false)
+    } else {
+      setIsLoadingMore(true)
+    }
 
-  // Load tasks when dialog opens
-  const loadTasks = useCallback(
-    async (page: number, append = false, types: HistoryFilterType[] = filterTypes) => {
-      if (page === 1) {
-        setIsLoading(true)
-        setLoadFailed(false)
+    try {
+      const result = await taskApis.getPersonalTasksLite({
+        page,
+        limit: PAGE_SIZE,
+        types,
+      })
+      if (id !== requestId.current) return
+      if (page > 1) {
+        setAllTasks(prev => [...prev, ...result.items])
       } else {
-        setIsLoadingMore(true)
+        setAllTasks(result.items)
+        setTotal(result.total)
       }
-
-      try {
-        const result = await taskApis.getPersonalTasksLite({
-          page,
-          limit: PAGE_SIZE,
-          types: getApiTypes(types),
-        })
-        if (append) {
-          setAllTasks(prev => [...prev, ...result.items])
-        } else {
-          setAllTasks(result.items)
-          setTotal(result.total)
-        }
-        setHasMore(result.items.length === PAGE_SIZE)
-        setCurrentPage(page)
-      } catch (error) {
-        if (page === 1) setLoadFailed(true)
-        console.error('Failed to load tasks:', error)
-      } finally {
+      setHasMore(result.items.length === PAGE_SIZE)
+      setCurrentPage(page)
+    } catch (error) {
+      if (id !== requestId.current) return
+      if (page === 1) setLoadFailed(true)
+      console.error('Failed to load tasks:', error)
+    } finally {
+      if (id === requestId.current) {
         setIsLoading(false)
         setIsLoadingMore(false)
       }
-    },
-    [filterTypes, getApiTypes]
-  )
+    }
+  }, [])
 
   // Load initial data when dialog opens
   useEffect(() => {
     if (open) {
       setFailedDelete(null)
       const savedTypes = getSavedFilterTypes()
+      activeFilters.current = savedTypes
       setFilterTypes(savedTypes)
       setCurrentPage(1)
       setAllTasks([])
       setIsSelectingAll(false)
       setSelectedTaskIds(initialTaskId ? new Set([initialTaskId]) : new Set())
-      loadTasks(1, false, savedTypes)
+      void loadTasks(1)
     }
-  }, [open, initialTaskId]) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      activeFilters.current = null
+      requestId.current = null
+    }
+  }, [open, initialTaskId, loadTasks])
 
   // Load more handler
   const handleLoadMore = useCallback(() => {
     if (!isLoadingMore && hasMore) {
-      loadTasks(currentPage + 1, true)
+      void loadTasks(currentPage + 1)
     }
   }, [currentPage, hasMore, isLoadingMore, loadTasks])
 
   // Save filter types when changed and reload
   const handleFilterChange = (type: HistoryFilterType) => {
     setIsSelectingAll(false)
-    setFilterTypes(prev => {
-      let newTypes: HistoryFilterType[]
-      if (prev.includes(type)) {
-        // Don't allow deselecting all
-        if (prev.length === 1) return prev
-        newTypes = prev.filter(t => t !== type)
-      } else {
-        newTypes = [...prev, type]
-      }
-      saveFilterTypes(newTypes)
-      // Reload with new filter
-      setCurrentPage(1)
-      setAllTasks([])
-      setSelectedTaskIds(new Set())
-      loadTasks(1, false, newTypes)
-      return newTypes
-    })
+    const current = activeFilters.current
+    if (!current || (current.length === 1 && current.includes(type))) return
+    const next = current.includes(type) ? current.filter(t => t !== type) : [...current, type]
+    activeFilters.current = next
+    setFilterTypes(next)
+    saveFilterTypes(next)
+    setCurrentPage(1)
+    setAllTasks([])
+    setSelectedTaskIds(new Set())
+    void loadTasks(1)
   }
 
   // Tasks are already filtered by API, just use them directly
@@ -219,7 +214,9 @@ export default function HistoryManageDialog({
 
   const deleteTaskIdsInBatches = useCallback(async (taskIds: number[]) => {
     for (let index = 0; index < taskIds.length; index += DELETE_BATCH_SIZE) {
-      await taskApis.bulkDeleteTasks(taskIds.slice(index, index + DELETE_BATCH_SIZE))
+      const batch = taskIds.slice(index, index + DELETE_BATCH_SIZE)
+      const { count } = await taskApis.bulkDeleteTasks(batch)
+      if (count !== batch.length) throw new Error('Incomplete task deletion')
     }
   }, [])
 

@@ -147,6 +147,66 @@ describe('HistoryManageDialog', () => {
     }
   )
 
+  it.each(['success', 'failure'])('ignores a late %s from the previous filter', async outcome => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => {
+      finish = resolve
+    })
+    mockedTaskApis.getPersonalTasksLite.mockImplementationOnce(async () => {
+      await pending
+      if (outcome === 'failure') throw new Error('Previous filter failed')
+      return { items: [createTask(99)], total: 1 }
+    })
+    await renderHistory()
+    fireEvent.click(screen.getByText('history:filters.tasks'))
+    await screen.findByTestId('history-task-checkbox-1')
+
+    await act(async () => finish())
+
+    expect(screen.getByTestId('history-task-checkbox-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('history-task-checkbox-99')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('history-retry-load')).not.toBeInTheDocument()
+  })
+
+  it('refreshes the filter selected while clearing history', async () => {
+    let finish!: () => void
+    mockedTaskApis.deleteAllPersonalTasks.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = () => resolve({ message: 'deleted', count: 0 })
+      })
+    )
+    await renderHistory()
+    fireEvent.click(await screen.findByTestId('history-clear-all-button'))
+    fireEvent.click(screen.getByTestId('history-confirm-clear-all-button'))
+    fireEvent.click(screen.getByText('history:filters.tasks'))
+    await screen.findByTestId('history-task-checkbox-1')
+    mockedTaskApis.getPersonalTasksLite.mockImplementationOnce(async params => ({
+      items: [createTask(params?.types?.includes('offline') ? 99 : 3)],
+      total: 1,
+    }))
+
+    await act(async () => finish())
+
+    expect(await screen.findByTestId('history-task-checkbox-3')).toBeInTheDocument()
+    expect(mockedTaskApis.getPersonalTasksLite).toHaveBeenLastCalledWith(
+      expect.objectContaining({ types: ['online'] })
+    )
+  })
+
+  it('reports a partial deletion when fewer selected tasks were deleted', async () => {
+    await renderHistory()
+    fireEvent.click(await screen.findByTestId('history-select-all-toggle'))
+    fireEvent.click(screen.getByTestId('history-delete-selected-button'))
+    mockedTaskApis.getPersonalTasksLite.mockResolvedValueOnce({ items: [createTask(2)], total: 1 })
+    fireEvent.click(screen.getByTestId('history-confirm-delete-selected-button'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'history:status.delete_selected_failed'
+    )
+    expect(await screen.findByTestId('history-task-checkbox-2')).toBeInTheDocument()
+    expect(screen.queryByTestId('history-task-checkbox-1')).not.toBeInTheDocument()
+  })
+
   it('uses task membership to detect whether all loaded tasks are selected', async () => {
     await renderHistory(999)
 
