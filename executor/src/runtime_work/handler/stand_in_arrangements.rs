@@ -48,6 +48,20 @@ fn arrangement_error(message: impl Into<String>) -> AppIpcError {
     AppIpcError::new("arrangement_changed", message)
 }
 
+// Only the isolated admission task can advance this run's phase. A queue write
+// can outlive its caller, so a missing receipt after that point is inconclusive.
+tokio::task_local! {
+    static ARRANGEMENT_WRITE: (String, std::cell::Cell<bool>);
+}
+
+pub(super) fn note_command_write(key: &str) {
+    let _ = ARRANGEMENT_WRITE.try_with(|(expected, started)| {
+        if key == expected {
+            started.set(true);
+        }
+    });
+}
+
 enum DispatchFailure {
     Rejected(AppIpcError),
     Unconfirmed(AppIpcError),
@@ -772,22 +786,39 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        let key = super::command_journal::key(
+            payload["taskId"]
+                .as_str()
+                .ok_or_else(|| arrangement_error("Missing task ID"))?,
+            payload["commandId"]
+                .as_str()
+                .ok_or_else(|| arrangement_error("Missing command ID"))?,
+        );
         let handler = self.clone();
-        super::dispatch::isolated_admission(move || async move {
-            if independent {
-                handler
-                    .create_task_with_initial_permissions(
-                        payload,
-                        super::tasks::TaskStartInput::Other,
-                        grant,
-                        None,
-                    )
-                    .await
-            } else {
-                handler.send_message_from_event(payload).await
-            }
+        super::dispatch::isolated_admission(move || {
+            ARRANGEMENT_WRITE.scope((key, std::cell::Cell::new(false)), async move {
+                let result = if independent {
+                    handler
+                        .create_task_with_initial_permissions(
+                            payload,
+                            super::tasks::TaskStartInput::Other,
+                            grant,
+                            None,
+                        )
+                        .await
+                } else {
+                    handler.send_message_from_event(payload).await
+                };
+                Ok(result.map_err(|error| {
+                    if ARRANGEMENT_WRITE.with(|(_, started)| started.get()) {
+                        DispatchFailure::Unconfirmed(error)
+                    } else {
+                        DispatchFailure::Rejected(error)
+                    }
+                }))
+            })
         })
         .await
-        .map_err(DispatchFailure::Unconfirmed)
+        .map_err(DispatchFailure::Unconfirmed)?
     }
 }

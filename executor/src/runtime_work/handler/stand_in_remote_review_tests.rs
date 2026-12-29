@@ -469,6 +469,48 @@ async fn rejected_calendar_dispatch_without_a_receipt_settles_the_run() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate the scheduled task's workspace.
+async fn calendar_capacity_rejection_releases_the_claim_without_a_receipt() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _workspace = ScalarEnv::set(
+        "WEGENT_STANDALONE_WORKSPACE_ROOT",
+        root.path().to_str().unwrap(),
+    );
+    let mut handler = handler(root.path());
+    queue_stand_in_turns(&mut handler, root.path());
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    store.materialize_implicit_primary(7, "device").unwrap();
+    let settings = store.personal_stand_in(7, "device").unwrap();
+    let mut entry = automation();
+    entry.task_request["standInCalendar"] = json!({});
+    handler.automation_store.create(entry).unwrap();
+    let (_, run) = handler
+        .automation_store
+        .due(chrono::Utc::now())
+        .unwrap()
+        .pop()
+        .unwrap();
+
+    let error = handler
+        .dispatch_arrangement(&run, &settings)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code, "runtime_schedule_capacity");
+    assert_eq!(
+        handler.arrangement_receipt(&run).await.unwrap_err().code,
+        "not_found"
+    );
+    let stored = handler.automation_store.get_run(&run.id).unwrap();
+    assert_eq!(stored.status, AutomationRunStatus::NeedsAttention);
+    assert_eq!(stored.error, Some(error.message));
+    assert!(stored.task_id.is_none());
+    assert!(handler.calendar_claim_released(&stored, 7));
+}
+
+#[tokio::test]
 async fn rejected_calendar_account_releases_the_claim_without_a_command() {
     let root = tempfile::tempdir().unwrap();
     let handler = handler(root.path());
