@@ -16,7 +16,7 @@ const groups = [
   `${component}/Cargo.lock`,
   ...(component === "executor"
     ? [
-        ".github/actions/build-wework-macos-e2e/rustc.sh",
+        ".github/actions/build-wework-macos-e2e/sccache.sh",
         "executor/src",
         "shared/rust",
         "executor/crates",
@@ -38,6 +38,7 @@ const groups = [
         "shared/assets/codex-models",
         "shared/data/builtin-connector-apps.json",
         "shared/data/collaboration-team.sql",
+        "shared/protocol/wework_space_tools_v2.json",
         "packages/smart-app-sdk/wegent.js",
         "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
       ]),

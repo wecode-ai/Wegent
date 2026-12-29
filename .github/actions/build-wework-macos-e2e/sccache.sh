@@ -8,7 +8,7 @@ if [[ "$OSTYPE" == darwin* ]]; then
 fi
 
 # Changing the entire release profile invalidates the cached dependencies.
-if [[ "${CARGO_PRIMARY_PACKAGE:-}" == 1 && "${CARGO_PKG_NAME:-}" == wegent-executor ]]; then
+if [[ "${1##*/}" == rustc && "${CARGO_PRIMARY_PACKAGE:-}" == 1 && "${CARGO_PKG_NAME:-}" == wegent-executor ]]; then
   # Local ThinLTO reoptimizes unrelated units after small source edits.
   set -- "$@" -C lto=off
   if [[ -n "${WEWORK_EXECUTOR_INCREMENTAL_DIR?}" ]]; then

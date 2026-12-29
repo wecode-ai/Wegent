@@ -73,7 +73,7 @@ for (const component of Object.keys(incompleteDigests)) {
         ".github/scripts/build-macos-e2e-runtimes.sh": "cargo build --locked\n",
         ...(component === "executor"
           ? {
-              ".github/actions/build-wework-macos-e2e/rustc.sh": "exec rustc\n",
+              ".github/actions/build-wework-macos-e2e/sccache.sh": "exec rustc\n",
               "sdk/plugin-auth/auth.ts": "export const auth = true\n",
               "sdk/plugin-creator/README.md": "Embedded SDK guide\n",
               "shared/assets/instructions.md": "Embedded instructions\n",
@@ -87,6 +87,7 @@ for (const component of Object.keys(incompleteDigests)) {
               "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",
               "shared/data/collaboration-team.sql": "SELECT 1",
+              "shared/protocol/wework_space_tools_v2.json": '{"tools":[]}',
               "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json":
                 '{"plugins":[]}\n',
             }),

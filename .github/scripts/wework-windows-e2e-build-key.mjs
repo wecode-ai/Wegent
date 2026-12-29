@@ -7,6 +7,9 @@ import { pathToFileURL } from 'node:url'
 export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
   const toolchainDigest = createHash('sha256').update(toolchain).digest('hex')
   const digest = createHash('sha256').update(`${toolchainDigest}\n`)
+  // The packaged client imports this build config from the otherwise excluded test tree.
+  const mobileConfig = 'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs'
+  digest.update(execFileSync('git', ['ls-files', '-s', '--', mobileConfig], { cwd }))
   const manifest = spawn(
     'git',
     [
@@ -23,17 +26,21 @@ export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
       'packages',
+      'patches',
       'examples/project-integrations/weibo-editor',
       'examples/project-workbench/customer-service',
       'examples/project-workbench/weibo-hot-editor',
       'frontend/package.json',
       'executor',
       'backend-rs',
+      'sdk/plugin-auth',
+      'sdk/plugin-creator',
       'shared/assets',
-      'shared/data/collaboration-templates.json',
-      'shared/data/collaboration-templates.en.json',
+      'shared/data',
       'shared/protocol',
       'shared/rust',
+      'wework-mobile/package.json',
+      'wework-mobile/src',
       'wework',
       ':(exclude)wework/e2e/**',
       ':(exclude)wework/test-results/**',

@@ -88,7 +88,7 @@ mkdir -p \
   "$repo/packages/collaboration" \
   "$repo/wework/e2e" \
   "$repo/wework/src"
-cp "$script_dir/../actions/build-wework-macos-e2e/rustc.sh" "$repo/.github/actions/build-wework-macos-e2e/"
+cp "$script_dir/../actions/build-wework-macos-e2e/sccache.sh" "$repo/.github/actions/build-wework-macos-e2e/"
 cp \
   "$script_dir/archive-wework-macos-e2e-build.sh" \
   "$script_dir/build-macos-e2e-runtimes.sh" \
@@ -196,10 +196,12 @@ else
   [[ "$*" != *'profile.release.lto='* ]]
   [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
   test "$CARGO_INCREMENTAL" = 0
-  test "$CC" = "sccache cc"
-  test "$CXX" = "sccache c++"
+  test -z "$CC$CXX"
+  test "${RUSTC_WRAPPER##*/}" = sccache.sh
   # The parent wrapper echoes the arguments it would pass to rustc.
   export CARGO_PRIMARY_PACKAGE=1
+  test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" cc -c source.c)" = "cc -c source.c"
+  test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" c++ -c source.cc)" = "c++ -c source.cc"
   primary="$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)"
   if [[ "$EXPECTED_LEVEL" == 3 ]]; then
     test "$primary" = "rustc -C lto=off -C incremental=$CARGO_TARGET_DIR/aarch64-apple-darwin/release/incremental"

@@ -247,7 +247,7 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: executor/target/aarch64-apple-darwin/release/incremental
-        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-incremental-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh', '.github/actions/build-wework-macos-e2e/rustc.sh') }}-${{ steps.macos-source.outputs.executor-workspace }}
+        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-incremental-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml', '.github/scripts/build-macos-e2e-runtimes.sh', '.github/actions/build-wework-macos-e2e/sccache.sh') }}-${{ steps.macos-source.outputs.executor-workspace }}
 
     - name: Restore macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true'
