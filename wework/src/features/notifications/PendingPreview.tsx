@@ -7,6 +7,7 @@ import { RuntimeInteractionReply } from './RuntimeInteractionReply'
 import { canReplyToInteraction, interactionSource } from './runtimeInteractions'
 import { useOpenPendingQueue, usePendingSummary } from './usePendingQueue'
 import { projectItemId } from './usePendingProjectIssues'
+import { usePreviewTextScroll } from './usePreviewTextScroll'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
@@ -20,14 +21,15 @@ export function PendingPreview() {
   if (pinnedId && !pinned) setPinnedId(undefined)
   const request = pinned ?? queue?.request
   const project = queue?.project
+  const id = request?.id ?? (project && projectItemId(project))
+  const handleOpen = () => open(id)
+  const { handlers, setText } = usePreviewTextScroll(handleOpen)
   if (!request && !project) return null
-  const id = request?.id ?? projectItemId(project!)
   const title = request ? request.task.task.title : project!.item.project_name
   const question = request ? request.question || title : project!.item.title
   const source = request ? interactionSource(request) : 'project'
   const Icon = sourceIcons[source]
   const label = t(`interactions.sources.${source}`)
-  const handleOpen = () => open(id)
   return (
     <div className="electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
       <HoverCard
@@ -66,17 +68,24 @@ export function PendingPreview() {
         <Button
           type="button"
           variant="unstyled"
+          showTooltip={false}
           data-testid="pending-preview"
           data-interaction-id={id}
           aria-label={`${t('interactions.pending')} · ${label} · ${question}`}
-          className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
-          onClick={handleOpen}
+          className="flex h-8 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
+          {...handlers}
         >
           <Icon
             aria-hidden="true"
             className="size-3.5 shrink-0 text-[rgb(var(--color-sidebar-attention))]"
           />
-          <span className="min-w-0 flex-1 truncate">{question}</span>
+          <span
+            ref={setText}
+            data-testid="pending-preview-text"
+            className="horizontal-scroll-fade min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap scrollbar-none"
+          >
+            <span className="inline-block w-max">{question}</span>
+          </span>
         </Button>
       </HoverCard>
     </div>

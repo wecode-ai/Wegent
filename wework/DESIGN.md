@@ -418,9 +418,13 @@ text for resting toolbar icons. Preserve hover, selection and focus feedback.
 
 In the 48px window bar, show one keyboard-accessible pending preview beside
 the sidebar toggle. Use only a small source icon and a gray summary on a
-lightly tinted background, with no arrow. Show the source on hover. When
-the queue is empty or Pending is open, leave this space clear for dragging
-the window. Hide the preview when the sidebar is collapsed.
+lightly tinted background. Omit arrows and extra labels. Show the source
+on hover. Keep the icon fixed. Allow horizontal scrolling only when the
+summary overflows. Support trackpad swipes, Shift + mouse wheel, dragging
+and the left and right arrow keys when focused. Scrolling preserves the
+same item and its unread status. Clicking opens that item in Pending.
+When the queue is empty or Pending is open, leave this space clear for
+dragging the window. Hide the preview when the sidebar is collapsed.
 
 All four views share one row below the window bar. Place WeWork on the left
 and the magnifying glass followed by More tools (…) on the right. Search

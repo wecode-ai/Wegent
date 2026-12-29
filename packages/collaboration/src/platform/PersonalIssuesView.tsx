@@ -307,7 +307,7 @@ export function PersonalIssuesView({
               <PersonalIssueList
                 {...list}
                 status={status}
-                excludeAssigned={activeScope === 'participating' && excludeAssigned}
+                excludeAssigned={activeScope === 'participating' ? excludeAssigned : undefined}
                 hideEmpty={archived && !independent?.api}
                 showUnassignedEmpty={archived && Boolean(independent?.api)}
               />

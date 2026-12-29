@@ -223,7 +223,7 @@ export function PersonalHome({
   const { groups, visibleCount, visibleOverrides } = usePersonalHomeGroups({
     ...list,
     status,
-    excludeAssigned: scope === 'participating' && excludeAssigned,
+    excludeAssigned: scope === 'participating' ? excludeAssigned : undefined,
     pages: state.pages,
     changeLog: state.changeLog,
     defaultCollapsed: collapseState.defaultCollapsed,

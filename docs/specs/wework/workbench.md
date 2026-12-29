@@ -55,11 +55,15 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   keyboard sorting on the sortable container.
 - Separate sections with whitespace. Keep the first project directly below its device row.
 - Align the sidebar and work area from the top edge. Give each pane a 48px header on its own surface, separated by the same vertical rule as the body. Keep resize handles and transient menus above the frame. Mobile layouts and popout windows retain their own chrome.
-- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁最多显示一条浅底待办提示，仅含来源图标和灰色摘要，不加箭头。悬停可查看来源或快速回复支持的提问，点击可在「待处理」查看原文。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。工作台用单色四格图标，位于右上角铃铛左侧。
+- 桌面主窗口的 48px 窗口栏为系统窗口按钮留出安全区。左上角侧栏开关旁显示一条浅底待办提示，仅含固定的来源图标和灰色摘要，不加箭头或说明文字。摘要超宽时，可用触控板左右滑动、Shift 加滚轮、横向拖动或聚焦后按左右方向键查看完整文字。短摘要不滚动。滚动不切换待办，也不改变未读状态。悬停可查看来源或快速回复支持的提问，点击在「待处理」打开原项。没有待办或已打开待处理时，开关旁留空，方便拖动窗口。收起侧栏时隐藏提示。工作台用单色四格图标，位于右上角铃铛左侧。
 - Leave native window controls clear. Show one pending preview beside the
   sidebar toggle. Use only a small source icon and a gray summary on a lightly
-  tinted background, with no arrow. Hover to see the source and reply to
-  supported questions. Open the preview to see the original context in Pending.
+  tinted background. Omit arrows and extra labels. Keep the icon fixed.
+  Scroll the summary horizontally only when the text overflows. Support
+  trackpad swipes, Shift + mouse wheel, dragging and the left and right
+  arrow keys when focused. Scrolling preserves the item and its unread
+  status. Hover to see the source and reply to supported questions. Click
+  to open the same item in Pending.
   When the queue is empty or Pending is open, leave the space clear for dragging.
   Hide the preview when the sidebar is collapsed. Place the monochrome four-square
   workspace launcher immediately left of the upper-right bell. Keep it

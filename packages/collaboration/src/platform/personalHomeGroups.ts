@@ -49,6 +49,7 @@ export interface PersonalHomeGroupConfig {
   localUserIds?: readonly (string | number)[]
   unassignedUserId?: number
   status?: MyWorkStatus
+  /** Undefined when this scope has no assignment exclusion toggle. */
   excludeAssigned?: boolean
   assignedOnly: boolean
   showCompleted: boolean
@@ -152,8 +153,9 @@ export interface PersonalHomeGroupSnapshot {
   readonly visibleOverrides: number
 }
 
-/** Incrementally maintains project-grouped, sorted Personal Home issues in O(k log n) per page. */
-export class PersonalHomeGroupStore {
+type GroupFilter = Pick<PersonalHomeGroupConfig, 'status' | 'excludeAssigned'>
+
+class PersonalHomeGroupIndex {
   private readonly config: PersonalHomeGroupConfig
   private readonly localViewerIds: ReadonlySet<string>
   private readonly compare: (left: WorkspaceMyWorkItem, right: WorkspaceMyWorkItem) => number
@@ -166,7 +168,6 @@ export class PersonalHomeGroupStore {
   private unassignedView?: PersonalHomeGroupView
   private readonly unassignedBucket: GroupBucket
   private invitedBucket?: GroupBucket
-  private lastChangeNode: PersonalHomeIssuesChangeNode | null = null
   private lastRecentIssue: WorkspaceMyWorkItem | undefined = undefined
   private cachedSnapshot: PersonalHomeGroupSnapshot | null = null
 
@@ -233,7 +234,13 @@ export class PersonalHomeGroupStore {
     return this.invitedBucket?.itemsById.has(item.id) ? this.invitedBucket : undefined
   }
 
-  private resetBuckets(): void {
+  matches(filter: GroupFilter) {
+    return (
+      this.config.status === filter.status && this.config.excludeAssigned === filter.excludeAssigned
+    )
+  }
+
+  resetBuckets(): void {
     this.unassignedOrder.clear()
     this.layout.clear()
     this.groupEntries.clear()
@@ -284,7 +291,7 @@ export class PersonalHomeGroupStore {
     return assignedOnly ? mine : !mine
   }
 
-  private upsertItem(item: WorkspaceMyWorkItem): void {
+  upsertItem(item: WorkspaceMyWorkItem): void {
     const bucket = this.bucketFor(item)
     if (!bucket) return
     this.dirtyBuckets.add(bucket)
@@ -311,26 +318,14 @@ export class PersonalHomeGroupStore {
     }
   }
 
-  private rebuild(pages: Iterable<readonly WorkspaceMyWorkItem[]>): void {
-    this.resetBuckets()
-    for (const page of pages) {
-      for (const item of page) this.upsertItem(item)
-    }
-  }
-
-  sync(
-    pages: Iterable<readonly WorkspaceMyWorkItem[]>,
-    changeLog: PersonalHomeIssuesChangeNode,
+  snapshot(
+    changed: boolean,
     recentIssue?: WorkspaceMyWorkItem,
     defaultCollapsed = false,
     overrides?: PersonalHomeGroupOverrides
   ): PersonalHomeGroupSnapshot {
     this.layout.setCollapse(defaultCollapsed, overrides)
-    if (
-      this.cachedSnapshot &&
-      this.lastChangeNode === changeLog &&
-      this.lastRecentIssue === recentIssue
-    ) {
+    if (this.cachedSnapshot && !changed && this.lastRecentIssue === recentIssue) {
       if (this.cachedSnapshot.visibleOverrides !== this.layout.visibleOverrides) {
         this.cachedSnapshot = {
           ...this.cachedSnapshot,
@@ -338,32 +333,6 @@ export class PersonalHomeGroupStore {
         }
       }
       return this.cachedSnapshot
-    }
-
-    if (this.lastChangeNode !== changeLog) {
-      const pendingDeltas: Array<readonly WorkspaceMyWorkItem[]> = []
-      let cursor: PersonalHomeIssuesChangeNode | null = changeLog
-      let matchedPrevious = false
-      while (cursor !== null) {
-        if (cursor === this.lastChangeNode) {
-          matchedPrevious = true
-          break
-        }
-        if (cursor.kind === 'reset') {
-          break
-        }
-        pendingDeltas.push(cursor.items)
-        cursor = cursor.prev
-      }
-
-      if (matchedPrevious && this.lastChangeNode !== null) {
-        for (let i = pendingDeltas.length - 1; i >= 0; i -= 1) {
-          for (const item of pendingDeltas[i]) this.upsertItem(item)
-        }
-      } else {
-        this.rebuild(pages)
-      }
-      this.lastChangeNode = changeLog
     }
 
     if (this.lastRecentIssue !== recentIssue) {
@@ -448,6 +417,88 @@ export class PersonalHomeGroupStore {
   }
 }
 
+/** Index only the filters that share a source query, consuming each page or delta once. */
+export class PersonalHomeGroupStore {
+  private lastChangeNode: PersonalHomeIssuesChangeNode | null = null
+  private readonly indices: PersonalHomeGroupIndex[]
+
+  private readonly filter: GroupFilter
+
+  constructor(config: PersonalHomeGroupConfig, units: 'pixels' | 'rows' = 'pixels') {
+    this.filter = config
+    const statuses: PersonalHomeGroupConfig['status'][] =
+      config.status === 'all' || config.status === 'completed'
+        ? ['all', 'completed']
+        : [config.status]
+    const exclusions = config.excludeAssigned === undefined ? [undefined] : [false, true]
+    this.indices = statuses.flatMap(status =>
+      exclusions.map(
+        excludeAssigned => new PersonalHomeGroupIndex({ ...config, status, excludeAssigned }, units)
+      )
+    )
+  }
+
+  supports(filter: GroupFilter) {
+    return this.indices.some(index => index.matches(filter))
+  }
+
+  private upsertItem(item: WorkspaceMyWorkItem) {
+    for (const index of this.indices) index.upsertItem(item)
+  }
+
+  private rebuild(pages: Iterable<readonly WorkspaceMyWorkItem[]>): void {
+    for (const index of this.indices) index.resetBuckets()
+    for (const page of pages) {
+      for (const item of page) this.upsertItem(item)
+    }
+  }
+
+  sync(
+    pages: Iterable<readonly WorkspaceMyWorkItem[]>,
+    changeLog: PersonalHomeIssuesChangeNode,
+    recentIssue?: WorkspaceMyWorkItem,
+    defaultCollapsed = false,
+    overrides?: PersonalHomeGroupOverrides,
+    filter: GroupFilter = this.filter
+  ): PersonalHomeGroupSnapshot {
+    const changed = this.lastChangeNode !== changeLog
+    if (changed) {
+      const pendingDeltas: Array<readonly WorkspaceMyWorkItem[]> = []
+      let cursor: PersonalHomeIssuesChangeNode | null = changeLog
+      let matchedPrevious = false
+      while (cursor !== null) {
+        if (cursor === this.lastChangeNode) {
+          matchedPrevious = true
+          break
+        }
+        if (cursor.kind === 'reset') {
+          break
+        }
+        pendingDeltas.push(cursor.items)
+        cursor = cursor.prev
+      }
+
+      if (matchedPrevious && this.lastChangeNode !== null) {
+        for (let i = pendingDeltas.length - 1; i >= 0; i -= 1) {
+          for (const item of pendingDeltas[i]) this.upsertItem(item)
+        }
+      } else {
+        this.rebuild(pages)
+      }
+      this.lastChangeNode = changeLog
+    }
+
+    // Keep hidden layouts current even when the source truncates its delta history.
+    let selected: PersonalHomeGroupSnapshot | undefined
+    for (const index of this.indices) {
+      const snapshot = index.snapshot(changed, recentIssue, defaultCollapsed, overrides)
+      if (index.matches(filter)) selected = snapshot
+    }
+    if (!selected) throw new Error('My work filter does not belong to this query')
+    return selected
+  }
+}
+
 function sameLocalUserIds(
   left: readonly (string | number)[] | undefined,
   right: readonly (string | number)[] | undefined
@@ -519,8 +570,7 @@ export function usePersonalHomeGroups({
     owner.userId !== userId ||
     !sameLocalUserIds(owner.localUserIds, localUserIds) ||
     owner.unassignedUserId !== unassignedUserId ||
-    owner.status !== status ||
-    owner.excludeAssigned !== excludeAssigned ||
+    !store.supports(config) ||
     owner.assignedOnly !== assignedOnly ||
     owner.showCompleted !== showCompleted ||
     owner.showUnassignedEmpty !== showUnassignedEmpty ||
@@ -531,7 +581,20 @@ export function usePersonalHomeGroups({
   }
 
   return useMemo(
-    () => store.sync(pages, changeLog, recentIssue, defaultCollapsed, collapseOverrides),
-    [store, pages, changeLog, recentIssue, defaultCollapsed, collapseOverrides]
+    () =>
+      store.sync(pages, changeLog, recentIssue, defaultCollapsed, collapseOverrides, {
+        status,
+        excludeAssigned,
+      }),
+    [
+      store,
+      pages,
+      changeLog,
+      recentIssue,
+      defaultCollapsed,
+      collapseOverrides,
+      status,
+      excludeAssigned,
+    ]
   )
 }

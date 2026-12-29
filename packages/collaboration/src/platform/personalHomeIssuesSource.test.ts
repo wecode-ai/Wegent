@@ -16,7 +16,7 @@ import {
 import { createPersonalIssuesApi } from './personalIssuesApi'
 import { parseIssueDescriptionSummary } from './PersonalIssueList'
 import { parseChangeRequestUrl } from '../changeRequestUrl'
-import { PersonalHomeGroupStore } from './personalHomeGroups'
+import { PersonalHomeGroupStore, usePersonalHomeGroups } from './personalHomeGroups'
 import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 import { PersonalIssueGroupsViewport } from './PersonalIssueGroupsViewport'
 import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
@@ -472,6 +472,53 @@ it('partitions mixed pages and rechecks pinned items after a status change on My
   const updated = completed.sync(pages, change, mine)
   expect(updated.visibleCount).toBe(1)
   expect(updated.groups.getAt(0)?.getAt(0)).toBe(change.items[0])
+})
+
+it('switches My work filters without rereading paged issues after incremental changes', async () => {
+  const mine = { ...issue('mine'), assignee_user_id: 1, status: 'completed' }
+  const other = issue('other')
+  const completed = { ...other, status: 'completed' }
+  const reset = { kind: 'reset' } as const
+  let changeLog: PersonalHomeIssuesChangeNode = reset
+  let pageReads = 0
+  const pages = {
+    *[Symbol.iterator]() {
+      pageReads++
+      yield [mine]
+      yield [changeLog === reset ? other : completed]
+    },
+  }
+  function Harness(props: { status: 'completed' | 'all'; excludeAssigned: boolean }) {
+    return usePersonalHomeGroups({
+      ...props,
+      projects: [],
+      userId: 1,
+      assignedOnly: false,
+      showCompleted: true,
+      order: 'attention',
+      pages,
+      changeLog,
+    }).visibleCount
+  }
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const show = async (status: 'completed' | 'all', excludeAssigned: boolean, count: number) => {
+    await act(async () => root.render(createElement(Harness, { status, excludeAssigned })))
+    expect(container.textContent).toBe(String(count))
+  }
+  try {
+    await show('completed', false, 1)
+    await show('all', false, 2)
+    await show('all', true, 1)
+    await show('completed', true, 0)
+    changeLog = { kind: 'upsert', prev: reset, items: [completed] }
+    await show('completed', true, 1)
+    await show('completed', false, 2)
+    expect(pageReads).toBe(1)
+  } finally {
+    await act(async () => root.unmount())
+  }
 })
 
 it('indexes changed project pages in source order without changing earlier snapshots', () => {
