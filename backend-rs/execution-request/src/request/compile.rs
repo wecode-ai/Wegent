@@ -413,10 +413,9 @@ pub(super) async fn build(
         system_prompt
     };
 
-    // Bot config entry (`build_agent_config_for_bot`). A bot whose inline
-    // `agent_config.env` already carries `model` and `api_key` (and no forced
-    // override) returns it unchanged. Fixed cloud bindings reuse the exact
-    // authorized snapshot above. Other legacy bots call
+    // Fixed cloud bindings always reuse the authorized snapshot above.
+    // Only legacy bots can keep a complete inline env without a forced
+    // override. Other legacy bots call
     // `_resolve_model_for_bot` again — the flat config above is
     // `get_model_config_for_bot`, a separate call — so the private/referenced
     // Model reads and `_find_model_with_namespace`'s caller-group lookup run
@@ -451,12 +450,7 @@ pub(super) async fn build(
     let built_agent_config = if let Some(runtime_model) = runtime_model.as_ref() {
         serde_json::json!({"protocol": runtime_model.get("protocol"), "apiFormat": runtime_model.get("api_format"), "env": runtime_model})
     } else {
-        build_agent_config(
-            &agent_config,
-            force_override,
-            override_model_name,
-            bot_model_spec.as_ref(),
-        )
+        build_agent_config(&agent_config, bot_model_spec.as_ref())
     };
     // `_build_runtime_system_prompt` (`request_builder.py:2312`):
     // `get_bot_system_prompt` re-reads the bot's own Ghost by

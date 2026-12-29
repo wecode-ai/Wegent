@@ -213,7 +213,7 @@ async fn member_model(
         None => None,
     };
     let model_spec = resolved.as_ref().map(|model| &model.json.0["spec"]);
-    let mut config = build_agent_config(raw, force_override, override_name, model_spec);
+    let mut config = build_agent_config(raw, model_spec);
     if codex_leader && let Some(env) = config.get_mut("env").and_then(Value::as_object_mut) {
         process_model_config_placeholders(
             env,
