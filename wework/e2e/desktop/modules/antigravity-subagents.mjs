@@ -26,12 +26,11 @@ function promptText(message) {
   return (message?.content ?? []).map(part => part?.text ?? '').join('\n')
 }
 
-function writeToolCall(writeCompletion, response, body, id, name, args, content) {
+function writeToolCall(writeCompletion, response, body, id, name, args) {
   writeCompletion(
     response,
     body,
     {
-      ...(content ? { content } : {}),
       tool_calls: [
         {
           index: 0,
@@ -61,7 +60,6 @@ export function createAntigravitySubagentsFixture(workspacePath, nonce) {
   const markers = {
     donePrompt: `AG_SUBAGENT_DONE_${nonce}`,
     doneChildTask: `CHILD_DONE_TASK_${nonce}`,
-    doneChildProgress: `CHILD_DONE_PROGRESS_${nonce}`,
     doneChildOutput: `CHILD_DONE_OUTPUT_${nonce}`,
     doneParentReply: `PARENT_SUBAGENT_DONE_${nonce}`,
     turn2Prompt: `AG_SUBAGENT_TURN2_${nonce}`,
@@ -136,17 +134,9 @@ export function createAntigravitySubagentsFixture(workspacePath, nonce) {
               tools.some(tool => tool.function?.name === 'read_file'),
               'Antigravity child subagent must advertise read_file'
             )
-            writeToolCall(
-              writeCompletion,
-              response,
-              body,
-              'call_child_read_1',
-              'read_file',
-              {
-                Path: probeFile,
-              },
-              markers.doneChildProgress
-            )
+            writeToolCall(writeCompletion, response, body, 'call_child_read_1', 'read_file', {
+              Path: probeFile,
+            })
             return true
           }
           assert.ok(
@@ -403,16 +393,17 @@ export async function verifyAntigravitySubagents({
       text: 'Alpha Subagent',
       timeoutMs: uiTimeoutMs,
     })
+    const readFileLabel = await localizedLabel(control, 'Read file', '读取文件')
     await control.command('waitFor', SUBAGENT_SCROLL, {
       text: markers.doneChildTask,
       timeoutMs: uiTimeoutMs,
     })
     await control.command('waitFor', SUBAGENT_SCROLL, {
-      text: markers.doneChildProgress,
+      text: readFileLabel,
       timeoutMs: modelResponseTimeoutMs,
     })
-    await control.command('waitFor', SUBAGENT_SCROLL, {
-      text: await localizedLabel(control, 'Read file', '读取文件'),
+    await control.command('waitFor', `${SUBAGENT_SCROLL} ${testId('tool-block-duration')}`, {
+      visible: true,
       timeoutMs: modelResponseTimeoutMs,
     })
     await control.command('clickWhenEnabled', SUBAGENT_BACK)
@@ -460,14 +451,18 @@ export async function verifyAntigravitySubagents({
     // Verify clicking the completed inline subagent renders children/output directly without
     // issuing a child-thread runtime.tasks.transcript RPC.
     await assertSubagentStatusUi(control, 'Alpha Subagent', 'Done', '已完成', uiTimeoutMs)
-    const logOffsetBeforeClick = (await readFile(executorLog, 'utf8').catch(() => '')).length
+    const logOffsetBeforeClick = (await readFile(executorLog, 'utf8')).length
+    assert.ok(
+      logOffsetBeforeClick > 0,
+      'Executor log must be readable and non-empty before inspecting RPCs'
+    )
     await control.command('clickWhenEnabled', overviewItemSelector('Alpha Subagent'))
     await control.command('waitFor', SUBAGENT_PANEL, {
       text: 'Alpha Subagent',
       timeoutMs: uiTimeoutMs,
     })
     await control.command('waitFor', SUBAGENT_SCROLL, {
-      text: markers.doneChildProgress,
+      text: readFileLabel,
       timeoutMs: uiTimeoutMs,
     })
     await control.command('waitFor', SUBAGENT_SCROLL, {
@@ -488,9 +483,7 @@ export async function verifyAntigravitySubagents({
     )
     // Negative observation window: confirm no child-thread transcript RPC is sent after opening.
     await delay(400)
-    const appendedLog = (await readFile(executorLog, 'utf8').catch(() => '')).slice(
-      logOffsetBeforeClick
-    )
+    const appendedLog = (await readFile(executorLog, 'utf8')).slice(logOffsetBeforeClick)
     assert.doesNotMatch(
       appendedLog,
       /method=runtime\.(?:tasks\.)?transcript\b/,
