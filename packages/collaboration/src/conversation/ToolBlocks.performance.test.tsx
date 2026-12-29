@@ -14,7 +14,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
-import { AssistantMessage } from './AssistantMessage'
+import { AssistantMessage, BatchedAssistantMessageContext } from './AssistantMessage'
+import { browserMarkdownServices } from '../markdown/MarkdownServices'
+import { MainComposerActionContext } from './mainComposerAction'
 import * as presentation from './assistantMessagePresentation'
 import * as diagnostics from './conversationDiagnostics'
 import * as references from './codexReferences'
@@ -155,6 +157,68 @@ it('keeps a parallel assignment focused and selectable as the runtime assigns it
 })
 
 describe('processing clock render isolation', () => {
+  it('updates batched Markdown in place and uses the settled reply for actions and references', async () => {
+    const copy = vi.spyOn(browserMarkdownServices, 'copyText').mockResolvedValue(undefined)
+    const append = vi.fn()
+    const command = tool()
+    let toolReads = 0
+    const row: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      createdAt: new Date().toISOString(),
+      content: 'Preparing',
+      blocks: [
+        {
+          ...command,
+          get type() {
+            toolReads++
+            return command.type
+          },
+        },
+      ],
+    }
+    const reply = (message: WorkbenchMessage) => (
+      <AssistantMessage
+        message={message}
+        isActiveTurn={message.status === 'streaming'}
+        imageServices={{ identity: () => '', load: vi.fn(), download: vi.fn() }}
+        devices={[]}
+        onOpenWorkspaceFile={vi.fn()}
+      />
+    )
+    const active = reply(row)
+    const update = (message: WorkbenchMessage) => {
+      const live = message.status === 'streaming'
+      render(
+        <MainComposerActionContext.Provider value={{ label: 'Forward', append }}>
+          <BatchedAssistantMessageContext.Provider value={live ? { message } : null}>
+            {live ? active : reply(message)}
+          </BatchedAssistantMessageContext.Provider>
+        </MainComposerActionContext.Provider>
+      )
+    }
+    const element = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+    update(row)
+    const body = element('assistant-message-content')
+    const renders = vi.spyOn(diagnostics, 'recordComponentRenderDiagnostic')
+    toolReads = 0
+    update({ ...row, content: 'Preparing **report**' })
+    expect(body.querySelector('strong')?.textContent).toBe('report')
+    expect(toolReads).toBe(0)
+    expect(renders).toHaveBeenCalledWith('assistant-message')
+    expect(renders).not.toHaveBeenCalledWith('assistant-message-content')
+    const content = 'Prepared [report](/workspace/report.md)'
+    update({ ...row, status: 'done', content })
+    expect(renders).toHaveBeenCalledWith('assistant-message-content')
+    expect(element('assistant-message-content')).toBe(body)
+    expect(element('codex-reference-list').textContent).toContain('report')
+    await act(async () => element('copy-message-button').click())
+    act(() => element('forward-to-main-composer-button').click())
+    expect(copy).toHaveBeenCalledWith(content)
+    expect(append).toHaveBeenCalledWith(content)
+  })
+
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
     const summaryTiming = vi.spyOn(summary, 'useProcessingSummaryDuration')
     const countTools = vi.spyOn(activity, 'countProcessingToolCalls')

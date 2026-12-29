@@ -124,10 +124,10 @@ export function getProcessingSummaryStartMs(
 function visibleProcessingBlocks(
   blocks: ProcessingBlock[] | undefined,
   reply: string | WorkbenchMessage,
-): ProcessingBlock[] {
-  if (!blocks?.length) return []
+) {
+  if (!blocks?.length) return { visible: [], hasNarrative: false }
   let finalText: string | undefined
-  return blocks.filter((block) => {
+  const visible = blocks.filter((block) => {
     if (block.type === 'thinking') return false
     if (block.type !== 'text') return true
     const text = block.content.trim()
@@ -136,6 +136,8 @@ function visibleProcessingBlocks(
     finalText ??= (typeof reply === 'string' ? reply : runtimeContent(reply).content).trim()
     return text !== finalText
   })
+  // Even a currently hidden duplicate may reappear when the reply grows.
+  return { visible, hasNarrative: finalText !== undefined }
 }
 
 function projectProcessingBlocks(blocks: ProcessingBlock[], cancelled: boolean) {
@@ -155,7 +157,7 @@ export function getDisplayProcessingBlocks(
   finalContent = "",
 ): ProcessingBlock[] {
   return projectProcessingBlocks(
-    visibleProcessingBlocks(blocks, finalContent),
+    visibleProcessingBlocks(blocks, finalContent).visible,
     settleForCancelledTurn,
   );
 }
@@ -259,7 +261,7 @@ export function getAssistantRenderProjection(
     blocks: ProcessingBlock[];
   },
 ) {
-  const processingInput = visibleProcessingBlocks(message.blocks, message)
+  const { visible: processingInput, hasNarrative } = visibleProcessingBlocks(message.blocks, message)
   const cancelled = isCancelledAssistantMessage(message);
   // Streaming prose can change without invalidating the immutable tool history.
   const blocks =
@@ -280,6 +282,7 @@ export function getAssistantRenderProjection(
       ? projectAuthSegments(display.segments, auth, includeSearchSources)
       : display.segments,
     auth,
+    hasNarrative,
     processingInput,
     cancelled,
   };
