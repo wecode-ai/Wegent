@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Only the entry crate needs codegen reuse. Leave other packages cacheable by sccache.
+# Changing the entire release profile invalidates the cached dependencies.
 if [[ "${CARGO_PRIMARY_PACKAGE:-}" == 1 && "${CARGO_PKG_NAME:-}" == wegent-executor ]]; then
-  set -- "$@" -C "incremental=${WEWORK_EXECUTOR_INCREMENTAL_DIR:?}"
+  # Local ThinLTO reoptimizes unrelated units after small source edits.
+  set -- "$@" -C lto=off
+  if [[ -n "${WEWORK_EXECUTOR_INCREMENTAL_DIR?}" ]]; then
+    set -- "$@" -C "incremental=$WEWORK_EXECUTOR_INCREMENTAL_DIR"
+  fi
 fi
 if [[ -n "${WEWORK_PARENT_RUSTC_WRAPPER:-}" ]]; then
   exec "$WEWORK_PARENT_RUSTC_WRAPPER" "$@"

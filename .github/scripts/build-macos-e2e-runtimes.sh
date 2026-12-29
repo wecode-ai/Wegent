@@ -35,10 +35,8 @@ if [[ ! -x "$executor_destination" ]]; then
       if [[ -z "$backend_destination" ]]; then
         level="${EXECUTOR_OPT_LEVEL:?}"
       fi
-      # Local ThinLTO reoptimizes unrelated units after small source edits.
       args+=(
         --features antigravity-desktop-e2e
-        --config 'profile.release.lto="off"'
         --config "profile.release.package.wegent-executor.opt-level=$level"
       )
       # cc-rs only recognizes sccache by name. Keep native compiler inputs
@@ -46,10 +44,11 @@ if [[ ! -x "$executor_destination" ]]; then
       if [[ "${RUSTC_WRAPPER:-}" == sccache ]]; then
         export CC="${CC:-sccache cc}" CXX="${CXX:-sccache c++}"
       fi
+      export WEWORK_PARENT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
+      export RUSTC_WRAPPER="$PWD/.github/actions/build-wework-macos-e2e/rustc.sh"
+      export WEWORK_EXECUTOR_INCREMENTAL_DIR=""
       if [[ "$level" == 3 ]]; then
-        export WEWORK_PARENT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
-        export WEWORK_EXECUTOR_INCREMENTAL_DIR="$executor_target_dir/aarch64-apple-darwin/release/incremental"
-        export RUSTC_WRAPPER="$PWD/.github/actions/build-wework-macos-e2e/rustc.sh"
+        WEWORK_EXECUTOR_INCREMENTAL_DIR="$executor_target_dir/aarch64-apple-darwin/release/incremental"
         args+=(--config profile.release.package.wegent-executor.codegen-units=1024)
       elif [[ "$level" == 0 && "${WARM_EXECUTOR_TARGET:-}" != true ]]; then
         export CARGO_PROFILE_RELEASE_OPT_LEVEL=0

@@ -189,22 +189,22 @@ if [[ "$*" == *"--bin wegent-backend-rs"* ]]; then
 else
   echo executor >> "$BUILD_EVENTS"
   [[ "$*" == *"--features antigravity-desktop-e2e"* ]]
-  [[ "$*" == *'--config profile.release.lto="off"'* ]]
+  [[ "$*" != *'profile.release.lto='* ]]
   [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
   test "$CARGO_INCREMENTAL" = 0
   test "$CC" = "sccache cc"
   test "$CXX" = "sccache c++"
+  # The parent wrapper echoes the arguments it would pass to rustc.
+  export CARGO_PRIMARY_PACKAGE=1
+  primary="$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)"
   if [[ "$EXPECTED_LEVEL" == 3 ]]; then
-    # The parent wrapper echoes the arguments it would pass to rustc.
-    export CARGO_PRIMARY_PACKAGE=1
-    primary="$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)"
-    test "$primary" = "rustc -C incremental=$CARGO_TARGET_DIR/aarch64-apple-darwin/release/incremental"
-    test "$(CARGO_PKG_NAME=dependency "$RUSTC_WRAPPER" rustc)" = rustc
-    unset CARGO_PRIMARY_PACKAGE
-    test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)" = rustc
+    test "$primary" = "rustc -C lto=off -C incremental=$CARGO_TARGET_DIR/aarch64-apple-darwin/release/incremental"
   else
-    test "$RUSTC_WRAPPER" = sccache
+    test "$primary" = "rustc -C lto=off"
   fi
+  test "$(CARGO_PKG_NAME=dependency "$RUSTC_WRAPPER" rustc)" = rustc
+  unset CARGO_PRIMARY_PACKAGE
+  test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)" = rustc
   if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXPECTED_LEVEL" != 0 ]]; then
     test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
   else
