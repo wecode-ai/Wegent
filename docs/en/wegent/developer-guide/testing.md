@@ -385,11 +385,17 @@ Rust toolchain to compile the launcher.
 macOS first looks for a complete application or release Executor with matching
 inputs. On a miss, ordinary PRs compile the Executor alongside frontend
 dependency installation, including when the base branch has just changed.
-Performance checks compile the entry crate at level 1 with level 3 dependencies.
-Functional-only checks can use level 0. Both variants stay scoped to the PR.
+Performance checks normally compile the entry crate at level 1 with level 3
+dependencies. When the incremental cache from main is available, the entry
+crate also uses level 3 to reuse its codegen units. Functional-only checks can
+use level 0. Level 0 and 1 builds stay scoped to the PR.
 Complete macOS builds always require level 3. Use a
 `ci:all` run when you need the complete macOS build or native backend artifact
 from a PR.
+When an ordinary fork PR changes only `wework/e2e/`, it can reuse the complete
+application from the previous head of the same fork branch. The workflow checks
+ancestry, build provenance, input digests and the archive, then runs the
+applicable performance gates and tests.
 
 Rust backend E2E first looks up the exact runtime. On a miss, the build can
 reuse a prebuilt dependency image and GHCR BuildKit layers written by main.
@@ -558,8 +564,9 @@ entries without repeating tests already validated by the merge queue. Do not add
 merge-group caches. Use `actions/cache/restore` plus a `main`-only
 `actions/cache/save`, or reuse the existing shared action.
 
-A new push cancels the previous warmup. The replacement compares against the
-last successful main-branch push run so it includes inputs from cancelled runs.
+The active warmup finishes even when more pushes arrive. Only the newest pending
+run stays in the queue. The next warmup compares against the last successful
+main-branch push warmup to include inputs from failed and superseded runs.
 It warms all inputs when that run has no usable ancestor.
 
 ### Writing GitHub Actions Outputs
