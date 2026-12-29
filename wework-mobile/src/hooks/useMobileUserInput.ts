@@ -25,6 +25,7 @@ import type {
 } from '@/types/runtime'
 
 interface MobileUserInputOptions {
+  pendingSignals?: import('@/domain/pendingSignals').PendingSignals
   api: RuntimeApi
   currentAddress: RefObject<RuntimeTaskAddress | null>
   messages: ChatMessage[]
@@ -57,19 +58,25 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
 
   const respond = useCallback(
     async (response: RequestUserInputResponse): Promise<boolean> => {
-      const { api, captureReceipt, readTurn, modelSelection, captureTurnStart } = optionsRef.current
+      const { api, captureReceipt, readTurn, modelSelection, captureTurnStart, pendingSignals } =
+        optionsRef.current
       const {
         address,
         current: payload,
         operationKey,
       } = pendingFor(requestUserInputResponseKey(response))
       if (inFlight.current.has(operationKey)) return false
+      const release = pendingSignals?.acquire(
+        JSON.stringify([address.deviceId, address.taskId, requestUserInputResponseKey(response)])
+      )
+      if (pendingSignals && !release) return false
       const applyReceipt = captureReceipt(address)
       inFlight.current.add(operationKey)
       try {
         if (!isAsyncRequestUserInputPayload(payload)) {
           const result = await api.respondToUserInput(address, response)
           if (!result.accepted) throw new Error(result.error || '回答未被执行器接受')
+          pendingSignals?.answered(address, response)
           applyReceipt({ type: 'user-input-response', response })
           return true
         }
@@ -94,12 +101,14 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
           )
             throw cause
         }
+        pendingSignals?.answered(address, response)
         if (!applyReceipt({ type: 'user-input-response', response }) || !confirmTurn) return true
         applyReceipt({ type: 'optimistic-user', id, content: message, createdAt: Date.now() })
         applyReceipt({ type: 'user-delivered', id })
         confirmTurn()
         return true
       } finally {
+        release?.()
         inFlight.current.delete(operationKey)
       }
     },
@@ -127,6 +136,7 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
       try {
         const result = await api.cancelTask(address)
         if (!result.accepted) throw new Error(result.error || '跳过问题失败')
+        optionsRef.current.pendingSignals?.changed(address)
         for (const pendingKey of pendingKeys)
           applyReceipt({ type: 'user-input-cancelled', key: pendingKey })
         return true

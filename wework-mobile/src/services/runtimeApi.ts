@@ -1,4 +1,4 @@
-import type { PersonalIssueTransport } from '../../../packages/collaboration/src/platform/personalIssuesApi'
+import type { PendingTransport } from './pendingAssignment'
 import {
   assertDeviceCommandSucceeded,
   browseProjectDirectory,
@@ -45,6 +45,7 @@ import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { watchRequestIdleTime, type RequestTimeout } from './httpIdleTimeout'
 import {
   readMobileRuntimeTranscript,
+  TRANSCRIPT_ACK_TIMEOUT_MS,
   TRANSCRIPT_PAGE_SIZE,
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
@@ -92,6 +93,7 @@ import type {
   RuntimeAttachment,
   RuntimeAttachmentInput,
   RuntimeInstalledPlugin,
+  RuntimeInputDelivery,
   RuntimeUploadAsset,
   RuntimeSendOptions,
   RuntimeSendResponse,
@@ -176,6 +178,7 @@ export class RuntimeApi {
           RuntimeStream,
           | 'getTranscript'
           | 'isAppDevice'
+          | 'sameRuntimeDevice'
           | 'notifyAccessRevoked'
           | 'resolveFileDeviceId'
           | 'projectChat'
@@ -213,7 +216,7 @@ export class RuntimeApi {
     return this.runtime.projectChat()
   }
 
-  collaborationTransport(): PersonalIssueTransport {
+  collaborationTransport(): PendingTransport {
     const generation = this.backendGeneration
     const request = async <T>(endpoint: string, init: RequestInit) => {
       this.assertBackendGeneration(generation)
@@ -222,6 +225,8 @@ export class RuntimeApi {
     return {
       get: (path, options) => request(path, options ?? {}),
       post: (path, input) => request(path, { method: 'POST', body: JSON.stringify(input) }),
+      put: (path, input, signal) =>
+        request(path, { method: 'PUT', body: JSON.stringify(input), signal }),
       patch: (path, input) => request(path, { method: 'PATCH', body: JSON.stringify(input) }),
       delete: (path, input) => request(path, { method: 'DELETE', body: JSON.stringify(input) }),
     }
@@ -753,18 +758,32 @@ export class RuntimeApi {
 
   respondToUserInput(
     address: RuntimeTaskAddress,
-    response: RequestUserInputResponse
+    response: RequestUserInputResponse,
+    delivery?: RuntimeInputDelivery,
+    signal?: AbortSignal
   ): Promise<RuntimeSendResponse> {
+    throwIfAborted(signal)
     if (this.local?.runtime.ownsDevice(address.deviceId))
-      return this.local.respondToUserInput(address, response)
-    return this.observeConsent(
+      return this.local.respondToUserInput(address, response, delivery)
+    if (isPhoneLocalDeviceId(address.deviceId)) throw new Error('本机执行环境尚未就绪')
+    const data = {
       address,
-      this.remoteMessages.sendRuntimeMessage({
-        address,
-        message: requestUserInputResponseText(response),
-        requestUserInputResponse: response,
-      })
-    )
+      message: requestUserInputResponseText(response),
+      requestUserInputResponse: response,
+      ...delivery,
+    }
+    // The pending queue uses the same structured send as the desktop hybrid adapter.
+    if (delivery && !this.runtime?.isAppDevice?.(address.deviceId))
+      return this.requestRuntime(
+        'runtime.tasks.send',
+        { taskId: address.taskId, ...data },
+        address.deviceId,
+        signal
+      )
+    const messages = signal
+      ? remoteMessages((path, init) => this.request(path, { ...init, signal }))
+      : this.remoteMessages
+    return this.observeConsent(address, messages.sendRuntimeMessage(data))
   }
 
   guideTask(
@@ -1077,6 +1096,33 @@ export class RuntimeApi {
     return adaptRuntimeWorkListResponse(work, deviceId, deviceName)
   }
 
+  async pendingRuntimeWork(
+    deviceId: string,
+    signal: AbortSignal,
+    deviceName?: string,
+    viewerIds?: number[]
+  ) {
+    throwIfAborted(signal)
+    const local = this.local?.runtime.ownsDevice(deviceId) ? this.local.runtime : undefined
+    if (!local && isPhoneLocalDeviceId(deviceId)) throw new Error('本机执行环境尚未就绪')
+    const guard = local?.createRequestGuard(deviceId, signal)
+    const params = {
+      pendingOnly: true,
+      preferCached: true,
+      ...(local && viewerIds ? { localIssueUserIds: viewerIds } : {}),
+    }
+    const response = local
+      ? await local.request('runtime.tasks.list', params, undefined, signal)
+      : await this.requestRuntime<unknown>('runtime.tasks.list', params, deviceId, signal)
+    guard?.()
+    throwIfAborted(signal)
+    return adaptRuntimeWorkListResponse(response, deviceId, deviceName)
+  }
+
+  sameRuntimeDevice(deviceId: string, alias: string) {
+    return deviceId === alias || !!this.runtime?.sameRuntimeDevice?.(deviceId, alias)
+  }
+
   async assistantWork(ownerId: number, deviceId: string, deviceName: string) {
     const [work, inbox] = await Promise.all([
       this.assistantRuntimeWork(deviceId, deviceName),
@@ -1199,6 +1245,37 @@ export class RuntimeApi {
     }
     if (!this.runtime?.getTranscript) throw new Error('Runtime connection is unavailable')
     return this.runtime.getTranscript(address, options)
+  }
+
+  /** Read raw question pages so answers from later turns can resolve earlier pages. */
+  getPendingTranscript(address: RuntimeTaskAddress, beforeCursor?: string, signal?: AbortSignal) {
+    const params = {
+      ...address,
+      beforeCursor,
+      limit: 100,
+      includeFullContent: true,
+      interactionHistoryOnly: true,
+    }
+    const device = this.runtime
+    const local = this.local?.runtime
+    const { deviceId } = address
+    if (local?.ownsDevice(deviceId))
+      return this.readTranscriptPackets(
+        params,
+        signal,
+        query => local.request('runtime.tasks.transcript', query, undefined, signal),
+        local.createRequestGuard(deviceId, signal)
+      )
+    if (isPhoneLocalDeviceId(deviceId)) throw new Error('本机执行环境尚未就绪')
+    if (!device) throw new Error('Runtime connection is unavailable')
+    if (address.projectSession || device.isAppDevice?.(deviceId))
+      return this.observeConsent(address, this.readTranscriptPackets(params, signal))
+    return this.readTranscriptPackets(params, signal, query =>
+      device.request('runtime.tasks.transcript', query, deviceId, TRANSCRIPT_ACK_TIMEOUT_MS, {
+        signal,
+        relayTimeoutSeconds: TRANSCRIPT_TIMEOUT_MS / 1000,
+      })
+    )
   }
 
   /** An isolated child-thread read never changes the parent's active conversation. */

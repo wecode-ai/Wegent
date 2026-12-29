@@ -3,6 +3,7 @@ import type { SFSymbol } from 'expo-symbols'
 import type { StyleProp, ViewStyle } from 'react-native'
 
 export const symbols = {
+  'checkbox-outline': 'checkmark.square',
   'people-outline': 'person.2',
   briefcase: 'briefcase.fill',
   'briefcase-outline': 'briefcase',

@@ -34,6 +34,9 @@ import type {
   CollaborationProject,
 } from '../../../packages/collaboration/src/types'
 import type { LocalRuntime } from './localRuntime'
+import type { RuntimeApi } from './runtimeApi'
+import { createPendingProjectTransport, sendLocalIssueComment } from './pendingProjectTransport'
+import { createPendingAssignment, type PendingTransport } from './pendingAssignment'
 
 export type Project = CollaborationProject
 export type Issue = IssueDetailResponse
@@ -68,7 +71,10 @@ function workPage(page: Page<WorkRow>) {
   }
 }
 
-function backendSource(client: PersonalIssueTransport): PersonalHomeIssueSource {
+function backendSource(
+  client: PersonalIssueTransport,
+  signal?: AbortSignal
+): PersonalHomeIssueSource {
   return {
     myWork: {
       async page(input) {
@@ -79,24 +85,27 @@ function backendSource(client: PersonalIssueTransport): PersonalHomeIssueSource 
         })
         if (input?.order) query.set('order', input.order)
         if (input?.cursor) query.set('cursor', input.cursor)
-        return workPage(await client.get('/v1/cloud-work-items/my-work?' + query))
+        return workPage(await client.get('/v1/cloud-work-items/my-work?' + query, { signal }))
       },
     },
   }
 }
 
-function phoneSource(phone: Phone): PersonalHomeIssueSource {
+function phoneSource(phone: Phone, signal?: AbortSignal): PersonalHomeIssueSource {
   return {
     myWork: {
       async page(input) {
-        const page = await phone.request<Page<LocalRow>>('todos.my_work', {
+        const params = {
           limit: input?.limit ?? 30,
           scope: input?.scope ?? 'participating',
           include_completed: input?.includeCompleted ?? true,
           order: input?.order,
           assignee_user_ids: (input?.viewerIds ?? [0]).map(Number),
           ...(input?.cursor ? { cursor: input.cursor } : {}),
-        })
+        }
+        const page = await (signal
+          ? phone.request<Page<LocalRow>>('todos.my_work', params, undefined, signal)
+          : phone.request<Page<LocalRow>>('todos.my_work', params))
         return workPage({
           ...page,
           items: page.items.map(({ issue, ...row }) => ({
@@ -115,7 +124,7 @@ function requireService<T>(service: T | null): T {
   return service
 }
 
-function phoneProject(project: Project | null) {
+function phoneProject(project: Pick<Project, 'project_store'> | null) {
   return project?.project_store === 'local'
 }
 
@@ -131,10 +140,11 @@ function checkDetail(target: IssueTarget, detail: Issue) {
 }
 
 export function createCollaboration(
-  client: PersonalIssueTransport | null,
+  client: PendingTransport | null,
   phone: Phone | null,
   userId: number,
-  userName: string
+  userName: string,
+  api?: Pick<RuntimeApi, 'projectChat' | 'sameRuntimeDevice'>
 ) {
   const personal = client ? createPersonalIssuesApi<Project>(client) : null
   const workspace = client ? createSharedWorkspaceHttpApi(client) : null
@@ -168,6 +178,15 @@ export function createCollaboration(
   )
   return {
     sources,
+    pending: createPendingProjectTransport(client, phone, userId, userName, api),
+    assignPending: createPendingAssignment(client, phone, userId),
+    pendingWork(store: 'local' | 'backend', signal: AbortSignal) {
+      const source =
+        store === 'local'
+          ? phoneSource(requireService(phone), signal)
+          : backendSource(requireService(client), signal)
+      return requireService(source.myWork?.page ?? null)
+    },
     personal,
     cloudProjects,
     localProjects,
@@ -233,7 +252,7 @@ export function createCollaboration(
       })
       return checkDetail(target, localCollaborationIssue(row))
     },
-    members(project: Project, signal: AbortSignal) {
+    members(project: Pick<Project, 'id' | 'project_store'>, signal: AbortSignal) {
       if (phoneProject(project)) throw new Error('本机项目不读取云端成员')
       return requireService(client).get<CollaborationMember[]>(
         '/v1/cloud-projects/' + encodeURIComponent(project.id) + '/members',
@@ -387,18 +406,12 @@ export function createCollaboration(
       replyTo?: string
     ) {
       if (phoneProject(project)) {
-        await requireService(phone).request('todos.comment.create', {
-          comment: {
-            project_id: project!.id,
-            task_id: id,
-            client_message_id: clientMessageId,
-            sender_type: 'user',
-            sender_id: String(userId),
-            sender_name: userName || 'local',
-            content: body,
-            metadata: { mentions: [] },
-            reply_to_message_id: replyTo ?? null,
-          },
+        await sendLocalIssueComment(requireService(phone), userId, userName, {
+          projectId: project!.id,
+          taskId: id,
+          clientMessageId,
+          text: body,
+          replyToMessageId: replyTo,
         })
       } else {
         if (project || projectId) throw new Error('云端项目讨论需要项目连接')
