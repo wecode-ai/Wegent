@@ -21,6 +21,14 @@ logger = setup_logger(__name__)
 # Lock key prefix
 LOCK_KEY_PREFIX = "wegent-sandbox:lock:"
 
+_TRANSFER_OWNED_LOCK_SCRIPT = """
+if redis.call('get', KEYS[1]) ~= ARGV[1] or redis.call('pttl', KEYS[1]) <= 0 then
+    return 0
+end
+redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+"""
+
 _RENEW_OWNED_LOCK_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('expire', KEYS[1], ARGV[2])
@@ -135,6 +143,29 @@ class DistributedLock:
                 f"Failed to acquire lock {lock_name}: {exc}"
             ) from exc
         return owner_token if acquired is True else None
+
+    def transfer_owned(
+        self, lock_name: str, previous_owner: str, expire_seconds: int
+    ) -> Optional[str]:
+        """Consume a live owner's token once, without unlocking between owners."""
+        client = self.redis_client
+        if client is None:
+            raise DistributedLockUnavailableError("Redis client is unavailable")
+        owner = uuid.uuid4().hex
+        try:
+            changed = client.eval(
+                _TRANSFER_OWNED_LOCK_SCRIPT,
+                1,
+                f"{LOCK_KEY_PREFIX}{lock_name}",
+                previous_owner,
+                owner,
+                expire_seconds,
+            )
+        except Exception as exc:
+            raise DistributedLockUnavailableError(
+                f"Failed to transfer lock {lock_name}"
+            ) from exc
+        return owner if changed == 1 else None
 
     def renew_owned(
         self,
