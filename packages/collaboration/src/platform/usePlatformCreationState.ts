@@ -61,7 +61,7 @@ export function useIssueHomeProjects(
     domainProjects,
     hasDraft,
     onDraftProjectChange: personal && home ? setDraftProjectId : undefined,
-    rootIssueProject: hasDraft && (loading || error) ? null : (selected ?? null),
+    rootIssueProject: personal && (loading || error) ? null : (selected ?? null),
     onSelectProject: issueHomeDraft?.onSelectProject ?? setLocalId,
   }
 }

@@ -380,7 +380,8 @@ function CollaborationPlatformAppContent({
     }
   }
   let content: React.ReactNode
-  if (state.loading && !keepContent) {
+  const refreshingHome = state.refreshing && rootPage === 'home' && host.renderPersonalHome
+  if (state.loading && !refreshingHome && !keepContent) {
     content = (
       <ProjectLoadingSkeleton
         label={translate('common.loading', '正在加载…')}
