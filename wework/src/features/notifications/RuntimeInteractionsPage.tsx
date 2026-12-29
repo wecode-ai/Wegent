@@ -461,7 +461,6 @@ export function RuntimeInteractionsPage({
         detailFocus.current = element
       }}
       disabled={dismissing || interactions.busy.has(actionItem.id)}
-      dismissFailed={dismissFailed}
       onDismiss={dismissRow}
     />
   )
@@ -488,6 +487,11 @@ export function RuntimeInteractionsPage({
             </div>
           </div>
         </WorkbenchMainHeaderPortal>
+      )}
+      {dismissFailed && (
+        <p role="alert" className="shrink-0 px-3 py-2 text-sm text-status-error">
+          {t('interactions.dismiss_failed')}
+        </p>
       )}
       <DesktopWorkbenchSplitLayout
         wide={twoPanes}
@@ -595,11 +599,6 @@ export function RuntimeInteractionsPage({
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
             <InteractionDraftRecovery />
-            {dismissFailed && (!actionItem || (!twoPanes && showList)) && (
-              <p role="alert" className="px-3 py-2 text-sm text-status-error">
-                {t('interactions.dismiss_failed')}
-              </p>
-            )}
             {rowGroups.map(({ source, entries }) => {
               if (!entries.length) return null
               return (

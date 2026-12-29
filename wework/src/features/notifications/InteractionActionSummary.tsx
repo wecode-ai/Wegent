@@ -31,7 +31,6 @@ export function InteractionActionSummary({
   originalUrl,
   headingRef,
   disabled,
-  dismissFailed,
   onDismiss,
 }: {
   item: RuntimeInteraction
@@ -41,7 +40,6 @@ export function InteractionActionSummary({
   originalUrl: string
   headingRef: Ref<HTMLHeadingElement>
   disabled: boolean
-  dismissFailed: boolean
   onDismiss: (id: string) => void
 }) {
   const { t } = useTranslation('common')
@@ -122,11 +120,6 @@ export function InteractionActionSummary({
             {t('interactions.move_to_handled')}
           </Button>
         </div>
-        {dismissFailed && (
-          <p role="alert" className="text-sm text-status-error">
-            {t('interactions.dismiss_failed')}
-          </p>
-        )}
       </div>
     </Surface>
   )
