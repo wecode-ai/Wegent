@@ -2524,7 +2524,41 @@ button.plugin-market-card-menu:active {
   }
 }
 
-/* The title, tools and tab strip share the native row in the main window. */
+/* Only subtract the fixed actions from pane headers when they share a row. */
+@media (width >= 768px) {
+  [data-unified-header] {
+    --titlebar-end-inset: var(--window-actions-width);
+  }
+}
+
+/* Keep the native controls on the first row. Reflow the existing portal
+   targets so resizing never remounts a menu, tab or active conversation. */
+@media (width < 768px) {
+  .workspace-split-header {
+    display: grid;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-auto-rows: 3rem;
+  }
+
+  [data-unified-header] {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+}
+
+@media (width < 480px) {
+  .workspace-window-actions,
+  [data-unified-header] {
+    display: contents;
+  }
+
+  .workspace-split-header .workspace-global-actions {
+    grid-area: 2 / 2;
+    justify-self: end;
+    padding-right: 0.5rem;
+  }
+}
+
 [data-unified-header] [data-testid='workbench-main-header-left-controls'],
 [data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
   display: none;
