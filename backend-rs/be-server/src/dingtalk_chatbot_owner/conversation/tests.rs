@@ -135,5 +135,35 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         .await?;
     let session = conversation.load_session(&redis, &session_key).await?;
     assert_eq!(session["chat_task_id"], Value::Null);
+
+    // A matching primary alone cannot override a reset still fencing the mirror.
+    let fence = conversation.no_restore_key(conversation_id);
+    redis.set_ex(fence.as_str(), 300, "true").await?;
+    redis
+        .set(
+            conversation.conversation_key(conversation_id),
+            replacement.to_string(),
+        )
+        .await?;
+    conversation
+        .save_session(
+            &redis,
+            conversation_id,
+            &session_key,
+            SessionUpdate::Recover(replacement),
+            now,
+        )
+        .await?;
+    assert_eq!(
+        conversation.load_session(&redis, &session_key).await?["chat_task_id"],
+        Value::Null
+    );
+    conversation.remember(&redis, task_id, now, None).await?;
+    assert_eq!(
+        conversation.load_session(&redis, &session_key).await?["chat_task_id"],
+        task_id
+    );
+    redis.del(fence.as_str()).await?;
+    conversation.forget(&redis).await?;
     Ok(())
 }

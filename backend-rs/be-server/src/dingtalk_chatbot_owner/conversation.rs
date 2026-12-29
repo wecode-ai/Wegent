@@ -47,6 +47,9 @@ return 1
 // stored bytes to preserve concurrent updates and keep integer IDs out of Lua's
 // floating-point JSON decoder.
 const REMEMBER_SESSION: &str = "
+if KEYS[4] and (redis.call('exists', KEYS[4]) ~= 0 or redis.call('get', KEYS[5]) ~= ARGV[5]) then
+    return -1
+end
 if redis.call('exists', KEYS[2]) ~= 0 then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then return 0 end
 redis.call('set', KEYS[1], ARGV[2])
@@ -303,14 +306,6 @@ impl<'a> Conversation<'a> {
                 .transpose()?
                 .unwrap_or(Value::Null);
             self.validate_session(&previous, session_key)?;
-            // Read the primary mapping after the mirror snapshot. A reset that
-            // follows this read still fences the mirror write through its CAS.
-            if let SessionUpdate::Recover(replacement) = update
-                && task_id(&cache_value(redis, &self.conversation_key(conversation_id)).await?)
-                    != Some(replacement)
-            {
-                return Ok(());
-            }
             if previous.is_null() {
                 previous = json!({
                     "session_key": session_key,
@@ -355,15 +350,39 @@ impl<'a> Conversation<'a> {
                 .transpose()?
                 .unwrap_or_default();
             let body = previous.to_string();
-            let saved: i64 = redis
-                .eval(
-                    REMEMBER_SESSION,
-                    [&key, &lock, &index],
-                    (prior, body.as_str(), score, session_key),
-                )
-                .await?;
+            // Check the reset fence and the exact published ID in the same
+            // operation as the mirror write. A superseded recovery must stop.
+            let saved: i64 = if let SessionUpdate::Recover(id) = update {
+                redis
+                    .eval(
+                        REMEMBER_SESSION,
+                        [
+                            &key,
+                            &lock,
+                            &index,
+                            &self.no_restore_key(conversation_id),
+                            &self.conversation_key(conversation_id),
+                        ],
+                        [
+                            prior,
+                            body.as_str(),
+                            &score.to_string(),
+                            session_key,
+                            &id.to_string(),
+                        ],
+                    )
+                    .await?
+            } else {
+                redis
+                    .eval(
+                        REMEMBER_SESSION,
+                        [&key, &lock, &index],
+                        (prior, body.as_str(), score, session_key),
+                    )
+                    .await?
+            };
             match saved {
-                1 => return Ok(()),
+                -1 | 1 => return Ok(()),
                 0 if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
