@@ -706,7 +706,6 @@ export function ChatComposer({
             {expanded ? null : attachmentButton}
             <View style={styles.inputContainer}>
               <TextInput
-                nativeID="chat-input"
                 accessibilityLabel="消息"
                 editable={!disabled}
                 multiline
