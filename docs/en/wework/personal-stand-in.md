@@ -551,6 +551,7 @@ Publication shares only the content you enter, not private chat or memories. If 
 
 In **Assistants**, click **Scheduled** just before **+** in the **Personal assistants** heading. One list shows independent tasks and schedules for the personal assistants you can access. Your unsent draft is still there when you return to chat.
 
+- If an assistant changes devices, schedules you can still access on the previous device show its name next to the assistant’s. Open a schedule and click **Pause** to stop future runs without switching the assistant back.
 - When your current personal assistant is connected, it runs new schedules by default, including those you create from templates. Choose a different assistant under **Run by**.
 - To configure a task yourself, select **Custom task** at the bottom of **Run by**. You can start a new task or continue an existing one and enable **Keep pursuing a goal**. For new tasks, you can also select the project, device and model.
 
@@ -564,6 +565,8 @@ The assistant uses its current responsibilities, device, model and working direc
 Existing schedules keep their original assignments and stay enabled or paused as before. Independent tasks retain their original goal, target task, model and execution environment when you switch assistants. Experimental features are optional.
 
 Open an entry and choose **Run now** to try it. In **Run history**, click **Open work** to return to the original task. If you have unsaved changes, you’ll be asked to confirm before leaving.
+
+Ordinary recurring assistant schedules catch up once. When the next occurrence is due, the executor marks earlier occurrences it has yet to accept as **Skipped**. Cancelling the latest occurrence won’t restart older ones. Previously accepted tasks, manual runs, one-time schedules and reviews that process distinct history windows are unaffected.
 
 When an assistant starts an ordinary standalone task on a schedule, it uses its default task permissions. To handle approvals yourself, enable **Manage assistant → Connections → Schedule → Ask me before acting** and save. Each run reads the current policy at trigger time. If scheduled work was paused in a previous version, choose **Resume scheduled work** and save settings to reuse the existing arrangements. Resumed source conversations also retain their original permission and approval requirements. Assistant memory consolidation and weekly reviews use their own review policies.
 

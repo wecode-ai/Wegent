@@ -1,5 +1,6 @@
 import { openConnectorAuthorizationWindow } from '@/lib/connector-authorization-window'
 import { useState } from 'react'
+import { managedToolError } from './pluginConnectorHealthState'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
 import {
   authorizeWegentConnector,
@@ -64,7 +65,6 @@ export function usePluginWorkspaceConnectors({
   selectedMarketplacePluginId,
   selectedPluginId,
   setPluginDetailActionError,
-  localConnectorAuthBySlug,
   requestConfirmation,
 }: Pick<
   PluginWorkspaceServices,
@@ -80,7 +80,6 @@ export function usePluginWorkspaceConnectors({
   | 'selectedMarketplacePluginId'
   | 'selectedPluginId'
   | 'setPluginDetailActionError'
-  | 'localConnectorAuthBySlug'
 > & { requestConfirmation(message: string): Promise<boolean> }) {
   const capturePluginScope = catalog.captureScope
   const [pendingCodexAuthorization, setPendingCodexAuthorization] = useState<{
@@ -262,7 +261,7 @@ export function usePluginWorkspaceConnectors({
         selectedPluginId ??
         (plugin && 'id' in plugin ? plugin.id : null)
       if (pluginId == null || !detailIsCurrent()) return
-      setPluginDetailActionError({ pluginId, message, source })
+      setPluginDetailActionError({ pluginId, message, source, connectorSlug: slug })
     }
     const connectors =
       plugin && 'raw' in plugin
@@ -290,18 +289,16 @@ export function usePluginWorkspaceConnectors({
         )
       : null
     if (localConnector && target) {
-      let state = localConnectorAuthBySlug[slug]
-      let binding =
-        target.purpose === 'managed_recovery'
-          ? connectorHealth.getSnapshot().bindings[slug]
-          : undefined
+      const health = connectorHealth.getSnapshot().rows.get(slug)
+      let state = health?.state
+      let binding = target.purpose === 'managed_recovery' ? health?.binding : undefined
       // Join the initial probe for this connector before choosing an untargeted login.
       if (!requestedAction && !state && !binding && canSyncLocalLogin(target)) {
         const [, initialState, error, initialBinding] = await connectorHealth.readConnector(
           slug,
           target,
           t,
-          true
+          'login'
         )
         if (!detailIsCurrent()) return
         if (error) {
@@ -403,14 +400,15 @@ export function usePluginWorkspaceConnectors({
             return
           }
           reportDetailError(
-            getErrorMessage(
-              error,
-              t(
-                githubCli
-                  ? 'workbench.gh_health_failed'
-                  : 'workbench.plugins_local_auth_health_failed'
-              )
-            ),
+            managedToolError(error, target, t) ??
+              getErrorMessage(
+                error,
+                t(
+                  githubCli
+                    ? 'workbench.gh_health_failed'
+                    : 'workbench.plugins_local_auth_health_failed'
+                )
+              ),
             'auth-health'
           )
           return

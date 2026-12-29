@@ -3626,16 +3626,6 @@ function serializeLocalAutomationSchedule(
   return { type: 'one_time', execute_at: schedule.executeAt }
 }
 
-function withAutomationSource(automation: Automation, source: AutomationSource): Automation {
-  return {
-    ...automation,
-    source,
-    schedule: normalizeLocalAutomationSchedule(
-      automation.schedule as Automation['schedule'] | { type: 'one_time'; execute_at: string }
-    ),
-  }
-}
-
 function withAutomationRunSource(
   run: AutomationRun,
   source: AutomationSource,
@@ -3653,6 +3643,14 @@ export function createAutomationApiFromIpc(
 ): NonNullable<WorkbenchServices['automationApi']> {
   const user = options.user ?? LOCAL_USER
   const requireLocalCodexCatalog = options.syncConfiguredModelCatalog !== true
+  const withAutomationSource = (automation: Automation): Automation => ({
+    ...automation,
+    source,
+    sourceDeviceId: automationDeviceId,
+    schedule: normalizeLocalAutomationSchedule(
+      automation.schedule as Automation['schedule'] | { type: 'one_time'; execute_at: string }
+    ),
+  })
   const resolveDeviceId =
     options.resolveDeviceId ??
     (async (data?: Record<string, unknown>) => stringValue(data?.deviceId) ?? LOCAL_DEVICE_ID)
@@ -3768,7 +3766,7 @@ export function createAutomationApiFromIpc(
         {},
         automationDeviceId
       )
-      return { items: (response.items ?? []).map(item => withAutomationSource(item, source)) }
+      return { items: (response.items ?? []).map(withAutomationSource) }
     },
     async getAutomation(automationId: string) {
       const response = await request<{ automation: Automation }>(
@@ -3776,7 +3774,7 @@ export function createAutomationApiFromIpc(
         { automationId },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withAutomationSource(response.automation) }
     },
     async createAutomation(data: AutomationMutation) {
       const automation = await prepareAutomation(data)
@@ -3785,7 +3783,7 @@ export function createAutomationApiFromIpc(
         { automation },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withAutomationSource(response.automation) }
     },
     async updateAutomation(_automationId: string, data: AutomationMutation) {
       const automation = await prepareAutomation(data)
@@ -3794,7 +3792,7 @@ export function createAutomationApiFromIpc(
         { automation },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withAutomationSource(response.automation) }
     },
     deleteAutomation(automationId: string) {
       return request<{ deleted: boolean }>(
@@ -3809,7 +3807,7 @@ export function createAutomationApiFromIpc(
         { automationId, enabled },
         automationDeviceId
       )
-      return { automation: withAutomationSource(response.automation, source) }
+      return { automation: withAutomationSource(response.automation) }
     },
     async runAutomationNow(automationId: string) {
       const response = await request<{ run: AutomationRun | null }>(

@@ -1857,22 +1857,23 @@ export function createHybridWorkbenchServices(
       writeCloudAutomation(deviceId, response.automation)
       return response
     },
-    async updateAutomation(automationId, data) {
-      const deviceId = automationDevices.get(automationId) ?? automationMutationDeviceId(data)
+    async updateAutomation(automationId, data, sourceDeviceId) {
+      const deviceId =
+        sourceDeviceId ?? automationDevices.get(automationId) ?? automationMutationDeviceId(data)
       const response = await automationApiForDevice(deviceId).updateAutomation(automationId, data)
       rememberAutomationRoutes(deviceId, [response.automation])
       writeCloudAutomation(deviceId, response.automation)
       return response
     },
-    async deleteAutomation(automationId) {
-      const deviceId = await automationDeviceId(automationId)
+    async deleteAutomation(automationId, sourceDeviceId) {
+      const deviceId = sourceDeviceId ?? (await automationDeviceId(automationId))
       const response = await automationApiForDevice(deviceId).deleteAutomation(automationId)
       automationDevices.delete(automationId)
       removeCloudAutomation(deviceId, automationId)
       return response
     },
-    async toggleAutomation(automationId, enabled) {
-      const deviceId = await automationDeviceId(automationId)
+    async toggleAutomation(automationId, enabled, sourceDeviceId) {
+      const deviceId = sourceDeviceId ?? (await automationDeviceId(automationId))
       const response = await automationApiForDevice(deviceId).toggleAutomation(
         automationId,
         enabled
@@ -1881,13 +1882,13 @@ export function createHybridWorkbenchServices(
       writeCloudAutomation(deviceId, response.automation)
       return response
     },
-    async runAutomationNow(automationId) {
-      const deviceId = await automationDeviceId(automationId)
+    async runAutomationNow(automationId, sourceDeviceId) {
+      const deviceId = sourceDeviceId ?? (await automationDeviceId(automationId))
       return automationApiForDevice(deviceId).runAutomationNow(automationId)
     },
-    async listAutomationRuns(automationId) {
+    async listAutomationRuns(automationId, sourceDeviceId) {
       if (automationId) {
-        const deviceId = await automationDeviceId(automationId)
+        const deviceId = sourceDeviceId ?? (await automationDeviceId(automationId))
         return automationApiForDevice(deviceId).listAutomationRuns(automationId)
       }
       return localServices.automationApi!.listAutomationRuns()

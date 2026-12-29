@@ -9,6 +9,7 @@ export interface WeworkDshApp extends WeworkDshSlotEntry {
   label: string
   labelKey?: string
   mode: 'iframe' | 'native' | 'surface'
+  embeddedWorkbench?: boolean
   module?: string
   path?: string
   requiresAuth?: boolean

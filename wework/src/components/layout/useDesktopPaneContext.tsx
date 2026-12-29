@@ -514,6 +514,7 @@ export function useDesktopPaneContext({
         current: currentRuntimeTask,
         resolved: boundRuntimeTaskAddress,
         runtimeWork,
+        subscribeTaskSummary: paneSession.subscribeTaskSummary,
         openTask: openRuntimeTask,
       }),
     [
@@ -524,6 +525,7 @@ export function useDesktopPaneContext({
       currentRuntimeTask,
       boundRuntimeTaskAddress,
       runtimeWork,
+      paneSession.subscribeTaskSummary,
       openRuntimeTask,
     ]
   )
@@ -568,6 +570,7 @@ export function useDesktopPaneContext({
     conversationSummaryIsGitRepository,
     projectWork: paneProjectWork,
     refreshEnvironmentInfo,
+    retryEnvironmentInfo,
     commitEnvironmentChanges,
     commitAndPushEnvironmentChanges,
     pushEnvironmentChanges,
@@ -752,6 +755,7 @@ export function useDesktopPaneContext({
     paneProjectWork,
     projectWork,
     refreshEnvironmentInfo,
+    retryEnvironmentInfo,
     commitEnvironmentChanges,
     commitAndPushEnvironmentChanges,
     pushEnvironmentChanges,

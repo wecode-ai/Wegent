@@ -6,6 +6,8 @@ import {
   setPluginMarketplaceCache,
 } from '@/features/plugins/pluginMarketplaceCache'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
+import * as connectorAuth from '@/api/local/localConnectorAuth'
+import { createPluginConnectorHealthState } from './pluginConnectorHealthState'
 import { createPluginCatalogState, type PluginCatalogInput } from './pluginCatalogState'
 import { reconcileMissingInstallations } from './pluginCatalogRefresh'
 
@@ -17,6 +19,74 @@ vi.mock('./pluginCatalogRead', () => ({ loadPluginCatalog: () => undefined }))
 vi.mock('./pluginCatalogLocalReconcile', () => ({ reconcileLocalPluginCatalog: () => undefined }))
 
 afterEach(clearPluginMarketplaceCache)
+
+test('a focused retry prepares only the failed tool and survives a passive focus probe', async () => {
+  const detail = installedItem('4819', 'wegent', 'gitlab')
+  detail.raw.spec.pluginId = 43
+  detail.raw.spec.components.connectors = ['gitlab', 'other'].map(slug => ({
+    slug,
+    authPolicy: 'on_use',
+    accountAuth: { protocolVersion: 1, credentialType: 'oauth2', adapter: 'adapter.py' },
+    localAuth: {
+      health: ['health'],
+      start: ['login'],
+      poll: ['poll'],
+      tool: { id: 'glab', source: 'managed', version: '1.111.0' },
+    },
+  }))
+  const calls: string[] = []
+  const ready = Promise.withResolvers<void>()
+  const probe = vi
+    .spyOn(connectorAuth, 'localConnectorAuthHealth')
+    .mockImplementation(async (target, options) => {
+      calls.push(target.connectorSlug)
+      if (target.connectorSlug === 'other') return { status: 'ok', accountId: 'existing' }
+      if (!options?.prepareRuntime)
+        throw Object.assign(new Error('missing'), { code: 'local_auth_tool_missing' })
+      await ready.promise
+      return { status: 'need_login' }
+    })
+  const source = createPluginConnectorHealthState('detail')
+  const displayed = Promise.withResolvers<void>()
+  const input = {
+    detail,
+    usableOnThisDevice: true,
+    revision: 1,
+    busy: false,
+    t: ((key: string) => key) as PluginCatalogInput['t'],
+  }
+  let unsubscribe = source.subscribe(input, () => displayed.resolve())
+  try {
+    await displayed.promise
+    const before = source.getSnapshot()
+    expect(before.error).toBe('workbench.plugins_managed_tool_missing')
+    const retry = source.refresh(true)
+    unsubscribe()
+    unsubscribe = source.subscribe({ ...input, detail: structuredClone(detail) }, () => {})
+    const focus = source.refresh()
+    ready.resolve()
+    await Promise.all([retry, focus])
+    const after = source.getSnapshot()
+    expect(after.error).toBeNull()
+    expect(before.rows.get('gitlab')?.state).toBeUndefined()
+    expect(after.rows.get('gitlab')?.state).toBe('disconnected')
+    expect(after.rows.get('other')).toBe(before.rows.get('other'))
+    expect(after.rows.get('other')).toMatchObject({
+      state: 'connected',
+      binding: { accountId: 'existing' },
+    })
+    expect(calls).toEqual(['gitlab', 'other', 'gitlab'])
+    const obsolete = source.refresh(true, 'gitlab')
+    unsubscribe()
+    const updated = structuredClone(detail)
+    updated.raw.spec.releaseId = 44
+    unsubscribe = source.subscribe({ ...input, detail: updated }, () => {})
+    expect(await obsolete).toBeNull()
+  } finally {
+    unsubscribe()
+    probe.mockRestore()
+  }
+})
 
 test('regrant before refresh restores visibility without restoring an old account install', async () => {
   const shared = installedItem('4819', 'wegent', 'shared').raw

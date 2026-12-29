@@ -297,6 +297,16 @@ test("fork and trusted PRs reuse image hits and export cold fork binaries before
   assert.ok(check.run.includes('sha256sum < "$manifest"'));
   assert.equal(restore.if, "steps.image-check.outputs.cache-ref != ''");
   assert.equal(restore.env.CACHE_REF, publish.env.CACHE_REF);
+  for (const code of [0, 1]) {
+    const oras = `oras() { echo "$*"; return ${code}; }`;
+    const result = spawnSync("bash", ["-e", "-c", `${oras}\n${publish.run}`], {
+      encoding: "utf8",
+      env: { ...process.env, CACHE_REF: "registry.example/executor:test" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^push .*registry\.example\/executor:test/);
+    assert.equal(result.stdout.includes("::warning::"), code !== 0);
+  }
   for (const artifact of ["true", "false"]) {
     for (const exists of ["true", "false"]) {
       for (const pinned of [true, false]) {

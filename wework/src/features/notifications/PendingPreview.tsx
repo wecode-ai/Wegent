@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -11,7 +11,7 @@ import { usePreviewTextScroll } from './usePreviewTextScroll'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
-export function PendingPreview() {
+export function PendingPreview({ children }: { children?: ReactNode }) {
   const queue = usePendingSummary()
   const open = useOpenPendingQueue()
   const { t } = useTranslation('common')
@@ -24,7 +24,7 @@ export function PendingPreview() {
   const id = request?.id ?? (project && projectItemId(project))
   const handleOpen = () => open(id)
   const { handlers, setText } = usePreviewTextScroll(handleOpen)
-  if (!request && !project) return null
+  if (!request && !project) return children ?? null
   const title = request ? request.task.task.title : project!.item.project_name
   const question = request ? request.question || title : project!.item.title
   const source = request ? interactionSource(request) : 'project'

@@ -18,6 +18,7 @@ import type { WorkspaceTarget } from '@/types/workspace-files'
 import { normalizeRuntimeWorkspacePath, runtimeProjectUiId } from '@/lib/runtime-project'
 import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-workspace'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { environmentErrorMessage } from '@/lib/environment-read-error'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { getRuntimeConfig } from '@/config/runtime'
 import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
@@ -48,6 +49,7 @@ export interface WorkbenchPaneEnvironment {
   conversationSummaryIsGitRepository: boolean | undefined
   projectWork: ProjectWorkControls
   refreshEnvironmentInfo: () => Promise<void>
+  retryEnvironmentInfo: () => Promise<void>
   commitEnvironmentChanges: (message: string) => Promise<void>
   commitAndPushEnvironmentChanges: (message: string) => Promise<void>
   pushEnvironmentChanges: () => Promise<void>
@@ -276,8 +278,11 @@ export function useWorkbenchPaneEnvironment({
   const {
     environmentInfo,
     workspaceTarget: activeWorkspaceTarget,
-    workspaceTargetError,
+    workspaceTargetError: workspaceFailure,
   } = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
+  const workspaceTargetError = workspaceFailure
+    ? environmentErrorMessage(workspaceFailure, state.devices, t)
+    : null
   const conversationSummaryIsGitRepository = resolveConversationSummaryIsGitRepository({
     activeWorkspacePath: runtimeWorkspaceContext?.workspaceTarget?.path,
     environmentInfo,
@@ -575,6 +580,7 @@ export function useWorkbenchPaneEnvironment({
     conversationSummaryIsGitRepository,
     projectWork: paneProjectWork,
     refreshEnvironmentInfo,
+    retryEnvironmentInfo: source.retry,
     commitEnvironmentChanges: commitPaneEnvironmentChanges,
     commitAndPushEnvironmentChanges: commitAndPushPaneEnvironmentChanges,
     pushEnvironmentChanges: pushPaneEnvironmentChanges,
