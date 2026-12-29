@@ -13,7 +13,6 @@ import {
   type BlockProps,
   defaultRehypePlugins,
   defaultRemarkPlugins,
-  parseMarkdownIntoBlocks,
   type ExtraProps,
   type StreamdownProps,
 } from 'streamdown'
@@ -53,7 +52,14 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { isPlainLine, isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
+import {
+  type CompletedRow,
+  createStreamingBlockParser,
+  ExtraListItems,
+  StreamingBlocks,
+  StreamingListTail,
+} from './streamingMarkdownBlocks'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -80,69 +86,6 @@ const MarkdownStreamingContext = createContext(false)
 const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
-type ListTarget = { index: number; block: string }
-type ListTail = { source: string; target: ListTarget; block: string; text?: string }
-const StreamingBlocks = createContext<ReturnType<typeof createStreamingBlockParser> | undefined>(
-  undefined
-)
-const StreamingListTail = createContext<ListTail | undefined>(undefined)
-
-// Keep Streamdown's block boundaries while an already parsed plain list grows.
-// New rows update just that block. Literal appends update just its last item.
-function createStreamingBlockParser() {
-  let base: { source: string; target: ListTarget; start: number } | undefined
-  let projected: ListTail | undefined
-  let previous: ListTarget | undefined
-  const parse = (source: string) => {
-    const blocks = parseMarkdownIntoBlocks(source)
-    const block = blocks.at(-1)
-    base = undefined
-    projected = undefined
-    if (
-      block?.startsWith('- ') &&
-      !/\s$/.test(block) &&
-      source.endsWith(block) &&
-      isPlainMarkdownProse(block)
-    ) {
-      base = {
-        source,
-        target: { index: blocks.length - 1, block },
-        start: source.length - block.length,
-      }
-    }
-    return blocks
-  }
-
-  function project(source: string, streaming: boolean) {
-    // A rewrite can still share the parsed block even if it replaces a projected row.
-    const tail = projected && source.startsWith(projected.source) ? projected : undefined
-    if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
-      const { target, start } = base
-      const block = tail?.block ?? target.block
-      const lastItem = start + block.lastIndexOf('- ')
-      const text = source.slice(lastItem + 2)
-      if (isPlainLine(text)) {
-        projected = { source, target, block, text }
-        return { content: base.source, tail: projected }
-      }
-      if (isPlainMarkdownProse(source.slice(lastItem))) {
-        projected = { source, target, block: source.slice(start) }
-        return { content: base.source, tail: projected }
-      }
-    }
-    // Keep the visible text until Streamdown commits a new block after a
-    // structural append. Rewrites and other blocks must never inherit it.
-    previous = tail?.target
-    return { content: source, tail }
-  }
-
-  function targetFor(index: number, content: string) {
-    if (base?.target.index === index && base.target.block === content) return base.target
-    if (previous?.index === index && previous.block === content) return previous
-  }
-  return { parse, project, targetFor }
-}
-
 const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
@@ -157,9 +100,11 @@ function StreamingMarkdownBlock(props: BlockProps) {
   const tail = target ? use(StreamingListTail) : undefined
   const active = tail?.target === target ? tail : undefined
   return (
-    <PlainListTail.Provider value={active?.text}>
-      <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
-    </PlainListTail.Provider>
+    <ExtraListItems.Provider value={active?.extra}>
+      <PlainListTail.Provider value={active?.text}>
+        <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
+      </PlainListTail.Provider>
+    </ExtraListItems.Provider>
   )
 }
 
@@ -186,7 +131,7 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: Block
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
-type ListItemProps = { children?: ReactNode } & ExtraProps
+type ListItemProps = { plainRow?: boolean; children?: ReactNode } & ExtraProps
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
 // Only reuse that exact shape or a tight list's literal text. Inline markup,
@@ -204,16 +149,95 @@ function listParagraphText(node: Element | undefined) {
 
 function useListText(node: Element | undefined, children: ReactNode) {
   return node?.properties.dataPlainListTail && typeof children === 'string'
-    ? (use(PlainListTail) ?? children)
+    ? (use(ExtraListItems)?.first ?? use(PlainListTail) ?? children)
     : children
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
+  if (previous.plainRow !== next.plainRow) return false
   if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
     return false
   if (typeof previous.children === 'string') return previous.children === next.children
   const text = listParagraphText(previous.node)
   return text !== undefined && text === listParagraphText(next.node)
+}
+
+function listComponents(
+  variant: NonNullable<AssistantMarkdownProps['variant']>,
+  sourceLineAnchors: boolean
+) {
+  function MarkdownParagraph({ children, node }: ListItemProps) {
+    return (
+      <p
+        data-scroll-anchor
+        {...sourceLineData(node, sourceLineAnchors)}
+        className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
+      >
+        {useListText(node, children)}
+      </p>
+    )
+  }
+  const Item = memo(
+    function MarkdownListItem({ children, node, plainRow }: ListItemProps) {
+      const text = useListText(node, children)
+      return (
+        <li
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
+        >
+          {plainRow && !node
+            ? [
+                '\n',
+                <MarkdownParagraph key="p-0">{children ?? use(PlainListTail)}</MarkdownParagraph>,
+                '\n',
+              ]
+            : text}
+        </li>
+      )
+    },
+    sourceLineAnchors ? undefined : sameListText
+  )
+
+  // A completed row is immutable and belongs to one list. Reuse its element
+  // until the parser releases that revision on rewrite or settlement.
+  const completedRows = new WeakMap<CompletedRow, ReactNode>()
+  function MarkdownList({ children, node }: ListItemProps) {
+    const extra = useContext(ExtraListItems)
+    let items = children
+    if (extra && Array.isArray(children)) {
+      // HAST separates loose rows with newlines. Keep its keys and paragraph
+      // structure so switching back to Markdown preserves the mounted elements.
+      const rows = children.slice()
+      const start = rows.length
+      const firstKey = (start - 1) / 2
+      for (let row = extra.completed; row; row = row.previous) {
+        const offset = row.count - 1
+        let element = completedRows.get(row)
+        if (!element) {
+          element = (
+            <Item key={'li-' + (firstKey + offset)} plainRow>
+              {row.text}
+            </Item>
+          )
+          completedRows.set(row, element)
+        }
+        rows[start + offset * 2] = element
+        rows[start + offset * 2 + 1] = '\n'
+      }
+      rows.push(<Item key={'li-' + (firstKey + (extra.completed?.count ?? 0))} plainRow />, '\n')
+      items = rows
+    }
+    return (
+      <ul
+        {...sourceLineData(node, sourceLineAnchors)}
+        className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
+      >
+        {items}
+      </ul>
+    )
+  }
+  return { p: MarkdownParagraph, ul: MarkdownList, li: Item }
 }
 
 function sourceLineData(node: Element | undefined, enabled: boolean) {
@@ -424,25 +448,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   const components = useMemo(
     () => ({
       ...headings,
-      p: function MarkdownParagraph({ children, node }: ListItemProps) {
-        return (
-          <p
-            data-scroll-anchor
-            {...sourceLineData(node, sourceLineAnchors)}
-            className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
-          >
-            {useListText(node, children)}
-          </p>
-        )
-      },
-      ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <ul
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
-        >
-          {children}
-        </ul>
-      ),
+      ...listComponents(variant, sourceLineAnchors),
       ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
@@ -451,20 +457,6 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         >
           {children}
         </ol>
-      ),
-      li: memo(
-        function MarkdownListItem({ children, node }: ListItemProps) {
-          return (
-            <li
-              data-scroll-anchor
-              {...sourceLineData(node, sourceLineAnchors)}
-              className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
-            >
-              {useListText(node, children)}
-            </li>
-          )
-        },
-        sourceLineAnchors ? undefined : sameListText
       ),
       strong: ({ children }: { children?: ReactNode }) => (
         <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>

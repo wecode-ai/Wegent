@@ -153,12 +153,32 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   await render(reply)
   const first = container.querySelector('li')
   expect(first?.textContent).toContain('First')
+  const beforeAppend = parses.length
+  await render(`${reply}\n\n- Third`)
+  expect(parses).toHaveLength(beforeAppend)
+  const third = container.querySelectorAll('li')[2]
+  const paragraph = third.querySelector('p')
+  expect(paragraph?.textContent).toBe('Third')
+  await render(`${reply}\n\n- Third item\n- Fourth\n\n- Fifth`)
+  expect(parses).toHaveLength(beforeAppend)
+  expect(paragraph?.textContent).toBe('Third item')
+  expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
+  await render(`${reply}\n\n- Third item **formatted**`)
+  expect(container.querySelectorAll('li')[2]).toBe(third)
+  expect(third.querySelector('p')).toBe(paragraph)
+  expect(paragraph?.querySelector('strong')?.textContent).toBe('formatted')
   await render(`${reply}\n\n- Third`)
   expect(container.querySelector('strong')?.textContent).toBe('Summary')
   expect(container.querySelectorAll('ul')).toHaveLength(1)
   expect(container.querySelectorAll('li')).toHaveLength(3)
   await render(`${reply}\n\n- Third\n\nDone.`)
   expect(container.querySelector('li')).toBe(first)
+  expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+
+  await render(reply)
+  await render(`${reply}\n\n- Removed`)
+  await render(`${reply}\n\nDone.`)
+  expect(container.querySelectorAll('li')).toHaveLength(2)
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
 
   const repeated = `${list}\n\nFollow-up.\n\n${list}`
