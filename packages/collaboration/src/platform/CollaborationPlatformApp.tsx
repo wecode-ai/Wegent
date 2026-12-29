@@ -110,7 +110,7 @@ function CollaborationPlatformAppContent({
     delegationOpen,
     refreshKey,
   })
-  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftProjectChange } =
+  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftDirtyChange } =
     useIssueHomeProjects(state, host, rootPage === 'home')
   const showComposer = Boolean(domainProjects.length || hasDraft)
   const ownsPageRequests =
@@ -380,7 +380,8 @@ function CollaborationPlatformAppContent({
     }
   }
   let content: React.ReactNode
-  if (state.loading && !keepContent) {
+  const refreshingHome = state.refreshing && rootPage === 'home' && host.renderPersonalHome
+  if (state.loading && !refreshingHome && !keepContent) {
     content = (
       <ProjectLoadingSkeleton
         label={translate('common.loading', '正在加载…')}
@@ -732,7 +733,7 @@ function CollaborationPlatformAppContent({
                 if (project) issueCreation.recordCreatedTask(project, issue, task, confirmed)
               }}
               draft={host.issueHomeDraft}
-              onDraftProjectChange={onDraftProjectChange}
+              onDraftDirtyChange={onDraftDirtyChange}
               renderTaskComposer={host.renderIssueComposer}
               currentUserId={
                 host.renderPersonalHome
