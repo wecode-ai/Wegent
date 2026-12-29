@@ -87,8 +87,11 @@ async function verifyPendingQuestionLayout(control) {
     'The question and replies must share a reading column below the source'
   )
   assert.ok(
-    first.right <= second.left && Math.abs(first.top - second.top) <= 1,
-    'The two short reply options must fit side by side on desktop'
+    first.bottom <= second.top &&
+      Math.abs(first.left - second.left) <= 1 &&
+      Math.abs(first.right - second.right) <= 1 &&
+      Math.abs(question.right - first.right) <= 1,
+    'Both reply options must fill the detail column in reading order without overlap'
   )
 }
 
@@ -314,8 +317,16 @@ export function createDesktopScenario({
       assert.equal(discussionCalls, 0, 'Cross-entry draft editing must not send')
       await captureScreenshot(control, 'question-discussion-02b-shared-unsent-prompt.png', 'body')
       await control.command('click', `${DIALOG} [data-testid="question-discussion-close"]`)
-      await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-      await control.command('click', `${PAGE} [data-testid="interaction-open-original"]`)
+      await control.command(
+        'click',
+        `${ACTIVE} [data-testid="workspace-tab-select-pending-interactions"]`
+      )
+      // Entering from the sidebar puts the active queue actions in the main header.
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workbench-main-header"] [data-testid="interaction-open-original"]',
+        { visible: true }
+      )
       await control.command('waitFor', CARD, { text: QUESTION, visible: true })
       await control.command('click', `${CARD} [data-testid="request-user-input-discuss"]`)
       await control.command('waitFor', sideComposer, {
@@ -437,12 +448,15 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${CARD} [data-testid="request-user-input-submit-button"]`
       )
-      await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+      await control.command(
+        'click',
+        `${ACTIVE} [data-testid="workspace-tab-select-pending-interactions"]`
+      )
       await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
         text: '0',
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('click', `${ACTIVE} [data-testid="workspace-tab-select-fixed-task"]`)
       await control.command(
         'waitFor',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,

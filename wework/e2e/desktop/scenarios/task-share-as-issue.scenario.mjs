@@ -587,12 +587,16 @@ export function createDesktopScenario({
       await control.command('clickAt', 'body', { value: JSON.stringify({ x, y }) })
       await wait(control, selector('cloud-file-preview-dialog'), { visible: false })
       if (process.platform === 'darwin') {
+        await wait(
+          control,
+          'body[data-collaboration-modal-open]:not([data-wework-file-preview-open])'
+        )
         assert.equal(
           await control.command('getComputedStyleValue', headerDrag, {
             value: '-webkit-app-region',
           }),
-          'drag',
-          'Closing the preview restores normal window dragging'
+          'no-drag',
+          'The underlying Issue dialog must still block native window dragging'
         )
       }
       await click(control, selector('task-issue-share-remove-file-0'))
@@ -730,6 +734,19 @@ export function createDesktopScenario({
       assert.equal(notices.length, 1)
       assert.equal(notices[0].url, `wework://personal-issues/${issue.id}`)
       await click(control, selector('independent-issue-close'))
+      if (process.platform === 'darwin') {
+        await wait(
+          control,
+          'body:not([data-collaboration-modal-open]):not([data-wework-file-preview-open])'
+        )
+        assert.equal(
+          await control.command('getComputedStyleValue', headerDrag, {
+            value: '-webkit-app-region',
+          }),
+          'drag',
+          'Closing both the preview and the Issue dialog must restore window dragging'
+        )
+      }
       await click(control, selector('task-linked-issues'))
       await wait(control, selector(`task-linked-issue-${issue.id}`), { visible: true })
       await captureScreenshot(control, '04a-task-linked-issue.png')

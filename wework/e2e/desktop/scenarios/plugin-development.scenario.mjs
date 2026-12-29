@@ -161,8 +161,9 @@ export async function createDesktopScenario({
     },
     requiresRemoteExecutor: false,
     requiresPackagedHarnessRuntime: true,
-    async prepareCloud({ backendUrl }) {
+    async prepareCloud({ backendUrl, socketUrl }) {
       appEnvironment.WEWORK_BACKEND_URL = backendUrl
+      appEnvironment.WEWORK_SOCKET_URL = socketUrl
     },
     async prepareApp() {
       await upgradeFixture.prepare()
