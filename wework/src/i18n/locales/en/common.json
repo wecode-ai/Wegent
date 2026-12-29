@@ -2728,7 +2728,7 @@
     "cloud_identity_retry_detail": "Unlock your system keychain and try again. If you cancel, you may need to authorize plugins again next time.",
     "cloud_identity_reset": "Reset device identity",
     "cloud_identity_reset_title": "Cannot read the device identity",
-    "cloud_identity_reset_detail": "Cancel, unlock your system keychain and reconnect. If that fails, you can reset the device identity for {{cloud}}. Signing in will replace this identity. You may need to authorize plugins again. Other cloud connections are unaffected.",
+    "cloud_identity_reset_detail": "Cancel, unlock your system keychain and reconnect. If that fails, you can reset the device identity for {{cloud}}. Signing in with a refresh token will replace this identity. You may need to authorize plugins again. Other cloud connections are unaffected.",
     "component_cache_title": "Clean up the component cache?",
     "component_cache_description": "Removes {{count}} superseded component copies and frees {{size}}. Conversations, sign-in state, settings, and project files are not affected.",
     "component_cache_confirm": "Clean up",

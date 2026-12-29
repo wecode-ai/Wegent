@@ -69,7 +69,7 @@ Turning the switch off blocks subsequent remote task access. Keep Wework running
 
 <a id="cloud-device-identity"></a>
 
-When you disconnect in **Settings → Personal → Cloud connection**, Wework clears your session and retains the encrypted device identity for that cloud. If saving fails, unlock your system keychain and select **Retry saving**. If reconnecting reports an unreadable identity, cancel, unlock your keychain and try again. Choose **Reset device identity** only if recovery fails. Successful sign-in replaces the identity for that cloud alone. Plugins may require authorization again.
+When you disconnect in **Settings → Personal → Cloud connection**, Wework clears your session and retains the encrypted device identity for that cloud. If saving fails, unlock your system keychain and select **Retry saving**. If reconnecting reports an unreadable identity, cancel, unlock your keychain and try again. Choose **Reset device identity** only if recovery fails. Only a sign-in that returns a refresh token replaces the identity for that cloud. Older servers that issue only an access token leave it unchanged. Plugins may require authorization again.
 
 ### Login and authorization return
 

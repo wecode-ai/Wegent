@@ -2719,7 +2719,7 @@
     "cloud_identity_retry_detail": "请解锁系统钥匙串后重试。取消后，下次登录可能需要重新授权插件。",
     "cloud_identity_reset": "重置设备身份",
     "cloud_identity_reset_title": "无法读取设备身份",
-    "cloud_identity_reset_detail": "请先取消并解锁系统钥匙串，然后重新连接。若仍然失败，可重置 {{cloud}} 的设备身份。登录成功后会替换原身份，插件可能需要重新授权。其他云端不受影响。",
+    "cloud_identity_reset_detail": "请先取消并解锁系统钥匙串，然后重新连接。若仍然失败，可重置 {{cloud}} 的设备身份。登录成功并获得刷新令牌后会替换原身份，插件可能需要重新授权。其他云端不受影响。",
     "component_cache_title": "清理组件缓存？",
     "component_cache_description": "将删除 {{count}} 份历史组件副本，释放 {{size}}。不影响对话记录、登录状态、设置和项目文件。",
     "component_cache_confirm": "清理",

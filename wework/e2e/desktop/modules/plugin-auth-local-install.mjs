@@ -5,7 +5,12 @@ import { waitForWindowState } from './native-window-state.mjs'
 import { waitForValue } from './wait.mjs'
 import { refreshPluginInventory } from './plugin-inventory-state.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
-import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS, selectE2EModel } from './shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  DEFAULT_STEP_TIMEOUT_MS,
+  selectE2EModel,
+  waitForLogPattern,
+} from './shared.mjs'
 
 // Use the same pinned GitLab CLI release and archive digests as the managed connector.
 const target = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
@@ -34,16 +39,25 @@ const glab = {
   },
 }
 
-async function verifyManagedRetry(control, executorHome) {
+async function verifyManagedRetry(control, executorHome, executorLog) {
   const installed = join(executorHome, 'tools', glab.id, glab.version, target, binary)
   const error = '[data-testid="plugin-detail-action-error"]'
   await control.command('waitFor', error, { text: 'glab' })
   await assert.rejects(stat(installed), { code: 'ENOENT' })
   await control.command('closeMainWindowToTray', 'body')
   await waitForWindowState(control, state => !state.visible, 'Plugin details did not hide', 10_000)
+  const fromOffset = (await readFile(executorLog, 'utf8')).length
   await control.command('restoreMainWindow', 'body')
   await waitForWindowState(control, state => state.visible, 'Plugin details did not return', 10_000)
-  await control.command('waitFor', error, { text: 'glab', stableMs: 500 })
+  await waitForLogPattern(
+    executorLog,
+    /local_connector_auth\.health .*code=local_auth_tool_missing .*glab/,
+    {
+      fromOffset,
+      timeoutMs: 10_000,
+    }
+  )
+  await control.command('waitFor', error, { text: 'glab' })
   await assert.rejects(stat(installed), { code: 'ENOENT' })
   await control.command('clickWhenEnabled', '[data-testid="plugin-detail-load-retry"]')
   // The real release download has a 60-second Executor deadline.
@@ -157,7 +171,7 @@ console.log(JSON.stringify({ status: existsSync(marker) || action === 'logout' ?
     'clickWhenEnabled',
     `[data-testid="plugins-installed-strip-item-${name}@wework-personal"]`
   )
-  await verifyManagedRetry(control, executorHome)
+  await verifyManagedRetry(control, executorHome, join(resultDir, 'executor.log'))
   await assert.rejects(stat(marker), { code: 'ENOENT' })
   await control.command(
     'clickWhenEnabled',

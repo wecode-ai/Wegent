@@ -210,14 +210,6 @@ export class CloudCredentialService {
       if (!candidate.claimed || !candidate.credential) {
         throw new CloudCredentialError('request_failed', 'Cloud authorization is not verified')
       }
-      // Legacy access-only sessions do not establish a native device grant.
-      if (
-        !candidate.identitySaved &&
-        (candidate.refreshToken || candidate.credential.refreshToken)
-      ) {
-        await this.saveDeviceIdentity(candidate.credential)
-        this.requireCandidate(candidate.id)
-      }
       if (candidate.refreshToken) {
         await this.writeCredential(
           {
@@ -234,8 +226,15 @@ export class CloudCredentialService {
             this.activeRevision += 1
           }
         )
-        this.activeIdentitySaved = true
+        // Until the session commits, a reset must not replace a recoverable key.
+        this.activeIdentitySaved = candidate.identitySaved
+        if (!candidate.identitySaved) await this.preserveActiveIdentity(candidate.credential, false)
       } else {
+        // Access-only logins can retain a previous grant but cannot establish a new one.
+        if (!candidate.identitySaved && candidate.credential.refreshToken) {
+          await this.saveDeviceIdentity(candidate.credential)
+          this.requireCandidate(candidate.id)
+        }
         this.candidate = null
         this.activeRevision += 1
         await this.removeCredential()
@@ -536,20 +535,25 @@ export class CloudCredentialService {
         this.activeIdentitySaved === undefined
       ) {
         // Split pre-upgrade sessions on first use, while secure storage is available.
-        try {
-          const identity = await this.readDeviceIdentity(credential.apiBaseUrl)
-          if (identity?.privateKey !== credential.privateKey || identity.shouldReEncrypt)
-            await this.saveDeviceIdentity(credential)
-          this.activeIdentitySaved = true
-        } catch {
-          this.activeIdentitySaved = false
-          console.warn('Could not preserve the device identity before sign-out')
-        }
+        await this.preserveActiveIdentity(credential, true)
       }
       return credential
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
+    }
+  }
+
+  private async preserveActiveIdentity(credential: StoredCloudCredential, checkExisting: boolean) {
+    try {
+      const identity = checkExisting ? await this.readDeviceIdentity(credential.apiBaseUrl) : null
+      if (identity?.privateKey !== credential.privateKey || identity.shouldReEncrypt)
+        await this.saveDeviceIdentity(credential)
+      this.activeIdentitySaved = true
+    } catch {
+      // The committed session still holds the key. Disconnect retries the separate save.
+      this.activeIdentitySaved = false
+      console.warn('Could not preserve the device identity before sign-out')
     }
   }
 

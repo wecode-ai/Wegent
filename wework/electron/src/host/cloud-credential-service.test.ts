@@ -554,7 +554,7 @@ describe('Native plugin session proof', () => {
     await service.disconnect()
     const directory = join(protectedCredentialDirectory(root), 'device-identities')
     const path = join(directory, (await readdir(directory))[0])
-    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
     const unavailable = Object.assign(new Error('Locked'), { code: 'secure_storage_unavailable' })
     const locked = new CloudCredentialService(
       root,
@@ -576,6 +576,33 @@ describe('Native plugin session proof', () => {
       code: 'authorization_cancelled',
     })
     expect(confirm).toHaveBeenCalledWith('reset', api)
+    for (const failure of ['write', 'cancel']) {
+      const interrupted = new CloudCredentialService(
+        root,
+        request,
+        {
+          ...protection,
+          async encrypt(value) {
+            if (JSON.parse(value).refreshToken) {
+              if (failure === 'write') throw new Error('Session write failed')
+              await interrupted.discardAuthorization(authorizationId)
+            }
+            return protection.encrypt(value)
+          },
+        },
+        false,
+        confirm
+      )
+      const { authorizationId } = await interrupted.prepareAuthorization(api)
+      request.mockResolvedValueOnce(
+        Response.json({ status: 'success', access_token: 'access', refresh_token: 'refresh' })
+      )
+      await interrupted.claimAuthorization({ authorizationId, sessionId: 'new', pollToken: 'new' })
+      await expect(interrupted.commitAuthorization(authorizationId, 7)).rejects.toThrow(
+        failure === 'write' ? 'Session write failed' : 'cancelled'
+      )
+      expect((await readFile(path, 'utf8')) === 'damaged').toBe(true)
+    }
     const { authorizationId, publicKey } = await recovery.prepareAuthorization(api)
     expect(await readFile(path, 'utf8')).toBe('damaged')
     request.mockResolvedValueOnce(
