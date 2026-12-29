@@ -40,6 +40,12 @@ pub(crate) fn prepare_claude_model_proxy(
         "api_key".to_owned(),
         Value::String(local_model_proxy::API_KEY.to_owned()),
     );
+    // The turn owns the upstream protocol. The process now talks Messages
+    // to this listener, including when Wework launches through prepare_process.
+    model_config.insert(
+        "api_format".to_owned(),
+        Value::String("messages".to_owned()),
+    );
     apply_claude_proxy_environment(model_config, proxy.base_url());
     Ok(Some(proxy))
 }
@@ -87,6 +93,7 @@ mod tests {
         );
         request.model_config["api_format"] = json!("responses");
         let route = prepare_task_route(&mut request).unwrap().unwrap();
+        assert!(prepare_task_route(&mut request).unwrap().is_none());
         let command = super::super::build_claude_command(&request, "claude");
         assert_eq!(command.envs()["ANTHROPIC_BASE_URL"], route.base_url());
         assert_eq!(
