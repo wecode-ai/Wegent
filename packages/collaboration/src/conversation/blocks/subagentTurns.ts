@@ -134,8 +134,14 @@ function directChildren(messages: WorkbenchMessage[], path?: string) {
 
 const branchAdditions = new WeakMap<
   ChildTranscripts,
-  { previous: WeakRef<ChildTranscripts>; thread: string }
+  { previous: WeakRef<ChildTranscripts>; thread: string; root: ChildTranscripts }
 >()
+
+// Additions preserve every transcript already loaded. A replacement or
+// removal starts a new sequence and cannot inherit the old branch index.
+function branchRoot(branches: ChildTranscripts) {
+  return branchAdditions.get(branches)?.root ?? branches
+}
 
 export function updateSubagentBranches<T extends { messages: WorkbenchMessage[] }>(
   current: Record<string, T> | undefined,
@@ -150,7 +156,8 @@ export function updateSubagentBranches<T extends { messages: WorkbenchMessage[] 
     return next
   }
   const next = { ...current, [thread]: record }
-  if (current && !exists) branchAdditions.set(next, { previous: new WeakRef(current), thread })
+  if (current && !exists)
+    branchAdditions.set(next, { previous: new WeakRef(current), thread, root: branchRoot(current) })
   return next
 }
 
@@ -407,7 +414,7 @@ export function createSubagentCollector() {
       detailId
     )
     if (current.hierarchy && current.hierarchy.members !== history?.hierarchy?.members)
-      current.branchMembers.set(current.hierarchy.transcripts, current.hierarchy.members)
+      current.branchMembers.set(branchRoot(current.hierarchy.transcripts), current.hierarchy.members)
     prior = { rows, includeTurns, childTranscripts, detailId, result }
     history = current
     last = result.resumed
@@ -434,10 +441,9 @@ function collectSubagentConversations(
   const drafts = new Map<string, TurnDraft>()
   const members = new Map<string, Member>()
   const cached = history?.hierarchy
-  // Hidden panes omit transcripts. Reuse only the index from this pane's
-  // exact branch snapshot when it becomes visible again.
+  // Hidden panes omit transcripts, but pending branch loads can still finish.
   const restored =
-    !cached && childTranscripts ? current.branchMembers.get(childTranscripts) : undefined
+    !cached && childTranscripts ? current.branchMembers.get(branchRoot(childTranscripts)) : undefined
   const addition = childTranscripts && branchAdditions.get(childTranscripts)
   let compatible =
     !navigationChanged &&
