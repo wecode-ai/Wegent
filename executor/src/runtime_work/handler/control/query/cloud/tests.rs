@@ -4,39 +4,35 @@ use super::*;
 fn cloud_query_keeps_active_pages_when_archived_history_is_denied() {
     use crate::runtime_work::handler::tests::ScalarEnv;
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-            let _backend = ScalarEnv::set("WEGENT_BACKEND_URL", "");
-            let _domain = ScalarEnv::set("TASK_API_DOMAIN", "");
-            let (connection, server) =
-                crate::runtime_work::reader::tests::start_server_with_archive_failure(true).await;
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            let mut context = crate::runtime_work::handler::control::tests::context("caller");
-            context.request.backend_url = Some(connection.backend_url);
-            context.request.auth_token = Some("synthetic-token".into());
-            let result = handler
-                .control_cloud_query(
-                    &context,
-                    "list_conversations",
-                    &json!({"include_archived":true}),
-                    ReadBudget::default(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(result["items"][0]["conversation_id"], "cloudconv_123");
-            assert_eq!(result["items"].as_array().unwrap().len(), 1);
-            assert_eq!(result["coverage"]["authorized_index_complete"], false);
-            assert_eq!(
-                result["coverage"]["unavailable_reasons"]["permission_denied"],
-                1
-            );
-            server.abort();
-        });
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+        let _backend = ScalarEnv::set("WEGENT_BACKEND_URL", "");
+        let _domain = ScalarEnv::set("TASK_API_DOMAIN", "");
+        let (connection, server) =
+            crate::runtime_work::reader::tests::start_server_with_archive_failure(true).await;
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let mut context = crate::runtime_work::handler::control::tests::context("caller");
+        context.request.backend_url = Some(connection.backend_url);
+        context.request.auth_token = Some("synthetic-token".into());
+        let result = handler
+            .control_cloud_query(
+                &context,
+                "list_conversations",
+                &json!({"include_archived":true}),
+                ReadBudget::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["items"][0]["conversation_id"], "cloudconv_123");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["coverage"]["authorized_index_complete"], false);
+        assert_eq!(
+            result["coverage"]["unavailable_reasons"]["permission_denied"],
+            1
+        );
+        server.abort();
+    });
 }
 
 #[test]

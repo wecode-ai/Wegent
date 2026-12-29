@@ -972,99 +972,110 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home =
             crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let handler = RuntimeWorkRpcHandler::new("device", "codex");
-                let task = "acp-sequence";
-                for mode in ["plan", "goal"] {
-                    let mut creation = json!({
-                        "taskId": task, "runtime": "acp",
-                        "executionRequest": ExecutionRequest::default(),
-                        "message": "First", "clientUserMessageId": "first",
-                        "initialMessageSequence": {
-                            "id": "initial",
-                            "steps": [{"id":"first","mode":mode,"content":"First"}]
-                        }
-                    });
-                    let error = handler
-                        .prepare_initial_message_sequence(&mut creation)
-                        .unwrap_err();
-                    assert_eq!(error.code, "message_sequence_mode_unsupported");
-                    assert!(creation["commandId"].is_null());
-                }
+        crate::test_env::runtime().block_on(async {
+            let handler = RuntimeWorkRpcHandler::new("device", "codex");
+            let task = "acp-sequence";
+            for mode in ["plan", "goal"] {
                 let mut creation = json!({
                     "taskId": task, "runtime": "acp",
                     "executionRequest": ExecutionRequest::default(),
                     "message": "First", "clientUserMessageId": "first",
                     "initialMessageSequence": {
                         "id": "initial",
-                        "steps": [{"id":"first","mode":"normal","content":"First"}]
+                        "steps": [{"id":"first","mode":mode,"content":"First"}]
                     }
                 });
-                assert!(handler
+                let error = handler
                     .prepare_initial_message_sequence(&mut creation)
-                    .unwrap()
-                    .is_some());
-                assert_eq!(creation["commandId"], "initial");
+                    .unwrap_err();
+                assert_eq!(error.code, "message_sequence_mode_unsupported");
+                assert!(creation["commandId"].is_null());
+            }
+            let mut creation = json!({
+                "taskId": task, "runtime": "acp",
+                "executionRequest": ExecutionRequest::default(),
+                "message": "First", "clientUserMessageId": "first",
+                "initialMessageSequence": {
+                    "id": "initial",
+                    "steps": [{"id":"first","mode":"normal","content":"First"}]
+                }
+            });
+            assert!(handler
+                .prepare_initial_message_sequence(&mut creation)
+                .unwrap()
+                .is_some());
+            assert_eq!(creation["commandId"], "initial");
 
-                let mut link = RuntimeTaskLink::new_pending(
-                    task.into(),
-                    home.path().display().to_string(),
-                    "ACP".into(),
-                );
-                link.runtime = "acp".into();
-                link.thread_id = Some("unrelated-thread".into());
-                link.runtime_handle["executorSession"] = json!({"sessionId":"provider-session"});
-                link.interaction_status = Some("awaiting_user_reply".into());
-                handler.store.upsert_task(link);
-                assert_eq!(
-                    handler.sequence_context(task).unwrap().session.as_deref(),
-                    Some("provider-session"),
-                );
-                let append = "runtime.tasks.sequence.append";
-                let payload = json!({
-                    "taskId": task,
-                    "batch": {
-                        "id": "batch",
-                        "steps": [{"id":"one","mode":"plan","content":"One"}]
-                    }
-                });
-                assert_eq!(
-                    handler.control_message_sequence(append, payload.clone())
-                        .await.unwrap_err().code,
-                    "message_sequence_mode_unsupported",
-                );
-                assert_eq!(handler.sequence_snapshot(task).await.unwrap()["steps"], json!([]));
-                let mut payload = payload;
-                payload["batch"]["steps"][0]["mode"] = json!("normal");
-                assert_eq!(
-                    handler.control_message_sequence(append, payload).await.unwrap()["accepted"],
-                    true,
-                );
-                let before = handler.sequence_snapshot(task).await.unwrap();
-                let rejected = handler.append_followup_to_message_sequence(task, &json!({
-                    "taskId": task, "clientUserMessageId": "two",
-                    "message": "Two", "modelOptions": {"collaborationMode":"plan"}
-                })).await.unwrap_err();
-                assert_eq!(rejected.code, "message_sequence_mode_unsupported");
-                let rejected = handler.control_message_sequence("runtime.tasks.sequence.change", json!({
+            let mut link = RuntimeTaskLink::new_pending(
+                task.into(),
+                home.path().display().to_string(),
+                "ACP".into(),
+            );
+            link.runtime = "acp".into();
+            link.thread_id = Some("unrelated-thread".into());
+            link.runtime_handle["executorSession"] = json!({"sessionId":"provider-session"});
+            link.interaction_status = Some("awaiting_user_reply".into());
+            handler.store.upsert_task(link);
+            assert_eq!(
+                handler.sequence_context(task).unwrap().session.as_deref(),
+                Some("provider-session"),
+            );
+            let append = "runtime.tasks.sequence.append";
+            let payload = json!({
+                "taskId": task,
+                "batch": {
+                    "id": "batch",
+                    "steps": [{"id":"one","mode":"plan","content":"One"}]
+                }
+            });
+            assert_eq!(
+                handler
+                    .control_message_sequence(append, payload.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                "message_sequence_mode_unsupported",
+            );
+            assert_eq!(
+                handler.sequence_snapshot(task).await.unwrap()["steps"],
+                json!([])
+            );
+            let mut payload = payload;
+            payload["batch"]["steps"][0]["mode"] = json!("normal");
+            assert_eq!(
+                handler
+                    .control_message_sequence(append, payload)
+                    .await
+                    .unwrap()["accepted"],
+                true,
+            );
+            let before = handler.sequence_snapshot(task).await.unwrap();
+            let rejected = handler
+                .append_followup_to_message_sequence(
+                    task,
+                    &json!({
+                        "taskId": task, "clientUserMessageId": "two",
+                        "message": "Two", "modelOptions": {"collaborationMode":"plan"}
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.code, "message_sequence_mode_unsupported");
+            let rejected = handler.control_message_sequence("runtime.tasks.sequence.change", json!({
                     "taskId": task, "revision": before["revision"],
                     "change": {"action":"edit","step":{"id":"one","mode":"goal","content":"One"}}
                 })).await.unwrap_err();
-                assert_eq!(rejected.code, "message_sequence_mode_unsupported");
-                assert_eq!(handler.sequence_snapshot(task).await.unwrap(), before);
+            assert_eq!(rejected.code, "message_sequence_mode_unsupported");
+            assert_eq!(handler.sequence_snapshot(task).await.unwrap(), before);
 
-                handler.store.update_task(task, |link| {
-                    link.interaction_status = None;
-                    link.runtime_handle["executorSession"]["sessionId"] = json!("replacement");
-                });
-                handler.advance_message_sequence(task).await.unwrap();
-                assert_eq!(handler.sequence_snapshot(task).await.unwrap(), before);
-                assert!(handler.command_journal.lock().unwrap().is_empty());
+            handler.store.update_task(task, |link| {
+                link.interaction_status = None;
+                link.runtime_handle["executorSession"]["sessionId"] = json!("replacement");
             });
+            handler.advance_message_sequence(task).await.unwrap();
+            assert_eq!(handler.sequence_snapshot(task).await.unwrap(), before);
+            assert!(handler.command_journal.lock().unwrap().is_empty());
+        });
     }
 
     #[tokio::test]
@@ -1173,82 +1184,77 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home =
             crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let task = "subscription-goal";
-                let mut handler = RuntimeWorkRpcHandler::new("device", "codex");
-                let mut link = RuntimeTaskLink::new_pending(
-                    task.into(),
-                    home.path().display().to_string(),
-                    "Goal".into(),
-                );
-                link.runtime = "codex".into();
-                link.thread_id = Some("native-thread".into());
-                link.goal_status = Some("blocked".into());
-                let batch = serde_json::from_value(json!({
-                    "id":"batch",
-                    "steps":[{"id":"step","mode":"goal","content":"Wait for the event"}]
-                }))
-                .unwrap();
-                handler
-                    .persist_initial_message_sequence(task, batch)
-                    .await
-                    .unwrap();
-                handler.store.upsert_task(link);
-                let mut request = ExecutionRequest::default();
-                request
-                    .extra
-                    .insert("runtime_command_id".into(), json!("batch"));
-                request.extra.insert("user_id".into(), json!(0));
-                request.extra.insert(
-                    "runtime_command_input".into(),
-                    json!({"message":"Wait for the event"}),
-                );
-                let turn = serde_json::from_value(json!({
-                    "localTaskId":task, "runtime":"codex", "request":request
-                }))
-                .unwrap();
-                let command =
-                    command_journal::RuntimeCommand::from_turn(&turn, CommandState::Settled)
-                        .unwrap()
-                        .unwrap();
-                handler
-                    .command_journal
-                    .lock()
-                    .unwrap()
-                    .insert(command.key(), command);
-
-                handler.advance_message_sequence(task).await.unwrap();
-                assert_eq!(
-                    handler.sequence_snapshot(task).await.unwrap()["steps"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    1
-                );
-                let (events, mut receiver) = tokio::sync::broadcast::channel(8);
-                handler.event_tx = Some(events);
-                handler.sync_runtime_task_goal_status(task, Some("complete".into()), None);
-
-                tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                    while let Ok(event) = receiver.recv().await {
-                        if event["event"] == "runtime.sequence.updated"
-                            || handler.sequence_snapshot(task).await.unwrap()["steps"] == json!([])
-                        {
-                            return;
-                        }
-                    }
-                })
+        crate::test_env::runtime().block_on(async {
+            let task = "subscription-goal";
+            let mut handler = RuntimeWorkRpcHandler::new("device", "codex");
+            let mut link = RuntimeTaskLink::new_pending(
+                task.into(),
+                home.path().display().to_string(),
+                "Goal".into(),
+            );
+            link.runtime = "codex".into();
+            link.thread_id = Some("native-thread".into());
+            link.goal_status = Some("blocked".into());
+            let batch = serde_json::from_value(json!({
+                "id":"batch",
+                "steps":[{"id":"step","mode":"goal","content":"Wait for the event"}]
+            }))
+            .unwrap();
+            handler
+                .persist_initial_message_sequence(task, batch)
                 .await
-                .expect("Goal completion must wake the sequence without another native turn");
-                assert_eq!(
-                    handler.sequence_snapshot(task).await.unwrap()["steps"],
-                    json!([])
-                );
-            });
+                .unwrap();
+            handler.store.upsert_task(link);
+            let mut request = ExecutionRequest::default();
+            request
+                .extra
+                .insert("runtime_command_id".into(), json!("batch"));
+            request.extra.insert("user_id".into(), json!(0));
+            request.extra.insert(
+                "runtime_command_input".into(),
+                json!({"message":"Wait for the event"}),
+            );
+            let turn = serde_json::from_value(json!({
+                "localTaskId":task, "runtime":"codex", "request":request
+            }))
+            .unwrap();
+            let command = command_journal::RuntimeCommand::from_turn(&turn, CommandState::Settled)
+                .unwrap()
+                .unwrap();
+            handler
+                .command_journal
+                .lock()
+                .unwrap()
+                .insert(command.key(), command);
+
+            handler.advance_message_sequence(task).await.unwrap();
+            assert_eq!(
+                handler.sequence_snapshot(task).await.unwrap()["steps"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let (events, mut receiver) = tokio::sync::broadcast::channel(8);
+            handler.event_tx = Some(events);
+            handler.sync_runtime_task_goal_status(task, Some("complete".into()), None);
+
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while let Ok(event) = receiver.recv().await {
+                    if event["event"] == "runtime.sequence.updated"
+                        || handler.sequence_snapshot(task).await.unwrap()["steps"] == json!([])
+                    {
+                        return;
+                    }
+                }
+            })
+            .await
+            .expect("Goal completion must wake the sequence without another native turn");
+            assert_eq!(
+                handler.sequence_snapshot(task).await.unwrap()["steps"],
+                json!([])
+            );
+        });
     }
 
     #[test]
