@@ -156,7 +156,11 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   const beforeAppend = parses.length
   await render(`${reply}\n\n- Third`)
   const third = container.querySelectorAll('li')[2]
+  await render(`${reply}\n\n- Third item`)
+  const textNode = third.querySelector('p')?.firstChild
+  expect(textNode?.textContent).toBe('Third item')
   await render(`${reply}\n\n- Third item\n- Fourth\n- Fifth`)
+  expect(third.querySelector('p')?.firstChild).toBe(textNode)
   expect(third.querySelector('p')?.textContent).toBe('Third item')
   expect(container.querySelectorAll('li')[4].textContent?.trim()).toBe('Fifth')
   expect(parses).toHaveLength(beforeAppend)

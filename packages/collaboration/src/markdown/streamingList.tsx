@@ -50,14 +50,8 @@ export function useListRows(children: ReactNode) {
     : children
 }
 
-function TailText({ text }: { text: string }) {
-  return use(PlainListTail) ?? text
-}
-
-type ListComponents = {
-  li: ComponentType<{ children?: ReactNode }>
-  p: ComponentType<{ children?: ReactNode }>
-}
+type ListElement = ComponentType<{ children?: ReactNode; liveTail?: boolean }>
+type ListComponents = { li: ListElement; p: ListElement }
 
 export type ListRows = {
   components: ListComponents
@@ -87,10 +81,17 @@ export function projectListRows(
     if (!line) continue
     const value = line.slice(2).trimEnd()
     const last = position === lines.length - 1
-    const text = last ? <TailText text={value} /> : value
     rows.push(
-      <Item key={`li-${(start + rows.length - 1) / 2}`}>
-        {loose ? ['\n', <Paragraph key="p-0">{text}</Paragraph>, '\n'] : text}
+      <Item key={`li-${(start + rows.length - 1) / 2}`} liveTail={last && !loose}>
+        {loose
+          ? [
+              '\n',
+              <Paragraph key="p-0" liveTail={last}>
+                {value}
+              </Paragraph>,
+              '\n',
+            ]
+          : value}
       </Item>,
       '\n',
     )

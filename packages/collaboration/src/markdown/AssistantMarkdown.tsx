@@ -201,7 +201,7 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: Block
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
-type ListItemProps = { children?: ReactNode } & ExtraProps
+type ListItemProps = { children?: ReactNode; liveTail?: boolean } & ExtraProps
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
 // Only reuse that exact shape or a tight list's literal text. Inline markup,
@@ -217,13 +217,15 @@ function listParagraphText(node: Element | undefined) {
   if (text.type === 'text') return text.value
 }
 
-function useListText(node: Element | undefined, children: ReactNode) {
-  return node?.properties.dataPlainListTail && typeof children === 'string'
+// Keep the text node mounted when a streamed row becomes part of the stable prefix.
+function useListText({ node, children, liveTail }: ListItemProps) {
+  return (liveTail || node?.properties.dataPlainListTail) && typeof children === 'string'
     ? (use(PlainListTail) ?? children)
     : children
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
+  if (previous.liveTail !== next.liveTail) return false
   if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
     return false
   if (typeof previous.children === 'string') return previous.children === next.children
@@ -439,14 +441,14 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   const components = useMemo(
     () => ({
       ...headings,
-      p: function MarkdownParagraph({ children, node }: ListItemProps) {
+      p: function MarkdownParagraph(props: ListItemProps) {
         return (
           <p
             data-scroll-anchor
-            {...sourceLineData(node, sourceLineAnchors)}
+            {...sourceLineData(props.node, sourceLineAnchors)}
             className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
           >
-            {useListText(node, children)}
+            {useListText(props)}
           </p>
         )
       },
@@ -470,14 +472,14 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         </ol>
       ),
       li: memo(
-        function MarkdownListItem({ children, node }: ListItemProps) {
+        function MarkdownListItem(props: ListItemProps) {
           return (
             <li
               data-scroll-anchor
-              {...sourceLineData(node, sourceLineAnchors)}
+              {...sourceLineData(props.node, sourceLineAnchors)}
               className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
             >
-              {useListText(node, children)}
+              {useListText(props)}
             </li>
           )
         },
