@@ -18,6 +18,7 @@ export interface AutomationPageProps {
   scheduleDirectory?: {
     userId: number
     members: ReadonlyMap<string, ScheduleOwner>
+    byRole: ReadonlyMap<string, ScheduleOwner>
     preferred?: string
     open(id: string, owner: ScheduleOwner): void
   }
