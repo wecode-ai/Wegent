@@ -79,7 +79,7 @@ fn publish(
             save(
                 tx,
                 SECTION,
-                &key,
+                key,
                 &json!({"task_id":record["task_id"],"operation":id,"digest":digest}),
             )?;
         }
@@ -106,7 +106,7 @@ pub(super) fn expire(
 ) -> Result<(), AppIpcError> {
     tx.execute(
         "DELETE FROM records WHERE rowid IN (
-            SELECT rowid FROM records INDEXED BY records_active
+            SELECT rowid FROM records
             WHERE section=?1 AND active=0 AND expires<=?2 ORDER BY expires LIMIT 100
         )",
         params![SECTION, now],
@@ -125,7 +125,7 @@ fn recheck_holders(
     // Recheck only due holders, using the loaded tombstone and task index together.
     let mut statement = tx
         .prepare(
-            "SELECT rowid,task FROM records INDEXED BY records_active
+            "SELECT rowid,task FROM records
         WHERE section IN (?1,?2) AND active=1 AND expires<=?3 LIMIT 32",
         )
         .map_err(storage)?;
