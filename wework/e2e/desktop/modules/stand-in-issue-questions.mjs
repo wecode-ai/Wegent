@@ -49,8 +49,7 @@ export function issueQuestionEvents(body) {
   return [assistantMessage(answered ? `已记下你的选择，${ANSWER}。` : '已记录待确认的问题。')]
 }
 
-export async function verifyStandInIssueQuestions(control, options) {
-  const { userId, uiTimeoutMs } = options
+export async function prepareStandInIssueProject(control, userId, uiTimeoutMs) {
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   await seedStandInRoleFixture(rpc, userId)
   const content = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -60,6 +59,12 @@ export async function verifyStandInIssueQuestions(control, options) {
     '助理待办-' + process.pid
   )
   await configureFirstProjectExecutionEnvironment(control, content, uiTimeoutMs)
+  return projectId
+}
+
+export async function verifyStandInIssueQuestions(control, options) {
+  const { userId, projectId, uiTimeoutMs } = options
+  const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const params = { projectId, userId, projectStore: 'local' }
   const previous = await rpc('runtime.stand_in.get', params)
   const catalog = await rpc('runtime.runner.catalog', {})
@@ -78,7 +83,7 @@ export async function verifyStandInIssueQuestions(control, options) {
     settings: { ...previous, enabled: false, model },
   })
   try {
-    await verifyOwnerQuestions(control, rpc, { ...options, projectId })
+    await verifyOwnerQuestions(control, rpc, options)
   } finally {
     await rpc('runtime.stand_in.save', {
       ...params,

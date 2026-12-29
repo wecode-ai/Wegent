@@ -3,6 +3,7 @@ import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
 import {
   issueQuestionEvents,
+  prepareStandInIssueProject,
   verifyStandInIssueQuestions,
 } from '../modules/stand-in-issue-questions.mjs'
 import { access, unlink } from 'node:fs/promises'
@@ -24,7 +25,6 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { fetchJson } from '../modules/shared.mjs'
-import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
   finishStandInOnboarding,
   assertStandInAccountDevice,
@@ -43,6 +43,7 @@ export function createDesktopScenario(options) {
   let failedShellRequest = null
   let cloud
   let userId
+  let projectId
   const roleId = options.cloudRole?.id ?? ROLE
   async function createWork(control, taskId) {
     const rpc =
@@ -138,7 +139,9 @@ export function createDesktopScenario(options) {
       },
       uiTimeoutMs
     )
-    await reloadMainWindow(control)
+    // Importing the project also reloads the window to pick up the approval role.
+    await selectDesktopView(control, 'board', uiTimeoutMs)
+    projectId = await prepareStandInIssueProject(control, userId, uiTimeoutMs)
   }
   async function openList(control, roleId, taskId) {
     await selectDesktopView(control, 'board', uiTimeoutMs)
@@ -295,6 +298,7 @@ export function createDesktopScenario(options) {
         await selectDesktopView(control, 'board', uiTimeoutMs)
         await verifyStandInIssueQuestions(control, {
           userId,
+          projectId,
           uiTimeoutMs,
           modelResponseTimeoutMs,
           captureScreenshot,
