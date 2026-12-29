@@ -47,6 +47,72 @@ pub fn lax_i64(raw: &str) -> Result<i64, std::num::ParseIntError> {
     base.replace('_', "").parse()
 }
 
+fn decode_body(raw: &[u8], errors: &mut Vec<Value>) -> Result<Value, FastApiError> {
+    let body: Value = if raw.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(raw).map_err(|error| {
+            let Ok(text) = std::str::from_utf8(raw) else {
+                return FastApiError::detail(
+                    brz_http_server::StatusCode::BAD_REQUEST,
+                    "There was an error parsing the body",
+                );
+            };
+            let reason = wegent_python_compat::json_decode_error::describe(text, &error);
+            FastApiError::request_validation([json!({
+                "type": "json_invalid", "loc": ["body", reason.position],
+                "msg": "JSON decode error", "input": {}, "ctx": {"error": reason.message}
+            })])
+        })?
+    };
+    if body.is_null() {
+        errors.push(json!({
+            "type": "missing", "loc": ["body"], "msg": "Field required", "input": null
+        }));
+    }
+    Ok(body)
+}
+
+/// Decode a required FastAPI model before applying endpoint-specific rules.
+pub fn required_json(raw: &[u8]) -> Result<Value, FastApiError> {
+    let mut errors = Vec::new();
+    let body = decode_body(raw, &mut errors)?;
+    if errors.is_empty() {
+        Ok(body)
+    } else {
+        Err(FastApiError::request_validation(errors))
+    }
+}
+
+/// Malformed JSON preempts path validation. Otherwise report path and model
+/// errors together, in the same order as FastAPI.
+pub fn path_id_and_body(
+    name: &str,
+    raw: &str,
+    body: Option<(&[u8], &[Field])>,
+) -> Result<(i64, Value), FastApiError> {
+    let mut errors = Vec::new();
+    let id = lax_i64(raw);
+    if id.is_err() {
+        errors.push(json!({
+            "type": "int_parsing", "loc": ["path", name],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": raw
+        }));
+    }
+    let mut input = Value::Null;
+    if let Some((bytes, fields)) = body {
+        input = decode_body(bytes, &mut errors)?;
+        if !input.is_null() {
+            errors.extend(issues(&mut input, fields, vec![json!("body")]));
+        }
+    }
+    match id {
+        Ok(id) if errors.is_empty() => Ok((id, input)),
+        _ => Err(FastApiError::request_validation(errors)),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Field {
     name: &'static str,
@@ -321,6 +387,24 @@ fn visit(value: &mut Value, rule: Rule, path: &mut Vec<Value>, errors: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_json_preempts_path_errors_but_missing_body_does_not() {
+        let errors = |body: &[u8]| {
+            path_id_and_body("id", "bad", Some((body, &[])))
+                .unwrap_err()
+                .body_json()["errors"]
+                .clone()
+        };
+        let malformed = errors(b"{");
+        assert_eq!(malformed.as_array().unwrap().len(), 1);
+        assert_eq!(malformed[0]["loc"], json!(["body", 1]));
+        for body in [b"".as_slice(), b"null"] {
+            let missing = errors(body);
+            assert_eq!(missing[0]["loc"], json!(["path", "id"]));
+            assert_eq!(missing[1]["loc"], json!(["body"]));
+        }
+    }
+
     #[test]
     fn lax_query_integers_require_integral_values_and_separators_between_digits() {
         for (s, n) in [("5.0", 5), (" 1_0 ", 10), ("-1_2.00", -12), ("+03", 3)] {

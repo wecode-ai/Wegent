@@ -23,6 +23,15 @@ export const workspaceViewModules = {
     async () =>
       (await import('@/features/notifications/RuntimeInteractionsPage')).RuntimeInteractionsPage
   ),
+  appSidebar: createAsyncResource(
+    'app-sidebar',
+    async () =>
+      (await import('@/components/layout/WorkbenchRouteLayout')).WorkspaceAppSidebarContent
+  ),
+  search: createAsyncResource(
+    'workspace-search',
+    async () => (await import('@/components/layout/WorkbenchSearchDialog')).WorkbenchSearchDialog
+  ),
 }
 
 // Task, assistant and board share the native app entry. A window restored to

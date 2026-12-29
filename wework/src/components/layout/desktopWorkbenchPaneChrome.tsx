@@ -185,6 +185,7 @@ export function createDesktopWorkbenchPaneChrome(
         ) : undefined
       }
       devices={devices}
+      onRetry={workspaceTarget ? model.retryEnvironmentInfo : undefined}
       onRefresh={
         (model.runtimeTaskSummary?.handoffCount ?? 0) > 0 || model.handoffSegments.length > 0
           ? async () => {

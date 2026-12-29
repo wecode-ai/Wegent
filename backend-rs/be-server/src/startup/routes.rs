@@ -386,6 +386,7 @@ pub async fn build(app: &AppState) -> Result<brz_http_server::Router<AppAuthenti
         task_store: app.task_store.clone(),
     });
     let resource_readiness = Arc::new(wegent_resource_readiness::ResourceReadinessState {
+        executor_manager: app.executor_manager.clone(),
         activity: Default::default(),
         runtime_task_scope: runtime_task_scope.clone(),
         mysql: app.mysql.clone(),

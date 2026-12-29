@@ -1,19 +1,8 @@
 use super::history::{device_removal_lock_contract, legacy_manual_history_contract};
 use super::*;
 
-async fn fixture_redis() -> brz_redis::RedisService {
-    use brz_redis::{RedisService, RedisServiceOptions};
-    use std::time::Duration;
-    let redis_address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").expect("local Redis fixture");
-    assert!(redis_address.starts_with("127.0.0.1:"));
-    RedisService::noshard_with_options(
-        redis_address.clone(),
-        [redis_address],
-        RedisServiceOptions::default().with_timeout(Duration::from_secs(5)),
-    )
-    .await
-    .unwrap()
-}
+pub(super) use crate::plugins_installed::test_support::fixture_plugin_state;
+use crate::plugins_installed::test_support::fixture_redis;
 
 /// Invoked by the existing auto_update_mysql_tests CI selection.
 pub(crate) async fn mysql_contract() {
@@ -525,28 +514,6 @@ async fn binding_contract_rpc(
     state.socketio_rpc = Some(rpc);
     state.socketio_redis = Some(redis);
     observed
-}
-
-pub(super) fn fixture_plugin_state(
-    mysql: &brz_mysql::MysqlService,
-    redis: &brz_redis::RedisService,
-) -> PluginState {
-    PluginState {
-        devices: None,
-        mysql: mysql.clone(),
-        redis: Some(redis.clone()),
-        auth: crate::config::AuthConfig {
-            jwt_key: "builtin-registration-contract".into(),
-            legacy_jwt_keys: vec![],
-            algorithm: "HS256".into(),
-        },
-        attachment_http: brz_http::Client::new(),
-        entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
-        socketio_rpc: None,
-        socketio_redis: None,
-        builtin_history: Default::default(),
-        write_tracker: std::sync::Arc::default(),
-    }
 }
 
 async fn registration_binding_change(
