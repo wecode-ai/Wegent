@@ -114,7 +114,7 @@ describe('optimistic sidebar task identity', () => {
       task: task(worktree),
     })
 
-    expect(accepted.runtimeWork).toEqual(refreshed.runtimeWork)
+    expect(accepted.runtimeWork).toBe(refreshed.runtimeWork)
     expect(accepted.runtimeWork?.totalTasks).toBe(1)
   })
 
@@ -145,8 +145,9 @@ describe('optimistic sidebar task identity', () => {
         chats: [
           { ...workspace(root), tasks: [task(root), { ...task(root), taskId: 'other-task' }] },
           { ...workspace(root), deviceId: 'device-2', tasks: [task(root, false)] },
+          { ...workspace('/other'), tasks: [{ ...task('/other'), taskId: 'unrelated' }] },
         ],
-        totalTasks: 3,
+        totalTasks: 4,
       },
     })
     const accepted = workbenchReducer(first, {
@@ -156,7 +157,8 @@ describe('optimistic sidebar task identity', () => {
       task: task(worktree),
     })
 
-    expect(accepted.runtimeWork?.totalTasks).toBe(3)
+    expect(accepted.runtimeWork?.totalTasks).toBe(4)
+    expect(accepted.runtimeWork?.chats.at(-1)).toBe(first.runtimeWork?.chats.at(-1))
     expect(accepted.runtimeWork?.chats.find(item => item.deviceId === 'device-2')).toEqual(
       first.runtimeWork?.chats[1]
     )

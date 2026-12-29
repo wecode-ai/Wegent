@@ -175,7 +175,19 @@ export function createWorkbenchSessionState(
         projectWorktreeBranch: preference.worktreeBranch,
       }
     }
-    syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
+    // A local create only owns its new task. Replaying the list here can overwrite
+    // fresher facts from other sessions. Inactive owners reconcile on activation.
+    if (action.type === 'runtime_task_optimistic_upserted') {
+      if (lifecycleEnabled) {
+        lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
+      } else {
+        // A partial update cannot certify the inactive owner's inventory as current.
+        inactiveTasks = undefined
+        pendingInventory = true
+      }
+    } else if (action.type !== 'runtime_task_optimistic_removed') {
+      syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
+    }
     publish()
   }
   const applyRuntimeTaskSnapshot = (

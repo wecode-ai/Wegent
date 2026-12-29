@@ -606,10 +606,19 @@ export function createHybridWorkbenchServices(
     if (revision < rememberedCloudDevicesRevision) return
     const automationTargetsChanged =
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
+    const previous = rememberedCloudDevices
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
     rememberedCloudDevicesRevision = revision
     refreshRuntimeDevices()
+    if (remoteDeviceCatalogs.size()) {
+      for (const device of devices) {
+        const catalog = remoteDeviceCatalogs.get(device.device_id)
+        if (!catalog || !isUsableDevice(device)) continue
+        const index = getWorkbenchDeviceAliasIndex(previous).get(device.device_id)
+        if (index == null || !isUsableDevice(previous[index])) catalog.reconnect()
+      }
+    }
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
   }
   const rememberLocalRuntimeWorkDevices = (work: RuntimeWorkListResponse) => {

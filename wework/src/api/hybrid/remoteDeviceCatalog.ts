@@ -66,7 +66,6 @@ export function createRemoteDeviceCatalogEntry(
     error: null,
     authBlocked: false,
   }
-  let loadStarted = false
   let requestRevision = 0
   let requestPromise: Promise<void> | null = null
   const listeners = new Set<() => void>()
@@ -78,7 +77,6 @@ export function createRemoteDeviceCatalogEntry(
   function loadCatalog(forceRefresh: boolean) {
     if (requestPromise) return requestPromise
     const revision = ++requestRevision
-    loadStarted = true
     const nextError = forceRefresh ? null : state.error
     const changed = !state.loading || state.error !== nextError
     state = {
@@ -139,9 +137,17 @@ export function createRemoteDeviceCatalogEntry(
     return run
   }
 
+  const failedColdRead = () =>
+    !requestPromise && state.error && !state.authBlocked && !state.models.length
+
   return {
     getState: () => state,
     hasListeners: () => listeners.size > 0,
+    reconnect() {
+      if (!failedColdRead()) return
+      if (listeners.size) void loadCatalog(true)
+      else state = { ...state, settled: false }
+    },
     refresh(options?: { invalidate?: boolean }) {
       if (options?.invalidate) {
         requestRevision += 1
@@ -158,13 +164,18 @@ export function createRemoteDeviceCatalogEntry(
       return loadCatalog(true)
     },
     loadIfNeeded() {
-      if (!loadStarted) return loadCatalog(false)
-      return state.settled ? Promise.resolve() : (requestPromise ?? Promise.resolve())
+      return state.settled ? Promise.resolve() : loadCatalog(false)
     },
     subscribe(listener: () => void): () => void {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
+        if (!listeners.size && failedColdRead()) {
+          // A synchronous React resubscription is still the same consumer session.
+          queueMicrotask(() => {
+            if (!listeners.size && failedColdRead()) state = { ...state, settled: false }
+          })
+        }
       }
     },
   }

@@ -98,8 +98,29 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
 
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  const creating = { ...pointTask, taskId: 'new-task', status: 'creating', optimistic: true }
+  session.dispatch({
+    type: 'runtime_task_optimistic_upserted',
+    project: null,
+    workspace: inventory!.chats[0],
+    task: creating,
+  })
+  const creatingAddress = { ...remoteAddress, taskId: creating.taskId }
+  expect(store.getTask(creatingAddress)?.task?.status).toBe('creating')
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.dispatch({
+    type: 'runtime_task_optimistic_removed',
+    address: { ...address, taskId: creating.taskId },
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
   session.setLifecycleEnabled(false)
-  session.setLifecycleEnabled(true)
+  session.dispatch({
+    type: 'runtime_task_optimistic_upserted',
+    project: null,
+    workspace: inventory!.chats[0],
+    task: creating,
+  })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
 
   session.setLifecycleEnabled(false)

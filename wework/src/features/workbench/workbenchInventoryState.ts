@@ -305,7 +305,7 @@ function mergeRuntimeTasks(
     .map(index => {
       const task = current[index]
       const nextTask = nextById.get(task.taskId)
-      if (!nextTask) return task
+      if (!nextTask || dequal(task, nextTask)) return task
       return reuseSnapshot(
         task,
         shouldReplaceRuntimeTaskProjection(task, nextTask)
@@ -378,59 +378,35 @@ function optimisticWorkspaceOnly(
   return tasks.length > 0 ? { ...workspace, tasks } : null
 }
 
-function upsertRuntimeTask(
-  workspace: RuntimeDeviceWorkspace,
-  task: RuntimeTaskSummary
-): RuntimeDeviceWorkspace {
-  return {
-    ...workspace,
-    tasks: [task, ...workspace.tasks.filter(item => item.taskId !== task.taskId)],
-  }
-}
-
 function upsertRuntimeWorkspace(
   workspaces: RuntimeDeviceWorkspace[],
   workspace: RuntimeDeviceWorkspace
 ): RuntimeDeviceWorkspace[] {
   const task = workspace.tasks[0]
   if (!task) return workspaces
-  const matchesDevice = (item: RuntimeDeviceWorkspace) => item.deviceId === workspace.deviceId
-  // Executor snapshots own task state and grouping, even if creation finishes later.
-  if (
-    workspaces.some(
-      item =>
-        matchesDevice(item) &&
-        item.tasks.some(
-          current =>
-            current.taskId === task.taskId && !shouldReplaceRuntimeTaskProjection(current, task)
-        )
-    )
-  ) {
-    return workspaces
-  }
-  // A task can move from its source directory to a prepared worktree during creation.
-  const remainingWorkspaces = workspaces.map(item =>
-    matchesDevice(item)
-      ? { ...item, tasks: item.tasks.filter(current => current.taskId !== task.taskId) }
-      : item
-  )
-  const nextWorkspace = upsertRuntimeTask(workspace, task)
-  const existingIndex = remainingWorkspaces.findIndex(item =>
-    runtimeWorkspaceMatches(item, workspace)
-  )
-  if (existingIndex < 0) return [nextWorkspace, ...remainingWorkspaces]
-
-  return remainingWorkspaces.map((item, index) => {
-    if (index !== existingIndex) return item
-    return upsertRuntimeTask(
-      {
-        ...item,
-        ...workspace,
-        tasks: item.tasks,
-      },
-      task
-    )
+  // A task can move to a prepared worktree. Keep unrelated sidebar inventories intact.
+  let placed = false
+  let superseded = false
+  const updated = mapChanged(workspaces, item => {
+    if (item.deviceId !== workspace.deviceId || superseded) return item
+    let remove = false
+    for (const current of item.tasks) {
+      if (current.taskId !== task.taskId) continue
+      // Executor snapshots own task state and grouping, even if creation finishes later.
+      if (!shouldReplaceRuntimeTaskProjection(current, task)) {
+        superseded = true
+        return item
+      }
+      remove = true
+    }
+    const tasks = remove ? item.tasks.filter(current => current.taskId !== task.taskId) : item.tasks
+    if (placed || !runtimeWorkspaceMatches(item, workspace))
+      return remove ? { ...item, tasks } : item
+    placed = true
+    return { ...item, ...workspace, tasks: [task, ...tasks] }
   })
+  if (superseded) return workspaces
+  return placed ? updated : [workspace, ...updated]
 }
 
 function countRuntimeTasks(workspaces: RuntimeDeviceWorkspace[]): number {
@@ -463,10 +439,9 @@ export function upsertOptimisticRuntimeTask(
   }
 
   if (!project) {
-    const nextRuntimeWork = {
-      ...currentRuntimeWork,
-      chats: upsertRuntimeWorkspace(currentRuntimeWork.chats, workspaceWithTask),
-    }
+    const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspaceWithTask)
+    if (chats === currentRuntimeWork.chats) return currentRuntimeWork
+    const nextRuntimeWork = { ...currentRuntimeWork, chats }
     return {
       ...nextRuntimeWork,
       totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
@@ -475,10 +450,11 @@ export function upsertOptimisticRuntimeTask(
 
   const projectId = project.id
   let matchedProject = false
-  const projects = currentRuntimeWork.projects.map(projectWork => {
+  let projects = mapChanged(currentRuntimeWork.projects, projectWork => {
     if (runtimeProjectUiId(projectWork.project) !== projectId) return projectWork
     matchedProject = true
     const deviceWorkspaces = upsertRuntimeWorkspace(projectWork.deviceWorkspaces, workspaceWithTask)
+    if (deviceWorkspaces === projectWork.deviceWorkspaces) return projectWork
     return {
       ...projectWork,
       deviceWorkspaces,
@@ -486,18 +462,22 @@ export function upsertOptimisticRuntimeTask(
     }
   })
 
+  if (matchedProject && projects === currentRuntimeWork.projects) return currentRuntimeWork
   if (!matchedProject) {
-    projects.unshift({
-      project: {
-        key: `project:${project.id}`,
-        id: project.id,
-        name: project.name,
-        description: project.description,
-        color: project.color,
+    projects = [
+      {
+        project: {
+          key: `project:${project.id}`,
+          id: project.id,
+          name: project.name,
+          description: project.description,
+          color: project.color,
+        },
+        deviceWorkspaces: [workspaceWithTask],
+        totalTasks: 1,
       },
-      deviceWorkspaces: [workspaceWithTask],
-      totalTasks: 1,
-    })
+      ...projects,
+    ]
   }
 
   const nextRuntimeWork = {
@@ -516,24 +496,23 @@ export function removeOptimisticRuntimeTask(
 ): RuntimeWorkListResponse | null {
   if (!current) return null
 
-  const removeFromWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => ({
-    ...workspace,
-    tasks: workspace.tasks.filter(
-      task =>
-        task.taskId !== address.taskId ||
-        !isOptimisticRuntimeTask(task) ||
-        workspace.deviceId !== address.deviceId
-    ),
-  })
-  const projects = current.projects.map(project => {
-    const deviceWorkspaces = project.deviceWorkspaces.map(removeFromWorkspace)
+  const matches = (task: RuntimeTaskSummary) =>
+    task.taskId === address.taskId && isOptimisticRuntimeTask(task)
+  const removeFromWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
+    if (workspace.deviceId !== address.deviceId || !workspace.tasks.some(matches)) return workspace
+    return { ...workspace, tasks: workspace.tasks.filter(task => !matches(task)) }
+  }
+  const projects = mapChanged(current.projects, project => {
+    const deviceWorkspaces = mapChanged(project.deviceWorkspaces, removeFromWorkspace)
+    if (deviceWorkspaces === project.deviceWorkspaces) return project
     return {
       ...project,
       deviceWorkspaces,
       totalTasks: countRuntimeTasks(deviceWorkspaces),
     }
   })
-  const chats = current.chats.map(removeFromWorkspace)
+  const chats = mapChanged(current.chats, removeFromWorkspace)
+  if (projects === current.projects && chats === current.chats) return current
   const nextRuntimeWork = {
     ...current,
     projects,

@@ -265,9 +265,12 @@ export class RuntimeTaskLifecycleStore {
 
   syncRuntimeWork(runtimeWork: RuntimeWorkListResponse | null | undefined): void {
     if (!runtimeWork) return
+    this.syncRuntimeWorkspaces(collectRuntimeWorkspaces(runtimeWork))
+  }
 
-    let changed = this.registerRuntimeWorkAliases(runtimeWork)
-    for (const workspace of collectRuntimeWorkspaces(runtimeWork)) {
+  syncRuntimeWorkspaces(workspaces: RuntimeDeviceWorkspace[]): void {
+    let changed = this.registerRuntimeWorkAliases(workspaces)
+    for (const workspace of workspaces) {
       for (const task of workspace.tasks) {
         const address = getRuntimeTaskAddress(workspace, task)
         changed =
@@ -872,9 +875,9 @@ export class RuntimeTaskLifecycleStore {
     return current
   }
 
-  private registerRuntimeWorkAliases(runtimeWork: RuntimeWorkListResponse): boolean {
+  private registerRuntimeWorkAliases(workspaces: RuntimeDeviceWorkspace[]): boolean {
     let changed = false
-    for (const workspace of collectRuntimeWorkspaces(runtimeWork)) {
+    for (const workspace of workspaces) {
       const alias = workspace.remoteHostId?.trim()
       const canonicalDeviceId = workspace.deviceId.trim()
       if (!alias || !canonicalDeviceId || alias === canonicalDeviceId) continue
