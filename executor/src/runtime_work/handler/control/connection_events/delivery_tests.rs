@@ -508,6 +508,42 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
         discovered["name"] = json!("other/repo");
         assert!(ci::check_repository(&link, &discovered).is_err());
     }
+    execution.extra.insert(
+        "origin".into(),
+        json!({"initiatedBy":"stand_in","type":"issue_dispatch"}),
+    );
+    std::fs::write(
+        &config,
+        r#"[remote "origin"]
+url = ssh://git@git.example:2222/group/internal.git
+[remote "github"]
+url = https://github.com/org/repo.git
+pushurl = https://github.com/org/push.git
+[remote "github"]
+url = https://github.com/org/secondary.git
+"#,
+    )
+    .unwrap();
+    link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        &config,
+        "[remote \"late\"]\nurl = https://github.com/org/late.git\n",
+    )
+    .unwrap();
+    assert!(ci::check_repository(&link, &source).is_ok());
+    let mut internal = source.clone();
+    internal["providerId"] = json!("@wegent/dsh-connection-git/gitlab");
+    internal["profile"] = json!(json!(["https://git.example", "7"]).to_string());
+    internal["name"] = json!("group/internal");
+    assert!(ci::check_repository(&link, &internal).is_ok());
+    for repo in ["org/push", "org/secondary", "org/late"] {
+        let mut other = source.clone();
+        other["name"] = json!(repo);
+        assert!(ci::check_repository(&link, &other).is_err());
+    }
     link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(target);
     assert!(ci::check_repository(&link, &source).is_ok());
     let wait = json!({"ci_binding":ci::binding(&link).unwrap()});
