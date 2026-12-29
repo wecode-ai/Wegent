@@ -298,7 +298,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         message={message}
         memberNames={memberNames}
         mentionTargets={projectMentionTargets}
-        executionTurnId={executionBinding.getTurnId(message)}
+        executionTurnId={separateHistory ? undefined : executionBinding.getTurnId(message)}
         flash={message.messageId === flashedCommentId}
         mine={
           message.sender.type === 'user' &&
@@ -307,13 +307,14 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         compact={compact}
         {...(linear && {
           plain: true,
-          showInlineExecutionStatus: issueTimeline,
+          discussion: separateHistory,
+          showInlineExecutionStatus: issueTimeline && !separateHistory,
           agentRole: issueActivityRole(message),
           allowBackendExecutionFallback: !issueTimeline,
           eventOnly,
         })}
         taskAiState={task.ai_state}
-        executionDeviceName={deviceNameForMessage(message)}
+        executionDeviceName={separateHistory ? undefined : deviceNameForMessage(message)}
         taskSummary={taskSummaryForMessage(message)}
         onOpenExecution={
           address && onOpenRuntimeTask
@@ -734,16 +735,18 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               const role = issueActivityRole(card.root)
               const managerEvent =
                 issueTimeline &&
+                (!separateHistory || card.root.metadata.activity_type === 'manager_assignment') &&
                 role === 'manager' &&
                 !isManagerDiscussionAnchor(card.root.metadata) &&
                 typeof card.root.metadata.public_execution_reply !== 'string'
-              const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(card))
+              const target = card.replyContext ?? card
+              const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(target))
               const replyAction =
                 issueTimeline && (!managerEvent || (onStartHumanTaskFromReply && humanDispatch))
                   ? {
-                      label: cardReplyLabel(card, humanDispatch),
+                      label: cardReplyLabel(target, humanDispatch),
                       active: replyTarget?.root.messageId === rootId,
-                      onClick: () => beginReply(card),
+                      onClick: () => beginReply(target),
                     }
                   : undefined
               if (managerEvent) {
@@ -762,6 +765,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     <div data-activity-sequence={card.root.sequenceNumber}>
                       <IssueManagerEvent
                         message={card.root}
+                        timestamp={card.discussionAt}
                         task={task}
                         onOpenExecution={
                           address && onOpenRuntimeTask
@@ -788,7 +792,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 ? undefined
                 : [card.root, ...card.replies].filter(message => message.sender.type === 'agent')
               const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
-              const visibleReplyCount = (card.displayReplies ?? card.replies).length
               const rootActionsNode = issueTimeline ? (
                 <IssueTimelineActions
                   rootId={rootId}
@@ -822,22 +825,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   }
                   rootActions={rootActionsNode}
                   variant={issueTimeline ? 'timeline' : 'card'}
-                  replyDisclosure={
-                    separateHistory && visibleReplyCount > 2
-                      ? {
-                          label: activityTranslate('activity.issue_discussion_replies', undefined, {
-                            count: visibleReplyCount,
-                          }),
-                          onOpen: checkVisibleRead,
-                          revealRevision:
-                            unreadReveal?.id === rootId ? unreadReveal.revision : undefined,
-                          reveal:
-                            replyTarget?.root.messageId === rootId ||
-                            (Boolean(revealedCommentId) &&
-                              card.replies.some(reply => reply.messageId === revealedCommentId)),
-                        }
-                      : undefined
-                  }
                   composer={
                     <>
                       <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>

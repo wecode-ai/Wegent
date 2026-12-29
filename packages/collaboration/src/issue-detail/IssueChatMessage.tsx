@@ -283,6 +283,7 @@ export function IssueChatMessage({
   mine,
   compact = false,
   plain = false,
+  discussion = false,
   showInlineExecutionStatus = false,
   agentRole,
   eventOnly = false,
@@ -312,6 +313,7 @@ export function IssueChatMessage({
   compact?: boolean
   /** Render inside a parent comment card without the outer card border. */
   plain?: boolean
+  discussion?: boolean
   showInlineExecutionStatus?: boolean
   agentRole?: 'manager' | 'member'
   eventOnly?: boolean
@@ -399,6 +401,7 @@ export function IssueChatMessage({
     compact &&
     plain &&
     isManager &&
+    !discussion &&
     !isManagerDiscussionAnchor(message.metadata) &&
     !hasManagerOutput &&
     !message.replyToMessageId
@@ -740,7 +743,7 @@ export function IssueChatMessage({
       <IssueActivityMessage
         {...focusAttributes}
         author={activityAuthor}
-        createdAt={issueActivityTimestamp(message)}
+        createdAt={discussion ? message.createdAt : issueActivityTimestamp(message)}
         avatar={avatar}
         hideTime={hideTime}
         metadata={
