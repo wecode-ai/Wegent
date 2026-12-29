@@ -55,7 +55,11 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         link.created_at = previous.created_at;
-        for key in ["startupFailure", "standInIssueWakeups"] {
+        for key in [
+            "startupFailure",
+            "standInIssueWakeups",
+            super::control::connection_events::ci::REPOSITORIES,
+        ] {
             if let Some(value) = previous.runtime_handle.get(key) {
                 link.runtime_handle[key] = value.clone();
             }

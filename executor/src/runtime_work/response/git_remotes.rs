@@ -2,12 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::HashSet, fs};
+use std::{collections::HashMap, fs};
 
 use crate::local::command::strip_http_userinfo;
 
 pub(super) fn git_origin_url(config: &str) -> Option<String> {
-    let (_, url) = remote_urls(config, |name| name == "origin").next()?;
+    let url = fetch_urls(config, |name| name == "origin")?.remove("origin")?;
     strip_http_userinfo(&url).filter(|url| !url.is_empty())
 }
 
@@ -18,52 +18,55 @@ pub(crate) fn visit_workspace_remotes(root: &str, mut visit: impl FnMut(&str)) {
     let Ok(config) = fs::read_to_string(common.join("config")) else {
         return;
     };
-    // Git fetches only the first URL for each remote, even across repeated sections.
-    let mut seen = HashSet::new();
-    for (name, value) in remote_urls(&config, |_| true) {
-        if seen.insert(name) {
-            if let Some(url) = strip_http_userinfo(&value) {
-                visit(&url);
-            }
+    let Some(urls) = fetch_urls(&config, |_| true) else {
+        return;
+    };
+    for value in urls.into_values() {
+        if let Some(url) = strip_http_userinfo(&value) {
+            visit(&url);
         }
     }
 }
 
-fn remote_urls<'a>(
-    config: &'a str,
-    include: impl Fn(&str) -> bool + 'a,
-) -> impl Iterator<Item = (String, String)> + 'a {
+fn fetch_urls(config: &str, include: impl Fn(&str) -> bool) -> Option<HashMap<String, String>> {
+    let mut urls = HashMap::new();
     let mut remote = None;
     let mut lines = config.strip_prefix('\u{feff}').unwrap_or(config).lines();
-    std::iter::from_fn(move || {
-        while let Some(line) = lines.next() {
-            let mut line = line.trim_start();
-            if line.starts_with('[') {
-                remote = None;
-                let Some((name, rest)) = read_git_config_section(line) else {
-                    continue;
-                };
-                remote = name.filter(|name| include(name));
-                line = rest.trim_start();
-            }
-            if line.starts_with(['#', ';']) {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
+
+    while let Some(line) = lines.next() {
+        let mut line = line.trim_start();
+        if line.starts_with('[') {
+            remote = None;
+            let Some((name, rest)) = read_git_config_section(line) else {
                 continue;
             };
-            if key.trim().eq_ignore_ascii_case("url") {
-                if let Some(name) = remote.take() {
-                    return Some((name, read_git_config_value(value, &mut lines)?));
+            remote = name.filter(|name| include(name));
+            line = rest.trim_start();
+        }
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            if let Some(name) = remote.as_ref() {
+                let url = read_git_config_value(value, &mut lines)?;
+                // An empty URL clears all earlier entries, including in repeated sections.
+                if url.is_empty() {
+                    urls.remove(name);
+                } else {
+                    urls.entry(name.clone()).or_insert(url);
                 }
-            }
-            // A continued value can contain text that looks like a remote section.
-            if value.ends_with('\\') {
-                read_git_config_value(value, &mut lines)?;
+                continue;
             }
         }
-        None
-    })
+        // A continued value can contain text that looks like a remote section.
+        if value.ends_with('\\') {
+            read_git_config_value(value, &mut lines)?;
+        }
+    }
+    Some(urls)
 }
 
 fn read_git_config_section(line: &str) -> Option<(Option<String>, &str)> {
