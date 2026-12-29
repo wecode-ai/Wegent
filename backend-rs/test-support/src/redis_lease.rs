@@ -63,6 +63,9 @@ impl RedisLease {
                                             let removed = args[1..].iter().filter(|key| values.remove(*key).is_some()).count();
                                             format!(":{removed}\r\n")
                                         }
+                                        "EVAL" if args[1] == "return redis.call('GET', KEYS[1])" => {
+                                            values.get(&args[3]).map_or("$-1\r\n".into(), |(value, _)| format!("${}\r\n{}\r\n", value.len(), value))
+                                        }
                                         "EVAL" => {
                                             let owns = values.get(&args[3]).is_some_and(|(token, _)| *token == args[4] || *token == args[5]);
                                             if owns && args[1].contains("PEXPIRE") {

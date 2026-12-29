@@ -20,7 +20,10 @@ use crate::{
     sql_support::id_in_clause,
 };
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlRow, MysqlTransaction, MysqlTransactionService};
+use brz_mysql::{
+    FromMysqlRow, MysqlIsolationLevel, MysqlTransaction, MysqlTransactionOptions,
+    MysqlTransactionService,
+};
 use chrono::NaiveDateTime;
 use futures_util::{StreamExt, stream};
 use serde::Serialize;
@@ -236,8 +239,11 @@ async fn remove<'a>(
     plugin: i64,
     request: &Request,
 ) -> Result<Vec<(i64, i64)>, FastApiError> {
-    transaction_outcome::run(
+    // The installation lease may be held by a receipt that advances
+    // writeRevision after the impact snapshot but before deactivation.
+    transaction_outcome::run_with_options(
         &app.mysql,
+        MysqlTransactionOptions::default().with_isolation_level(MysqlIsolationLevel::ReadCommitted),
         async |tx| {
             let (impact, rows) = snapshot(tx, owner, plugin, true).await?;
             impact.confirm(request)?;
@@ -458,6 +464,7 @@ mod tests {
             let app = fixture_plugin_state(&mysql, &redis);
             seed_delete(&mysql).await;
             check_delete(&app).await;
+            delete_after_concurrent_receipt(&app).await;
         })
         .await;
     }
@@ -555,6 +562,88 @@ mod tests {
             2,
             "only the active and tombstone projections"
         );
+    }
+
+    async fn delete_after_concurrent_receipt(app: &PluginState) {
+        use crate::plugins_installed::plugin_sync_protocol::PluginSyncState;
+        let mysql = &app.mysql;
+        mysql.execute(
+            "INSERT INTO plugins (id,visibility,status,owner_user_id) VALUES (32,'personal','published',7)",
+            (),
+        ).await.unwrap();
+        mysql.execute(
+            "INSERT INTO kinds (id,user_id,name,kind,namespace,json,is_active) VALUES \
+             (50,37,'receipt','InstalledPlugin','default',JSON_OBJECT('spec',JSON_OBJECT('pluginId',32)),true), \
+             (51,37,'account','PluginSyncState','plugin-sync',?,true)",
+            (PluginSyncState::default_document().to_string(),),
+        ).await.unwrap();
+        let revision = transaction_outcome::run(
+            mysql,
+            async |tx| {
+                let (preview, _) = snapshot(tx, 7, 32, false).await?;
+                Ok(Completion::Commit(preview.impact_revision))
+            },
+            FastApiError::unhandled,
+        )
+        .await
+        .unwrap();
+        let request = Request {
+            revision,
+            revoke: true,
+        };
+        let lease = Lease::acquire_names(app.redis.as_ref(), 37, vec!["receipt".into()])
+            .await
+            .unwrap();
+        let receipt = async {
+            wait_for_delete_snapshot(mysql).await;
+            mysql
+                .with_transaction(async |tx| {
+                    let revisions = lease.read_plugin_revisions(tx).await?;
+                    lease.commit_plugin_revisions(tx, revisions).await
+                })
+                .await
+                .unwrap();
+            lease.release().await;
+        };
+        let (result, ()) = tokio::join!(delete(app, 7, 32, &request), receipt);
+        assert_eq!(result.unwrap(), 0);
+        let (active, document): (bool, Value) = mysql
+            .fetch_one(
+                "SELECT is_active,json FROM kinds WHERE id=50 AND user_id=37 \
+             AND kind='InstalledPlugin' AND namespace='default' AND name='receipt'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert!(!active);
+        assert_eq!(document["spec"]["revision"], 1);
+        assert_eq!(document["spec"]["writeRevision"], 2);
+    }
+
+    // The grant read follows the installation snapshot. Its metadata lock
+    // lasts until the DELETE transaction ends, even while Redis is busy.
+    async fn wait_for_delete_snapshot(mysql: &brz_mysql::MysqlService) {
+        use std::time::Duration;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut probe = tokio::time::interval(Duration::from_millis(10));
+            loop {
+                probe.tick().await;
+                let locks: i64 = mysql
+                    .fetch_one(
+                        "SELECT COUNT(*) FROM performance_schema.metadata_locks \
+                     WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='resource_members' \
+                     AND LOCK_TYPE='SHARED_READ' AND LOCK_STATUS='GRANTED'",
+                        (),
+                    )
+                    .await
+                    .unwrap();
+                if locks > 0 {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("deletion must read the installation before the receipt commits");
     }
 
     async fn verify_deleted(mysql: &brz_mysql::MysqlService) {

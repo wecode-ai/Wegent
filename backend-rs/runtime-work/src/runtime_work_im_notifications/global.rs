@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::{
-    device_online_state::cache_manager_mget,
+    device_online_state::{cache_manager_mget, redis_primary_get},
     http_compat::validation::{Rule, optional, required, required_json, validate},
     runtime_work_im_notification_sessions::USER_PRIVATE_SESSIONS_PREFIX,
 };
@@ -138,8 +138,8 @@ async fn migrate_modes(
                 .set_with(&key, mode, SetOptions::default().if_absent())
                 .await
                 .unwrap_or(false)
-                && cache_get(Some(redis), &key)
-                    .await
+                && primary_document(redis, &key)
+                    .await?
                     .is_none_or(|v| v.is_null())
             {
                 return Err(FastApiError::unhandled());
@@ -181,6 +181,15 @@ fn redis_error(error: brz_redis::RedisError) -> FastApiError {
     FastApiError::unhandled()
 }
 
+// A rejected conditional write or a failed SET must be checked against the writer.
+async fn primary_document(
+    redis: &RedisService,
+    key: &str,
+) -> Result<Option<OpaqueJson>, FastApiError> {
+    let raw = redis_primary_get(redis, key).await.map_err(redis_error)?;
+    Ok(raw.and_then(|bytes| decode_json(bytes.as_ref())))
+}
+
 async fn save(
     redis: &RedisService,
     user: i64,
@@ -199,11 +208,7 @@ async fn save(
     if let Err(error) = redis.set(&key, document.to_string()).await {
         // Legacy SET is best effort, but the subsequent settings read is strict.
         tracing::warn!(%error, "IM notification settings write failed");
-        let previous = redis
-            .get::<_, RedisBytes>(&key)
-            .await
-            .map_err(redis_error)?
-            .and_then(|raw| decode_json(raw.as_ref()));
+        let previous = primary_document(redis, &key).await?;
         let old = GlobalNotification::from_value(previous.as_ref());
         let session = match old.session_key.as_deref() {
             Some(key) => load_session(Some(redis), user, key).await,
@@ -322,6 +327,26 @@ mod tests {
         let tasks = runtime_task_subscriptions_key(user);
         let keys = [&key, &mode, &index, &global, &tasks];
         redis.del_many(keys).await.unwrap();
+
+        // The reader still sees no mode after a concurrent writer chose chat.
+        let writer = wegent_backend_test_support::redis_lease::RedisLease::start().await;
+        let split = RedisService::noshard(writer.address.clone(), [address.to_string()])
+            .await
+            .unwrap();
+        split.set(&mode, r#""chat""#).await.unwrap();
+        assert!(split.get::<_, RedisBytes>(&mode).await.unwrap().is_none());
+        migrate_modes(&split, vec![(mode.clone(), LegacyMode::StandIn)])
+            .await
+            .unwrap();
+        assert_eq!(
+            primary_document(&split, &mode)
+                .await
+                .unwrap()
+                .unwrap()
+                .to_value(),
+            json!("chat")
+        );
+
         let value = json!({
             "user_id":user,"session_key":session,"mode":"task","channel_type":"dingtalk",
             "channel_id":12,"conversation_id":"test","sender_id":"s","last_seen_at":"2026-01-01T00:00:00Z"

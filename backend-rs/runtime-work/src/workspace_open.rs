@@ -51,7 +51,7 @@ impl OpenRequest {
             device: python_strip(body[device].as_str().ok_or_else(FastApiError::unhandled)?),
             path: body[path]
                 .as_str()
-                .and_then(normalize_workspace_path)
+                .and_then(|path| normalize_workspace_path(&python_strip(path)))
                 .ok_or_else(FastApiError::unhandled)?,
             runtime: body["runtime"].as_str().map(str::to_owned),
             label: body["label"]
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn open_forwards_only_normalized_workspace_and_label() {
         let request = OpenRequest::parse(json!({
-            "device_id":" dev ", "workspace_path":" /path/// ", "action":"create", "label":" name "
+            "device_id":" dev ", "workspace_path":" \u{1c}/path///\u{1f} ", "action":"create", "label":" name "
         }))
         .unwrap();
         assert_eq!(

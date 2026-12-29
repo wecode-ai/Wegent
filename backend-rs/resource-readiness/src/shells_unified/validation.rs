@@ -6,6 +6,7 @@ use brz_http_server::StatusCode;
 use brz_redis::{Redis, RedisBytes, RedisService};
 use serde_json::{Value, json};
 use std::time::Duration;
+use wegent_devices::device_online_state::redis_primary_get;
 use wegent_executor_manager::executor_manager::validation::SubmissionFailure;
 use wegent_http_compat::{
     FastApiError,
@@ -39,10 +40,14 @@ fn key(id: &str) -> String {
 
 async fn read(redis: Option<&RedisService>, id: &str) -> Result<Option<Value>, FastApiError> {
     let Some(redis) = redis else { return Ok(None) };
-    let bytes: Option<RedisBytes> = redis.get(key(id)).await.unwrap_or_else(|error| {
+    let bytes = redis.get(key(id)).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "failed to read shell validation status");
         None
     });
+    decode(bytes)
+}
+
+fn decode(bytes: Option<RedisBytes>) -> Result<Option<Value>, FastApiError> {
     let Some(bytes) = bytes else { return Ok(None) };
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) if value.is_object() => Ok(Some(value)),
@@ -80,8 +85,17 @@ fn merge(record: &mut Value, mut patch: Value) {
 }
 
 async fn update(redis: Option<&RedisService>, id: &str, patch: Value) -> Result<(), FastApiError> {
-    let mut record = read(redis, id)
-        .await
+    let Some(redis) = redis else { return Ok(()) };
+    // Merge against the writer. A failed read is not a cache miss: writing a
+    // fresh record would discard fields from earlier callbacks.
+    let bytes = match redis_primary_get(redis, &key(id)).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, "failed to read validation status for update");
+            return Ok(());
+        }
+    };
+    let mut record = decode(bytes)
         .map_err(|_| {
             FastApiError::detail(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -90,7 +104,7 @@ async fn update(redis: Option<&RedisService>, id: &str, patch: Value) -> Result<
         })?
         .unwrap_or_else(|| initial(id));
     merge(&mut record, patch);
-    save(redis, id, record).await;
+    save(Some(redis), id, record).await;
     Ok(())
 }
 
@@ -170,19 +184,18 @@ async fn update_validation_status(
     let (patch, cleanup) = callback(required_json(body)?)?;
     update(state.redis.as_ref(), &validation_id, patch).await?;
     if let Some(name) = cleanup {
-        // Reserve capacity before spawning so delayed jobs also count towards the bound.
-        static CLEANUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
-        let permit = CLEANUPS
-            .acquire()
-            .await
-            .map_err(|_| FastApiError::internal())?;
         let manager = state.executor_manager.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let delay = cleanup_delay();
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
+            // Limit active requests without blocking the callback or occupying a slot during the delay.
+            static CLEANUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+            let Ok(_permit) = CLEANUPS.acquire().await else {
+                tracing::warn!("validation container cleanup admission closed");
+                return;
+            };
             if manager.cleanup_validation(&name).await.is_err() {
                 tracing::warn!("failed to clean up validation container");
             }
@@ -300,20 +313,25 @@ mod tests {
 
     #[tokio::test]
     async fn callbacks_merge_partial_fields_and_only_clean_up_successful_executors() {
-        let fixture = RedisLease::start().await;
-        let redis = RedisService::single(&fixture.address).await.unwrap();
+        let writer = RedisLease::start().await;
+        let stale_reader = RedisLease::start().await;
+        let redis = RedisService::noshard(&writer.address, [&stale_reader.address])
+            .await
+            .unwrap();
         let (patch, name) = callback(json!({"status":"running_checks","progress":"80",
             "checks":[{"name":"node","status":"pass","extra":"ignored"}],
             "errors":["old"],"executor_name":"agent","valid":false}))
         .unwrap();
         assert!(name.is_none());
         update(Some(&redis), "v", patch).await.unwrap();
+        assert!(redis.get::<_, String>(key("v")).await.unwrap().is_none());
         let (patch, name) = callback(json!({"status":"completed","valid":"true",
             "checks":[],"errors":[],"executor_name":"agent","errorMessage":"ok"}))
         .unwrap();
         assert_eq!(name.as_deref(), Some("agent"));
         update(Some(&redis), "v", patch).await.unwrap();
-        let record = read(Some(&redis), "v").await.unwrap().unwrap();
+        let primary = RedisService::single(&writer.address).await.unwrap();
+        let record = read(Some(&primary), "v").await.unwrap().unwrap();
         assert_eq!(record["progress"], 80);
         assert_eq!(record["valid"], true);
         assert_eq!(
