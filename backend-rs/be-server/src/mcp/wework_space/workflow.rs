@@ -212,6 +212,7 @@ async fn admit(
         .filter(|v| v.cloud_project_id == id.to_string())
         .ok_or_else(denied)?;
     let (project, role) = board.manager_project(tx).await?;
+    let comment_event = matches!(&source, Source::Http(cmd) if cmd.comment_event);
     let (mut manager, task_id) = match source {
         Source::Managed(c) => (
             authorize(tx, lookup, resources.task_store, user, c, &issue).await?,
@@ -251,6 +252,17 @@ async fn admit(
     }
     manager.group = root["group"].clone();
     let submitting = name == "submit_workflow_plan";
+    if comment_event {
+        let reply = manager.reply().ok_or_else(denied)?;
+        if name != "update_issue_status"
+            || status != "active"
+            || !manager.device.as_ref().is_some_and(|d| d.active(&issue))
+            || root["comment_wait"]["armed"] != true
+            || !crate::issue_assignment::current_comment_wait(&root, reply.execution)
+        {
+            return Err(denied());
+        }
+    }
     if let Some(reply) = manager.reply() {
         let device = manager.device.as_ref().ok_or_else(denied)?;
         if row_missing || (submitting && (status != "active" || !device.active(&issue))) {

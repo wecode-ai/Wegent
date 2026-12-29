@@ -902,6 +902,8 @@ mod tests {
             "WEGENT_EXECUTOR_HOME",
             directory.path().to_str().unwrap(),
         );
+        // Keep first-use migrations out of the scheduler's credential refresh deadline.
+        LocalTaskStore::from_env().unwrap();
         tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true)
             .build().unwrap().block_on(async {
                 use axum::{http::HeaderMap, routing::get, Json, Router};
@@ -929,9 +931,10 @@ mod tests {
                         "modelOptions":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"0"},
                         "executionRequest":{"model_config":{"api_key":"expired-token"}}}
                 })).unwrap()).unwrap();
-                tokio::task::yield_now().await;
                 connection.lock().unwrap().as_mut().unwrap().auth_token = "rotated-token".into();
-                tokio::time::advance(Duration::from_secs(31)).await;
+                // Paused Tokio time advances when ready tasks have parked. A single yield
+                // cannot guarantee that the spawned scheduler registered its first tick.
+                tokio::time::sleep(Duration::from_secs(AUTOMATION_SCHEDULER_INTERVAL_SECONDS)).await;
                 tokio::time::resume();
                 tokio::time::timeout(Duration::from_secs(2), async {
                     loop {
@@ -939,7 +942,7 @@ mod tests {
                         if event["event"] == "runtime.automation_runs.changed"
                             && event["payload"]["automationId"] == automation.id { break; }
                     }
-                }).await.unwrap();
+                }).await.expect("scheduler must publish a run change after the first tick with rotated credentials");
                 let runs = handler.automation_store.list_runs(Some(&automation.id));
                 assert_eq!(runs.len(), 1);
                 assert_eq!(runs[0].status, AutomationRunStatus::Failed);

@@ -1021,13 +1021,8 @@ async fn force_start_returns_not_queued_when_fenced_by_archive() {
 
 #[tokio::test]
 async fn remove_all_queued_turns_front_removal_preserves_remaining_sqlite_positions() {
-    let root = temp_runtime_work_index_path("remove-all-queued-stable-positions")
-        .with_extension("directory");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
-    handler.turn_queue_path = queue_path.clone().into();
-    handler.queue_restore_failed = false;
+    let (handler, root) = isolated_runtime_work_handler("remove-all-queued-stable-positions");
+    let queue_path = handler.turn_queue_path.as_ref().clone();
     {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler.settings.max_concurrent_tasks = 1;
@@ -1208,17 +1203,10 @@ async fn force_start_restored_turn_waits_for_permit_and_returns_false_when_archi
 
 #[tokio::test]
 async fn remove_all_queued_turns_emits_work_changed_and_updates_subsequent_queue_position() {
-    let root = temp_runtime_work_index_path("remove-all-queued-notifies-sidebar-positions")
-        .with_extension("directory");
+    let (mut handler, root) =
+        isolated_runtime_work_handler("remove-all-queued-notifies-sidebar-positions");
     let (event_tx, mut event_rx) = broadcast::channel(16);
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.event_tx = Some(event_tx);
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    handler.turn_queue_path = root
-        .join("runtime-work")
-        .join(turn_queue_store::FILE_NAME)
-        .into();
-    handler.queue_restore_failed = false;
     {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler.settings.max_concurrent_tasks = 1;
@@ -1365,13 +1353,8 @@ async fn force_start_with_async_issue_grant_waits_and_returns_false_when_archive
 
 #[tokio::test]
 async fn release_scheduled_turn_uses_delta_persistence_and_preserves_remaining_positions() {
-    let root = temp_runtime_work_index_path("release-scheduled-turn-delta-persistence")
-        .with_extension("directory");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
-    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
-    handler.turn_queue_path = queue_path.clone().into();
-    handler.queue_restore_failed = false;
+    let (handler, root) = isolated_runtime_work_handler("release-scheduled-turn-delta-persistence");
+    let queue_path = handler.turn_queue_path.as_ref().clone();
     handler
         .turn_scheduler
         .lock()
@@ -4104,6 +4087,32 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
             );
             link.status = "archived".to_owned();
             handler.upsert_local_task(link.clone());
+            use super::control::connection_events::store as events;
+            let journal = handler
+                .store
+                .index_path()
+                .with_file_name("conversation-event-subscriptions.sqlite");
+            events::transact(&journal, |state| {
+                for task in ["task-1", "other"] {
+                    let mut operation = events::test_merge_failure(task);
+                    state["operations"][task] = operation.clone();
+                    operation["status"] = json!("armed");
+                    state["operations"][format!("{task}-wait")] = operation;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let check_receipts = |expected: usize| {
+                events::transact(&journal, |state| {
+                    for section in ["merge_failures", "merge_failure_waits"] {
+                        let rows = state[section].as_object().unwrap();
+                        assert_eq!(rows.len(), expected);
+                        assert!(rows.values().any(|row| row["task_id"] == "other"));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            };
             handler.mark_archived_link_deleted(&link).unwrap();
             event_tx
                 .send(json!({"event": "runtime.work.changed", "payload": {"taskId": "unrelated"}}))
@@ -4114,6 +4123,7 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
                 .await;
 
             assert!(path.exists());
+            check_receipts(2);
             assert!(handler.local_task_link("task-1").is_some());
             assert!(!handler.archived_link_is_deleted(&link));
             assert!(handler.worktrees.snapshot_source_for(path).is_some());
@@ -4128,6 +4138,7 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
             fs::write(path.join(".git"), marker).unwrap();
             handler.delete_archived_link_background(link, false).await;
             assert!(!path.exists());
+            check_receipts(1);
             assert!(handler.local_task_link("task-1").is_none());
             assert!(handler.worktrees.snapshot_source_for(path).is_none());
             let event = cleanup_event(&mut event_rx).await;

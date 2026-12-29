@@ -3134,7 +3134,10 @@ async fn handle_task_runtime_request(
             let project = required_task_string(&params, "project_id")?;
             let issue = required_task_string(&params, "task_id")?;
             serialize_task_value(
-                json!({"items":runtime.stand_in_store().list_issue_human_requests(project,issue).map_err(task_runtime_error)?}),
+                runtime
+                    .stand_in_store()
+                    .issue_human_request_snapshot(project, issue)
+                    .map_err(task_runtime_error)?,
             )
         }
         "todos.humanRequests.assign" => {

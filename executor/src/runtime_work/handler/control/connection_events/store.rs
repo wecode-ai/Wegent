@@ -5,7 +5,11 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 mod dispatch;
+mod receipts;
 pub(super) use dispatch::dispatch_batch;
+#[cfg(test)]
+pub(in crate::runtime_work::handler) use receipts::test_merge_failure;
+pub(super) use receipts::Renewal;
 
 // An executor owns one event database. Queue its writes before acquiring a SQLite lock.
 static WRITER: Mutex<()> = Mutex::new(());
@@ -125,7 +129,8 @@ pub(super) enum Scope<'a> {
     #[cfg(test)]
     ActiveOperations,
     InquiryPolling(bool),
-    Observers,
+    Maintenance(i64, &'a RuntimeWorkStore),
+    MergeReceipt(&'a str, i64),
     PendingStops,
     #[cfg(test)]
     All,
@@ -290,6 +295,7 @@ fn save(
         }
         "observers" => record["status"] != "stopped",
         "inquiries" => inquiries::is_active(record),
+        receipts::WAITS => true,
         _ => false,
     };
     let metadata = if section == "observations" {
@@ -326,22 +332,88 @@ fn save(
                 .then(|| record["owner_key"].as_str())
                 .flatten()
         });
-    // Only armed timers can be excluded from dispatch until their deadline.
+    // The index tracks the next attempt. The event deadline stays in the payload.
     let expires = if recover_ci {
         None
-    } else if section == "operations"
-        && record["status"] == "armed"
-        && record["source"]["providerId"] == timer::ID
-    {
-        subscription_deadline(record)
+    } else if section == "operations" && record["source"]["providerId"] == timer::ID {
+        match record["status"].as_str() {
+            Some("armed") => subscription_deadline(record),
+            Some("preparing") => Some(now_ms().saturating_add(15_000)),
+            // Preserve the scheduler's claim. An unclaimed receipt remains
+            // immediately eligible for recovery by the existing dispatcher.
+            Some("pending" | "resuming_goal") => Some(0),
+            _ => None,
+        }
     } else {
         record["expires_at"].as_i64()
     };
     transaction.execute("INSERT INTO records(section,id,value,task,source,status,expires,cloud,active,metadata,waiting,consuming,consumers,stop_pending,stop_attempt)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14) ON CONFLICT(section,id) DO UPDATE SET
-        value=excluded.value,task=excluded.task,source=excluded.source,status=excluded.status,expires=excluded.expires,cloud=excluded.cloud,active=excluded.active,metadata=excluded.metadata,waiting=excluded.waiting,consuming=excluded.consuming,stop_pending=excluded.stop_pending,stop_attempt=excluded.stop_attempt",
+        value=excluded.value,task=excluded.task,source=excluded.source,status=excluded.status,
+        expires=CASE WHEN excluded.section='operations' AND excluded.expires=0
+            AND excluded.status IN ('pending','resuming_goal') THEN COALESCE(records.expires,0)
+            ELSE excluded.expires END,
+        cloud=excluded.cloud,active=excluded.active,metadata=excluded.metadata,waiting=excluded.waiting,consuming=excluded.consuming,stop_pending=excluded.stop_pending,stop_attempt=excluded.stop_attempt",
         params![section,id,value,record["task_id"].as_str(),record["observation_id"].as_str(),record["status"].as_str(),expires,cloud,active,metadata,waiting,consuming,record["cloud_stop_pending"] == true,record["last_stop_attempt"].as_i64().unwrap_or(0)]).map_err(storage)?;
     Ok(())
+}
+
+// Older pending timers had no retry deadline. Restore only unfinished local
+// timers without reading completed operations.
+pub(super) fn recover_timer_retries(path: &Path) -> Result<(), AppIpcError> {
+    if path.try_exists().map_err(storage)? {
+        let _writer = lock_writer();
+        open(path)?.execute(
+            "UPDATE records SET expires=?1 WHERE section='operations' AND source IS NULL
+             AND status IN ('preparing','pending','resuming_goal') AND active=1
+             AND expires IS NULL AND json_valid(value) AND json_extract(value,'$.source.providerId')=?2",
+            params![now_ms(), timer::ID],
+        ).map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(super) fn next_timer(
+    path: &Path,
+    active: &[String],
+) -> Result<Option<(String, i64)>, AppIpcError> {
+    use rusqlite::OptionalExtension;
+    if !path.try_exists().map_err(storage)? {
+        return Ok(None);
+    }
+    open(path)?
+        .query_row(
+            "SELECT id,expires FROM records WHERE section='operations' AND active=1
+             AND expires IS NOT NULL AND id NOT IN (SELECT value FROM json_each(?1))
+             ORDER BY expires LIMIT 1",
+            [serde_json::to_string(active).map_err(storage)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(storage)
+}
+
+// Defer a claimed timer until recovery if delivery fails before saving a receipt.
+pub(super) fn claim_due_timer(
+    path: &Path,
+    id: &str,
+    deadline: i64,
+) -> Result<Option<Value>, AppIpcError> {
+    use rusqlite::OptionalExtension;
+    let _writer = lock_writer();
+    let now = now_ms();
+    let value: Option<String> = open(path)?
+        .query_row(
+            "UPDATE records SET expires=?1 WHERE section='operations' AND id=?2
+         AND active=1 AND expires=?3 AND expires<=?4 RETURNING value",
+            params![now.saturating_add(15_000), id, deadline, now],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    value
+        .map(|raw| serde_json::from_str(&raw).map_err(storage))
+        .transpose()
 }
 
 fn empty_state() -> Value {
@@ -416,7 +488,8 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::ActiveOperations => (dispatch::ACTIVE_OPERATIONS, vec![&now]),
         Scope::InquiryPolling(true) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('submitting','receipting','waiting','archived','recovered') AND expires>?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires<=?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires IS NULL", vec![&now]),
         Scope::InquiryPolling(false) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('waiting','recovered')", vec![]),
-        Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),
+        Scope::MergeReceipt(id, at) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2 AND (active=1 OR expires>?3)", vec![&merge_failure::SECTION,id,at]),
+        Scope::Maintenance(at, _) => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![at]),
         Scope::PendingStops => ("SELECT section,id,value FROM records WHERE section='observers' AND stop_pending=1 ORDER BY stop_attempt LIMIT 1", vec![]),
         #[cfg(test)]
         Scope::All => ("SELECT section,id,value FROM records", vec![]),
@@ -551,6 +624,9 @@ fn edit<T>(
             .ok_or_else(|| storage("Invalid connection event section"))?;
         for (id, record) in rows {
             if original[section].get(id) != Some(record) {
+                if section == "operations" && original[section][id]["status"] != record["status"] {
+                    receipts::transition(transaction, id, &original[section][id], record)?;
+                }
                 save(transaction, section, id, record)?;
             }
         }
@@ -560,6 +636,9 @@ fn edit<T>(
             .keys()
             .filter(|id| !rows.contains_key(*id))
         {
+            if section == "operations" {
+                receipts::transition(transaction, id, &original[section][id], &Value::Null)?;
+            }
             transaction
                 .execute(
                     "DELETE FROM records WHERE section=?1 AND id=?2",
@@ -581,6 +660,9 @@ pub(super) fn update<T>(
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
+    if let Scope::Maintenance(at, tasks) = scope {
+        receipts::expire(&transaction, path, at, tasks)?;
+    }
     let result = edit(&transaction, scope, update)?;
     transaction.commit().map_err(storage)?;
     Ok(result)
@@ -887,6 +969,7 @@ pub(super) fn fail_resuming_goal_operations(
         return Ok(None);
     }
     for (id, mut record) in matches {
+        receipts::transition(&transaction, &id, &record, &Value::Null)?;
         record["status"] = json!("needs_attention");
         record["error_code"] = json!("event_admission_failed");
         mark_cloud_cancellation(&mut record);

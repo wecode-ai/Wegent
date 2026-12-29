@@ -22,6 +22,18 @@ export function issueQuestionIdentity(item: RuntimeInteraction): string | null {
   ])
 }
 
+const inboxIdentities = new WeakMap<readonly RuntimeInteraction[], ReadonlySet<string | null>>()
+
+/** Share the question index between inbox projection and failed Issue lookups. */
+export function issueQuestionIdentities(items: readonly RuntimeInteraction[]) {
+  const cached = inboxIdentities.get(items)
+  if (cached) return cached
+  const identities = new Set(items.map(issueQuestionIdentity))
+  identities.delete(null)
+  inboxIdentities.set(items, identities)
+  return identities
+}
+
 /** Only an actual reassignment starts a new dismissal scope for the same question. */
 export function issueQuestionHandoff(item: RuntimeInteraction): string | undefined {
   const request = item.sharedRequest

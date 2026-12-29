@@ -306,6 +306,13 @@ async fn reconcile_device_capabilities(
         tracing::warn!(
             user_id,
             device_id,
+            acknowledged = result.acknowledged,
+            executor_version = result.executor_version.as_deref(),
+            device_type = result
+                .device_binding
+                .as_ref()
+                .map(|binding| binding.runtime_identity().device_type.value()),
+            versioned_plugin_sync = result.desired_plugin_snapshot.is_some(),
             error = result.error,
             "device capability reconciliation failed"
         );

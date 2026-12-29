@@ -1,3 +1,4 @@
+import { restoredPages, RestoredPageContext } from '@/hooks/transcriptPresentation'
 import { hasActiveMessage } from '@/domain/messageActivity'
 import { FollowUpEditor } from './FollowUpEditor'
 import type { MobileFollowUp } from '@/hooks/mobileFollowUp'
@@ -371,7 +372,11 @@ export function MessageList({
       <MessageContextMenu {...menu} />
     </ConversationFollowingContext.Provider>
   )
-  return <UserMessageLayoutProvider>{list}</UserMessageLayoutProvider>
+  return (
+    <RestoredPageContext.Provider value={restoredPages.has(messages)}>
+      <UserMessageLayoutProvider>{list}</UserMessageLayoutProvider>
+    </RestoredPageContext.Provider>
+  )
 }
 
 function MessageSeparator() {

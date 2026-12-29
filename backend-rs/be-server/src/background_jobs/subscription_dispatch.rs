@@ -13,6 +13,7 @@ use anyhow::{Result, ensure};
 use brz_mysql::MysqlTransaction;
 use serde_json::Value;
 use std::sync::Arc;
+use wegent_http_compat::FastApiError;
 use wegent_protocol::dispatch::ExecutionRequest;
 use wegent_task_store::task_store_subscription_reads::session_start_message_id;
 
@@ -23,6 +24,45 @@ const REPLAY_PREFIX: &str = "Conversation history (JSON, for context):\n[";
 const REPLAY_SUFFIX: &str = "]\n\nCurrent request:\n";
 const REPLAY_WRAPPER_BYTES: usize = REPLAY_PREFIX.len() + REPLAY_SUFFIX.len();
 const MIN_MESSAGE_BYTES: usize = br#"{"role":"user","content":"a"}"#.len();
+// The scheduler stores Display as the failure message. Keep diagnostic fields
+// separate so they are only emitted by the existing dispatch failure event.
+#[derive(Debug)]
+pub(super) struct DispatchError {
+    pub stage: &'static str,
+    pub request_id: String,
+    pub task_id: i64,
+    pub subtask_id: i64,
+    pub status: u16,
+    pub reason: Option<&'static str>,
+    message: String,
+}
+
+impl std::fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DispatchError {}
+
+fn dispatch_error(
+    error: &FastApiError,
+    stage: &'static str,
+    fallback: &str,
+    request_id: &str,
+    task_id: i64,
+    subtask_id: i64,
+) -> DispatchError {
+    DispatchError {
+        stage,
+        request_id: request_id.to_owned(),
+        task_id,
+        subtask_id,
+        status: error.status().as_u16(),
+        reason: error.detail_reason(),
+        message: error.detail_message().unwrap_or(fallback).to_owned(),
+    }
+}
 
 pub(super) async fn submit(
     app: &Arc<DispatchResources>,
@@ -109,11 +149,14 @@ pub(super) async fn submit(
         ),
     )
     .await
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "{}",
-            e.detail_message()
-                .unwrap_or("Subscription request compilation failed")
+    .map_err(|error| {
+        dispatch_error(
+            &error,
+            "compile_request",
+            "Subscription request compilation failed",
+            &request_id,
+            setup.task_id,
+            setup.assistant_subtask_id,
         )
     })?;
     request.is_subscription = true;
@@ -174,10 +217,19 @@ pub(super) async fn submit(
         .await
         {
             use crate::internal_callback::completion;
-            let message = error.detail_message().unwrap_or("Device dispatch failed");
+            const FALLBACK: &str = "Device dispatch failed";
             let Some(redis) = app.requests.redis.as_ref() else {
-                anyhow::bail!("{message}");
+                return Err(dispatch_error(
+                    &error,
+                    "dispatch_device",
+                    FALLBACK,
+                    &request_id,
+                    task_id,
+                    subtask_id,
+                )
+                .into());
             };
+            let message = error.detail_message().unwrap_or(FALLBACK);
             let ctx = app.hooks.completion(redis);
             completion::reject_dispatch(&ctx, task_id, subtask_id, message).await?;
         }
@@ -271,6 +323,29 @@ fn apply_previous_dialogue(
     Ok(())
 }
 
+async fn dispatchable(
+    tx: &mut impl MysqlTransaction,
+    data: &ContextData,
+    setup: &ChatSessionSetup,
+) -> brz_mysql::MysqlResult<bool> {
+    let execution = &data.execution;
+    let current: Option<(i64,)> = tx
+        .fetch_optional(
+            "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
+             AND user_id=? AND task_id=? AND version=? \
+             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
+            (
+                execution.id,
+                data.subscription.id,
+                data.subscription.user_id,
+                setup.task_id,
+                execution.version,
+            ),
+        )
+        .await?;
+    Ok(current.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,27 +404,22 @@ mod tests {
         assert!(expanded.ends_with("unchanged trigger"));
         assert!(expanded.len() <= budget + "unchanged trigger".len());
     }
-}
 
-async fn dispatchable(
-    tx: &mut impl MysqlTransaction,
-    data: &ContextData,
-    setup: &ChatSessionSetup,
-) -> brz_mysql::MysqlResult<bool> {
-    let execution = &data.execution;
-    let current: Option<(i64,)> = tx
-        .fetch_optional(
-            "SELECT id FROM background_executions WHERE id=? AND subscription_id=? \
-             AND user_id=? AND task_id=? AND version=? \
-             AND status IN ('PENDING','RUNNING','RETRYING') FOR UPDATE",
-            (
-                execution.id,
-                data.subscription.id,
-                data.subscription.user_id,
-                setup.task_id,
-                execution.version,
-            ),
+    #[test]
+    fn internal_failure_keeps_diagnostics_out_of_the_stored_message() {
+        let error: anyhow::Error = dispatch_error(
+            &FastApiError::internal(),
+            "compile_request",
+            "Subscription request compilation failed",
+            "sub-celery-7-9",
+            11,
+            13,
         )
-        .await?;
-    Ok(current.is_some())
+        .into();
+        assert_eq!(error.to_string(), "Internal Server Error");
+        let diagnostic = error.downcast_ref::<DispatchError>().unwrap();
+        assert_eq!(diagnostic.status, 500);
+        assert_eq!(diagnostic.request_id, "sub-celery-7-9");
+        assert_eq!((diagnostic.task_id, diagnostic.subtask_id), (11, 13));
+    }
 }
