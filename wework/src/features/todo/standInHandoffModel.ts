@@ -1,6 +1,7 @@
-import { parseChangeRequestUrl } from '@wegent/collaboration'
-import { standInState } from '@/features/notifications/standInNotifications'
-import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
+import type { NormalizedRuntimeMessage } from '@wegent/chat-core/runtime'
+import { parseChangeRequestUrl } from '../../../../packages/collaboration/src/changeRequestUrl'
+import { standInState } from '../notifications/standInTaskState'
+import type { RuntimeTaskReminderItem } from '../workbench/runtimeTaskLifecycle/types'
 import { activityOutcome } from './standInReportModel'
 
 export function handoffPreview(content: string) {
@@ -15,7 +16,46 @@ export function handoffPreview(content: string) {
     .trim()
 }
 
+// Status and actions come from the run record. Only remove duplicated display tags.
+export function progressPreview(content: string) {
+  return content
+    .trim()
+    .slice(0, 480)
+    .replace(
+      /^【(?:AI处理中|等待对方|等待结果|等待(?:回复|事件)：[^】\r\n]{1,64})】|^\[(?:AI in progress|Waiting for reply|Awaiting result|Awaiting (?:reply|event): [^\]\r\n]{1,64})\]/u,
+      ''
+    )
+    .trimStart()
+}
+
 export const handoffTextLimit = 4096
+
+type ReportMessage = Pick<
+  NormalizedRuntimeMessage,
+  'role' | 'content' | 'createdAt' | 'contentTruncated' | 'content_truncated'
+> & { created_at?: string | number | null }
+
+export function reportReply(
+  messages: readonly ReportMessage[],
+  start: number | undefined,
+  end: number
+) {
+  for (let index = messages.length - 1; start != null && index >= 0; index--) {
+    const message = messages[index]
+    if (message.role !== 'assistant' || !message.content?.trim()) continue
+    const at = new Date(message.createdAt ?? message.created_at ?? 0).getTime()
+    if (at >= start && at <= end)
+      return {
+        text: message.content.slice(0, handoffTextLimit),
+        truncated: Boolean(
+          message.contentTruncated ||
+          message.content_truncated ||
+          message.content.length > handoffTextLimit
+        ),
+      }
+  }
+  return { text: '', truncated: false }
+}
 
 // A clipped instruction can lose a restriction. Only offer complete lines,
 // and never infer a unique PR link from a partial response.

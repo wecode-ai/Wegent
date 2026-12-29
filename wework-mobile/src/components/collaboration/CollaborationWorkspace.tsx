@@ -1,12 +1,15 @@
 import { InterfaceIcon } from '../InterfaceIcon'
+import Ionicons from '@expo/vector-icons/Ionicons'
+import type { ReportIssueTarget } from '@/services/assistantReport'
+import { ErrorNotice } from '../errors/ErrorNotice'
 import { useIsFocused } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useState } from 'react'
 import { Keyboard, Platform, Pressable, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useKeyboardState } from 'react-native-keyboard-controller'
-import type { Collaboration, Project } from '@/services/collaboration'
+import type { Project } from '@/services/collaboration'
 import { FloatingTabBar, floatingTabLayout } from '../FloatingTabBar'
 import { LiquidGlassSurface } from '../LiquidGlass'
 import { WorkbenchGlassButton, WorkbenchMenuGlyph } from '../WorkbenchGlassControls'
@@ -17,6 +20,7 @@ import {
   type Routes,
   type Screen,
   useCollaboration,
+  useCollaborationService,
   useResource,
 } from './context'
 import { Action, ResourceState, styles, usePalette } from './controls'
@@ -25,7 +29,6 @@ import { MyWork, ProjectPage, Projects } from './MyWork'
 import { Agents } from './Agents'
 import { Compose } from './Compose'
 import { Detail } from './Detail'
-import { usePendingQueue } from '../pending/context'
 import { PendingOverview, PendingDetailScreen } from '../pending/PendingScreens'
 import { CollaborationViewport } from './CollaborationViewport'
 
@@ -38,43 +41,62 @@ const tabs = [
 type TabItem = (typeof tabs)[number]
 type Tab = TabItem['id']
 export default function CollaborationWorkspace(
-  props: CollaborationProps & { service: Collaboration }
+  props: CollaborationProps & {
+    initialIssue?: ReportIssueTarget
+    onCloseIssue?: () => void
+  }
 ) {
-  const { service } = props
-  const queue = usePendingQueue()
+  const service = useCollaborationService()
+  const target = props.initialIssue
   const active = useWorkspace()?.active
   const [catalog, setCatalog] = useState(active === 'collaboration')
   if (active === 'collaboration' && !catalog) setCatalog(true)
-  const cloud = useResource(service.cloudProjects, catalog && !!service.personal)
-  const local = useResource(service.localProjects, catalog && service.hasPhone)
+  const cloud = useResource(
+    service.cloudProjects,
+    !!service.personal && (target ? !!target.projectId && !target.local : catalog)
+  )
+  const local = useResource(
+    service.localProjects,
+    service.hasPhone && (target ? !!target.local : catalog)
+  )
   const projects = useMemo<Project[]>(
     () => [...(local.data ?? []), ...(cloud.data ?? [])],
     [local.data, cloud.data]
   )
-  const events = useMemo(() => {
-    type Listener = Parameters<NonNullable<React.ContextType<typeof Context>>['onChange']>[0]
-    const listeners = new Set<Listener>()
-    return {
-      changed: (...args: Parameters<Listener>) => listeners.forEach(fn => fn(...args)),
-      onChange: (fn: Listener) => {
-        listeners.add(fn)
-        return () => {
-          listeners.delete(fn)
-        }
-      },
-    }
-  }, [])
-  useEffect(
-    () =>
-      events.onChange(target =>
-        queue.updateIssue(target.project?.project_store === 'local' ? 'local' : 'backend')
-      ),
-    [events, queue]
-  )
+  const { changed, onChange } = service
   const { colors, accent } = usePalette()
+  const project = useMemo(
+    () => (target?.projectId ? (projects.find(p => p.id === target.projectId) ?? null) : null),
+    [target, projects]
+  )
+  const source = target?.local ? local : cloud
+  if (target?.projectId && !project) {
+    const retry = target.local ? service.localProjects.reload : service.cloudProjects.reload
+    return (
+      <SafeAreaView style={styles.page}>
+        <WorkbenchGlassButton
+          label="返回工作报告"
+          onPress={props.onCloseIssue}
+          testID="report-project-back"
+        >
+          <Ionicons name="chevron-back" size={24} color={colors.onSurface} />
+        </WorkbenchGlassButton>
+        {source.status === 'ready' || source.status === 'idle' ? (
+          <ErrorNotice
+            title="项目不可用"
+            error={new Error('项目已移除或无权访问')}
+            onRetry={retry}
+          />
+        ) : (
+          <ResourceState id="report-project" state={source} retry={retry} />
+        )}
+      </SafeAreaView>
+    )
+  }
   return (
-    <Context.Provider value={{ ...props, service, projects, ...events }}>
+    <Context.Provider value={{ ...props, service, projects, changed, onChange }}>
       <Stack.Navigator
+        initialRouteName={target ? 'issue' : 'overview'}
         screenLayout={({ route, children }) =>
           route.name === 'issue' ? (
             children
@@ -113,7 +135,29 @@ export default function CollaborationWorkspace(
           component={ProjectPage}
           options={({ route }) => ({ title: route.params.project.name })}
         />
-        <Stack.Screen name="issue" component={Detail} options={{ title: '事项详情' }} />
+        <Stack.Screen
+          name="issue"
+          component={Detail}
+          initialParams={
+            target ? { project, id: target.id, projectId: target.projectId } : undefined
+          }
+          options={{
+            title: '事项详情',
+            ...(target
+              ? {
+                  headerLeft: () => (
+                    <WorkbenchGlassButton
+                      label="返回工作报告"
+                      onPress={props.onCloseIssue}
+                      testID="report-issue-back"
+                    >
+                      <Ionicons name="chevron-back" size={24} color={colors.onSurface} />
+                    </WorkbenchGlassButton>
+                  ),
+                }
+              : {}),
+          }}
+        />
         <Stack.Screen
           name="compose"
           component={Compose}

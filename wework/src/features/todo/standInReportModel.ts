@@ -1,11 +1,12 @@
 import type { TFunction } from 'i18next'
-import type { RuntimeTaskAddress } from '@/types/api'
-import { STAND_IN_DINGTALK_PROVIDER } from '@/api/personalStandIn'
-import { standInState } from '@/features/notifications/standInNotifications'
-import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
-
-import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
-import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
+import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
+import {
+  STAND_IN_DINGTALK_PROVIDER,
+  EMAIL_PROVIDER,
+  GIT_CONNECTION_PREFIX,
+} from '../../api/standInProviders'
+import { standInState } from '../notifications/standInTaskState'
+import type { RuntimeTaskReminderItem } from '../workbench/runtimeTaskLifecycle/types'
 
 export const reportSources = [
   'collaboration',
@@ -188,6 +189,21 @@ export function reportSource(item: RuntimeTaskReminderItem): WorkSource | undefi
   }
 }
 
+export function reportTaskStatus(
+  inbox: unknown,
+  status: ReturnType<typeof standInState>['status']
+): Status {
+  return inbox === 'failed'
+    ? 'failed'
+    : inbox === 'sent'
+      ? 'sent'
+      : inbox === 'pending' || inbox === 'needs_grouping'
+        ? 'queued'
+        : inbox === 'sending'
+          ? 'running'
+          : status
+}
+
 function reportRow(
   item: RuntimeTaskReminderItem,
   source: WorkSource,
@@ -201,17 +217,7 @@ function reportRow(
   const handle = task.runtimeHandle
   const origin = handle?.origin as Record<string, unknown> | undefined
   const state = standInState(item)
-  const inbox = origin?.inboxStatus
-  const status: Status =
-    inbox === 'failed'
-      ? 'failed'
-      : inbox === 'sent'
-        ? 'sent'
-        : inbox === 'pending' || inbox === 'needs_grouping'
-          ? 'queued'
-          : inbox === 'sending'
-            ? 'running'
-            : state.status
+  const status = reportTaskStatus(origin?.inboxStatus, state.status)
   const updated = new Date(state.updatedAt).getTime()
   const runs = readRuns(history)
   runs.push(...readRuns([handle?.standInLastRun]))
@@ -303,6 +309,7 @@ export function buildReport(
   const carried: ReportRow[] = []
   let current: ReportRow | undefined
   let missingHistory = false
+  let live = false
   const range = reportWindow(period, now)
   const rows: ReportRow[] = []
   const counts = emptyCounts()
@@ -327,6 +334,13 @@ export function buildReport(
       continue
     }
     rows.push(row)
+    if (
+      !offline &&
+      row.latest.current &&
+      row.latest.start != null &&
+      item.workspace.available !== false
+    )
+      live = true
     const status = reportGroup(row.latest.status)
     const bySource = sourceCounts.get(source)!
     counts.all++
@@ -358,5 +372,6 @@ export function buildReport(
     completed,
     current,
     missingHistory,
+    live,
   }
 }

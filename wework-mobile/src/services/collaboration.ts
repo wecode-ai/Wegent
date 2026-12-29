@@ -46,6 +46,7 @@ export interface IssueTarget {
   id: string
   projectId?: string
 }
+type IssueListener = (target: IssueTarget, updated?: Issue) => void
 
 type Page<T> = { items: T[]; next_cursor?: string | null; errors?: string[] }
 type WorkRow = Omit<WorkspaceMyWorkItem, 'task_bindings'> & { task_bindings?: object[] }
@@ -148,6 +149,7 @@ export function createCollaboration(
   api?: Pick<RuntimeApi, 'projectChat' | 'sameRuntimeDevice'>
 ) {
   const personal = client ? createPersonalIssuesApi<Project>(client) : null
+  const issueListeners = new Set<IssueListener>()
   const workspace = client ? createSharedWorkspaceHttpApi(client) : null
   const mentionIndexes = createRequestCache()
   const sources = [
@@ -180,6 +182,14 @@ export function createCollaboration(
   )
   return {
     sources,
+    changed: (target: IssueTarget, updated?: Issue) =>
+      issueListeners.forEach(listener => listener(target, updated)),
+    onChange(listener: IssueListener) {
+      issueListeners.add(listener)
+      return () => {
+        issueListeners.delete(listener)
+      }
+    },
     pending: createPendingProjectTransport(client, phone, userId, userName, api),
     assignPending: createPendingAssignment(client, phone, userId),
     pendingWork(store: 'local' | 'backend', signal: AbortSignal) {

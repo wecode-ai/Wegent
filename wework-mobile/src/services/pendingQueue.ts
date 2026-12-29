@@ -366,6 +366,27 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
         if (visible) refresh(false)
       })
   }
+  function projectChanged(store: Store, projectId?: string, itemId?: string) {
+    if (store === 'local') {
+      invalidateProjects.add(store)
+    } else if (!invalidateProjects.has(store)) {
+      if (projectId && itemId) {
+        const issue = { store, projectId: String(projectId), issueId: String(itemId) }
+        notifications.set(projectIssueKey(issue), issue)
+      }
+      if (!projectId || !itemId || notifications.size > 4) {
+        notifications.clear()
+        invalidateProjects.add(store)
+      }
+    }
+    // The next drawer open consumes changes made from a report while the queue is hidden.
+    if (!visible) return
+    clearTimeout(notifyTimer)
+    notifyTimer = setTimeout(() => {
+      notifyTimer = undefined
+      if (visible) refresh(false)
+    }, 200)
+  }
   function subscribeProjects() {
     stopProjects?.()
     stopProjects = undefined
@@ -373,21 +394,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     if (!cloud || !current.cloudConnected) return
     stopProjects = service.pending.subscribe(
       'backend',
-      (store, event) => {
-        if (!event?.itemId || !event.projectId || notifications.size >= 4) {
-          notifications.clear()
-          invalidateProjects.add(store)
-        } else if (!invalidateProjects.has(store)) {
-          const issue = { store, projectId: String(event.projectId), issueId: String(event.itemId) }
-          notifications.set(projectIssueKey(issue), issue)
-        }
-        // Match the desktop inbox's coalescing window for bursts of issue updates.
-        clearTimeout(notifyTimer)
-        notifyTimer = setTimeout(() => {
-          notifyTimer = undefined
-          if (visible) refresh(false)
-        }, 200)
-      },
+      (store, event) => projectChanged(store, event?.projectId, event?.itemId),
       error => {
         subscriptionError = error
         if (!lifetime.signal.aborted) project()
@@ -492,6 +499,13 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       }
       if (visible && (item || event === 'question')) refresh(false)
     })
+    const stopIssues = service.onChange(({ project, projectId, id }) =>
+      projectChanged(
+        project?.project_store === 'local' ? 'local' : 'backend',
+        project?.id ?? projectId,
+        id
+      )
+    )
     const stop = runtime.subscribeRevocations(ids => {
       for (const id of ids) {
         if (sending?.device === id) sending.controller.abort()
@@ -505,6 +519,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       lifetime.abort()
       sending?.controller.abort()
       stopProjects?.()
+      stopIssues()
       stopRunning()
       off()
       stop()

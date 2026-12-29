@@ -1,4 +1,4 @@
-import { taskAddressRuntimeField } from '@/providers'
+import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -939,7 +939,12 @@ export class RuntimeTaskLifecycleStore {
       nextMachine.dispatch({
         type: 'executor_snapshot_received',
         address: nextAddress,
-        task: previousTask ?? emptyRuntimeTaskSummary(nextAddress),
+        task:
+          previousTask ??
+          emptyRuntimeTaskSummary(
+            nextAddress,
+            nextAddress.runtime ?? getDefaultRuntimeProvider().id
+          ),
       })
     }
     if (preferPreviousTask || !previousTask) {

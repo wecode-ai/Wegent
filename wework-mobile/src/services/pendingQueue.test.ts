@@ -103,8 +103,13 @@ function setup(backendScope = 'user-' + ++user, ids = ['mac']) {
   const list = vi.fn()
   const assignPending = vi.fn()
   const thread = vi.fn()
+  let changed!: Parameters<Collaboration['onChange']>[0]
   const service = {
     personal: {},
+    onChange(listener: typeof changed) {
+      changed = listener
+      return () => {}
+    },
     detail,
     userId: 7,
     pending: { inbox, subscribe, list, thread },
@@ -128,6 +133,7 @@ function setup(backendScope = 'user-' + ++user, ids = ['mac']) {
     revoke,
     list,
     notify,
+    changed,
     detail,
     assignPending,
     thread,
@@ -403,4 +409,29 @@ it('coalesces live notifications for one issue without reloading work pages or u
   expect(queue.getSnapshot().pending.some(r => r.issue?.issueId === 'issue' && r.projectItem)).toBe(
     true
   )
+})
+
+it('defers a report edit until drawer open and merges its cloud notification by issue', async () => {
+  vi.useFakeTimers()
+  const { queue, runtime, changed, notify, detail, pendingWork, inbox } = setup()
+  await until(queue)
+  queue.configure(runtime, false, false)
+  detail.mockImplementation(async ({ id }) => ({ ...issue, id }))
+  changed({ project: null, projectId: 'project', id: 'report-only' })
+  changed({ project: null, projectId: 'project', id: 'issue' })
+  await vi.runOnlyPendingTimersAsync()
+  expect(detail).not.toHaveBeenCalled()
+  expect(inbox).toHaveBeenCalledOnce()
+  notify('backend', { projectId: 'project', itemId: 'issue', reason: 'updated', version: 2 })
+  queue.configure(runtime, false, true)
+  await until(queue)
+  expect(
+    queue
+      .getSnapshot()
+      .pending.flatMap(r => r.issue?.issueId ?? [])
+      .sort()
+  ).toEqual(['issue', 'report-only'])
+  expect(detail).toHaveBeenCalledTimes(2)
+  expect(pendingWork).toHaveBeenCalledOnce()
+  expect(readPendingRuntime).toHaveBeenCalledOnce()
 })

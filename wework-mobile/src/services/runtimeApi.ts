@@ -1091,8 +1091,8 @@ export class RuntimeApi {
     )
   }
 
-  async assistantRuntimeWork(deviceId: string, deviceName: string) {
-    const work = await this.requestRuntime<unknown>('runtime.tasks.list', {}, deviceId)
+  async assistantRuntimeWork(deviceId: string, deviceName: string, signal?: AbortSignal) {
+    const work = await this.requestRuntime<unknown>('runtime.tasks.list', {}, deviceId, signal)
     return adaptRuntimeWorkListResponse(work, deviceId, deviceName)
   }
 
@@ -1131,20 +1131,63 @@ export class RuntimeApi {
     return { work, inbox }
   }
 
-  assistantInbox(ownerId: number, deviceId: string) {
+  assistantInbox(ownerId: number, deviceId: string, signal?: AbortSignal) {
     return this.requestRuntime<{
       items: Array<{
+        id?: string
         taskId: string
         roleId: string
         title: string
         updatedAt: string
         status: 'pending' | 'needs_grouping' | 'sending' | 'sent' | 'failed'
         messageCount: number
-        source?: { name?: string }
+        source?: { name?: string; providerId?: string }
+        latestMessage?: { text: string } | null
+        error?: string | null
         task?: RuntimeTaskSummary | null
       }>
       sourceErrors: Array<{ error: { code: string; message: string } }>
-    }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId)
+    }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId, signal)
+  }
+
+  reportRuns(
+    userId: number,
+    deviceId: string,
+    roleId: string,
+    reportTaskIds: string[],
+    signal?: AbortSignal
+  ) {
+    return this.requestRuntime<{ report: Record<string, unknown> }>(
+      'runtime.stand_in.work.list',
+      { userId, roleId, reportTaskIds },
+      deviceId,
+      signal
+    )
+  }
+
+  async continueAssistantWork(
+    address: RuntimeTaskAddress,
+    message: string,
+    expectedStandInRun: number,
+    clientUserMessageId: string
+  ) {
+    const input = { address, message, expectedStandInRun, clientUserMessageId }
+    const local = this.local?.runtime
+    if (isPhoneLocalDeviceId(address.deviceId) && !local?.ownsDevice(address.deviceId))
+      throw new Error('当前账号的本机执行环境尚未就绪')
+    const result = local?.ownsDevice(address.deviceId)
+      ? await local.requestUserWork<RuntimeSendResponse>(
+          address.taskId,
+          'Wework 正在执行',
+          'runtime.tasks.send',
+          {
+            ...input,
+            taskId: address.taskId,
+          }
+        )
+      : await this.observeConsent(address, this.remoteMessages.sendRuntimeMessage(input))
+    if (!result.accepted || result.taskId !== address.taskId)
+      throw new Error('未能确认提交结果，请打开原任务核对最新状态。')
   }
 
   assistantProposal(userId: number, deviceId: string, roleId?: string) {

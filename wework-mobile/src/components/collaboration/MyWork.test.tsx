@@ -1,7 +1,7 @@
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createCollaboration, type IssueTarget, type Issue } from '@/services/collaboration'
+import { createCollaboration, type Issue } from '@/services/collaboration'
 import { Context, type Navigation } from './context'
 import { WorkspaceContext } from '../workspaceContext'
 import { MyWork } from './MyWork'
@@ -59,15 +59,11 @@ it('finds collapsed work, retains collapse state and removes completed assignmen
     7,
     'me'
   )
-  let notify!: (target: IssueTarget, issue: Issue) => void
   const value = {
     service,
     userId: 7,
     projects: [],
-    onChange: (fn: typeof notify) => {
-      notify = fn
-      return () => {}
-    },
+    onChange: service.onChange,
   } as unknown as NonNullable<React.ContextType<typeof Context>>
   const setCount = vi.fn()
   function render(query = '', bottomInset = 101) {
@@ -122,7 +118,7 @@ it('finds collapsed work, retains collapse state and removes completed assignmen
   expect(list().scrollIndicatorInsets.bottom).toBe(101)
   expect(list().scrollIndicatorInsets.top).toBe(163)
   await act(() =>
-    notify({ project: null, id: issue.id }, {
+    service.changed({ project: null, id: issue.id }, {
       ...issue,
       status: 'completed',
       version: 2,

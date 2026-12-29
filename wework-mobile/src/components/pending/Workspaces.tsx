@@ -1,10 +1,9 @@
 import { lazy, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { AppState } from 'react-native'
 import { useIsFocused } from '@react-navigation/native'
-import { createCollaboration } from '@/services/collaboration'
 import { showErrorAlert } from '@/services/errorAlerts'
 import { createPendingQueue, type PendingRuntime } from '@/services/pendingQueue'
-import type { CollaborationProps } from '../collaboration/context'
+import { type CollaborationProps, useCollaborationService } from '../collaboration/context'
 import { useWorkspace } from '../workspaceContext'
 import { PendingContext } from './context'
 
@@ -33,17 +32,7 @@ export default function Workspaces({
 }: Props) {
   const { api, devices, cloudModels } = runtime
   const summary = useMemo(() => ({ api, devices, cloudModels }), [api, devices, cloudModels])
-  const service = useMemo(
-    () =>
-      createCollaboration(
-        userId ? api.collaborationTransport() : null,
-        phone,
-        userId,
-        userLabel,
-        api
-      ),
-    [api, phone, userId, userLabel]
-  )
+  const service = useCollaborationService()
   const queue = useMemo(
     () =>
       createPendingQueue({
@@ -81,7 +70,7 @@ export default function Workspaces({
   return (
     <PendingContext.Provider value={queue}>
       <CollaborationWorkspace
-        {...{ service, phone, userId, userLabel, openTask, onLogin }}
+        {...{ phone, userId, userLabel, openTask, onLogin }}
         runtime={summary}
       />
     </PendingContext.Provider>

@@ -1,5 +1,11 @@
 import { createContext, useContext } from 'react'
 import type { PanResponderInstance } from 'react-native'
+import type { Collaboration, createCollaboration } from '@/services/collaboration'
+
+// Both navigation stacks share the account's service without loading it on startup.
+export const CollaborationServiceContext = createContext<
+  ((create: typeof createCollaboration) => Collaboration) | null
+>(null)
 
 export type WorkspaceName = 'home' | 'collaboration' | 'pending'
 
