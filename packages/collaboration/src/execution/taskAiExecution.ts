@@ -1,3 +1,4 @@
+import { isCommentOnly } from './taskCommentReply'
 import {
   mergeVerifiedProjectChatSource,
   type ProjectChatClient,
@@ -32,9 +33,7 @@ export interface CommentExecutionTask {
   status: string
 }
 
-export function isCommentOnly(message: ProjectChatMessage) {
-  return message.metadata?.execution_dispatch === 'comment_only'
-}
+export { isCommentOnly }
 
 export async function refreshTaskAfterComment<Task>({
   projectId,

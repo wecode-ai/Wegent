@@ -17,7 +17,7 @@ export function MobileWorkbenchTabs({
   renderAssistant,
   renderApps,
 }: MobileWorkbenchTabsProps) {
-  const hidden = useWorkspace()?.collaboration
+  const hidden = (useWorkspace()?.active ?? 'home') !== 'home'
   const [selected, setSelected] = useState(0)
   const [assistantDetail, setAssistantDetail] = useState(false)
   const hideTabBar = selected === 1 && assistantDetail

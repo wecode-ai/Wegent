@@ -704,7 +704,13 @@ it('pauses Android assistant directory reads while collaboration covers the tab'
   const assistantAccount = vi.fn(async () => ({ definitions: [] }))
   const render = (collaboration: boolean) => (
     <WorkspaceContext.Provider
-      value={{ collaboration, select: vi.fn(), count: '', setCount: vi.fn() }}
+      value={{
+        active: collaboration ? 'collaboration' : 'home',
+        pendingCount: '',
+        select: vi.fn(),
+        count: '',
+        setCount: vi.fn(),
+      }}
     >
       <AssistantSessionProvider scope="account" directoryVisible>
         <MobileWorkbenchTabs

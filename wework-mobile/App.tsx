@@ -27,6 +27,8 @@ import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import { ConversationListScreen } from '@/components/ConversationListScreen'
 import { WorkbenchWorkspace } from '@/components/WorkbenchWorkspace'
+import { CollaborationServiceContext } from '@/components/workspaceContext'
+import type { Collaboration, createCollaboration } from '@/services/collaboration'
 import { MobileWorkbenchTabs } from '@/components/MobileWorkbenchTabs'
 import { WorkbenchAppsScreen } from '@/components/WorkbenchTabPages'
 import { MobileAssistantWorkspace } from '@/components/MobileAssistantWorkspace'
@@ -167,6 +169,20 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     local.runtime ? { runtime: local.runtime, models: phoneLocalModels } : undefined,
     auth.user?.preferences?.follow_up_behavior
   )
+  const accountScope = JSON.stringify([config?.apiBaseUrl, userId, local.runtime?.accountScope])
+  const { api } = runtime
+  const phone = local.runtime
+  const collaboration = useMemo(() => {
+    let service: Collaboration | undefined
+    return (create: typeof createCollaboration) =>
+      (service ??= create(
+        userId ? api.collaborationTransport() : null,
+        phone,
+        userId,
+        userLabel,
+        api
+      ))
+  }, [accountScope, api, phone, userId, userLabel])
   useMobileTaskTelemetry({
     work: runtime.work,
     taskRunningByKey: runtime.taskRunningByKey,
@@ -287,7 +303,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                       state.routes[state.index - 1]?.name === 'assistantConversation')
                   }
                 >
-                  {children}
+                  <CollaborationServiceContext.Provider value={collaboration}>
+                    {children}
+                  </CollaborationServiceContext.Provider>
                 </AssistantSessionProvider>
               )
             }}
@@ -300,11 +318,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
             <RuntimeStack.Screen name="conversationList" options={{ animation: 'none' }}>
               {({ navigation }) => (
                 <WorkbenchWorkspace
-                  accountScope={JSON.stringify([
-                    config?.apiBaseUrl,
-                    userId,
-                    local.runtime?.accountScope,
-                  ])}
+                  accountScope={accountScope}
                   userId={userId}
                   devicePinScope={devicePinScope}
                   userLabel={userLabel}
@@ -408,7 +422,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                 </SafeAreaView>
               )}
             </RuntimeStack.Screen>
-            <RuntimeStack.Screen name="assistantIssue" navigationKey={assistantScope}>
+            <RuntimeStack.Screen name="assistantIssue" navigationKey={accountScope}>
               {({ route, navigation }) =>
                 route.params ? (
                   <Suspense fallback={<ActivityIndicator style={{ flex: 1 }} />}>
