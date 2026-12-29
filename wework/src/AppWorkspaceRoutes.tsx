@@ -188,12 +188,14 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
 function WorkspacePanel({
   tab,
   active,
+  backdrop = false,
   keepAlive = false,
   panelRef,
   children,
 }: {
   tab: WorkspaceTab
   active: boolean
+  backdrop?: boolean
   keepAlive?: boolean
   panelRef?: Ref<HTMLDivElement>
   children: ReactNode
@@ -201,7 +203,13 @@ function WorkspacePanel({
   return (
     <div
       ref={panelRef}
-      className={cn('relative h-full min-h-0 min-w-0 overflow-hidden', !active && 'hidden')}
+      data-workspace-backdrop={backdrop || undefined}
+      className={cn(
+        'h-full min-h-0 min-w-0 overflow-hidden',
+        backdrop ? 'pointer-events-none absolute inset-0 isolate' : 'relative',
+        !active && !backdrop && 'hidden',
+        active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-10'
+      )}
       data-testid={`workspace-tab-content-${tab.id}`}
       data-workspace-tab-content={tab.id}
       id={`workspace-tab-content-${tab.id}`}
@@ -217,6 +225,7 @@ function WorkspacePanel({
 }
 
 interface WorkspaceTabSurfaceProps {
+  backdrop?: boolean
   active: boolean
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
@@ -231,6 +240,7 @@ interface WorkspaceTabSurfaceProps {
 
 export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   active,
+  backdrop,
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
@@ -390,6 +400,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       <WorkspacePanel
         tab={tab}
         active={active}
+        backdrop={backdrop && nativeWorkbenchActive}
         keepAlive={keepSurfaceActive}
         panelRef={bindSurface}
       >
@@ -659,6 +670,13 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
+  const lastId = mountedTabs.lastWorkspaceId
+  const backdropId =
+    lastId &&
+    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH) &&
+    nextNativeWorkbenchKinds.has(lastId)
+      ? lastId
+      : undefined
   const mountedWorkspaceTabs = workspaceTabs.tabs.filter(
     tab => tab.id === workspaceTabs.activeTabId || mountedTabs.ids.has(tab.id)
   )
@@ -706,6 +724,7 @@ export function AppRoutes({
               >
                 <WorkspaceTabPortalOwner ownerId={tab.id}>
                   <RuntimeInteractionsPage
+                    backdropId={backdropId}
                     active={tab.id === workspaceTabs.activeTabId}
                     selectedId={new URL(tab.contentRoute, window.location.origin).searchParams.get(
                       'interaction'
@@ -716,6 +735,7 @@ export function AppRoutes({
             </WorkspacePanel>
           ) : (
             <WorkspaceTabSurface
+              backdrop={tab.id === backdropId}
               onOpenWeworkForAppshot={onOpenWeworkForAppshot}
               key={tab.id}
               active={tab.id === workspaceTabs.activeTabId}

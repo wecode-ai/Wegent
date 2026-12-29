@@ -99,14 +99,29 @@ impl RuntimeWorkRpcHandler {
         records: &serde_json::Map<String, Value>,
         args: &Value,
         key: &str,
-        filter: Value,
+        mut filter: Value,
     ) -> Result<Value, AppIpcError> {
         let task = &link.local_task_id;
         let id = self.subscription_id(task, key);
+        let timer = args["source"]["providerId"] == timer::ID;
+        let ci_binding = (!timer).then(|| ci::binding(link)).flatten();
+        let manager = super::super::super::manager_event::binding(link, &context.request);
+        let same_manager = |record: &Value| record.get("manager_binding") == manager.as_ref();
+        let renewal = if args["git_wait"] == "merge" {
+            merge_failure::renew(
+                self,
+                link,
+                ci_binding.as_ref(),
+                manager.as_ref(),
+                &args["source"],
+                &mut filter,
+            )?
+        } else {
+            None
+        };
         validate_filter(&filter)?;
         let mut intent = json!({"source":args["source"],"match":filter,
             "continuation":args["continuation"],"wait_for_event":args["wait_for_event"].as_bool().unwrap_or(false)});
-        let timer = args["source"]["providerId"] == timer::ID;
         let seconds = if timer {
             timer::duration(args, &intent["match"])?
         } else {
@@ -122,9 +137,6 @@ impl RuntimeWorkRpcHandler {
         } else if intent["source"].get("observeCurrentStatus").is_some() {
             return Err(invalid("Current Git status observation requires git_wait"));
         }
-        let ci_binding = (!timer).then(|| ci::binding(link)).flatten();
-        let manager = super::super::super::manager_event::binding(link, &context.request);
-        let same_manager = |record: &Value| record.get("manager_binding") == manager.as_ref();
         let mut migrated_key = None;
         let merge = args["git_wait"] == "merge";
         if let Some(record) = records.get(&id) {
@@ -325,6 +337,7 @@ impl RuntimeWorkRpcHandler {
             record["status"] = json!("preparing");
         }
         self.save_event_subscription_replacing(&id, &record, &superseded)?;
+        drop(renewal);
         for old_id in superseded {
             self.remove_queued_event_continuation(old_id, &records[old_id])
                 .await?;

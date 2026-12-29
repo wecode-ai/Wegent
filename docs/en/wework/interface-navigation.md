@@ -210,7 +210,7 @@ If the page error or startup error screen appears, select **Copy debug info** ne
 
 When update preparation or local startup data fails, Wework shows the failed stage or affected file and offers diagnostic details. See [Settings and data](./settings.md) for when **Repair startup** is available.
 
-Open **Pending** in the sidebar and select a question to read its context and reply in the right pane. See [Handle AI questions](./workbench.md#ai-questions).
+On desktop, open **Pending → Stand-in** and select an issue question that supports private replies. Reply in the popover beside the row or press **Esc** to close it. Select **View issue → Join discussion** to comment publicly. Select **Back to question** to resume your private draft. See [Handle AI questions](./workbench.md#ai-questions).
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 
@@ -218,7 +218,7 @@ At the bottom of a business question card, **Skip** hides asynchronous questions
 
 Dismiss pending work: **Needs your input → cross beside an entry (Dismiss item)**, or **Needs your input → above the left list → Dismiss all**. These actions archive locally without answering questions or changing Issue state. See [Questions and project work](./workbench.md#ai-questions).
 
-When a question is already handled but a notification reply was not sent, **Needs your input → above the left list → Unsent replies** retains selectable text and offers **Discard this draft**. See [Handle AI questions](./workbench.md#ai-questions).
+To recover an unsent reply, open **Needs your input → Handled** and select the original question marked **Draft**. Under **Unsent reply** in the question details, choose **Copy** or **Discard this draft**. See [Handle AI questions](./workbench.md#ai-questions).
 
 From **Projects → New project → Cloud project** in the sidebar, you can add a device while choosing the remote host. See [Projects and workspaces](./projects.md#add-device-from-project).
 

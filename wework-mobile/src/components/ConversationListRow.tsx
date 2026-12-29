@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { memo, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react'
+import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   ActivityIndicator,
   Animated,
@@ -50,8 +50,8 @@ export const ConversationListRow = memo(function ConversationListRow({
   const isChild = conversation.projectName !== null && !pinned
   const grouped = Boolean(cardPosition)
   const shouldReveal = revealIndex !== undefined
-  const revealOpacity = useRef(new Animated.Value(shouldReveal ? 0 : 1)).current
-  const revealTranslateY = useRef(new Animated.Value(shouldReveal ? -12 : 0)).current
+  const [revealOpacity] = useState(() => new Animated.Value(shouldReveal ? 0 : 1))
+  const [revealTranslateY] = useState(() => new Animated.Value(shouldReveal ? -12 : 0))
 
   useEffect(() => {
     if (revealIndex === undefined) {

@@ -574,6 +574,7 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryA
     let _env = EnvGuard::home(root.path().to_str().unwrap());
     let sha = "a".repeat(40);
     let observed_sha = sha.clone();
+    let personal = origin.is_null();
     let thread = "c0dd0000-0000-4000-8000-000000000001";
     let delegated = origin["type"] == "stand_in_task";
     let assigned = origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in";
@@ -661,10 +662,10 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryA
                         let payload = if gitlab {
                             json!({"sha":sha,"head_pipeline":{"status":"failed"},"conclusion":"failure"})
                         } else {
-                            json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"})
+                            json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"ciFailureIdentity":"b".repeat(64),"conclusion":"failure"})
                         };
                             json!({"events":[{
-                                "id":"fresh-status-sample","eventType":"git.event","topicId":topic,
+                                "id":"fresh-status-sample","objectId":"pr-status","version":uuid::Uuid::new_v4().to_string(),"eventType":"git.event","topicId":topic,
                                 "at":chrono::Utc::now().to_rfc3339(),
                                 "external":{"eventType":"tracked.status","headSha":sha,
                                     "payload":payload}
@@ -1389,6 +1390,15 @@ url = git@git.example:other/repo.git
         assert!(input.contains("Inspect the CI failure"));
         assert!(input.contains("fresh-status-sample"));
     }
+    if personal && !cancel_during_resume {
+        Box::pin(verify_merge_renewal(
+            &handler,
+            &control,
+            request.clone(),
+            &validated,
+        ))
+        .await;
+    }
     if assigned && execution.extra["origin"]["projectStore"] == "local" {
         Box::pin(verify_reassigned_issue_listing(
             &handler,
@@ -1564,6 +1574,159 @@ url = git@git.example:other/repo.git
         .await
         .unwrap();
     server.abort();
+}
+
+async fn verify_merge_renewal(
+    handler: &RuntimeWorkRpcHandler,
+    control: &ControlContext,
+    mut request: Value,
+    validated: &tokio::sync::Notify,
+) {
+    let subscribe = "subscribe_connection_events";
+    let old = handler
+        .control_operation(control, subscribe, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(old["subscription"]["status"], "delivered");
+    request["subscription_key"] = json!("renewed");
+    // Advance maintenance past the idle deadline between renewal and persistence.
+    let activation = handler.connection_observation_activations.write().await;
+    let mut subscribing = Box::pin(handler.control_operation(control, subscribe, request.clone()));
+    tokio::select! {
+        result = &mut subscribing => panic!("Renewal finished before attachment: {result:?}"),
+        signal = tokio::time::timeout(Duration::from_secs(5), validated.notified()) => {
+            signal.expect("Renewal did not reach provider validation");
+        },
+    }
+    event_store::update(
+        &handler.event_subscription_path(),
+        event_store::Scope::Maintenance(now_ms() + 7 * 86_400_000, &handler.store),
+        |_| Ok(()),
+    )
+    .unwrap();
+    // Ensure maintenance retained the row, then make the local clock see the
+    // deadline too, without sleeping or inserting a synthetic receipt.
+    let sql = rusqlite::Connection::open(handler.event_subscription_path()).unwrap();
+    let expire_idle = || {
+        let count = sql.execute(
+            "UPDATE records SET expires=?1 WHERE section='merge_failures' AND task='caller' AND active=0",
+            [now_ms()],
+        ).unwrap();
+        assert_eq!(count, 1);
+    };
+    expire_idle();
+    drop(activation);
+    let renewal = subscribing.await.unwrap();
+    assert_eq!(renewal["subscription"]["status"], "armed");
+    assert_eq!(
+        handler
+            .control_operation(control, subscribe, request.clone())
+            .await
+            .unwrap(),
+        renewal
+    );
+    for _ in 0..3 {
+        let current = handler
+            .refresh_connection_observation(json!({"taskId":"caller","subscriptionKey":"renewed"}))
+            .await
+            .unwrap();
+        assert_eq!(current["subscription"]["status"], "armed", "{current}");
+    }
+    let replay = handler
+        .control_operation(control, subscribe, {
+            let mut original = request.clone();
+            original["subscription_key"] = json!("failed-pr");
+            original
+        })
+        .await
+        .unwrap();
+    assert_eq!(replay["subscription"]["subscription_key"], "renewed");
+    let filter = &renewal["subscription"]["match"];
+    let failed = json!({"topicId":GITHUB_PR,"external":{"eventType":"tracked.status","payload":{
+        "statusCheckRollup":{"state":"FAILURE"},"ciFailureIdentity":"b".repeat(64)}}});
+    assert!(!matches_event(filter, &failed));
+    assert!(matches_event(&old["subscription"]["match"], &failed));
+    let mut partial = failed.clone();
+    partial["external"]["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ciFailureIdentity");
+    assert!(matches_event(&old["subscription"]["match"], &partial));
+    assert!(!matches_event(filter, &partial));
+    assert!(!matches_event(filter, &failed));
+    let mut pending = partial.clone();
+    pending["external"]["payload"]["statusCheckRollup"] = json!({"state":"PENDING"});
+    pending["external"]["payload"]["ciFailureIdentity"] = Value::Null;
+    assert!(matches_event(filter, &pending));
+    for (field, value) in [
+        ("ciFailureIdentity", json!("c".repeat(64))),
+        ("statusCheckRollup", json!({"state":"SUCCESS"})),
+        ("mergeable", json!("CONFLICTING")),
+        ("state", json!("CLOSED")),
+    ] {
+        let mut event = failed.clone();
+        event["external"]["payload"][field] = value;
+        assert!(matches_event(filter, &event), "{event}");
+    }
+    for (kind, payload) in [
+        ("tracked.review_feedback", json!({})),
+        (
+            "tracked.checks",
+            json!({"status":"completed","conclusion":"failure"}),
+        ),
+    ] {
+        assert!(matches_event(
+            filter,
+            &json!({"topicId":GITHUB_PR,"external":{"eventType":kind,"payload":payload}})
+        ));
+    }
+    request["settled_ci_sha"] = request["head_sha"].clone();
+    request["subscription_key"] = json!("after-success");
+    let updated = handler
+        .control_operation(control, subscribe, request.clone())
+        .await
+        .unwrap();
+    let settled = &updated["subscription"]["match"];
+    assert!(!matches_event(settled, &failed));
+    let mut success = failed.clone();
+    success["external"]["payload"]["headRefOid"] = request["head_sha"].clone();
+    success["external"]["payload"]["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    assert!(!matches_event(settled, &success));
+    success["external"]["payload"]["ciSuccessTransition"] = json!(true);
+    assert!(matches_event(settled, &success));
+
+    for (old_key, new_key, expired) in [
+        ("after-success", "after-cancel", false),
+        ("after-cancel", "after-expiry", true),
+    ] {
+        handler
+            .cancel_connection_subscription_from_ui(
+                json!({"taskId":"caller","subscriptionKey":old_key}),
+            )
+            .await
+            .unwrap();
+        if expired {
+            expire_idle();
+        }
+        request["subscription_key"] = json!(new_key);
+        let next = handler
+            .control_operation(control, subscribe, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            matches_event(&next["subscription"]["match"], &failed),
+            expired
+        );
+    }
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM records WHERE section='merge_failures' AND task='caller'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        0
+    );
 }
 
 fn interrupt_delivery_receipt(handler: &RuntimeWorkRpcHandler) {

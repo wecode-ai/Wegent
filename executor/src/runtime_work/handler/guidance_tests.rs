@@ -4,6 +4,60 @@
 use super::*;
 
 #[tokio::test]
+async fn private_async_answer_queues_once_while_public_turn_is_running() {
+    let (handler, root, request) = setup("async-question-private-answer");
+    handler.store.update_task("task-1", |link| {
+        store_runtime_execution_request(&mut link.runtime_handle, &request);
+    });
+    let execution = start_test_execution(&handler, "task-1");
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .active_task_ids
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
+    handler.route_codex_notification(notification("turn/started", "turn-1"));
+    handler.persist_async_question_interaction(
+        "task-1",
+        &json!({"method":"item/completed","params":{
+            "threadId":"thread-1","turnId":"turn-1","item":{
+                "id":"question-1","type":"agentMessage",
+                "questions":[{"title":"Continue?", "options":["Yes","No"]}]
+            }
+        }})
+        .into(),
+    );
+    let payload = json!({
+        "taskId":"task-1","conversationContext":"private_discussion","message":"Yes",
+        "requestUserInputResponse":{
+            "delivery":"async","itemId":"question-1","interactionScope":"turn-1",
+            "answers":{"q":{"answers":["Yes"]}}
+        }
+    });
+
+    let receipt = handler.send_message(payload.clone()).await.unwrap();
+    assert_eq!(receipt["accepted"], true, "{receipt}");
+    assert_eq!(receipt["status"], "queued");
+    assert_eq!(
+        handler.wait_for_guidance_turn("task-1").await,
+        Some(("thread-1".into(), "turn-1".into()))
+    );
+    assert!(!handler.runtime_task_is_private_discussion("task-1"));
+    let duplicate = handler.send_message(payload).await.unwrap_err();
+    assert_eq!(duplicate.code, "stale_request_user_input");
+    {
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        assert_eq!(scheduler.queued_turns.len(), 1);
+        let answer = &scheduler.queued_turns[0].request;
+        assert!(crate::runtime_work::util::is_private_discussion(answer));
+        assert_eq!(answer.prompt, "Yes");
+    }
+    assert!(handler.remove_queued_turn("task-1").await.unwrap());
+    assert!(handler.finish_local_task_execution("task-1", execution));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn async_question_guidance_accepts_one_reply_before_native_history_catches_up() {
     let _activation = crate::services::capability_activation::begin_execution().await;
     let (mut handler, root, request) = setup("async-question-guidance-once");

@@ -12,6 +12,12 @@ export const NotificationEntityContext = createContext<{
   onFocusedMessage?: (messageId: string) => void
 } | null>(null)
 
+// Switching composers must not invalidate the Issue activity subscription.
+export const ReplyDestinationContext = createContext<{
+  showPrivateReply: boolean
+  toggle: () => void
+} | null>(null)
+
 export function useNotificationEntity() {
   return useContext(NotificationEntityContext)
 }

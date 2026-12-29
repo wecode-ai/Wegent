@@ -65,7 +65,7 @@ export function RuntimeInteractionReply({
       )}
       {!options.length || custom || draft ? (
         <form
-          className={detail ? 'flex w-full max-w-xl items-center gap-2' : 'flex items-center gap-2'}
+          className="flex w-full items-center gap-2"
           onSubmit={event => {
             event.preventDefault()
             if (!disabled && draft.trim()) void respond(item, draft.trim())
