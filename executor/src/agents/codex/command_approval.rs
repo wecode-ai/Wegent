@@ -1,9 +1,11 @@
-//! One command decision for runtime options and verified assistant grants.
-use super::{
-    codex_has_full_access, codex_mcp_tool_approval, stand_in_approval, ExecutionRequest,
-    McpToolApproval,
-};
+//! One turn policy for launch, notification routing and native responses.
+use super::{codex_has_full_access, stand_in_approval, ExecutionRequest};
 use serde_json::Value;
+
+pub(super) fn has_permission_selection(request: &ExecutionRequest) -> bool {
+    request.stand_in_task_permissions.is_some()
+        || request.extra.contains_key("runtime_command_approval")
+}
 
 fn selected_mode(request: &ExecutionRequest, source: bool) -> &'static str {
     if source || request.stand_in_task_permissions.is_some() {
@@ -27,59 +29,94 @@ pub(crate) fn codex_full_access_command_approval(
         .then(|| selected_mode(request, stand_in_approval::uses_source_reviewer(request)))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct CodexApprovalPolicy {
     pub(crate) automatic_commands: bool,
     pub(crate) single_approval: bool,
-    pub(super) mcp: McpToolApproval,
+    pub(super) automatic_mcp: bool,
+    protected_server: Option<&'static str>,
+    pub(in crate::agents) user_mcp_mode: Option<&'static str>,
+    pub(super) reviewer: Option<&'static str>,
 }
 
-fn command_mode(request: &ExecutionRequest, source: bool) -> Option<&'static str> {
-    if super::external_work::git_work(request)
-        || (source && stand_in_approval::requires_owner_review(request))
-    {
-        return Some("manual");
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotificationDisposition {
+    Forward,
+    ApproveMcp,
+}
+
+impl NotificationDisposition {
+    pub(crate) fn is_automatic(self) -> bool {
+        self == Self::ApproveMcp
     }
-    let selected = selected_mode(request, source);
-    if codex_has_full_access(request) {
-        return Some(selected);
-    }
-    // Keep native sandbox approvals when a restricted task has no selected reviewer.
-    if !source && !request.extra.contains_key("runtime_command_approval") {
-        return None;
-    }
-    Some(if selected == "manual" { "manual" } else { "ai" })
 }
 
 pub(crate) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
-    command_mode(request, stand_in_approval::uses_source_reviewer(request)).map(|mode| {
-        if mode == "ai" {
-            "auto_review"
-        } else {
-            "user"
-        }
-    })
+    CodexApprovalPolicy::resolve(request).reviewer
 }
 
 impl CodexApprovalPolicy {
     pub(crate) fn resolve(request: &ExecutionRequest) -> Self {
         let source = stand_in_approval::uses_source_reviewer(request);
-        let single = crate::runtime_work::stand_in_requires_confirmation(request);
-        // Skip provider discovery when neither notification decision can change.
-        let mode = if single && selected_mode(request, source) != "automatic" {
-            None
+        let full_access = codex_has_full_access(request);
+        let selected = selected_mode(request, source);
+        let explicit = has_permission_selection(request) || source;
+        let limits = stand_in_approval::restrictions(request, source);
+        let mode = if limits.owner_review {
+            Some("manual")
+        } else if full_access {
+            Some(selected)
+        } else if explicit {
+            Some(if selected == "manual" { "manual" } else { "ai" })
         } else {
-            command_mode(request, source)
+            None
         };
+        // Risky-command review does not change the MCP permission of a profile.
+        let automatic_mcp = full_access && !limits.review_mcp;
         Self {
             automatic_commands: mode == Some("automatic"),
-            single_approval: single || (source && matches!(mode, Some("manual" | "automatic"))),
-            mcp: codex_mcp_tool_approval(request),
+            user_mcp_mode: explicit.then_some(if automatic_mcp { "approve" } else { "prompt" }),
+            automatic_mcp,
+            protected_server: limits.protected_server,
+            reviewer: mode.map(|mode| if mode == "ai" { "auto_review" } else { "user" }),
+            single_approval: crate::runtime_work::stand_in_requires_confirmation(request)
+                || (source && matches!(mode, Some("manual" | "automatic"))),
         }
     }
 
-    pub(crate) fn prepare(self, message: &mut Value) -> bool {
-        super::prepare_runtime_notification(message, self.mcp.auto_approve(), self.single_approval)
+    pub(super) fn managed_server_mode(self, server: &str) -> &'static str {
+        if self.automatic_mcp
+            || server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
+            || self.reviewer != Some("user")
+        {
+            "approve"
+        } else {
+            "writes"
+        }
+    }
+
+    fn auto_approves_mcp(self, message: &Value) -> bool {
+        if !self.automatic_mcp || !super::is_mcp_tool_call_approval_request(message) {
+            return false;
+        }
+        // Codex applies the per-tool exceptions before emitting a request.
+        // A residual prompt from that server (or without a server identity)
+        // cannot safely be authorized from a display name or question text.
+        self.protected_server.is_none_or(|protected| {
+            super::message_params(message)["serverName"]
+                .as_str()
+                .is_some_and(|server| !server.is_empty() && server != protected)
+        })
+    }
+
+    pub(crate) fn prepare(self, message: &mut Value) -> NotificationDisposition {
+        if self.auto_approves_mcp(message) {
+            return NotificationDisposition::ApproveMcp;
+        }
+        if self.single_approval {
+            super::restrict_stand_in_approval(message);
+        }
+        NotificationDisposition::Forward
     }
 }
 
@@ -117,11 +154,27 @@ mod tests {
                     permission_mode,
                     command_approval: Some(stored),
                 });
-                assert_eq!(
-                    super::super::codex_runtime_approval_policy(&ordinary),
-                    super::super::codex_runtime_approval_policy(&assistant)
-                );
-                for request in [&ordinary, &assistant] {
+                let mut identity: ExecutionRequest = serde_json::from_value(json!({
+                    "origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}
+                })).unwrap();
+                identity.owner_stand_in_chat = true;
+                identity.stand_in_task_permissions = assistant.stand_in_task_permissions;
+                for request in [&ordinary, &assistant, &identity] {
+                    assert_eq!(
+                        super::super::codex_runtime_approval_policy(&ordinary),
+                        super::super::codex_runtime_approval_policy(request)
+                    );
+                    let policy = CodexApprovalPolicy::resolve(request);
+                    let mut mcp = json!({"method":"mcpServer/elicitation/request","params":{
+                        "mode":"form","serverName":"custom","requestedSchema":{"properties":{}},
+                        "_meta":{"codex_approval_kind":"mcp_tool_call"}
+                    }});
+                    let full = permission_mode == StandInPermissionMode::FullAccess;
+                    assert_eq!(policy.prepare(&mut mcp).is_automatic(), full);
+                    assert_eq!(
+                        policy.user_mcp_mode,
+                        Some(if full { "approve" } else { "prompt" })
+                    );
                     assert_eq!(
                         native_reviewer(request),
                         Some(if mode == "ai" { "auto_review" } else { "user" })

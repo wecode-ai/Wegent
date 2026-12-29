@@ -241,6 +241,7 @@ mod stand_in_review;
 mod stand_in_role_cancellation;
 mod stand_in_role_delegation;
 mod stand_in_role_dependencies;
+mod stand_in_role_grant;
 mod stand_in_role_results;
 mod stand_in_schedules;
 mod stand_in_share_sync;

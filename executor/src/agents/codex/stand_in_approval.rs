@@ -42,7 +42,7 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 }
 
 /// Source authorizations constrain the selected command mode independently of the sandbox.
-pub(super) fn requires_owner_review(request: &ExecutionRequest) -> bool {
+fn requires_owner_review(request: &ExecutionRequest) -> bool {
     let origin = request.extra.get("origin").unwrap_or(&Value::Null);
     let custom = crate::runtime_work::custom_connection_work(origin);
     (custom && request.stand_in_task_permissions.is_none())
@@ -52,6 +52,30 @@ pub(super) fn requires_owner_review(request: &ExecutionRequest) -> bool {
             && origin["askBeforeAct"] == true
             && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
         || source_requires_send_confirmation(origin)
+}
+
+pub(super) struct ApprovalRestrictions {
+    pub owner_review: bool,
+    pub review_mcp: bool,
+    pub protected_server: Option<&'static str>,
+}
+
+// Source constraints can only narrow a turn's selected permissions.
+pub(super) fn restrictions(request: &ExecutionRequest, source: bool) -> ApprovalRestrictions {
+    let owner_review =
+        super::external_work::git_work(request) || (source && requires_owner_review(request));
+    let grant = request.stand_in_task_permissions;
+    // An ambient profile or a legacy unconfirmed grant is not authorization
+    // for unattended execution of externally triggered work.
+    let review_mcp = owner_review
+        || (source && !request.owner_stand_in_chat && grant.is_none())
+        || grant.is_some_and(|p| p.command_approval == Some(StandInCommandApproval::Automatic));
+    ApprovalRestrictions {
+        owner_review,
+        review_mcp,
+        protected_server: (source || super::collaboration::is_project_collaboration_agent(request))
+            .then_some(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME),
+    }
 }
 
 // Decode persisted grants only here. Preferences without a current grant cannot authorize commands.
@@ -79,16 +103,7 @@ pub(super) fn saved_command_mode(request: &ExecutionRequest) -> &'static str {
 pub(crate) use super::command_approval::native_reviewer;
 #[cfg(not(test))]
 pub(super) use super::command_approval::native_reviewer;
-#[cfg(test)]
 use super::CodexApprovalPolicy;
-
-pub(super) fn managed_server_approval_mode(server: &str, reviewer: Option<&str>) -> &'static str {
-    if server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME || reviewer != Some("user") {
-        "approve"
-    } else {
-        "writes"
-    }
-}
 
 pub(super) fn configure_identity_review(
     request: &ExecutionRequest,
@@ -176,8 +191,7 @@ pub(crate) fn stand_in_mcp_approval_overrides(
         }
     }
     let mut result = Vec::new();
-    let assistant = uses_source_reviewer(request);
-    let reviewer = native_reviewer(request);
+    let approvals = CodexApprovalPolicy::resolve(request);
     for (name, tools) in servers {
         // Preserve non-secret stdio transport and instance-home binding for Wegent-managed
         // connector MCP so an external connectors.clear removing [mcp_servers.wegent_apps] from
@@ -230,13 +244,11 @@ pub(crate) fn stand_in_mcp_approval_overrides(
         let mode = if browser_owner_approved {
             "approve"
         } else if super::runtime_capabilities::codex_mcp::is_managed_server(&name) {
-            managed_server_approval_mode(&name, reviewer)
+            approvals.managed_server_mode(&name)
         } else if browser_restricted_task {
             "writes"
-        } else if assistant {
-            "prompt"
         } else {
-            "writes"
+            approvals.user_mcp_mode.unwrap_or("writes")
         };
         result.push(format!(
             "{}={}",
@@ -693,6 +705,59 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_automatic_review_preserves_only_scoped_tool_exceptions() {
+        use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
+
+        let home = tempfile::tempdir().unwrap();
+        let mut request: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {"type":"issue_dispatch","initiatedBy":"stand_in","askBeforeAct":true}
+        }))
+        .unwrap();
+        request.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::AutomaticConfirmed),
+        });
+        let mut launch = CodexLaunchConfig::default();
+        super::super::configure_managed_mcp_server(
+            &request,
+            crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME,
+            crate::task_runtime::mcp::SpaceMcpClientConfig {
+                url: "http://127.0.0.1/mcp".into(),
+                headers: BTreeMap::new(),
+                auto_approve: false,
+            },
+            &mut launch,
+        );
+        let cold = super::super::thread_resume_params("thread", &request, &launch);
+        assert_eq!(
+            cold["config"]["mcp_servers"]["wework_stand_in"]["tools"]["reply"]["approval_mode"],
+            "prompt"
+        );
+        launch.config_overrides.extend([
+            "mcp_servers.user_tool.command='tool'".into(),
+            "mcp_servers.user_tool.tools.reply.approval_mode='prompt'".into(),
+        ]);
+        super::super::external_work::configure(&request, &mut launch, home.path()).unwrap();
+        for params in [
+            super::super::thread_start_params(&request, &launch),
+            super::super::thread_resume_params("thread", &request, &launch),
+        ] {
+            let servers = &params["config"]["mcp_servers"];
+            for name in ["user_tool", "wework_stand_in"] {
+                assert_eq!(servers[name]["default_tools_approval_mode"], "approve");
+            }
+            assert_eq!(
+                servers["user_tool"]["tools"]["reply"]["approval_mode"],
+                "approve"
+            );
+            let tools = &servers["wework_stand_in"]["tools"];
+            assert_eq!(tools["reply"]["approval_mode"], "prompt");
+            assert_eq!(tools["schedule_task"]["approval_mode"], "writes");
+            assert_eq!(tools["ask_dingtalk"]["approval_mode"], "prompt");
+        }
+    }
+
+    #[test]
     fn coordinator_runs_builtin_tools_and_reviews_external_writes() {
         let root = tempfile::tempdir().unwrap();
         let request: ExecutionRequest = serde_json::from_value(
@@ -1012,8 +1077,14 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             assert!(result.contains(&format!(
                 "mcp_servers.wework_browser.tools.browser_open.approval_mode=\"{expected_browser}\""
             )));
-            assert!(result
-                .contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
+            let expected = if mode == StandInPermissionMode::FullAccess {
+                "approve"
+            } else {
+                "prompt"
+            };
+            assert!(result.contains(&format!(
+                "mcp_servers.business.default_tools_approval_mode=\"{expected}\""
+            )));
         }
 
         let owner_chat: ExecutionRequest = serde_json::from_value(json!({

@@ -70,7 +70,6 @@ pub(super) fn configure_task_mcp(
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    super::stand_in_approval::configure_identity_review(request, launch);
     Ok(())
 }
 

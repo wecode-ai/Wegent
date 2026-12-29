@@ -458,7 +458,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 if root_turn {
-                    if !approvals.prepare(&mut message) {
+                    if approvals.prepare(&mut message).is_automatic() {
                         return;
                     }
                     let native = codex_notification(&message);

@@ -2335,7 +2335,10 @@ fn mcp_tool_call_request_user_input_can_be_auto_approved() {
     });
 
     assert!(is_mcp_tool_call_approval_request(&message));
-    assert!(!prepare_runtime_notification(&mut message, true, false));
+    assert!(!prepare_codex_runtime_notification(
+        &ExecutionRequest::default(),
+        &mut message
+    ));
     assert_eq!(
         mcp_tool_call_request_user_input_response(message_params(&message)),
         Some(json!({
@@ -5951,7 +5954,19 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
+    let mut approval = json!({"method":"mcpServer/elicitation/request","params":{
+        "mode":"form", "serverName":"user_tool","requestedSchema":{"properties":{}},
+        "_meta":{"codex_approval_kind":"mcp_tool_call"}
+    }});
+    assert!(!prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
+    approval["params"]["serverName"] = json!("wework_stand_in");
+    assert!(prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
