@@ -2098,38 +2098,40 @@ export function useWorkbenchRuntimeMessaging({
         })
         const resolvedWorkspacePath = address.workspacePath ?? optimisticWorkspacePath
         const optimisticTaskStillSelected = runtimeTasks.isCurrentRuntimeTask(optimisticAddress)
-        if (!resolvedSameIdentity) {
-          // Move the pending send before publishing a newer task at the resolved address.
-          lifecycleStore.rename(optimisticAddress, address)
-          if (optimisticWorkspace) {
-            dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+        lifecycleStore.batch(() => {
+          if (!resolvedSameIdentity) {
+            // Move the pending send before publishing a newer task at the resolved address.
+            lifecycleStore.rename(optimisticAddress, address)
+            if (optimisticWorkspace) {
+              dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+            }
           }
-        }
-        if (resolvedWorkspacePath && !options?.ephemeral) {
-          dispatch({
-            type: 'runtime_task_optimistic_upserted',
-            project: runtimeProject,
-            workspace: buildOptimisticRuntimeWorkspace({
-              baseWorkspace: optimisticWorkspace,
-              devices: state.devices,
-              deviceId: address.deviceId,
-              workspacePath: resolvedWorkspacePath,
-              projectId: optimisticProjectId ?? null,
-              hasProject: projectId != null,
-              workspaceKind: workspaceExecution?.workspace?.source,
-            }),
-            task: buildOptimisticRuntimeTask({
-              taskId: address.taskId,
-              workspacePath: resolvedWorkspacePath,
-              title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
-              runtime: address.runtime ?? runtime,
-              status: response.status ?? 'running',
-              queuePosition: response.queuePosition,
-              workspaceKind: workspaceExecution?.workspace?.source,
-              modelSelection: createModelSelection,
-            }),
-          })
-        }
+          if (resolvedWorkspacePath && !options?.ephemeral) {
+            dispatch({
+              type: 'runtime_task_optimistic_upserted',
+              project: runtimeProject,
+              workspace: buildOptimisticRuntimeWorkspace({
+                baseWorkspace: optimisticWorkspace,
+                devices: state.devices,
+                deviceId: address.deviceId,
+                workspacePath: resolvedWorkspacePath,
+                projectId: optimisticProjectId ?? null,
+                hasProject: projectId != null,
+                workspaceKind: workspaceExecution?.workspace?.source,
+              }),
+              task: buildOptimisticRuntimeTask({
+                taskId: address.taskId,
+                workspacePath: resolvedWorkspacePath,
+                title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
+                runtime: address.runtime ?? runtime,
+                status: response.status ?? 'running',
+                queuePosition: response.queuePosition,
+                workspaceKind: workspaceExecution?.workspace?.source,
+                modelSelection: createModelSelection,
+              }),
+            })
+          }
+        })
         if (!resolvedSameIdentity) {
           debugRuntimeCreateFlow('create-final-open', {
             taskId: address.taskId,
